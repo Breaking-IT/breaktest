@@ -37,6 +37,7 @@ struct Inner {
 /// window shows (the tab, the live run's numbers, the saved run or comparison open).
 const ACTIONS: &[(&str, u64)] = &[
     ("open", 5),
+    ("screenshot", 5),
     ("validate", 15),
     ("save_http", 120),
     ("view", 5),
@@ -528,7 +529,7 @@ mod tests {
                 None
             ),
             Err(
-                "Unknown action \"delete\": Studio does open, validate, save_http, view, run, stop"
+                "Unknown action \"delete\": Studio does open, screenshot, validate, save_http, view, run, stop"
                     .into()
             )
         );

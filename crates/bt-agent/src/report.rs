@@ -385,7 +385,7 @@ fn screenshot(context: &Context, index: usize, shot: &Value) -> Value {
         }
         (None, _) => {
             out["note"] =
-                "Studio shows this screenshot in its validation window; its image is not passed to the agent"
+                "Studio shows screenshot metadata here. The listed run_screenshot arguments let you view the image if helpful."
                     .into()
         }
         (Some(_), None) => out["note"] = "the screenshot was larger than 1 MiB and not kept".into(),
@@ -510,6 +510,9 @@ pub fn report(
                         }
                         entry["page"] = page;
                         if e["screenshot"].is_object() {
+                            if let Some(args) = crate::results::screenshot_args(i, e) {
+                                entry["run_screenshot"] = args;
+                            }
                             entry["screenshot"] = screenshot(context, i, &e["screenshot"]);
                         }
                     } else if !e["url"].is_null() {
@@ -612,6 +615,9 @@ pub fn report(
         .map(|(i, e)| {
             let (count, failed_count) = request_counts.of(e);
             let mut line = json!({"index":i,"flow":flow_of[i],"name":e["name"],"ok":e["ok"],"ms":e["ms"].as_f64().map(|ms| (ms * 10.0).round() / 10.0),"requests":count});
+            if let Some(args) = crate::results::screenshot_args(i, e) {
+                line["run_screenshot"] = args;
+            }
             if failed_count > 0 {
                 line["requestsFailed"] = failed_count.into();
             }
@@ -673,7 +679,7 @@ pub fn report(
         "passed" =>
             "Passed. run_events lists the requests (transaction: <name> for one transaction's waterfall); run_event {index} reads one.",
         _ =>
-            "Each error has its event `index`: run_event {index} reads a request or transaction in full (headers, bodies in windows); run_events {transaction} lists a transaction's requests; run_log {level} reads the log; open a screenshot `path` if you can read images.",
+            "Each error has its event `index`: run_event {index} reads a request or transaction in full (headers, bodies in windows); run_events {transaction} lists a transaction's requests; run_log {level} reads the log. If seeing the page would help explain a failure, you can inspect that transaction’s screenshot with the listed run_screenshot arguments.",
     });
     fit(out)
 }

@@ -34,6 +34,8 @@ what this tool is for.
   count (browser: `page` stats), and the engine log. It reads this session's validation, else the one Studio shows, so
   "why did this fail?" after the user validated in Studio is answered with run_status. Drill down
   with run_event {index}, run_events {transaction}, run_log {level}, response_search.
+- Inspect a captured browser transaction with the run_screenshot arguments in run_status or run_events.
+  Saved browser errors in result_errors have result_screenshot arguments when an image is available.
 - Never ask the user to paste log lines, errors, requests or responses: the tools return them.
 - With Studio open: studio_open shows the user the flow, file, line or result you talk about;
   a browser flow becomes an HTTP flow with studio_validate and studio_save_http (guide topic browser).
