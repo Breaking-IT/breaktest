@@ -6,15 +6,28 @@ const dynamicParts = new RegExp(
   "g",
 );
 
+// Nuxt bundles can use eight URL-safe characters, including "_" inside the hash.
+const nuxtParts = new RegExp(
+  `(?<=[/_.-])(?![0-9]{8}\\.)(?<nuxt>[A-Za-z0-9_-]{8})(?=\\.(?:m?js|cjs|css)$)|${dynamicParts.source}`, "g",
+);
+
 /** Only the suggested pattern generalizes. Everything around a recognized value stays literal. */
 export function suggestSamplerRewrite(name: string) {
   let pattern = "^", replacement = "", end = 0;
-  for (const match of name.matchAll(dynamicParts)) {
+  const parts = name.includes("/_nuxt/") ? nuxtParts : dynamicParts;
+  for (const match of name.matchAll(parts)) {
     const token = match[0];
     let expression: string, label: string;
     if (match.groups?.uuid) {
       expression = uuid.source;
       label = "{uuid}";
+    } else if (match.groups?.nuxt) {
+      // A mix of cases or letters and digits distinguishes hashes from names like "settings".
+      const mixedCase = /[a-z]/.test(token) && /[A-Z]/.test(token);
+      const alphanumeric = /[a-z]/i.test(token) && /[0-9]/.test(token);
+      if (!mixedCase && !alphanumeric) continue;
+      expression = "[A-Za-z0-9_-]{8}";
+      label = "{hash}";
     } else if (match.groups?.id) {
       expression = "[0-9]+";
       label = "{id}";

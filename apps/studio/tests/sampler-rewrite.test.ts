@@ -44,3 +44,20 @@ test("ranks distinct browser names and suggests a release hash from a single obs
     [2, "GET /logos/{id}.svg", 2], [1, "GET /main-{hash}.js", 1],
   ]);
 });
+
+test("groups mixed-case Nuxt CSS hashes under their original chunk prefix", () => {
+  const prefix = "GET /_nuxt/nlo_2_";
+  const tokens = ["6rYzKuuW", "Xg6HxYYZ", "DattxJVj", "BJfvmB44", "DTzpMsPl", "CSllNfzo", "HlDDoEab", "BNIJgwRK", "D23DYP4h", "CrFUEsXB", "_nWq08kc", "CsJEeix6", "LYQI4xEr", "BPSJGkBk", "Bh3aPIrd", "DWqcUOzU", "DX6E6gav", "CkEkaZb8"];
+  const rows = tokens.map(hash => ({ kind: "request", resourceType: "stylesheet", name: prefix + hash + ".css" }));
+  const rule = suggestSamplerRewrite(rows[0].name);
+  assert.equal(rule.replacement, prefix + "{hash}.css");
+  for (const row of rows) {
+    assert.deepEqual(suggestSamplerRewrite(row.name), rule);
+    assert.ok(new RegExp(rule.pattern).test(row.name));
+  }
+  assert.deepEqual(browserRewriteSuggestions(rows).map(s => s.distinct), [tokens.length]);
+  assert.ok(!new RegExp(rule.pattern).test("GET /_nuxt/nlo_3_DattxJVj.css"));
+  for (const name of ["GET /_nuxt/settings.css", "GET /static/nlo_2_DattxJVj.css"]) {
+    assert.equal(suggestSamplerRewrite(name).replacement, name);
+  }
+});
