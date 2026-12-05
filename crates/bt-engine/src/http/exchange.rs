@@ -195,7 +195,7 @@ impl Client {
                         None => {
                             let conn = tokio::time::timeout(
                                 connect_timeout,
-                                self.connect(&origin, settings),
+                                Box::pin(self.connect(&origin, settings)),
                             )
                             .await
                             .map_err(|_| {
@@ -323,7 +323,7 @@ impl Client {
                                     connecting = true;
                                     let fresh = tokio::time::timeout(
                                         connect_timeout,
-                                        self.connect(&origin, settings),
+                                        Box::pin(self.connect(&origin, settings)),
                                     )
                                     .await
                                     .map_err(|_| "NTLM reconnect timed out")??;
@@ -334,17 +334,16 @@ impl Client {
                                     *lean = socket;
                                     conn.info = fresh.info;
                                 }
-                                (reply, head) = self
-                                    .ntlm_handshake(
-                                        request,
-                                        &origin,
-                                        settings,
-                                        lean,
-                                        mode,
-                                        credentials,
-                                        reply,
-                                    )
-                                    .await?;
+                                (reply, head) = Box::pin(self.ntlm_handshake(
+                                    request,
+                                    &origin,
+                                    settings,
+                                    lean,
+                                    mode,
+                                    credentials,
+                                    reply,
+                                ))
+                                .await?;
                             }
                             let received_in = reply.last_byte.saturating_duration_since(begin);
                             if !request.is_preflight && self.use_cookies {

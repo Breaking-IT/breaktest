@@ -1,6 +1,6 @@
 // What a browser flow's `block` and `ignore` patterns kept out of a validation's transaction:
 // counts per pattern (the transaction event's `filtered`), never a row per request. Shown in
-// the transaction heading's summary and tooltip and in the inspector's Metadata tab.
+// the transaction heading's summary and tooltip and in the inspector's Page tab.
 
 /** One pattern's count, in the order the settings list them: block patterns first. */
 export type FilteredCount = { pattern: string; blocked: number; ignored: number };

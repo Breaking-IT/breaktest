@@ -64,6 +64,10 @@ impl<T> FramedRead<T> {
         FramedRead { inner, decoder }
     }
 
+    pub(super) fn read_buffer_mut(&mut self) -> &mut BytesMut {
+        self.inner.read_buffer_mut()
+    }
+
     pub fn get_ref(&self) -> &T {
         self.inner.get_ref()
     }

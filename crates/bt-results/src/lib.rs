@@ -341,7 +341,7 @@ fn observed_record(root: &Path, id: &str) -> Result<Value> {
         row = edit::stored_record(root, id)?;
         if row["status"] == "unfinalized" {
             if dir.join("bundle.json").is_file() || dir.join("data/bundle.json").is_file() {
-                let (sealed, _) = inspect(root, id)?;
+                let sealed = inspect(root, id)?;
                 for field in ["totals", "maxVus", "status"] {
                     row[field] = sealed[field].clone();
                 }
@@ -383,7 +383,7 @@ pub fn recover(root: &Path, id: &str) -> Result<RunRecord, Error> {
                 &json!({"coverage_only":true, "allow_incomplete":true}),
             )?;
         }
-        let (sealed, _) = inspect(root, id)?;
+        let sealed = inspect(root, id)?;
         row["recovered"] = json!(true);
         row["totals"] = sealed["totals"].clone();
         for field in ["maxVus", "seconds"] {

@@ -300,7 +300,7 @@ fn window_row(row: &Value) -> Vec<String> {
 }
 
 fn milliseconds(value: Option<f64>) -> String {
-    value.map(|ms| format!("{ms:.1}")).unwrap_or_default()
+    value.map(|ms| format!("{ms:.2}")).unwrap_or_default()
 }
 
 fn started(run: &RunRecord) -> String {

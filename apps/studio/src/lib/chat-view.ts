@@ -58,7 +58,7 @@ export function runLines(runs: RunRecord[], max = 30): Record<string, unknown> {
 }
 
 /** A row of the dashboard's statistics table. */
-export type ShownRow = { kind: string; name: string; parent: string | null; count: number; errors: number; avgMs: number; minMs?: number | null; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number };
+export type ShownRow = { kind: string; name: string; parent: string | null; count: number; errors: number; avgMs: number; minMs?: number | null; p50Ms: number | null; p95Ms: number | null; p99Ms: number | null; maxMs: number };
 /** What a run's dashboard shows (Results.svelte's `shown`). Times are seconds on the dashboard's
  * clock; `offset` is how far that clock starts after the saved run's, so `range` and the
  * timeline are given as the saved run counts them. */

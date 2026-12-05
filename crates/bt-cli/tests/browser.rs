@@ -161,6 +161,11 @@ fn site() -> HttpServer {
                  <script>setTimeout(()=>{const d=document.createElement('div');d.style.height='200px';\
                  document.body.insertBefore(d,document.body.firstChild)},200)</script>",
             ),
+            // A page whose button keeps the main thread busy for 200 ms and adds 500 elements.
+            ("GET", "/busy") => html(
+                "<h1>Busy</h1><button id=b onclick=\"let s=Date.now();while(Date.now()-s<200){};\
+                 for(let i=0;i<500;i++)document.body.appendChild(document.createElement('div'))\">Busy</button>",
+            ),
             // A page with a third-party script (another host: `localhost`), an ad image, its
             // own image and a beacon whose answer names the title.
             ("GET", "/filtered") => {
@@ -2766,6 +2771,76 @@ fn page_loads_give_their_metrics_as_custom_samples_of_their_transaction() {
         .find(|e| e["kind"] == "custom" && e["name"] == "Open › LCP")
         .unwrap();
     assert!(lcp["pageMetric"]["element"].is_string(), "{lcp}");
+}
+
+/// A validation shows each browser transaction's main-thread work and page state, and the long
+/// animation frame a slow click handler caused, on the transaction that clicked.
+#[test]
+fn a_validation_shows_page_stats_and_the_long_frame_of_a_slow_click() {
+    if !browser_installed("a_validation_shows_page_stats_and_the_long_frame_of_a_slow_click") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-page-stats");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  await vu.transaction('Open', () => page.goto('/busy'));
+  await vu.transaction('Busy', () => page.click('#b'));
+  // The long frame's entry comes after the frame was presented.
+  await vu.transaction('After', () => page.waitForTimeout(1000));"#,
+        "{ flow: main, stages: [{ users: 1 }], loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    let tx = |name: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["kind"] == "transaction" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)))
+    };
+    let stats = |name: &str| {
+        let id = &tx(name)["transactionId"];
+        events
+            .iter()
+            .find(|e| e["type"] == "browserStats" && e["transactionId"] == *id)
+            .unwrap_or_else(|| panic!("no page stats of {name}: {}", describe(&output)))
+    };
+    let (open, busy) = (stats("Open"), stats("Busy"));
+    eprintln!("Open {open:#}\nBusy {busy:#}");
+    let cpu = |e: &Value, key: &str| e["cpu"][key].as_f64().unwrap();
+    assert!(cpu(busy, "taskMs") > 150.0, "{busy:#}");
+    assert!(cpu(busy, "scriptMs") > 150.0, "{busy:#}");
+    assert!(cpu(busy, "scriptMs") <= cpu(busy, "taskMs"), "{busy:#}");
+    let page = |e: &Value| e["pages"][0].clone();
+    assert_eq!(page(busy)["page"], "/busy");
+    let elements = |e: &Value| page(e)["elements"].as_u64().unwrap();
+    assert!(elements(busy) >= elements(open) + 500, "{open:#} {busy:#}");
+    for key in [
+        "nodes",
+        "listeners",
+        "documents",
+        "frames",
+        "heapUsed",
+        "heapTotal",
+    ] {
+        assert!(page(busy)[key].as_f64().is_some(), "{key}: {busy:#}");
+    }
+    let frames: Vec<&Value> = events
+        .iter()
+        .filter(|e| {
+            e["type"] == "browserLongFrame" && e["transactionId"] == tx("Busy")["transactionId"]
+        })
+        .collect();
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["blockingMs"].as_f64().unwrap() > 100.0 && f["page"] == "/busy"),
+        "{frames:#?}\n{}",
+        describe(&output)
+    );
 }
 
 /// Page metrics recorded late (LCP and CLS when the next page commits or the iteration ends),

@@ -133,7 +133,7 @@ export type TickRow = {
   count: number; errors: number; avgMs: number; minMs?: number; maxMs: number;
   /** Cumulative percentiles through this tick. Count and timing stats above describe the interval. */
   p50Ms?: number | null; p95Ms?: number | null; p99Ms?: number | null;
-  /** Histogram bucket upper bound in milliseconds and sample count for this interval. */
+  /** Successful duration in whole milliseconds and its count for this interval. */
   latencyBins?: [number, number][];
 };
 export type MetricsPrecision = "milliseconds" | "microseconds";
@@ -143,7 +143,7 @@ export type ErrorHistory = {type:"errorHistory";range:[number,number];types?:str
 export type BrowserResources = "measured" | "external";
 export type Tick = { logicalCpus?:number|null; browserResources?:BrowserResources;
   sentBytes?:number; receivedBytes?:number; resources?:Record<string,number>; errorTypes?:Record<string,number>; startup?:boolean; metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
-export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; minMs?: number | null; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
+export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; minMs?: number | null; p50Ms: number|null; p95Ms: number|null; p99Ms: number|null; maxMs: number; perSecond: number; reasons: Record<string, number> };
 export type Summary = { logicalCpus?:number|null; browserResources?:BrowserResources; failure?:string; thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
 export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
 export type EngineEvent = ErrorHistory | {type:"runCreated";id:string} | {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null; flowId?: string; flowName?: string; transactionId?: string; transaction?: string } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string }
@@ -154,7 +154,7 @@ export type EngineEvent = ErrorHistory | {type:"runCreated";id:string} | {type:"
   | { type: "browserMark"; transactionId: string; name: "domContentLoaded" | "load"; startMs: number }
   /** A validation's browser console line: what the page logged, an uncaught error, or what
    * Chromium said about it (a CORS refusal's explanation), in the transaction open then. */
-  | BrowserConsoleEvent | InputsEvent | PauseEvent | WebSocketEvent | FilmstripEvent;
+  | BrowserConsoleEvent | BrowserStatsEvent | BrowserLongFrameEvent | InputsEvent | PauseEvent | WebSocketEvent | FilmstripEvent;
 /** A frame a page of a browser flow presented, in a validation with `--filmstrip`: a JPEG in
  * base64 (`image`), scaled to fit 480 pixels, at `startMs` on the samples' clock; or, past the
  * flow's limit, a `dropped` marker. `page`: `p1`, `p2`, … as the request ids name them. */
@@ -171,6 +171,27 @@ export type WebSocketEvent = { type: "webSocketFrame" | "webSocketClosed" | "ser
 export type InputsEvent = { type: "inputs"; source: "variables" | "data" | "secret"; startMs?: number; flowId?: string; flowName?: string; transactionId?: string; [field: string]: unknown };
 /** A pause (`sleep`) of a browser flow, for the converter. */
 export type PauseEvent = { type: "pause"; ms: number; startMs?: number; flowId?: string; flowName?: string; transactionId?: string };
+/** What a browser transaction cost the browser, sent when it closes (one per transaction that
+ * used the browser). `cpu` is the main-thread time of its pages between its start and end, in
+ * milliseconds: script, layout and style are parts of the task time, the rest is "other".
+ * `pages` is the state at its end, one entry per open page; heap sizes in bytes. */
+export type BrowserStatsEvent = {
+  type: "browserStats"; transactionId: string; transaction?: string; flowId?: string; flowName?: string;
+  cpu: { taskMs: number; scriptMs: number; layoutMs: number; styleMs: number };
+  layouts: number; styleRecalcs: number;
+  pages: BrowserPageStats[];
+};
+export type BrowserPageStats = { page: string; elements?: number; nodes: number; listeners: number; documents: number; frames: number; heapUsed: number; heapTotal: number };
+/** A long animation frame with blocking time, as it happened (it may come shortly after its
+ * transaction's stats). `startMs` is on the clock of `browserMark`'s and the samples'; `blockingMs`
+ * is the time over 50 ms per task. Without `transactionId` it belongs to no transaction. */
+export type BrowserLongFrameEvent = {
+  type: "browserLongFrame"; transactionId?: string; transaction?: string; flowId?: string; flowName?: string;
+  page: string; startMs: number; durationMs: number; blockingMs: number;
+  /** At most 5, longest first. */
+  scripts?: LongFrameScript[];
+};
+export type LongFrameScript = { invoker?: string; invokerType?: string; url?: string; function?: string; durationMs: number };
 export type BrowserConsoleEvent = { type: "browserConsole"; level: "error" | "warning" | "info" | "debug"; source: string; text: string; url?: string; line?: number; startMs: number; transactionId?: string; transaction?: string; flowId?: string; flowName?: string };
 
 /** An input of a browser flow, as the converter found it: `secret`, `data` (with the data file's name) or `variables`. */
