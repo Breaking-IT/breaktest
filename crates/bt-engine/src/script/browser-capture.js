@@ -312,8 +312,6 @@ globalThis.__btCapture = (() => {
         const notModified = status === 304;
         const bytes = received > 0 ? received : 0;
         const compression = headers && !notModified ? encoding(headers) : undefined;
-        const allowed = status >= 400 && r.start?.frame?.allowedBrowserErrors?.some(rule =>
-            rule.method === r.method && rule.url === r.url && rule.status === status);
         r.sample = {
             name: r.name, url: r.url, method: r.method, resourceType: r.type, document: r.document,
             status, protocol: protocolOf(resp && resp.protocol), tlsVersion: tlsOf(resp && resp.securityDetails),
@@ -329,7 +327,7 @@ globalThis.__btCapture = (() => {
             decodedBytes: notModified ? 0 : r.decoded,
             compression,
             aborted: r.aborted || undefined,
-            error: error || (status >= 400 && !allowed ? "status " + status : undefined),
+            error: error || (status >= 400 && !r.allowedStatuses?.includes(status) ? "status " + status : undefined),
         };
         done.push(r);
     }

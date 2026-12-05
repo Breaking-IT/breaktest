@@ -2175,7 +2175,7 @@ fn a_browser_flow_fails_on_its_checks_not_on_failed_requests() {
 }
 
 #[test]
-fn allowed_browser_errors_match_only_the_owning_transaction_method_url_and_status() {
+fn browser_error_rules_can_be_registered_and_removed_individually() {
     if !browser_installed("allowed_browser_errors") {
         return;
     }
@@ -2183,6 +2183,9 @@ fn allowed_browser_errors_match_only_the_owning_transaction_method_url_and_statu
         if request.target == "/" {
             html("<h1>Home</h1>")
         } else {
+            if request.header("x-slow").is_some() {
+                std::thread::sleep(Duration::from_millis(800));
+            }
             Response::ok("refresh").status(if request.header("x-fail").is_some() {
                 500
             } else {
@@ -2197,13 +2200,28 @@ fn allowed_browser_errors_match_only_the_owning_transaction_method_url_and_statu
   const refresh = (url, method, headers = {}) => page.evaluate(async opts => {
     await (await fetch(opts.url, {method: opts.method, headers: opts.headers})).text();
   }, {url, method, headers});
+  const rule = {method: 'POST', url, status: 401};
+  const other = {method: 'POST', url, status: 500};
+  if (!vu.allowedBrowserErrors.add(rule) || vu.allowedBrowserErrors.add({...rule})) throw Error('duplicate');
   await vu.transaction('Homepage', async () => {
     await refresh(url, 'POST');
     await refresh(url, 'GET');
     await refresh(url + '0', 'POST');
     await refresh(url, 'POST', {'x-fail': 'yes'});
-  }, {allowedBrowserErrors: [{method: 'POST', url, status: 401}]});
-  await vu.transaction('Login', () => refresh(url, 'POST'));"#;
+  });
+  vu.allowedBrowserErrors.add(other);
+  await vu.transaction('Pending', async () => {
+    const started = page.waitForRequest(url);
+    const pending = refresh(url, 'POST', {'x-slow': 'yes'});
+    await started;
+    await page.waitForTimeout(100);
+    if (!vu.allowedBrowserErrors.remove({...rule}) || vu.allowedBrowserErrors.remove(rule)) throw Error('remove');
+    await pending;
+  });
+  await vu.transaction('Login', async () => {
+    await refresh(url, 'POST');
+    await refresh(url, 'POST', {'x-fail': 'yes'});
+  });"#;
     let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
     let output = validate(&plan, &[]);
     assert!(output.status.success(), "{}", describe(&output));
@@ -2216,15 +2234,19 @@ fn allowed_browser_errors_match_only_the_owning_transaction_method_url_and_statu
                     .is_some_and(|n| n.ends_with("/auth/refresh"))
         })
         .collect();
-    assert_eq!(samples.len(), 5, "{}", describe(&output));
-    let successful: Vec<_> = samples.iter().filter(|e| e["ok"] == true).collect();
-    assert_eq!(successful.len(), 1, "{samples:#?}");
-    let expected = successful[0];
-    assert_eq!(expected["transaction"], "Homepage");
-    assert_eq!(expected["status"], 401);
-    assert_eq!(expected["method"], "POST");
-    assert!(expected["url"].as_str().unwrap().ends_with("?v=4.7"));
-    assert!(expected["error"].is_null());
+    assert_eq!(samples.len(), 7, "{}", describe(&output));
+    let successes: Vec<_> = samples.iter().filter(|e| e["ok"] == true).collect();
+    assert_eq!(successes.len(), 3, "{samples:#?}");
+    for (transaction, status) in [("Homepage", 401), ("Pending", 401), ("Login", 500)] {
+        assert!(
+            successes.iter().any(|e| e["transaction"] == transaction
+                && e["status"] == status
+                && e["method"] == "POST"
+                && e["url"].as_str().unwrap().ends_with("?v=4.7")
+                && e["error"].is_null()),
+            "{samples:#?}"
+        );
+    }
 }
 
 #[test]

@@ -1314,21 +1314,23 @@ Only such requests are samples, in a run and in a validation alike:
   answers 500 fails the step that looks for what should be on it; `page.goto` itself throws
   only when the navigation fails on the network. Error-rate thresholds count the failed
   requests as for any request.
-- **Expected HTTP errors.** Pass `allowedBrowserErrors` as a transaction option when a
-  browser request is expected to receive an error status. Each rule matches one method,
-  absolute URL including its query, and HTTP status. For example:
+- **Expected HTTP errors.** Register a method, absolute URL (including its query), and status
+  on the virtual user. The rule applies across its browser pages, transactions and iterations
+  until removed or the user ends.
 
   ```ts
-  await vu.transaction("Homepage", async () => {
-    await page.goto("/");
-  }, {
-    allowedBrowserErrors: [{ method: "POST", url: "https://api.example.com/auth/refresh", status: 401 }],
-  });
+  const refresh401 = { method: "POST", url: "https://api.example.com/auth/refresh", status: 401 };
+  vu.allowedBrowserErrors.add(refresh401);
+  try {
+    await vu.transaction("Homepage", () => page.goto("/"));
+  } finally {
+    vu.allowedBrowserErrors.remove(refresh401);
+  }
   ```
 
-  The request keeps its status, timing and bytes and counts as successful. The rule belongs
-  to the transaction in which the request starts, even if its response arrives later.
-  Network failures, including CORS refusals, still count as errors.
+  Each request uses the rules in effect when it starts. A matching response keeps its status,
+  timing and bytes and counts as successful. Network failures, including CORS refusals, still
+  count as errors. Adding a duplicate or removing an absent rule returns `false`.
 - **Why it failed.** The error is Chromium's code, then after ` · ` what explains it, in a
   line that is the same for every request it hits (so a run groups them; the URL is the
   sample's, not part of the error):

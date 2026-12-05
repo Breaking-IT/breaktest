@@ -484,9 +484,13 @@ declare module "breaktest" {
         /** Record a failed sample on timeout. Defaults to false (successful no-content sample). */
         failOnTimeout?: boolean;
     }
+    export interface BrowserErrorRule {
+        method: string;
+        /** Absolute HTTP(S) URL including the query. */
+        url: string;
+        status: number;
+    }
     export interface TransactionOptions {
-        /** Expected browser HTTP errors for requests started in this transaction. Matches the exact absolute URL (including query), method and status. Matching requests keep their status and timings and count as successful samples. */
-        allowedBrowserErrors?: readonly { method: string; url: string; status: number }[];
         /** Measure elapsed wall time (default), add child sample durations, or subtract merged timer pauses from wall time. */
         timing?: "elapsed" | "sumSamples" | "excludeTimers";
     }
@@ -642,6 +646,13 @@ declare module "breaktest" {
          * @example await vu.sleep({ random: { min: "1s", max: "3s" } });
          */
         sleep(duration: SleepDelay): Promise<void>;
+        /** Expected HTTP errors for this user's browser requests. Each request uses the rules registered when it starts. */
+        readonly allowedBrowserErrors: {
+            /** Register a rule. Returns true if added. */
+            add(rule: BrowserErrorRule): boolean;
+            /** Remove the matching method, URL and status. Returns true if removed. */
+            remove(rule: BrowserErrorRule): boolean;
+        };
         /** Group requests into one timed transaction and return the callback result.
          * @example await vu.transaction("Login", async () => { await vu.get("/login"); })
          */

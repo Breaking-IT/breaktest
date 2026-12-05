@@ -257,7 +257,7 @@
     // How long a response body may take to arrive; past it the sample goes without.
     const BODY_TIMEOUT = 2000;
 
-    const open = (c, tx, attempt, name, allowedBrowserErrors) => {
+    const open = (c, tx, attempt, name) => {
         if (!c || !c.vu || c.vu.__background) return undefined;
         const s = sessionOf(c.vu);
         const parent = c.frame && !c.frame.closed ? c.frame : undefined;
@@ -265,7 +265,6 @@
             parent, root: c.root, depth: parent ? parent.depth + 1 : 1, children: 0, closed: false,
             // A transaction's own frame (not a retry attempt's); whether a browser call was
             // made in it or in a frame inside; whether it reported.
-            allowedBrowserErrors: tx >= 0 ? allowedBrowserErrors : parent?.allowedBrowserErrors,
             own: tx >= 0, used: false, reported: false,
             tx: tx >= 0 ? tx : c.tx === undefined ? -1 : c.tx,
             name: name !== undefined ? name : parent ? parent.name : undefined,
@@ -395,6 +394,7 @@
         if (started) {
             // While the session is reset for a new user its requests are no one's.
             started.start = s.resetting ? {frame: undefined, root: undefined, vu: undefined} : {frame: owner(s), root: s.vu.__scope, vu: s.vu};
+            started.allowedStatuses = browserErrorRules.get(s.vu.vars)?.get(started.method + " " + started.url);
             // Chromium's wall clock beside its monotonic one, and the page's latest main
             // document: what a page-load mark is placed and counted by.
             if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
