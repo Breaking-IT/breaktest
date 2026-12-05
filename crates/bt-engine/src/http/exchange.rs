@@ -12,7 +12,17 @@ impl Client {
         mode: BodyMode,
         follow: bool,
     ) -> Result<Response, String> {
-        let started = Instant::now();
+        self.send_from(request, mode, follow, Instant::now()).await
+    }
+
+    /// `send`, with the time the caller started: the response timeout counts from there.
+    pub async fn send_from(
+        &self,
+        request: &mut Prepared,
+        mode: BodyMode,
+        follow: bool,
+        started: Instant,
+    ) -> Result<Response, String> {
         let mut connect = None;
         let mut sent = 0;
         let mut received = 0;
@@ -21,7 +31,7 @@ impl Client {
         let mut challenged = false;
         for _ in 0..10 {
             let _ = ATTEMPTED_PEER.try_with(|peer| peer.set(None));
-            let mut response = self.once(request, mode, started).await?;
+            let mut response = std::pin::pin!(self.once(request, mode, started)).await?;
             elapsed += response.elapsed;
             first_started =
                 first_started.or(response.stats.as_ref().and_then(|stats| stats.started));
@@ -150,6 +160,7 @@ impl Client {
                 )
             }
         };
+        let mut acquired = None;
         let mut permit = match gate {
             Some(gate) => {
                 let waiting = Instant::now();
@@ -157,23 +168,31 @@ impl Client {
                     .acquire_owned()
                     .await
                     .map_err(|_| "connection pool closed")?;
-                request.queued.set(request.queued.get() + waiting.elapsed());
+                // The same reading ends the wait and starts the timeout below.
+                let now = *acquired.insert(Instant::now());
+                request
+                    .queued
+                    .set(request.queued.get() + now.saturating_duration_since(waiting));
                 Some(permit)
             }
             None => None,
         };
-        let remaining = request
-            .response_timeout
-            .saturating_sub(started.elapsed().saturating_sub(request.queued.get()));
-        let mut connecting = true;
-        tokio::time::timeout(remaining, async {
+        let now = acquired.unwrap_or_else(Instant::now);
+        let remaining = request.response_timeout.saturating_sub(
+            now.saturating_duration_since(started)
+                .saturating_sub(request.queued.get()),
+        );
+        // A cell: the pinned exchange below still borrows it when the timeout is reported.
+        let connecting = std::cell::Cell::new(true);
+        // Pinned in place, not moved into the timeout: it is most of this future's size.
+        let exchange = std::pin::pin!(async {
             let mut prior = Duration::ZERO;
             // A kept-alive connection can have been closed by the server; retry on another one.
             let mut attempt = 0;
             let mut force_dedicated = false;
             loop {
                 attempt += 1;
-                connecting = true;
+                connecting.set(true);
                 let connect_timeout = request.connect_timeout.unwrap_or(self.connect_timeout);
                 let (mut conn, connect) = if let Some(result) = self
                     .advertised_h3(&origin, settings, connect_timeout.min(remaining / 2))
@@ -185,9 +204,15 @@ impl Client {
                         force_dedicated = false;
                         None
                     } else {
-                        match self.checkout(&origin) {
+                        // A request that cannot be sent again must not meet a socket the
+                        // server closed a moment ago: its upload would fail as an error.
+                        let probe = !request.method.is_idempotent() && !request.body.is_empty();
+                        match self.checkout(&origin, probe) {
                             Some(conn) => Some(conn),
-                            None => self.coalesce(&origin, settings, connect_timeout).await,
+                            // Boxed: it runs only before a new connection.
+                            None => {
+                                Box::pin(self.coalesce(&origin, settings, connect_timeout)).await
+                            }
                         }
                     };
                     match pooled {
@@ -206,14 +231,17 @@ impl Client {
                         }
                     }
                 };
-                connecting = false;
+                connecting.set(false);
                 if let Some(peer) = conn.info.destination {
                     attempted_peer(peer);
                 }
-                let mut begin = if connect.is_some() {
-                    conn.started
-                } else {
+                // A reused connection's `begin` is read where sending starts, except for
+                // HTTP/3, which retries from it before that.
+                let mut begin = if connect.is_none() && matches!(&conn.transport, Transport::H3(_))
+                {
                     Instant::now()
+                } else {
+                    conn.started
                 };
                 let mut reused = connect.is_none();
                 let mut stats = ResponseStats {
@@ -251,9 +279,15 @@ impl Client {
                     drop(permit.take());
                 }
                 if let Transport::H3(sender) = &mut conn.transport {
-                    match self
-                        .exchange_h3(sender, request, mode, connect.map(|_| begin), stats)
-                        .await
+                    // Boxed so HTTP/3's large exchange does not size every request.
+                    match Box::pin(self.exchange_h3(
+                        sender,
+                        request,
+                        mode,
+                        connect.map(|_| begin),
+                        stats,
+                    ))
+                    .await
                     {
                         Ok(mut response) => {
                             self.note_alt_svc(&origin, &response.headers);
@@ -300,7 +334,10 @@ impl Client {
                         begin = Instant::now();
                     }
                     stats.started = Some(begin);
-                    stats.sending(begin.elapsed());
+                    // The gap is only reported with a capture.
+                    if capture {
+                        stats.sending(begin.elapsed());
+                    }
                     match lean
                         .exchange(
                             &self.net.buffers,
@@ -320,14 +357,14 @@ impl Client {
                                 // The bare 401 may close its socket. Only Types 1, 2 and 3
                                 // are tied to the same physical connection.
                                 if lean.closed {
-                                    connecting = true;
+                                    connecting.set(true);
                                     let fresh = tokio::time::timeout(
                                         connect_timeout,
                                         Box::pin(self.connect(&origin, settings)),
                                     )
                                     .await
                                     .map_err(|_| "NTLM reconnect timed out")??;
-                                    connecting = false;
+                                    connecting.set(false);
                                     let Transport::Lean(socket) = fresh.transport else {
                                         unreachable!("NTLM requires HTTP/1.1")
                                     };
@@ -433,7 +470,9 @@ impl Client {
                     begin = Instant::now();
                 }
                 stats.started = Some(begin);
-                stats.sending(begin.elapsed());
+                if self.capture.get() {
+                    stats.sending(begin.elapsed());
+                }
                 let result = match &mut conn.transport {
                     Transport::Lean(_) | Transport::H3(_) => {
                         unreachable!("handled above")
@@ -469,8 +508,8 @@ impl Client {
                     force_dedicated = true;
                     continue;
                 }
-                let latency = begin.elapsed();
                 let mut last_received = Instant::now();
+                let latency = last_received.saturating_duration_since(begin);
                 let (parts, mut body) = response.into_parts();
                 let mut received: u64 = 20 + header_bytes(&parts.headers);
                 let want_body = mode.keeps(parts.status.as_u16());
@@ -567,10 +606,10 @@ impl Client {
                     wire,
                 });
             }
-        })
-        .await
-        .unwrap_or_else(|_| {
-            if connecting {
+        });
+        let result = tokio::time::timeout(remaining, exchange).await;
+        result.unwrap_or_else(|_| {
+            if connecting.get() {
                 return Err(format!(
                     "connection timed out before a response from {}",
                     request.url.origin().ascii_serialization()

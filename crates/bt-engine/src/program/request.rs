@@ -13,7 +13,10 @@ pub struct Request {
     pub id: Option<Box<str>>,
     pub name: Tpl,
     pub method: Method,
+    /// A change should also reset `parsed_url`, so the new address is kept; a kept URL of other
+    /// text is never used, but it would stay unused until reset.
     pub url: Tpl,
+    pub(crate) parsed_url: ParsedUrl,
     pub query: Vec<(String, Tpl)>,
     pub headers: Vec<(HeaderName, HeaderTemplate)>,
     pub body: Body,
@@ -36,6 +39,80 @@ pub struct Request {
     pub keep_alive: bool,
     pub connect_timeout: Option<Duration>,
     pub version: Option<m::HttpVersion>,
+}
+
+/// What a template without variable parts parses to, with the text it was parsed from. A
+/// request's address is parsed again for every send otherwise, host processing included; this
+/// keeps the result from the second send on (an address used once is not worth keeping).
+#[derive(Default)]
+pub(crate) struct ParsedUrl {
+    seen: std::sync::atomic::AtomicBool,
+    url: std::sync::OnceLock<(Box<str>, url::Url)>,
+}
+
+#[cfg(test)]
+impl ParsedUrl {
+    /// The text of the kept URL.
+    pub(crate) fn kept_text(&self) -> Option<&str> {
+        self.url.get().map(|(text, _)| &**text)
+    }
+}
+
+impl Clone for ParsedUrl {
+    fn clone(&self) -> Self {
+        let clone = ParsedUrl::default();
+        if let Some(kept) = self.url.get() {
+            let _ = clone.url.set(kept.clone());
+            clone.seen.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        clone
+    }
+}
+
+impl Request {
+    /// Rebinding already resolved the path and query. Keep that parse for the send.
+    pub(crate) fn set_resolved_url(&mut self, url: url::Url) {
+        let text = url.as_str();
+        if self
+            .parsed_url
+            .url
+            .get()
+            .is_some_and(|(key, _)| &**key == text)
+            && matches!(self.url.0.as_slice(), [Seg::Text(current)] if &**current == text)
+        {
+            return;
+        }
+        self.url = Tpl::literal(text);
+        self.parsed_url = ParsedUrl {
+            seen: true.into(),
+            url: (Box::from(text), url).into(),
+        };
+    }
+
+    /// The parsed address when the template has no variable parts; None when it has some.
+    pub(crate) fn literal_url(&self) -> Option<Result<url::Url, String>> {
+        let [Seg::Text(text)] = self.url.0.as_slice() else {
+            return None;
+        };
+        let kept = self.parsed_url.url.get();
+        if let Some((kept, url)) = kept
+            && **kept == **text
+        {
+            return Some(Ok(url.clone()));
+        }
+        let parsed = url::Url::parse(text).map_err(|e| format!("`{text}` is not a valid URL: {e}"));
+        // A kept URL of other text cannot be replaced from here: it stays until a reset.
+        if let Ok(url) = &parsed
+            && kept.is_none()
+            && self
+                .parsed_url
+                .seen
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let _ = self.parsed_url.url.set((text.clone(), url.clone()));
+        }
+        Some(parsed)
+    }
 }
 
 /// Reuse parsed literal bytes when a call site sends the same HTTP headers across VUs.
@@ -172,6 +249,7 @@ impl Compiler<'_> {
             name: Tpl::literal("/"),
             method: Method::GET,
             url: self.tpl(&target),
+            parsed_url: ParsedUrl::default(),
             query: Vec::new(),
             headers,
             body: Body::None,

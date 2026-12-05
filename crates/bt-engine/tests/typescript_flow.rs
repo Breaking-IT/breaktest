@@ -1077,6 +1077,30 @@ fn cached_request_templates_preserve_changing_bodies_and_header_values() {
     );
 }
 
+/// The parsed address a call site keeps must follow the site's address: a fixed one, a few
+/// addresses that come back, ones that are new every call, and a query that changes.
+#[test]
+fn a_kept_address_follows_the_call_sites_address() {
+    let f = js(r#"
+        for (let n = 0; n < 12; n++) {
+            await vu.get('/fixed');
+            await vu.get(`/cycle/${n % 3}`);
+            await vu.get(`/unique/${n}?x=ü`);
+            await vu.get('/q', {query: {n: String(n % 2), s: 'a b'}});
+        }
+    "#);
+    let summary = run(&f);
+    assert_clean(&summary);
+    let mut expected = Vec::new();
+    for n in 0..12 {
+        expected.push("/fixed".to_owned());
+        expected.push(format!("/cycle/{}", n % 3));
+        expected.push(format!("/unique/{n}?x=%C3%BC"));
+        expected.push(format!("/q?n={}&s=a+b", n % 2));
+    }
+    assert_eq!(paths(&f), expected);
+}
+
 /// A compiled call site is prepared once. What can differ between its calls (the name, the
 /// address, header and query values, a JSON body) must be what each call sends, and options
 /// that stop fitting the prepared request are prepared again in full.
