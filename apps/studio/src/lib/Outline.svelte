@@ -47,6 +47,7 @@
     { title: "UDP", items: [["udpSend", "UDP Send"], ["udpReceive", "UDP Receive"]] },
   ];
   const stepGroups = [
+    { title: "Browser errors", items: [["allowBrowserError", "Allow browser errors"], ["removeBrowserAllowance", "Remove browser allowance"]] },
     { title: "Controllers", items: [["transaction", "Transaction"], ["repeat", "Loop"], ["while", "While loop"], ["forEach", "For each"], ["if", "If condition"], ["chance", "Random condition"], ["parallel", "Parallel"], ["retry", "Retry"], ["background", "Background task"], ["try", "Try / catch"]] },
     { title: "Actions", items: [["think", "Sleep"], ["set", "Set variable"], ["log", "Log message"], ["stop", "Stop iteration"]] },
   ];

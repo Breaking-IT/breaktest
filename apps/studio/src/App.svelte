@@ -53,7 +53,8 @@
   import ExtractorReview from "./lib/ExtractorReview.svelte";
   import type { TextRange } from "./lib/literal-use";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
-  import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, insertBrowserAllowance, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
+  import { rewriteSettingsKey, type ProjectRewriteSettings } from "./lib/sampler-rewrite";
+  import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, insertSamplerRewrite, insertBrowserAllowance, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import { ValidationDiffs } from "./lib/validation-diffs";
@@ -462,6 +463,19 @@
         }).catch(() => {});
         break;
       }
+      case "samplerRewrite":
+        void queued(async () => {
+          const project = plan;
+          const row = validation.samples[command.index];
+          if (!project || command.run !== validation.run || !row || "flow" in row || row.kind !== "request") return;
+          if (activeFile) await switchFile("");
+          if (project !== plan || activeFile || command.run !== validation.run) throw new Error(PLAN_CHANGED);
+          const next = insertSamplerRewrite(text, command.pattern, command.replacement);
+          const notice = next === text ? "This sampler name rewrite already exists." : "Added sampler name rewrite to the project configuration.";
+          if (next !== text) await showEdit(next, null);
+          dispatch({ type: "patch", fields: { notice } });
+        }).catch(error => dispatch({ type: "patch", fields: { notice: String(error) } }));
+        break;
       case "allowBrowserError":
         void queued(() => addValidationAllowance(command)).catch(error => {
           dispatch({ type: "patch", fields: { notice: String(error) } });
@@ -1237,8 +1251,11 @@
   function changed(next: string) {
     // The editor hands back the text it was given: nothing changed, nothing to check.
     if (next === text) return;
-    flags = []; revision++; planEdits++;
     text = next;
+    projectTextChanged();
+  }
+  function projectTextChanged() {
+    flags = []; revision++; planEdits++;
     checkRound++;
     clearTimeout(checkTimer);
     checkTimer = setTimeout(recheck, 120);
@@ -1330,6 +1347,21 @@
     await tick();
     measure("render-text", start);
   }
+  setContext<ProjectRewriteSettings>(rewriteSettingsKey, {
+    get text() { return configText; },
+    get samples() { return validation.samples; },
+    edit(next) {
+      const before = configText;
+      if (!plan || before === undefined || before === next) return;
+      if (!activeFile) { editInspectorSource(next); return; }
+      // A flow's browser panel edits the project buffer while the flow stays selected.
+      others[plan] = { text: next, saved: others[plan]?.saved ?? before };
+      explorerEdits.push({ file: activeFile, key: selected ? nodeKey(selected) : "", after: "", beforeText: "", afterText: "",
+        patches: [{ file: "", before, after: next }] });
+      explorerRedos.length = 0;
+      projectTextChanged();
+    },
+  });
   function editInspectorSource(next: string) {
     // Blurring a field and clicking Add can produce two edits before the debounced check.
     const outline = plan && path ? api?.preview?.(plan, path, next) : null;

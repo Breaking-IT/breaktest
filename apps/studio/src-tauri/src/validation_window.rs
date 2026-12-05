@@ -170,6 +170,7 @@ mod tests {
             [
                 "allow-note",
                 "allow-recorded-read",
+                "allow-sampler-match-count",
                 "allow-validation-window-title",
                 "core:event:default"
             ]
