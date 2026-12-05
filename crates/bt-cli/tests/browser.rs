@@ -158,7 +158,8 @@ fn site() -> HttpServer {
             ("GET", "/metrics") => html(
                 "<h1>Metrics</h1><p id=t>Some text.</p>\
                  <button id=slow onclick=\"const end=performance.now()+150;while(performance.now()<end){};t.textContent='done'\">Slow</button>\
-                 <script>setTimeout(()=>{const d=document.createElement('div');d.style.height='200px';\
+                 <script>new PerformanceObserver(list=>{if(list.getEntries().some(e=>e.name==='click' && e.interactionId)) document.title='click measured'}).observe({type:'event',durationThreshold:16});\
+                 setTimeout(()=>{const d=document.createElement('div');d.style.height='200px';\
                  document.body.insertBefore(d,document.body.firstChild)},200)</script>",
             ),
             // A page whose button keeps the main thread busy for 200 ms and adds 500 elements.
@@ -2874,7 +2875,10 @@ fn page_loads_give_their_metrics_as_custom_samples_of_their_transaction() {
         &site,
         r#"  const page = await vu.page();
   await vu.transaction('Open', async () => { await page.goto('/metrics'); await page.waitForTimeout(600); });
-  await vu.transaction('Click', () => page.click('#slow'));
+  await vu.transaction('Click', async () => {
+    await page.click('#slow');
+    await page.waitForFunction(() => document.title === 'click measured');
+  });
   await vu.transaction('Next', () => page.goto('/'));"#,
         "{ flow: main, stages: [{ users: 1 }], loops: 1 }",
     );
