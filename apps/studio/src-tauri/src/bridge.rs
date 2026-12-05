@@ -346,6 +346,7 @@ pub fn running_snapshot(plan: &Path) -> Result<Option<Value>, String> {
 /// Whether `next` is an older state than `current`, published late: a lower revision of the
 /// same project from the same page. A page loaded again (or another project) counts its
 /// revisions from 0, so its snapshots are never held back by the ones before it.
+#[cfg(any(unix, test))]
 fn stale(current: &Value, next: &Value) -> bool {
     current["session"] == next["session"]
         && current["path"] == next["path"]
@@ -356,7 +357,7 @@ pub fn bridge_publish(state: State<Bridge>, snapshot: Value) -> Result<(), Strin
     #[cfg(not(unix))]
     {
         let _ = (state, snapshot);
-        return Err("Studio agent bridge currently requires Unix file permissions".into());
+        Err("Studio agent bridge currently requires Unix file permissions".into())
     }
     #[cfg(unix)]
     {

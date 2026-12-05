@@ -937,7 +937,13 @@ fn check_warns_about_orphaned_recordings_only_when_the_ids_are_known() {
     // Text output names the file too.
     let text = f.bt(&["check", "."]);
     assert!(
-        String::from_utf8_lossy(&text.stderr).contains("recorded/gone.json"),
+        String::from_utf8_lossy(&text.stderr).contains(
+            f.dir
+                .join("recorded")
+                .join("gone.json")
+                .to_string_lossy()
+                .as_ref()
+        ),
         "{}",
         String::from_utf8_lossy(&text.stderr)
     );
