@@ -10,15 +10,30 @@
   import RunComparison from "./RunComparison.svelte";
   import type { Backend, RunDetail, RunRecord, RawPoint, ScatterSeries } from "./backend";
   let {api, plan, tests, revision}: {api:Backend; plan:string; tests:string[]; revision:number} = $props();
-  let transferring = $state(false), transferError = $state("");
+  let transferring = $state(false), exporting = $state(false), transferError = $state("");
+  // One imported result opens; several are listed, with a note of any file that failed.
   async function importRun() {
     if (transferring) return;
     transferring = true; transferError = ""; notice = "";
     try {
-      const record = await api.importResult(plan);
-      if (record) { checked=[]; testFilter=""; refresh++; openRun(record); }
+      const {imported, failed} = await api.importResults(plan);
+      if (imported.length || failed.length) { checked=[]; testFilter=""; refresh++; }
+      if (failed.length) transferError = `Could not import ${failed.length === 1 ? "1 file" : failed.length+" files"}: ${failed.join(" · ")}`;
+      if (imported.length === 1 && !failed.length) openRun(imported[0]);
+      else if (imported.length) notice = `Imported ${imported.length === 1 ? "1 result" : imported.length+" results"}.`;
     } catch (e) { transferError = String(e); }
     finally { transferring = false; }
+  }
+  /** Runs without saved totals (interrupted) have nothing to export. */
+  const exportable = (run: RunRecord) => editable(run) && !!run.totals;
+  async function exportRuns(runs: RunRecord[], oneFile = false) {
+    if (transferring || !runs.length) return;
+    transferring = exporting = true; transferError = ""; notice = "";
+    try {
+      const written = await api.exportResults(plan, runs, oneFile);
+      if (written) notice = `Exported ${written === 1 ? "1 result" : written+" results"}.`;
+    } catch (e) { transferError = String(e); }
+    finally { transferring = exporting = false; }
   }
   let refresh = $state(0), selected = $state<RunRecord|null>(null);
   let comparing = $state(false), testA = $state<RunRecord|null>(null);
@@ -166,9 +181,41 @@
   });
   const number = (n:number|null|undefined) => n == null ? "—" : n.toLocaleString(undefined,{maximumFractionDigits:2});
   const date = (ms:number) => Number.isFinite(ms) ? new Date(ms).toLocaleString() : "—";
-  function runTime(run: RunRecord) {
+  function runSeconds(run: RunRecord) {
     const seconds = run.seconds ?? (run.endedMs == null ? undefined : (run.endedMs - run.startedMs) / 1000);
-    return seconds != null && Number.isFinite(seconds) && seconds >= 0 ? formatDuration(seconds) : "—";
+    return seconds != null && Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+  }
+  function runTime(run: RunRecord) {
+    const seconds = runSeconds(run);
+    return seconds == null ? "—" : formatDuration(seconds);
+  }
+  // Every column sorts; a click on the sorted one reverses it. Newest first by default.
+  const columns: {key:string; label:string; read:(run:RunRecord)=>string|number|null|undefined}[] = [
+    {key:"name", label:"Run", read:run => run.name},
+    {key:"status", label:"Status", read:run => run.status},
+    {key:"started", label:"Started", read:run => run.startedMs},
+    {key:"runTime", label:"Total run time", read:runSeconds},
+    {key:"peakVus", label:"Peak VUs", read:run => run.maxVus},
+    {key:"samples", label:"Samples", read:run => run.totals?.requests.count},
+    {key:"errors", label:"Errors", read:run => run.totals?.requests.errors},
+    {key:"avg", label:"Avg (ms)", read:run => run.totals?.requests.avg},
+    {key:"p95", label:"P95 (ms)", read:run => run.totals?.requests.p95},
+  ];
+  let runSort = $state({key:"started", ascending:false});
+  function sortRunsBy(key:string) {
+    // Text starts A to Z, numbers and dates largest first.
+    runSort = {key, ascending:runSort.key === key ? !runSort.ascending : key === "name" || key === "status"};
+  }
+  function sortedRuns(runs:RunRecord[]) {
+    const read = (columns.find(c => c.key === runSort.key) ?? columns[2]).read;
+    const known = (v:unknown) => typeof v === "string" || (typeof v === "number" && Number.isFinite(v));
+    return [...runs].sort((a,b) => {
+      const x = read(a), y = read(b);
+      // Runs without the value stay last in both directions.
+      if (!known(x) || !known(y)) return known(x) ? -1 : known(y) ? 1 : b.startedMs - a.startedMs;
+      const order = typeof x === "string" ? x.localeCompare(String(y)) : (x as number) - (y as number);
+      return (runSort.ascending ? order : -order) || b.startedMs - a.startedMs;
+    });
   }
   let rawPoints = $state.raw(new Map<string,RawPoint[]>());
   let scatterMessage = $state("");
@@ -226,31 +273,53 @@
       {/key}
     {:else if !loadError}<p>{selected.status === "unfinalized" ? "This run is still being written." : "Recovering stored results…"}</p>{/if}
   {:else}
-    <header><h1>Results</h1><div class="actions">
-      <button onclick={importRun} disabled={transferring || comparing}>{transferring ? "Importing…" : "Import result…"}</button>
-      <button onclick={() => refresh++}>Refresh</button>
-    </div></header>
+    <!-- One row: the title and test filter on the left, the run actions on the right. -->
+    <header class="list-header"><h1>Results</h1>
+      {#snippet transfer()}
+        <button onclick={importRun} disabled={transferring || comparing}>{transferring && !exporting ? "Importing…" : "Import result…"}</button>
+        <button onclick={() => refresh++}>Refresh</button>
+      {/snippet}
+      {#await list}<div class="actions">{@render transfer()}</div>
+      {:then runs}
+        {@const chosen = (testFilter ? runs.filter(run => run.test === testFilter) : runs).filter(editable).filter(run => checked.includes(run.id))}
+        <label class="filter">Test <Dropdown aria-label="Filter by test" value={testFilter} onchange={v=>{testFilter=v;checked=[];notice="";}} options={filterOptions(runs)} /></label>
+        {#if notice}<span role="status">{notice}</span>{/if}
+        <div class="actions">
+          {#if comparing}
+            <button onclick={()=>{comparing=false;testA=null;window.history.replaceState({...window.history.state,studioResult:null},"");}}>Cancel comparison</button>
+          {:else}
+            {#if chosen.length}
+              {@const exports = chosen.filter(exportable)}
+              {@const exportTitle = exports.length < chosen.length ? "Interrupted runs have no results to export" : undefined}
+              {@const exportLabel = exporting ? "Exporting…" : `Export selected (${exports.length})…`}
+              {#if exports.length > 1}
+                <!-- Several runs: into one file that Import result takes back whole, or one file each. -->
+                <Dropdown aria-label="Export selected runs" value="" placeholder={exportLabel} title={exportTitle} disabled={transferring}
+                  options={[{value:"one",label:"As one file…"},{value:"separate",label:"As separate files…"}]} onchange={how=>exportRuns(exports, how === "one")}/>
+              {:else}
+                <button onclick={()=>exportRuns(exports)} disabled={transferring || !exports.length} title={exportTitle}>{exportLabel}</button>
+              {/if}
+              <button onclick={()=>edit(chosen,true)} disabled={transferring}>Delete selected ({chosen.length})…</button>
+            {/if}
+            <button onclick={()=>{comparing=true;notice="";}} disabled={transferring || runs.filter(comparable).length < 2}>Compare</button>
+          {/if}
+          {@render transfer()}
+        </div>
+      {:catch}<div class="actions">{@render transfer()}</div>
+      {/await}
+    </header>
     {#await list}<p>Loading runs…</p>
     {:then runs}
-      {@const filtered = testFilter ? runs.filter(run => run.test === testFilter) : runs}
+      {@const filtered = sortedRuns(testFilter ? runs.filter(run => run.test === testFilter) : runs)}
       {@const available = filtered.filter(editable)}
       {@const chosen = available.filter(run => checked.includes(run.id))}
-      <div class="tools"><label class="filter">Test <Dropdown aria-label="Filter by test" value={testFilter} onchange={v=>{testFilter=v;checked=[];notice="";}} options={filterOptions(runs)} /></label>
-        {#if comparing}
-          <button onclick={()=>{comparing=false;testA=null;window.history.replaceState({...window.history.state,studioResult:null},"");}}>Cancel comparison</button>
-        {:else}
-          <button onclick={()=>{comparing=true;notice="";}} disabled={transferring || runs.filter(comparable).length < 2}>Compare</button>
-          {#if chosen.length}<button onclick={()=>edit(chosen,true)}>Delete selected ({chosen.length})…</button>{/if}
-        {/if}
-        {#if notice}<span role="status">{notice}</span>{/if}
-      </div>
       {#if comparing}
         <p class="compare-prompt" role="status">
           {#if testA}<span><strong>Test A</strong> · {testA.name} · {date(testA.startedMs)}</span>{/if}
           <span>Select a run for <strong>Test {testA ? "B" : "A"}</strong>.</span>
         </p>
       {/if}
-      {#if filtered.length}<div class="scroll"><table class="runs"><thead><tr><th aria-label="Selection">{#if !comparing}<input type="checkbox" aria-label="Select all visible runs" disabled={!available.length} checked={available.length > 0 && chosen.length===available.length} indeterminate={chosen.length>0 && chosen.length<available.length} onchange={e=>checked=e.currentTarget.checked ? available.map(r=>r.id) : []}/>{/if}</th><th>Run</th><th>Status</th><th>Started</th><th>Total run time</th><th>Peak VUs</th><th>Samples</th><th>Errors</th><th>Avg (ms)</th><th>P95 (ms)</th>{#if !comparing}<th aria-label="Actions"></th>{/if}</tr></thead>
+      {#if filtered.length}<div class="scroll"><table class="runs"><thead><tr><th aria-label="Selection">{#if !comparing}<input type="checkbox" aria-label="Select all visible runs" disabled={!available.length} checked={available.length > 0 && chosen.length===available.length} indeterminate={chosen.length>0 && chosen.length<available.length} onchange={e=>checked=e.currentTarget.checked ? available.map(r=>r.id) : []}/>{/if}</th>{#each columns as column (column.key)}{@const active = runSort.key === column.key}<th aria-sort={active ? (runSort.ascending ? "ascending" : "descending") : undefined}><button class="sort-header" onclick={() => sortRunsBy(column.key)}>{column.label}<span class="arrow" aria-hidden="true">{active ? (runSort.ascending ? " ↑" : " ↓") : ""}</span></button></th>{/each}{#if !comparing}<th aria-label="Actions"></th>{/if}</tr></thead>
         <tbody>{#each filtered as run (run.id)}<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (the name button is the keyboard way) -->
         <tr class:baseline={comparing && testA?.id === run.id} onclick={rowClick}>
           <td>{#if comparing}{#if testA?.id === run.id}<strong>A</strong>{/if}{:else}<input type="checkbox" aria-label={"Select "+run.name} disabled={!editable(run)} bind:group={checked} value={run.id}/>{/if}</td>
@@ -267,11 +336,15 @@
 {#if editing.length}<EditRun {api} {plan} runs={editing} {deleting} onClose={()=>editing=[]} onSaved={saved}/>{/if}
 <style>
   .actions {display:flex;gap:8px}
-  .tools {display:flex;gap:14px;align-items:center;flex-wrap:wrap}.tools [role=status]{color:var(--dim)}
+  .sort-header {padding:0;min-height:0;border:0;background:transparent;color:inherit;font:inherit;font-weight:inherit;text-align:inherit;cursor:pointer;white-space:nowrap}
+  .sort-header:hover {color:var(--text)}
+  .list-header {flex-wrap:wrap;justify-content:flex-start;gap:8px 16px;margin-bottom:12px}
+  .list-header [role=status] {color:var(--dim)}
+  .list-header .actions {margin-left:auto}
   .compare-prompt {display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 12px;margin:0 0 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
   .runs tr.baseline,.runs tr.baseline:hover {background:var(--select)}
   .runs th:nth-child(2){text-align:left}.runs td:first-child,.runs th:first-child{width:1%;text-align:center}
-  .filter { display:flex; align-items:center; gap:8px; margin:12px 0; }
+  .filter { display:flex; align-items:center; gap:8px; }
   .history { overflow:auto; padding:24px clamp(16px,4vw,64px); background:var(--panel); min-width:0 }
   .history.detail { display:flex; flex-direction:column; min-height:0; padding:0; }
   .detail > p { margin:4px 14px; }

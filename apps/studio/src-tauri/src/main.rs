@@ -966,23 +966,29 @@ fn result_library(app: AppHandle) -> Result<String, String> {
     Ok(dir.to_string_lossy().into_owned())
 }
 
-/// Exports the saved run `id` of the project at `path` to `file`, or without `id` imports
-/// `file` into its results and gives the imported run's record.
+/// Exports the saved run `id`, or the runs `ids` into one archive, of the project at `path`
+/// to `file`; with neither imports every run of `file` into its results. Gives the imported
+/// runs' records (none for an export).
 #[tauri::command]
 async fn transfer_result(
     path: String,
     file: String,
     id: Option<String>,
-) -> Result<Option<bt_results::RunRecord>, String> {
+    ids: Option<Vec<String>>,
+) -> Result<Vec<bt_results::RunRecord>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = bt_results::directory(Path::new(&path));
         let file = Path::new(&file);
-        Ok(match id {
-            Some(id) => {
-                bt_results::export(&root, &id, file)?;
-                None
+        Ok(match (ids, id) {
+            (Some(ids), _) => {
+                bt_results::export_many(&root, &ids, file)?;
+                vec![]
             }
-            None => Some(bt_results::import(&root, file)?),
+            (None, Some(id)) => {
+                bt_results::export(&root, &id, file)?;
+                vec![]
+            }
+            (None, None) => bt_results::import_all(&root, file)?,
         })
     })
     .await
@@ -996,6 +1002,19 @@ async fn edit_result(path: String, edit: bt_results::Edit) -> Result<(), String>
         Ok(bt_results::edit(
             &bt_results::directory(Path::new(&path)),
             edit,
+        )?)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The graph annotations of the saved run `id` of the project at `path`.
+#[tauri::command]
+async fn result_annotations(path: String, id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(bt_results::annotations(
+            &bt_results::directory(Path::new(&path)),
+            &id,
         )?)
     })
     .await
@@ -1179,6 +1198,7 @@ fn main() {
             result_library,
             transfer_result,
             edit_result,
+            result_annotations,
             scatter,
             open_recorder_store,
             note,

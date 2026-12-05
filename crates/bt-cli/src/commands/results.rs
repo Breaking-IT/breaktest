@@ -204,15 +204,16 @@ impl Export {
 impl Import {
     fn run(self, format: Format) -> Result<(), bt_results::Error> {
         let root = self.location.root();
-        let run = bt_results::import(&root, &self.file)?;
-        match format {
-            Format::Json => println!("{}", json!(run)),
-            Format::Text => eprintln!(
-                "Imported {} ({}) into {}",
-                run.id(),
-                run.name(),
-                root.display()
-            ),
+        for run in bt_results::import_all(&root, &self.file)? {
+            match format {
+                Format::Json => println!("{}", json!(run)),
+                Format::Text => eprintln!(
+                    "Imported {} ({}) into {}",
+                    run.id(),
+                    run.name(),
+                    root.display()
+                ),
+            }
         }
         Ok(())
     }
