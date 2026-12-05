@@ -632,6 +632,7 @@ dependencies = [
  "chrono",
  "hex",
  "libc",
+ "regex",
  "rfd",
  "serde",
  "serde_json",

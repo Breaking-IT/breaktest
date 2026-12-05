@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sampler-match-count"
+description = "Enables the sampler_match_count command without any pre-configured scope."
+commands.allow = ["sampler_match_count"]
+
+[[permission]]
+identifier = "deny-sampler-match-count"
+description = "Denies the sampler_match_count command without any pre-configured scope."
+commands.deny = ["sampler_match_count"]

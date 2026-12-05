@@ -67,6 +67,13 @@ fn browser_pattern_check(patterns: Vec<String>) -> Vec<Option<String>> {
         .collect()
 }
 
+/// Count matching request samples, including repeated requests to the same URL.
+#[tauri::command]
+async fn sampler_match_count(pattern: String, names: Vec<String>) -> Result<usize, String> {
+    let regex = regex::Regex::new(&pattern).map_err(|error| error.to_string())?;
+    Ok(names.iter().filter(|name| regex.is_match(name)).count())
+}
+
 /// Reads one of a project's files to edit it.
 #[tauri::command]
 fn read_file(path: String) -> Result<String, String> {
@@ -1149,6 +1156,7 @@ fn main() {
             chat_models::chat_models,
             configuration_check,
             browser_pattern_check,
+            sampler_match_count,
             browser_support::browser_status,
             browser_support::browser_install,
             browser_support::browser_install_cancel,

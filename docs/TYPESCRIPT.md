@@ -1958,7 +1958,7 @@ export default defineProject({
 
 Each pattern is a Rust regular expression on the **recorded request name**, including any method or host in that name. Every match is replaced with literal text. Rules run in list order, so multiple rules can simplify one name. Use the resulting name in request thresholds. The original URL is still used for traffic and error details.
 
-In Studio validation, right-click a request in the waterfall and choose **Add sampler name rewrite…**. Edit the expression and replacement, then save the project config. Validation continues to display the original names and URLs.
+In Studio validation, right-click a request in the waterfall and choose **Add sampler name rewrite…**. The dialog counts requests in this validation run that match the expression as you edit it. Each request counts once, including repeat requests with the same name. Edit the expression and replacement, then save the project config. Validation continues to display the original names and URLs.
 
 ## End-of-run thresholds
 

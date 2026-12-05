@@ -707,7 +707,7 @@
 {#if recordedView && detail?.rec && api && plan}<RecordedView {api} {plan} sample={detail} initial={recordedView} onClose={() => (recordedView = null)} actions={responseActionsFor(detail, onRequestEdit)} />{/if}
 
 {#if rewrite && rewrite.run === run}
-  <SamplerRewriteDialog name={rewrite.row.name} onClose={() => rewrite = null} onAdd={(pattern, replacement) => {
+  <SamplerRewriteDialog {samples} name={rewrite.row.name} onClose={() => rewrite = null} onAdd={(pattern, replacement) => {
     if (rewrite?.run === run) onSamplerRewrite?.(rewrite.row, pattern, replacement);
     rewrite = null;
   }} />
@@ -729,8 +729,9 @@
 
 <style>
   .allow-backdrop { position: fixed; inset: 0; z-index: 20; background: transparent; border: 0; }
-  .allow-menu { position: fixed; z-index: 21; background: var(--panel); border: 1px solid var(--line); padding: 4px; border-radius: 6px; box-shadow: 0 4px 16px #0004; }
-  .allow-menu button { display: block; width: 100%; text-align: left; }
+  .allow-menu { position: fixed; z-index: 21; background: var(--raised); border: 1px solid color-mix(in srgb, var(--accent) 65%, var(--line)); padding: 5px; border-radius: 8px; box-shadow: 0 8px 26px #0008, 0 2px 6px #0006; }
+  .allow-menu button { display: block; width: 100%; text-align: left; background: transparent; border: 0; padding: 7px 10px; }
+  .allow-menu button:hover, .allow-menu button:focus-visible { background: var(--select); outline: 1px solid var(--accent); outline-offset: -1px; }
   td.child-row { padding-left: 30px; }
   .recorded-actions { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:12px; }
   .recorded-actions button { font-size:12px; }

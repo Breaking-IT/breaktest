@@ -16,6 +16,6 @@
     "allow-recorded-read", "allow-recorded-status", "allow-recorded-clean",
     "allow-rules-load", "allow-rules-save", "allow-rules-test", "allow-rules-files",
     "allow-menu-recent", "allow-menu-state", "allow-license-text",
-    "allow-validation-window", "allow-validation-window-title", "allow-validation-window-close", "allow-focus-main"
+    "allow-validation-window", "allow-sampler-match-count", "allow-validation-window-title", "allow-validation-window-close", "allow-focus-main"
   ]
 }
