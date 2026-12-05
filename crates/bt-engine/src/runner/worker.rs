@@ -501,12 +501,16 @@ impl Worker {
         let progress = self.recorder.borrow().progress.clone();
         let flow = &self.program.flows[&workload.flow];
         let mut done = 0u64;
-        let can_continue = |done: u64| {
-            let now = tokio::time::Instant::now();
-            !self.stopping()
-                && iterations.is_none_or(|n| done < n)
-                && deadline.is_none_or(|d| now < d)
-                && until.is_none_or(|u| now < u)
+        // The clock is read only when a deadline can end the user, and `now` carries one
+        // reading across checks that follow each other without a wait.
+        let can_continue = |done: u64, now: &mut Option<tokio::time::Instant>| {
+            !self.stopping() && iterations.is_none_or(|n| done < n) && {
+                let now = (deadline.is_some() || until.is_some())
+                    .then(|| *now.get_or_insert_with(tokio::time::Instant::now));
+                now.is_none_or(|now| {
+                    deadline.is_none_or(|d| now < d) && until.is_none_or(|u| now < u)
+                })
+            }
         };
         // The slot is one active user from here until it ends, through the pacing waits
         // between the new users of `newUserEachIteration`; each of those users is counted as
@@ -552,8 +556,12 @@ impl Worker {
                 done += 1;
                 next_user_at = Some(next_at(setup_began));
             }
-            while outcome.is_ok() && can_continue(done) {
-                let began = tokio::time::Instant::now();
+            let mut now = None;
+            while outcome.is_ok() && can_continue(done, &mut now) {
+                // The base of the pacing, from the reading that allowed this iteration: only a
+                // paced or new user needs it.
+                let began = (pacing.is_some() || workload.new_user_each_iteration)
+                    .then(|| *now.get_or_insert_with(tokio::time::Instant::now));
                 outcome = match deadline {
                     Some(d) => {
                         until_deadline(&user, d, std::pin::pin!(self.iteration(&user, steps))).await
@@ -561,21 +569,27 @@ impl Worker {
                     None => self.iteration(&user, steps).await,
                 };
                 done += 1;
-                if matches!(outcome, Err(Abort::StopTest)) || !can_continue(done) {
+                now = None;
+                if matches!(outcome, Err(Abort::StopTest)) || !can_continue(done, &mut now) {
                     break;
                 }
                 if matches!(outcome, Err(Abort::StopUser)) && !slot_goes_on(&outcome) {
                     break;
                 }
-                let next = next_at(began);
-                if workload.new_user_each_iteration {
-                    next_user_at = Some(next);
-                    break;
+                if let Some(began) = began {
+                    let next = next_at(began);
+                    if workload.new_user_each_iteration {
+                        next_user_at = Some(next);
+                        break;
+                    }
+                    if pacing.is_some() {
+                        if !user.drive(std::pin::pin!(self.wait_until(next))).await {
+                            break;
+                        }
+                        now = None;
+                    }
                 }
-                if pacing.is_some() && !user.drive(std::pin::pin!(self.wait_until(next))).await {
-                    break;
-                }
-                if !can_continue(done) {
+                if !can_continue(done, &mut now) {
                     break;
                 }
                 user.iteration.set(done);
@@ -601,7 +615,7 @@ impl Worker {
             drop(user);
             progress.change_users(0, 0, 1);
             let Some(next) = next_user_at else { break };
-            if !self.wait_until(next).await || !can_continue(done) {
+            if !self.wait_until(next).await || !can_continue(done, &mut None) {
                 break;
             }
         }

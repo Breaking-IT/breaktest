@@ -143,9 +143,14 @@ struct Exchange {
 
 impl<'p> User<'p> {
     pub(super) fn prepare(&self, request: &Request) -> Result<Prepared, String> {
-        let target = self.render(&request.url);
-        let mut url =
-            url::Url::parse(&target).map_err(|e| format!("`{target}` is not a valid URL: {e}"))?;
+        let mut url = match request.literal_url() {
+            Some(url) => url?,
+            None => {
+                let target = self.render(&request.url);
+                url::Url::parse(&target)
+                    .map_err(|e| format!("`{target}` is not a valid URL: {e}"))?
+            }
+        };
         if !request.query.is_empty() {
             let mut pairs = url.query_pairs_mut();
             for (key, value) in &request.query {
@@ -367,20 +372,22 @@ impl<'p> User<'p> {
             cancellation.started = flow_request.then_some(sending);
             let capture_peer = capture || run_details;
             let mut prior = None;
+            // Where the main request's clock starts: the reading above, or one after a preflight.
+            let mut main_from = sending;
             if request.preflight {
                 let body_mode = match mode {
                     crate::http::BodyMode::OnError => crate::http::BodyMode::ErrorPreview,
                     other => other,
                 };
-                let mut probe = self
-                    .send_http(
-                        main.preflight(flow_base, request.preflight_cors.as_deref()),
-                        body_mode,
-                        false,
-                        false,
-                        capture_peer,
-                    )
-                    .await;
+                let mut probe = std::pin::pin!(self.send_http(
+                    main.preflight(flow_base, request.preflight_cors.as_deref()),
+                    Instant::now(),
+                    body_mode,
+                    false,
+                    false,
+                    capture_peer,
+                ))
+                .await;
                 let Ok(response) = &mut probe.outcome else {
                     break 'send probe;
                 };
@@ -395,22 +402,24 @@ impl<'p> User<'p> {
                     name = &main_name;
                     self.start_http_sample(request, name);
                     started = Instant::now();
+                    main_from = started;
                     cancellation.name = name;
                     cancellation.started = flow_request.then_some(started);
                 } else {
                     prior_bytes = (response.sent, response.received);
                     prior = Some((probe.excluded, response.connect));
+                    main_from = Instant::now();
                 }
             }
-            let mut main = self
-                .send_http(
-                    main,
-                    mode,
-                    request.follow_redirects,
-                    request.needs_wire,
-                    capture_peer,
-                )
-                .await;
+            let mut main = std::pin::pin!(self.send_http(
+                main,
+                main_from,
+                mode,
+                request.follow_redirects,
+                request.needs_wire,
+                capture_peer,
+            ))
+            .await;
             if let Some((excluded, connect)) = prior {
                 main.excluded += excluded;
                 let total = sending.elapsed().saturating_sub(main.excluded);
@@ -432,12 +441,13 @@ impl<'p> User<'p> {
         };
         let elapsed = exchange.elapsed;
         let prepared = exchange.prepared.as_ref();
-        let wall_elapsed = started.elapsed().saturating_sub(exchange.excluded);
+        let excluded = exchange.excluded;
         let mut overridden = None;
         let error = match &mut exchange.outcome {
             Ok(response) => {
+                // Only a capture reports the wall time, so only it reads the clock.
                 if let Some(stats) = response.stats.as_mut() {
-                    stats.finish_sample(wall_elapsed);
+                    stats.finish_sample(started.elapsed().saturating_sub(excluded));
                 }
                 let mut problems = if prepared.is_some_and(|p| p.is_preflight) {
                     vec![format!(
@@ -494,6 +504,7 @@ impl<'p> User<'p> {
     async fn send_http(
         &self,
         mut prepared: Prepared,
+        started: Instant,
         mode: crate::http::BodyMode,
         follow_redirects: bool,
         needs_wire: bool,
@@ -503,12 +514,15 @@ impl<'p> User<'p> {
         if wire {
             self.client.capture.set(true);
         }
-        let started = Instant::now();
-        let (outcome, attempted_ip, resolver_setup) = crate::http::measure_network_operation(
-            capture_peer,
-            self.client.send(&mut prepared, mode, follow_redirects),
-        )
-        .await;
+        let (outcome, attempted_ip, resolver_setup) = {
+            let send = std::pin::pin!(self.client.send_from(
+                &mut prepared,
+                mode,
+                follow_redirects,
+                started
+            ));
+            crate::http::measure_network_operation(capture_peer, send).await
+        };
         if wire {
             self.client.capture.set(false);
         }

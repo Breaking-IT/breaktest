@@ -190,6 +190,8 @@ impl<'p> User<'p> {
                 // A previous call gave it another address: rebind only sets the address and the
                 // name when they differ from the site's.
                 next.request.url = base.request.url.clone();
+                // Not the base's kept URL: that is a copy, and rebind usually readdresses again.
+                next.request.parsed_url = Default::default();
                 next.request.name = base.request.name.clone();
             }
             // Assume the worst until rebind has finished.
@@ -230,9 +232,10 @@ impl<'p> User<'p> {
         if !same_path || kept.keys.iter().any(|key| key == "query") {
             if flow.base_tpl.is_none() {
                 let url = flow_url(flow, path, query)?;
-                set_literal(&mut shape.request.url, url.as_str());
+                set_url(&mut shape.request, url.as_str());
             } else {
                 shape.request.url = flow_target(flow, path, query)?;
+                shape.request.parsed_url = Default::default();
             }
         }
         if kept.keys.iter().any(|key| key == "name") || !same_path {
@@ -280,6 +283,15 @@ impl<'p> User<'p> {
         }
         Ok(true)
     }
+}
+
+/// Gives a request the literal address `text`; what was parsed from the old one is dropped.
+fn set_url(request: &mut Request, text: &str) {
+    if matches!(request.url.0.as_slice(), [crate::program::Seg::Text(kept)] if **kept == *text) {
+        return;
+    }
+    set_literal(&mut request.url, text);
+    request.parsed_url = Default::default();
 }
 
 /// Makes a template the literal `text`, reusing its allocation when it already is a literal.

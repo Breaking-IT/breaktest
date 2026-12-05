@@ -9,9 +9,13 @@
 use http::{HeaderMap, HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
 use std::cell::RefCell;
+use std::future::Future;
 use std::io::{self, BufRead, IoSlice, Write};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::Instant;
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::net::TcpStream;
 
 /// Size of a pooled buffer: room for a full TLS record and more.
@@ -113,16 +117,57 @@ impl Write for TryWriter<'_> {
     }
 }
 
+/// One non-blocking read that does not consult tokio's readiness flag, which `try_read`
+/// would, and which a short read has cleared. The socket stays with `tcp`.
+fn read_now(tcp: &TcpStream, buffer: &mut [u8]) -> io::Result<usize> {
+    #[cfg(unix)]
+    let raw = {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        // SAFETY: the descriptor stays open while `tcp` lives; `ManuallyDrop` never closes it.
+        unsafe { std::net::TcpStream::from_raw_fd(tcp.as_raw_fd()) }
+    };
+    #[cfg(windows)]
+    let raw = {
+        use std::os::windows::io::{AsRawSocket, FromRawSocket};
+        // SAFETY: as above.
+        unsafe { std::net::TcpStream::from_raw_socket(tcp.as_raw_socket()) }
+    };
+    let raw = std::mem::ManuallyDrop::new(raw);
+    io::Read::read(&mut &*raw, buffer)
+}
+
 impl LeanConn {
     /// Whether an idle socket is still usable. A server that hung up (FIN or RST, or a TLS
     /// close_notify) leaves the socket readable; so does data it was never asked for. Either
     /// way the connection must not be reused. What TLS itself sends between requests (a
-    /// session ticket, a key update) is taken in and the connection stays. Costs one
-    /// non-blocking read when nothing has arrived.
-    pub fn is_alive(&mut self) -> bool {
+    /// session ticket, a key update) is taken in and the connection stays. Costs no syscall
+    /// until the reactor has reported the socket readable since the last read; a hang-up the
+    /// reactor has not seen yet is caught by the retry on `Failure::Stale`. A request that
+    /// cannot be sent again (`probe`) always reads, so it also finds a hang-up that is in the
+    /// kernel but not yet seen by the reactor, which would fail its upload.
+    pub fn is_alive(&mut self, probe: bool) -> bool {
+        // Nobody waits on an idle socket, so the no-op waker replaces nothing that matters.
+        // Unconstrained: a spent task budget must not read as "nothing has arrived".
+        let mut readiness =
+            std::pin::pin!(tokio::task::unconstrained(std::future::poll_fn(|cx| self
+                .tcp
+                .poll_read_ready(cx))));
+        if !probe
+            && readiness
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        {
+            return true;
+        }
         let mut arrived = [0u8; 4096];
         loop {
-            let n = match self.tcp.try_read(&mut arrived) {
+            let read = if probe {
+                read_now(&self.tcp, &mut arrived)
+            } else {
+                self.tcp.try_read(&mut arrived)
+            };
+            let n = match read {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return true,
                 Err(_) | Ok(0) => return false,
                 Ok(n) => n,
@@ -350,83 +395,93 @@ impl LeanConn {
         buffers: &Buffers,
         feed: &mut dyn FnMut(&[u8]) -> Result<(), String>,
     ) -> Result<Arrived, Received> {
-        loop {
-            self.tcp
-                .readable()
-                .await
-                .map_err(|e| Received::Io(e.to_string()))?;
+        // The buffer is borrowed inside one poll only and handed back before returning
+        // `Pending`, so a waiting connection holds none. `poll_read` clears readiness
+        // after a short read; `try_read` would leave it set and cost a read that fails
+        // with `EAGAIN` on the next check.
+        let tcp = &mut self.tcp;
+        let read = std::future::poll_fn(|cx| {
             let mut net = buffers.take();
-            let n = match self.tcp.try_read(&mut net) {
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    buffers.put(net);
-                    continue;
+            let mut buf = ReadBuf::new(&mut net);
+            match Pin::new(&mut *tcp).poll_read(cx, &mut buf) {
+                Poll::Ready(Ok(())) => {
+                    let n = buf.filled().len();
+                    Poll::Ready(Ok((net, n)))
                 }
-                Err(e) => {
+                Poll::Ready(Err(e)) => {
                     buffers.put(net);
-                    return Err(Received::Io(e.to_string()));
+                    Poll::Ready(Err(e))
                 }
-            };
-            let at = Instant::now();
-            let mut eof = n == 0;
-            let fed = match self.tls.as_mut() {
-                None => feed(&net[..n]),
-                Some(tls) => {
-                    let mut slice = &net[..n];
-                    let mut outcome = Ok(());
-                    'records: while outcome.is_ok() {
-                        if !slice.is_empty() {
-                            outcome = tls
-                                .read_tls(&mut slice)
-                                .map_err(|e| e.to_string())
-                                .and_then(|_| {
-                                    tls.process_new_packets()
-                                        .map(|_| ())
-                                        .map_err(|e| e.to_string())
-                                });
-                        }
-                        loop {
-                            // Feed authenticated plaintext directly to the parser before
-                            // consuming it. No response data is cached or reused.
-                            let mut reader = tls.reader();
-                            match reader.fill_buf() {
-                                Ok([]) => {
-                                    eof = true;
-                                    break 'records;
-                                }
-                                Ok(plain) => {
-                                    let consumed = plain.len();
-                                    outcome = feed(plain);
-                                    reader.consume(consumed);
-                                }
-                                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                                Err(e) => outcome = Err(e.to_string()),
+                Poll::Pending => {
+                    buffers.put(net);
+                    Poll::Pending
+                }
+            }
+        })
+        .await;
+        let (net, n) = match read {
+            Ok(read) => read,
+            Err(e) => return Err(Received::Io(e.to_string())),
+        };
+        let at = Instant::now();
+        let mut eof = n == 0;
+        let fed = match self.tls.as_mut() {
+            None => feed(&net[..n]),
+            Some(tls) => {
+                let mut slice = &net[..n];
+                let mut outcome = Ok(());
+                'records: while outcome.is_ok() {
+                    if !slice.is_empty() {
+                        outcome = tls
+                            .read_tls(&mut slice)
+                            .map_err(|e| e.to_string())
+                            .and_then(|_| {
+                                tls.process_new_packets()
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string())
+                            });
+                    }
+                    loop {
+                        // Feed authenticated plaintext directly to the parser before
+                        // consuming it. No response data is cached or reused.
+                        let mut reader = tls.reader();
+                        match reader.fill_buf() {
+                            Ok([]) => {
+                                eof = true;
+                                break 'records;
                             }
-                            if outcome.is_err() {
-                                break;
+                            Ok(plain) => {
+                                let consumed = plain.len();
+                                outcome = feed(plain);
+                                reader.consume(consumed);
                             }
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(e) => outcome = Err(e.to_string()),
                         }
-                        if slice.is_empty() {
+                        if outcome.is_err() {
                             break;
                         }
                     }
-                    outcome
+                    if slice.is_empty() {
+                        break;
+                    }
                 }
-            };
-            buffers.put(net);
-            fed.map_err(Received::Data)?;
-            let sent = if self.tls.as_ref().is_some_and(|tls| tls.wants_write()) {
-                self.flush_tls().await.map_err(Received::Io)?
-            } else {
-                0
-            };
-            return Ok(Arrived {
-                bytes: n as u64,
-                sent,
-                eof,
-                at,
-            });
-        }
+                outcome
+            }
+        };
+        buffers.put(net);
+        fed.map_err(Received::Data)?;
+        let sent = if self.tls.as_ref().is_some_and(|tls| tls.wants_write()) {
+            self.flush_tls().await.map_err(Received::Io)?
+        } else {
+            0
+        };
+        Ok(Arrived {
+            bytes: n as u64,
+            sent,
+            eof,
+            at,
+        })
     }
 }
 
@@ -825,6 +880,268 @@ mod tests {
                 }
             }
         }
+    }
+
+    const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+    const REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+
+    fn read_head(from: &mut impl std::io::Read) {
+        let mut head = Vec::new();
+        let mut byte = [0];
+        while !head.ends_with(b"\r\n\r\n") {
+            from.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+    }
+
+    /// A plaintext server that runs `script` on its first connection.
+    fn plain_server(
+        script: impl FnOnce(std::net::TcpStream) + Send + 'static,
+    ) -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || script(listener.accept().unwrap().0));
+        addr
+    }
+
+    fn pause() -> tokio::time::Sleep {
+        // Long enough for the reactor to see what the server did.
+        tokio::time::sleep(std::time::Duration::from_millis(150))
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// Whether the reactor has reported the socket readable since the last read.
+    fn reported_readable(conn: &mut LeanConn) -> bool {
+        conn.tcp
+            .poll_read_ready(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+    }
+
+    async fn request(conn: &mut LeanConn, buffers: &Buffers) -> Reply {
+        match conn
+            .exchange(
+                buffers,
+                REQUEST,
+                b"",
+                false,
+                crate::http::BodyMode::Keep,
+                false,
+            )
+            .await
+        {
+            Ok(reply) => reply,
+            Err(_) => panic!("the exchange failed"),
+        }
+    }
+
+    async fn plain_conn(addr: std::net::SocketAddr, buffers: &Buffers) -> LeanConn {
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        LeanConn::connect(tcp, None, buffers).await.unwrap()
+    }
+
+    #[test]
+    fn a_reply_leaves_no_readiness_behind_so_the_next_check_reads_nothing() {
+        let addr = plain_server(|mut socket| {
+            read_head(&mut socket);
+            socket.write_all(REPLY).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        });
+        runtime().block_on(async {
+            let buffers = Buffers::default();
+            let mut conn = plain_conn(addr, &buffers).await;
+            let reply = request(&mut conn, &buffers).await;
+            assert_eq!((reply.status, reply.body.as_slice()), (200, &b"hello"[..]));
+            // A short read cleared readiness: `is_alive` answers without a `recv`.
+            assert!(!reported_readable(&mut conn));
+            assert!(conn.is_alive(false));
+            assert!(!reported_readable(&mut conn));
+        });
+    }
+
+    #[test]
+    fn a_reply_in_small_pieces_is_read_whole_and_leaves_the_connection_idle() {
+        let addr = plain_server(|mut socket| {
+            for _ in 0..2 {
+                read_head(&mut socket);
+                for piece in [&REPLY[..10], &REPLY[10..40], &REPLY[40..]] {
+                    socket.write_all(piece).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        });
+        runtime().block_on(async {
+            let buffers = Buffers::default();
+            let mut conn = plain_conn(addr, &buffers).await;
+            for _ in 0..2 {
+                assert!(conn.is_alive(false));
+                let reply = request(&mut conn, &buffers).await;
+                assert_eq!((reply.status, reply.body.as_slice()), (200, &b"hello"[..]));
+                assert_eq!(reply.received, REPLY.len() as u64);
+                assert!(!reported_readable(&mut conn));
+            }
+            assert!(buffers.free.borrow().len() <= 8);
+        });
+    }
+
+    #[test]
+    fn an_idle_plain_connection_the_server_closed_is_not_alive() {
+        let addr = plain_server(|mut socket| {
+            read_head(&mut socket);
+            socket.write_all(REPLY).unwrap();
+        });
+        runtime().block_on(async {
+            let buffers = Buffers::default();
+            let mut conn = plain_conn(addr, &buffers).await;
+            request(&mut conn, &buffers).await;
+            pause().await;
+            assert!(!conn.is_alive(false));
+        });
+    }
+
+    #[test]
+    fn bytes_nobody_asked_for_make_an_idle_plain_connection_not_alive() {
+        let addr = plain_server(|mut socket| {
+            read_head(&mut socket);
+            socket.write_all(REPLY).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            socket.write_all(b"x").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        });
+        runtime().block_on(async {
+            let buffers = Buffers::default();
+            let mut conn = plain_conn(addr, &buffers).await;
+            request(&mut conn, &buffers).await;
+            assert!(conn.is_alive(false));
+            pause().await;
+            assert!(!conn.is_alive(false));
+        });
+    }
+
+    #[test]
+    fn a_probe_finds_a_hang_up_the_reactor_has_not_seen_yet() {
+        let (closed, hang_up) = std::sync::mpsc::channel::<()>();
+        let addr = plain_server(move |mut socket| {
+            read_head(&mut socket);
+            socket.write_all(REPLY).unwrap();
+            hang_up.recv().unwrap();
+        });
+        runtime().block_on(async {
+            let buffers = Buffers::default();
+            let mut conn = plain_conn(addr, &buffers).await;
+            request(&mut conn, &buffers).await;
+            closed.send(()).unwrap();
+            // Blocks the only thread, so the reactor cannot process the FIN meanwhile.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(conn.is_alive(false), "the reactor has reported nothing yet");
+            assert!(!conn.is_alive(true), "a real read sees the FIN");
+        });
+    }
+
+    /// A TLS 1.3 server that runs `script` on its first connection, after the handshake.
+    fn tls_server(
+        script: impl FnOnce(rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream>)
+        + Send
+        + 'static,
+    ) -> (std::net::SocketAddr, Arc<rustls::ClientConfig>) {
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.cert.der().clone()).unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let server = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.cert.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())),
+            )
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let tcp = listener.accept().unwrap().0;
+            let conn = rustls::ServerConnection::new(Arc::new(server)).unwrap();
+            script(rustls::StreamOwned::new(conn, tcp));
+        });
+        (addr, Arc::new(client))
+    }
+
+    async fn tls_conn(
+        addr: std::net::SocketAddr,
+        config: Arc<rustls::ClientConfig>,
+        buffers: &Buffers,
+    ) -> LeanConn {
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let name = ServerName::try_from("localhost").unwrap();
+        LeanConn::connect(tcp, Some((config, name)), buffers)
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn an_idle_tls_connection_the_server_closed_is_not_alive() {
+        for notify in [true, false] {
+            let (addr, config) = tls_server(move |mut stream| {
+                read_head(&mut stream);
+                stream.write_all(REPLY).unwrap();
+                if notify {
+                    stream.conn.send_close_notify();
+                }
+                stream.flush().unwrap();
+                // Dropped: a FIN, after the close_notify when there was one.
+            });
+            runtime().block_on(async {
+                let buffers = Buffers::default();
+                let mut conn = tls_conn(addr, config, &buffers).await;
+                request(&mut conn, &buffers).await;
+                pause().await;
+                assert!(!conn.is_alive(false), "close_notify: {notify}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_tls_key_update_while_idle_keeps_the_connection() {
+        let (addr, config) = tls_server(|mut stream| {
+            for _ in 0..2 {
+                read_head(&mut stream);
+                stream.write_all(REPLY).unwrap();
+                stream.flush().unwrap();
+                // Apart from the reply, or the client reads both in one go.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                stream.conn.refresh_traffic_keys().unwrap();
+                stream.flush().unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        });
+        runtime().block_on(async {
+            let buffers = Buffers::default();
+            let mut conn = tls_conn(addr, config, &buffers).await;
+            request(&mut conn, &buffers).await;
+            pause().await;
+            assert!(
+                reported_readable(&mut conn),
+                "the update should have arrived"
+            );
+            assert!(conn.is_alive(false));
+            // The check took the update in and cleared readiness again.
+            assert!(!reported_readable(&mut conn));
+            let reply = request(&mut conn, &buffers).await;
+            assert_eq!(reply.body.as_slice(), b"hello");
+        });
     }
 
     fn parse(pieces: &[&[u8]]) -> Parser {
