@@ -277,7 +277,11 @@ configuration loader) and Cursor CLI 2026.08.11. Copilot CLI and the
 Antigravity CLI were not installed (the `agy` found was the Antigravity editor), so their flags
 are the ones Studio already used, unverified.
 
-Outside Studio, `bt init-agent <project>` writes the same guide as instruction files and a
+Studio’s New Project command and `bt init` create a short `AGENTS.md` for shared project conventions. Studio chat follows the current request and applies project instructions ahead of conflicting Studio workflow and authoring defaults. Tool permissions still apply. The agent can record a new convention when the user establishes it for future work. Studio keeps its own defaults in the chat prompt.
+
+For OpenCode, **Max steps** in the chat header overrides the primary profile’s model-step allowance for each new turn, including turns in a resumed chat. Enter a positive integer for longer work. Clear the field to use OpenCode’s configured allowance. OpenCode uses its final step for a text summary. Studio remembers the selection on this machine.
+
+Outside Studio, `bt init-agent <project>` preserves existing project guidance and adds agent setup files and a
 Claude-compatible MCP entry, and `bt mcp --root <project>` serves the tools over stdio.
 
 ### Claude Code permissions

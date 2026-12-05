@@ -1034,6 +1034,40 @@ fn init_agent_writes_the_typescript_guide_for_a_typescript_project() {
         fs::read_to_string(f.path.join("CLAUDE.md")).unwrap()
     );
 }
+#[cfg(unix)]
+#[test]
+fn init_agent_rolls_back_if_a_later_path_is_occupied() {
+    let f = Fixture::new();
+    f.write("AGENTS.md", "team conventions");
+    std::os::unix::fs::symlink("missing", f.path.join(".mcp.json")).unwrap();
+    assert!(init_agent(&f.path, Path::new("/opt/bt")).is_err());
+    assert!(!f.path.join("CLAUDE.md").exists());
+    assert!(f.path.join(".mcp.json").is_symlink());
+    assert_eq!(
+        fs::read_to_string(f.path.join("AGENTS.md")).unwrap(),
+        "team conventions"
+    );
+}
+
+#[test]
+fn init_agent_keeps_project_conventions_and_reports_only_new_files() {
+    let f = Fixture::new();
+    f.write(
+        "AGENTS.md",
+        "End each browser transaction with an observable completion check.",
+    );
+    let result = init_agent(&f.path, Path::new("/opt/bt")).unwrap();
+    assert_eq!(result["created"], json!(["CLAUDE.md", ".mcp.json"]));
+    assert_eq!(
+        fs::read_to_string(f.path.join("AGENTS.md")).unwrap(),
+        "End each browser transaction with an observable completion check."
+    );
+    assert!(
+        fs::read_to_string(f.path.join("CLAUDE.md"))
+            .unwrap()
+            .contains("AGENTS.md")
+    );
+}
 /// A validation started from chat reaches Studio's Results panel: through run_status, and also
 /// when the agent reads the results only through response_search.
 #[cfg(unix)]

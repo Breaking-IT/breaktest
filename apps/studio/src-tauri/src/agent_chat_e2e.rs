@@ -146,8 +146,14 @@ fn turn_answering(
         instruction.push_str(&guard.instructions());
     }
     fs::create_dir_all(root.join(permissions::SCRATCH)).unwrap();
-    let (mut command, first_message) =
-        turn_command(&executable, agent, &engine, root, config, args, instruction);
+    let (mut command, first_message) = turn_command(
+        &executable,
+        agent,
+        root,
+        environment(agent, &engine, root, config, None),
+        args,
+        instruction,
+    );
     // Studio is not itself inside an agent session; a nested Claude Code refuses to start.
     command
         .env_remove("CLAUDECODE")
@@ -370,6 +376,86 @@ export default flow({ name: "Checkout", onError: "continue" }, async (vu) => {
         .expect("payment screenshot heading");
     let address = reply.find("COMET 831").expect("address screenshot heading");
     assert!(payment < address, "{reply}");
+}
+
+/// A small, fully local browser edit. Set BT_E2E_OPENCODE_MODEL to choose a model.
+#[test]
+#[ignore = "runs the real OpenCode CLI and Chromium"]
+fn real_opencode_edits_the_flow_and_validates() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (port, _) = serve();
+    let config = root.join("breaktest.config.ts");
+    fs::create_dir(root.join("flows")).unwrap();
+    fs::write(&config, self::config(port)).unwrap();
+    let flow = root.join("flows/home.ts");
+    fs::write(&flow, r#"import { flow } from "breaktest";
+export default flow({ name: "Home" }, async (vu) => {
+    const page = await vu.page();
+    const clickAny = async () => { await page.getByText("Continue").click(); };
+    await vu.transaction("Open shop", async () => {
+        await page.setContent(`<button onclick="document.querySelector('h1').hidden=false">Continue</button><h1 hidden>Order complete</h1>`);
+        await page.getByText("Continue").waitFor();
+    });
+    await vu.transaction("Checkout", async () => {
+        await clickAny();
+    });
+});"#).unwrap();
+    let mut chat = Chat {
+        path: config.to_string_lossy().into_owned(),
+        id: history::new_id(),
+        agent: "opencode".into(),
+        ..Default::default()
+    };
+    let choice = Choice::new(
+        "opencode",
+        std::env::var("BT_E2E_OPENCODE_MODEL").ok(),
+        None,
+    )
+    .unwrap();
+    let started = std::time::SystemTime::now();
+    turn_answering(
+        "opencode",
+        &config,
+        &mut chat,
+        "In flows/home.ts, remove clickAny and do its click inline in Checkout. End Checkout with a wait for Order complete, like the wait at the end of Open shop.",
+        &choice,
+        &root.join(".bt/e2e-permissions.json"),
+        |_| "once",
+    );
+    let last = chat.turns.last().unwrap();
+    let changed = fs::metadata(&flow)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(started);
+    eprintln!(
+        "Flow last edited at {changed:?}; turn took {:?}; activity: {}",
+        started.elapsed(),
+        last["activity"]
+    );
+    let text = fs::read_to_string(flow).unwrap();
+    assert!(!text.contains("clickAny"), "{}", last["text"]);
+    let checkout = text
+        .rsplit_once("Checkout")
+        .expect("Checkout transaction")
+        .1;
+    assert!(
+        checkout
+            .split_once(".click(")
+            .is_some_and(|(_, after_click)| after_click.contains("Order complete")),
+        "{checkout}"
+    );
+    let result = Command::new(engine())
+        .arg("validate")
+        .arg(config)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
 }
 
 /// OpenCode reaches the BreakTest server's tools, while the shell beyond a single engine
