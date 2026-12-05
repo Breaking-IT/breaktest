@@ -175,6 +175,10 @@
   const timing = (value: number | null | undefined) => value == null ? "—" : ms(value);
   // Why a browser response has no compressed size (`bodyOnWire` in browser-capture.js).
   const UNKNOWN_ENCODED = "Chromium does not report the compressed size of an HTTP/2 or HTTP/3 response while the flow's block patterns intercept requests, and this response has no Content-Length";
+  // Then the response as transferred bounds it: the body and its compressed HTTP/2 or HTTP/3
+  // headers, which Chromium does not tell apart.
+  const BOUND_ENCODED = "At most the response's transfer size: while the flow's block patterns intercept requests, Chromium counts an HTTP/2 or HTTP/3 response's body together with its compressed headers (usually some tens of bytes on a reused connection) and does not tell them apart, and this response has no Content-Length";
+  const encodedShown = (encoded: number | null, received: number) => encoded ?? (received > 0 ? received : null);
   const bytes = (value: number | null) => value == null ? "Unavailable" : `${value.toLocaleString()} B`;
   const tlsLabel = (value: string | null) => value?.replace("TLSv1_", "TLS 1.") ?? "None";
 
@@ -618,7 +622,7 @@
                 <tr title="First required network operation (DNS, connection, or request send) through the last response byte; excludes client overhead"><th scope="row">Total response</th><td>{ms(detail.ms)}</td></tr>
                 <tr title="Includes request preparation, before scripts, resolver initialization, pool lookup and response decoding. Excluded from total response time."><th scope="row">Client overhead (excluded)</th><td>{timing(stats.overheadMs)}</td></tr>
                 <tr class="wide"><th scope="row">Source → destination</th><td>{stats.source ?? "Unavailable"} → {detail.resourceType ? destinationText(detail, stats.destination) : stats.destination ?? "Unavailable"}</td></tr>
-                <tr class="wide"><th scope="row">Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</th><td>{#if stats.encodedBytes === null}<span title={UNKNOWN_ENCODED}>Unknown</span>{:else}{bytes(stats.encodedBytes)}{/if} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if stats.encodedBytes !== null && stats.decodedBytes !== null && stats.decodedBytes > 0} ({((stats.encodedBytes / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</td></tr>
+                <tr class="wide"><th scope="row">Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</th><td>{#if stats.encodedBytes === null && detail.received > 0}<span title={BOUND_ENCODED}>≤ {bytes(detail.received)}</span>{:else if stats.encodedBytes === null}<span title={UNKNOWN_ENCODED}>Unknown</span>{:else}{bytes(stats.encodedBytes)}{/if} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if encodedShown(stats.encodedBytes, detail.received) !== null && stats.decodedBytes !== null && stats.decodedBytes > 0} ({stats.encodedBytes === null ? "≈ " : ""}{((encodedShown(stats.encodedBytes, detail.received)! / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</td></tr>
                 <tr><th scope="row">TLS version</th><td>{tlsLabel(stats.tlsVersion)}</td></tr>
               </tbody></table>
                 {:else}<p class="dim">Detailed network timings are not available for this sample.</p>{/if}
