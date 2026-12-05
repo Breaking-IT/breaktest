@@ -222,7 +222,8 @@
   // Notes pinned to graphs, kept with the run in the project. A live run takes them from the
   // moment the engine has created its stored run.
   const notesRunId=$derived(resultId ?? liveRunId ?? undefined);
-  const notes=runNotes(()=>api && plan && notesRunId ? {api,plan,id:notesRunId} : null, error=>chartError=error);
+  let noteError = $state("");
+  const notes=runNotes(()=>api && plan && notesRunId ? {api,plan,id:notesRunId} : null, error=>noteError=error);
   let windowRows = $state.raw<MetricRow[]|null>(null);
   let windowError = $state("");
   $effect(()=>{
@@ -682,6 +683,7 @@
       </div>
 
       <div class="charts" style:grid-template-columns={$graphColumns === "auto" ? undefined : `repeat(${$graphColumns}, minmax(0, 1fr))`}>
+        {#if noteError}<p class="bad">{noteError}</p>{/if}
         {#if chartError}<p class="bad">{chartError}</p>{/if}
         {#each graphs.charts as chart (chart.title)}
           {@const localZoom = zooms[chart.title]}

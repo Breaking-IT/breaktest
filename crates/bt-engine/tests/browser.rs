@@ -604,7 +604,10 @@ fn a_browser_flow_needs_a_reachable_server_of_its_version() {
     };
     assert!(message(Options::new()).contains("pass --browser-endpoint"));
     assert!(message(Options::new().browser_endpoint("http://127.0.0.1:9/")).contains("ws://"));
-    let closed = bt_test_support::free_port();
+    // Reserve the endpoint without listening so parallel tests cannot claim it.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = socket.local_addr().unwrap().port();
     assert!(
         message(Options::new().browser_endpoint(format!("ws://127.0.0.1:{closed}/")))
             .contains("cannot connect")
@@ -624,7 +627,10 @@ fn a_browser_flow_needs_a_reachable_server_of_its_version() {
 fn a_stop_latched_before_the_first_browser_call_ends_the_iteration() {
     let server = server(None);
     let dir = bt_test_support::TestDir::new("browser-latched");
-    let closed = bt_test_support::free_port();
+    // Reserve the endpoint without listening so parallel tests cannot claim it.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = socket.local_addr().unwrap().port();
     let loaded = plan(
         &dir,
         &format!(

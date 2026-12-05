@@ -20,7 +20,7 @@ export function runNotes(source:()=>Source|null, onError:(message:string)=>void,
       if (same(from, source())) graphs = loaded ?? {};
     } catch (error) { if (same(from, source())) onError(String(error)); }
   }
-  $effect(() => { source(); graphs = {}; untrack(load); });
+  $effect(() => { source(); graphs = {}; untrack(() => { onError(""); void load(); }); });
   async function edit(key:string, change:(list:Annotation[])=>Annotation[], request:(id:string, graph:string)=>HistoryEdit) {
     const from = source();
     if (!from) throw new Error("Notes need a saved run");
