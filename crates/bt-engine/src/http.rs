@@ -34,6 +34,7 @@ mod ntlm_auth;
 mod pool;
 mod preflight;
 pub(crate) use preflight::PreflightCors;
+mod read_ahead;
 mod request;
 mod tls;
 pub(crate) use content_encoding::BODY_LIMIT;

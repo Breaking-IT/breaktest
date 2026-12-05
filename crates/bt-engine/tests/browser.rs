@@ -93,8 +93,16 @@ fn accept(key: &str) -> String {
 /// The stand-in's CDP: `newCDPSession` makes a session, its `send` answers `getFrameTree`
 /// (main frame `MAIN`), `getResponseBody` (the text `body of <requestId>`) and anything else
 /// with `{}`, and `page.evaluate("emit:[[method, params], …]")` sends those events on the
-/// session, in order, before it answers. Other messages: `None`.
-fn cdp(message: &Value, session: &mut Option<String>, headless: bool) -> Option<Vec<Value>> {
+/// session, in order, before it answers. `page.evaluate("stats:{metrics, elements}")` sets what
+/// `Performance.getMetrics` answers from then on (`metrics`: `{ name: value }`) and the
+/// element count a `Runtime.evaluate` of `getElementsByTagName` gives (`page`). Other
+/// messages: `None`.
+fn cdp(
+    message: &Value,
+    session: &mut Option<String>,
+    headless: bool,
+    page: &mut Value,
+) -> Option<Vec<Value>> {
     let id = message["id"].clone();
     match message["method"].as_str()? {
         "newCDPSession" => {
@@ -108,8 +116,26 @@ fn cdp(message: &Value, session: &mut Option<String>, headless: bool) -> Option<
         }
         "send" => {
             let params = &message["params"];
+            let expression = params["params"]["expression"].as_str().unwrap_or("");
             let result = match params["method"].as_str()? {
                 "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "MAIN"}}}),
+                "Performance.getMetrics" => {
+                    let metrics: Vec<Value> = page["metrics"]
+                        .as_object()
+                        .map(|m| {
+                            m.iter()
+                                .map(|(name, value)| json!({"name": name, "value": value}))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    json!({"metrics": metrics})
+                }
+                "Runtime.evaluate" if expression.contains("getElementsByTagName") => {
+                    match page["elements"].as_u64() {
+                        Some(n) => json!({"result": {"type": "number", "value": n}}),
+                        None => json!({}),
+                    }
+                }
                 "Browser.getVersion" if headless => json!({"userAgent": HEADLESS_UA}),
                 "Runtime.evaluate" if headless => {
                     json!({"result": {"type": "string", "value": HEADLESS_PROBE}})
@@ -124,6 +150,12 @@ fn cdp(message: &Value, session: &mut Option<String>, headless: bool) -> Option<
         }
         "evaluateExpression" => {
             let expression = message["params"]["expression"].as_str()?;
+            if let Some(state) = expression
+                .strip_prefix("stats:")
+                .and_then(|state| serde_json::from_str::<Value>(state).ok())
+            {
+                *page = state;
+            }
             let events: Vec<Value> = expression
                 .strip_prefix("emit:")
                 .and_then(|events| serde_json::from_str(events).ok())
@@ -287,6 +319,8 @@ fn serve(refusal: Option<&'static str>, headless: bool) -> Server {
                         .unwrap();
                         // The CDP session of the page, once the glue asked for one.
                         let mut session = None::<String>;
+                        // What its page's `Performance.getMetrics` answers (`stats:`).
+                        let mut page = Value::Null;
                         while let Ok(frame) = ws.next_frame().await {
                             match frame.opcode() {
                                 yawc::OpCode::Text => {}
@@ -297,7 +331,8 @@ fn serve(refusal: Option<&'static str>, headless: bool) -> Server {
                             log.lock().unwrap().messages.push(message.clone());
                             let id = message["id"].clone();
                             let method = message["method"].as_str().unwrap_or_default();
-                            let answered = match cdp(&message, &mut session, headless) {
+                            let answered = match cdp(&message, &mut session, headless, &mut page)
+                            {
                                 Some(replies) => Some(replies),
                                 None => answer(&message).await,
                             };
@@ -2203,6 +2238,325 @@ fn validation_events_mark_the_page_loads_of_their_transaction() {
             .iter()
             .all(|m| m["params"]["method"] != "Page.enable")
     );
+}
+
+/// What the page-stats tests' flows start with: the stand-in's page, `counters(…)` as its
+/// `Performance.getMetrics` gives them (seconds and counts, with fixed gauges), `stats(…)`
+/// setting what it answers, `emit(…)` sending DevTools events, and `frame(…)` a long frame as
+/// the page's stats script reports it. A validation does not wait for `vu.sleep`: each step
+/// ends with a round trip (`settle`), after which every reading bt started before it (as an
+/// event arrived or a transaction opened) has reached the stand-in, which answers in order.
+const STATS: &str = r#"
+    const page = await vu.page();
+    const counters = (task, script, layout, style, layouts, styles) => ({TaskDuration: task, ScriptDuration: script,
+        LayoutDuration: layout, RecalcStyleDuration: style, LayoutCount: layouts, RecalcStyleCount: styles,
+        Nodes: 100, Documents: 2, Frames: 1, JSEventListeners: 7, JSHeapUsedSize: 1000, JSHeapTotalSize: 2000});
+    const task = seconds => counters(seconds, 0.05, 0.01, 0.01, 1, 3);
+    const settle = () => page.evaluate("1");
+    const stats = async (metrics, elements) => { await page.evaluate("stats:" + JSON.stringify({metrics, elements})); await settle(); };
+    const emit = async (...events) => { await page.evaluate("emit:" + JSON.stringify(events)); await settle(); };
+    const frame = (epochMs, duration, blocking, scripts = [], href = "https://shop.test/checkout") =>
+        ["Runtime.bindingCalled", {name: "__btPageStat", payload: JSON.stringify(["f", epochMs, duration, blocking, scripts, href]), executionContextId: 3}];
+    // Past the millisecond the transaction opened in, as a real body would be.
+    const busy = at => { while (Date.now() < at + 3) {} };
+"#;
+
+/// The flow of [`validation_events_show_page_stats_and_long_frames_of_their_transaction`].
+fn stats_flow() -> String {
+    format!(
+        r#"{STATS}
+        await stats(counters(1, 0.5, 0.1, 0.05, 10, 20), 50);
+        await vu.transaction("plain", async () => {{
+            await settle();
+            await stats(counters(1.2, 0.6, 0.11, 0.06, 12, 25), 60);
+        }});
+        // A cross-site navigation: the new renderer process counts from zero.
+        await vu.transaction("navigate", async () => {{
+            await settle();
+            await stats(counters(1.5, 0.8, 0.12, 0.07, 13, 26), 60);
+            await emit(["Network.requestWillBeSent", {{requestId: "d", loaderId: "d", frameId: "MAIN", type: "Document",
+                timestamp: 10, wallTime: Date.now() / 1000, request: {{url: "https://shop.test/checkout", method: "GET", headers: {{}}}}}}]);
+            await stats(counters(0.002, 0.001, 0, 0, 0, 0), 0);
+            await emit(["Page.frameNavigated", {{frame: {{id: "MAIN", loaderId: "d", url: "https://shop.test/checkout"}}}}]);
+            await page.goto("https://shop.test/checkout");
+            await stats(counters(0.1, 0.05, 0.01, 0.01, 1, 3), 80);
+        }});
+        await vu.transaction("outer", async () => {{
+            await settle();
+            await stats(task(0.3), 80);
+            await vu.transaction("inner", async () => {{
+                await settle();
+                await stats(task(0.35), 80);
+            }});
+            await stats(task(0.5), 80);
+        }});
+        await vu.transaction("idle", async () => {{}});
+        // A long frame that started in the transaction, and one that did not block.
+        await vu.transaction("click", async () => {{
+            const at = Date.now();
+            await settle();
+            await emit(frame(at, 319, 263.8, [["", "user-callback", "", "", 20],
+                ["BUTTON#b.onclick", "event-listener", "https://shop.test/app.js", "onClick", 280]]), frame(at, 40, 0));
+            busy(at);
+        }});
+        // One that arrives after the transaction it started in ended.
+        let started;
+        await vu.transaction("late", async () => {{ started = Date.now(); await settle(); busy(started); }});
+        await emit(frame(started, 120, 70));
+        // One that started outside any transaction.
+        await emit(frame(Date.now(), 90, 40));
+        "#
+    )
+}
+
+/// In a validation run each transaction that used the browser shows the work of its page's
+/// main thread and the page's state at its end (`browserStats`), across a renderer process that
+/// counted again from zero, nested ones each their own; one that did not use it shows none.
+/// Each long animation frame that blocked shows on the transaction open when it started
+/// (`browserLongFrame`). A load run reads and installs nothing for them.
+#[test]
+fn validation_events_show_page_stats_and_long_frames_of_their_transaction() {
+    let flow = json!({"browser": true, "overrides": {"browser": {"metrics": false}}});
+    if std::env::var("BT_BROWSER_EVENTS_CHILD").is_ok() {
+        let server = server(None);
+        let dir = bt_test_support::TestDir::new("browser-validation-stats");
+        let loaded = plan(
+            &dir,
+            &stats_flow(),
+            flow,
+            json!({"flow": "main", "loops": 1}),
+        );
+        let summary = bt_engine::run(
+            Arc::new(bt_engine::compile(&loaded).unwrap()),
+            &Options::new()
+                .test("test")
+                .workers(1)
+                .validate(true)
+                .events(true)
+                .browser_endpoint(&server.url),
+        )
+        .unwrap();
+        assert_eq!(summary.script_errors, 0);
+        // Once per page: the counters on, the stats script in its own world.
+        let sent = sent_methods(&server);
+        assert_eq!(
+            sent.iter().filter(|m| *m == "Performance.enable").count(),
+            1,
+            "{sent:?}"
+        );
+        assert_eq!(
+            sent_params(&server, "Runtime.addBinding"),
+            [json!({"name": "__btPageStat", "executionContextName": "__bt_stats"})]
+        );
+        let scripts = sent_params(&server, "Page.addScriptToEvaluateOnNewDocument");
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0]["worldName"], "__bt_stats");
+        assert_eq!(scripts[0]["runImmediately"], true);
+        return;
+    }
+    let events =
+        child_output("validation_events_show_page_stats_and_long_frames_of_their_transaction");
+    let tx = |name: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == "sample" && e["kind"] == "transaction" && e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {events:#?}"))
+    };
+    let stats_of = |name: &str| -> Vec<&Value> {
+        let id = &tx(name)["transactionId"];
+        events
+            .iter()
+            .filter(|e| e["type"] == "browserStats" && e["transactionId"] == *id)
+            .collect()
+    };
+    let one = |name: &str| {
+        let found = stats_of(name);
+        assert_eq!(found.len(), 1, "{name}: {events:#?}");
+        found[0]
+    };
+    let cpu = |e: &Value| {
+        ["taskMs", "scriptMs", "layoutMs", "styleMs"].map(|k| e["cpu"][k].as_f64().unwrap())
+    };
+    let plain = one("plain");
+    assert_eq!(cpu(plain), [200.0, 100.0, 10.0, 10.0], "{plain:#}");
+    assert_eq!(
+        (plain["layouts"].as_u64(), plain["styleRecalcs"].as_u64()),
+        (Some(2), Some(5))
+    );
+    // Identified as a console entry is.
+    assert_eq!(plain["transaction"], "plain");
+    assert_eq!(plain["flowName"], "main");
+    assert!(plain["flowId"].is_string());
+    assert_eq!(plain["pages"][0]["page"], "about:blank");
+    assert_eq!(plain["pages"][0]["elements"], 60);
+    // The reset is seen: 0.3 s before the navigation, 0.002 s of the new process at its commit,
+    // 0.098 s after it.
+    let navigate = one("navigate");
+    assert_eq!(cpu(navigate), [400.0, 250.0, 20.0, 20.0], "{navigate:#}");
+    assert_eq!(
+        (
+            navigate["layouts"].as_u64(),
+            navigate["styleRecalcs"].as_u64()
+        ),
+        (Some(2), Some(4))
+    );
+    assert_eq!(
+        navigate["pages"],
+        json!([{"page": "/checkout", "elements": 80, "nodes": 100, "listeners": 7, "documents": 2,
+            "frames": 1, "heapUsed": 1000, "heapTotal": 2000}])
+    );
+    // Nested transactions: each its own span.
+    assert_eq!(cpu(one("outer"))[0], 400.0);
+    assert_eq!(cpu(one("inner"))[0], 50.0);
+    assert!(stats_of("idle").is_empty(), "{events:#?}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["type"] == "browserStats")
+            .count(),
+        6,
+        "{events:#?}"
+    );
+
+    // Long frames: the one that did not block is not shown.
+    let frames: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "browserLongFrame")
+        .collect();
+    assert_eq!(frames.len(), 3, "{frames:#?}");
+    let click = tx("click");
+    assert_eq!(frames[0]["transactionId"], click["transactionId"]);
+    assert_eq!(frames[0]["transaction"], "click");
+    assert_eq!(frames[0]["flowName"], "main");
+    assert_eq!(frames[0]["page"], "/checkout");
+    assert_eq!(frames[0]["durationMs"].as_f64(), Some(319.0));
+    assert_eq!(frames[0]["blockingMs"].as_f64(), Some(263.8));
+    // Longest first, empty fields left out.
+    assert_eq!(
+        frames[0]["scripts"],
+        json!([
+            {"invoker": "BUTTON#b.onclick", "invokerType": "event-listener", "url": "https://shop.test/app.js",
+                "function": "onClick", "durationMs": 280},
+            {"invokerType": "user-callback", "durationMs": 20},
+        ])
+    );
+    // On the clock of the samples: within the transaction, give or take the stand-in's clock.
+    let (start, ms) = (
+        click["startMs"].as_f64().unwrap(),
+        click["ms"].as_f64().unwrap(),
+    );
+    let at = frames[0]["startMs"].as_f64().unwrap();
+    assert!(
+        at >= start - 50.0 && at <= start + ms + 50.0,
+        "{at} {start} {ms}"
+    );
+    assert_eq!(frames[1]["transactionId"], tx("late")["transactionId"]);
+    assert!(frames[1].get("scripts").is_none(), "{:#}", frames[1]);
+    assert!(frames[2].get("transactionId").is_none(), "{:#}", frames[2]);
+    assert_eq!(frames[2]["flowName"], "main");
+
+    // A load run: no counters, no script, no reading.
+    let server = server(None);
+    let dir = bt_test_support::TestDir::new("browser-run-stats");
+    let loaded = plan(
+        &dir,
+        &stats_flow(),
+        flow,
+        json!({"flow": "main", "loops": 1}),
+    );
+    let summary = run(&loaded, Options::new().browser_endpoint(&server.url)).unwrap();
+    assert_clean(&summary);
+    let sent = sent_methods(&server);
+    for none in [
+        "Performance.enable",
+        "Performance.getMetrics",
+        "Runtime.addBinding",
+        "Page.addScriptToEvaluateOnNewDocument",
+        "Runtime.evaluate",
+    ] {
+        assert!(!sent.contains(&none.to_owned()), "{none}: {sent:?}");
+    }
+}
+
+/// With INP selected too, the stats script and the INP script each have their own binding and
+/// world, and neither takes the other's calls.
+#[test]
+fn page_stats_and_the_inp_script_keep_to_their_own_binding() {
+    let body = format!(
+        r#"{STATS}
+        await stats(task(0.1), 10);
+        await vu.transaction("click", async () => {{
+            const at = Date.now();
+            await settle();
+            await stats(task(0.2), 12);
+            await emit(["Runtime.bindingCalled", {{name: "__btPageMetric", payload: JSON.stringify(["i", 500]), executionContextId: 2}}],
+                frame(at, 120, 70));
+            busy(at);
+        }});
+        "#
+    );
+    if std::env::var("BT_BROWSER_EVENTS_CHILD").is_ok() {
+        let server = server(None);
+        let dir = bt_test_support::TestDir::new("browser-validation-stats-inp");
+        let loaded = plan(
+            &dir,
+            &body,
+            json!({"browser": true, "overrides": {"browser": {"metrics": ["INP"]}}}),
+            json!({"flow": "main", "loops": 1}),
+        );
+        let summary = bt_engine::run(
+            Arc::new(bt_engine::compile(&loaded).unwrap()),
+            &Options::new()
+                .test("test")
+                .workers(1)
+                .validate(true)
+                .events(true)
+                .browser_endpoint(&server.url),
+        )
+        .unwrap();
+        assert_eq!(summary.script_errors, 0);
+        let mut bindings: Vec<String> = sent_params(&server, "Runtime.addBinding")
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} {}",
+                    p["name"].as_str().unwrap(),
+                    p["executionContextName"].as_str().unwrap()
+                )
+            })
+            .collect();
+        bindings.sort();
+        assert_eq!(
+            bindings,
+            ["__btPageMetric __bt_metrics", "__btPageStat __bt_stats"]
+        );
+        let mut worlds: Vec<String> = sent_params(&server, "Page.addScriptToEvaluateOnNewDocument")
+            .iter()
+            .map(|p| p["worldName"].as_str().unwrap().to_owned())
+            .collect();
+        worlds.sort();
+        assert_eq!(worlds, ["__bt_metrics", "__bt_stats"]);
+        return;
+    }
+    let events = child_output("page_stats_and_the_inp_script_keep_to_their_own_binding");
+    let click = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["kind"] == "transaction" && e["name"] == "click")
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    let frames: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "browserLongFrame")
+        .collect();
+    assert_eq!(frames.len(), 1, "{frames:#?}");
+    assert_eq!(frames[0]["transactionId"], click["transactionId"]);
+    assert_eq!(frames[0]["blockingMs"].as_f64(), Some(70.0));
+    let stats: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "browserStats")
+        .collect();
+    assert_eq!(stats.len(), 1, "{stats:#?}");
+    assert_eq!(stats[0]["transactionId"], click["transactionId"]);
+    assert_eq!(stats[0]["cpu"]["taskMs"].as_f64(), Some(100.0));
 }
 
 /// In a validation run each browser request says which request it is, the hop it was

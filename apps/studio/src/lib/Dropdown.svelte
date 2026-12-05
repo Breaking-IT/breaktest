@@ -6,12 +6,15 @@
   // `value` is either bound (`bind:value`) or controlled: with `onchange` the component only
   // reports the choice and shows whatever `value` the parent passes back, which suits lists
   // that act instead of keep a value ("Add a check…").
-  import { moveIndex, typeahead, TypeBuffer, placeList, type DropdownOption } from "./dropdown";
+  import { tick } from "svelte";
+  import { filterOptions, moveIndex, typeahead, TypeBuffer, placeList, type DropdownOption } from "./dropdown";
 
   let {
     options,
     value = $bindable(""),
     onchange,
+    onopen,
+    searchable = false,
     unset = false,
     placeholder = "",
     disabled = false,
@@ -22,6 +25,8 @@
   }: {
     options: DropdownOption[];
     value?: string;
+    onopen?: () => void;
+    searchable?: boolean;
     onchange?: (value: string) => void;
     /** The value shown is only the default: it is shown grey, as nothing is set. */
     unset?: boolean;
@@ -38,7 +43,12 @@
   const popover = typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
   let open = $state(false);
   let active = $state(-1);
-  let button: HTMLButtonElement;
+  let button = $state<HTMLButtonElement | HTMLInputElement>();
+  let query = $state("");
+  const visible = $derived(searchable ? filterOptions(options, query) : options);
+  let highlighted = $state<string>();
+  const searchIndex = $derived(visible.findIndex(o => o.value === highlighted && !o.disabled));
+  const cursor = $derived(searchable ? (searchIndex >= 0 ? searchIndex : moveIndex(visible, -1, "ArrowDown")) : active);
   let list = $state<HTMLDivElement>();
   const index = $derived(options.findIndex((o) => o.value === value));
   const current = $derived(index >= 0 ? options[index] : null);
@@ -47,16 +57,19 @@
   function show() {
     if (disabled || open || !options.length) return;
     active = index >= 0 && !options[index].disabled ? index : moveIndex(options, -1, "ArrowDown");
+    highlighted = value;
     open = true;
+    onopen?.();
   }
   function close(focus = true) {
     if (!open) return;
     open = false;
+    query = "";
     buffer.clear();
     if (focus) button?.focus();
   }
   function choose(i: number, focus = true) {
-    const option = options[i];
+    const option = visible[i];
     if (!option || option.disabled) return;
     close(focus);
     if (option.value === value && !onchange) return;
@@ -64,7 +77,7 @@
     else value = option.value;
   }
   function scrollActive() {
-    list?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+    list?.querySelector<HTMLElement>(`[data-index="${cursor}"]`)?.scrollIntoView({ block: "nearest" });
   }
   function position() {
     if (!list || !button) return;
@@ -77,13 +90,15 @@
   }
   /** Puts the list in the top layer, places it, and keeps it with its button. */
   function layer(node: HTMLDivElement) {
+    const trigger = button;
+    if (!trigger) return;
     if (popover) { try { node.showPopover(); } catch { /* already shown */ } }
     position();
     scrollActive();
-    const outside = (event: PointerEvent) => { const target = event.target as Node; if (!node.contains(target) && !button.contains(target)) close(false); };
+    const outside = (event: PointerEvent) => { const target = event.target as Node; if (!node.contains(target) && !trigger.contains(target)) close(false); };
     const scrolled = (event: Event) => {
       if (event.target instanceof Node && node.contains(event.target)) return;
-      const r = button.getBoundingClientRect();
+      const r = trigger.getBoundingClientRect();
       if (r.bottom < 0 || r.top > innerHeight) close(false); else position();
     };
     const resized = () => close(false);
@@ -93,9 +108,31 @@
     return { destroy() { removeEventListener("pointerdown", outside, true); removeEventListener("scroll", scrolled, true); removeEventListener("resize", resized); } };
   }
 
+  $effect(() => {
+    if (searchable && open) {
+      void visible;
+      position();
+      scrollActive();
+    }
+  });
+
   function keydown(event: KeyboardEvent) {
     if (disabled) return;
     const key = event.key;
+    if (searchable) {
+      if (event.isComposing) return;
+      if (key === "Escape" && open) { event.preventDefault(); event.stopPropagation(); close(); }
+      else if (key === "Enter") {
+        event.preventDefault();
+        if (!open) show(); else if (cursor >= 0) choose(cursor);
+      } else if (["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(key)) {
+        event.preventDefault();
+        if (!open) show();
+        else highlighted = visible[moveIndex(visible, cursor, key)]?.value;
+        void tick().then(scrollActive);
+      }
+      return;
+    }
     const printable = key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
     const typing = key === " " && buffer.active();
     if (!open) {
@@ -128,6 +165,27 @@
 <!-- The list is in the button's place in the document (shown in the top layer): inside a
      <label>, a click on it would activate the label, which clicks the button and opens the list
      again. The list's click handler cancels that (preventDefault: no label activation). -->
+{#if searchable}
+  <span class="search-picker {className}">
+    <input
+      bind:this={button} type="text" {id} {title} {disabled}
+      class="dropdown" class:open class:unset={unset && !open}
+      role="combobox" aria-label={ariaLabel} aria-autocomplete="list" aria-expanded={open}
+      aria-controls="{uid}-list" aria-activedescendant={open && cursor >= 0 ? `${uid}-${cursor}` : undefined}
+      autocomplete="off" spellcheck="false"
+      value={open ? query : current?.label ?? placeholder}
+      placeholder={open ? "Search models…" : placeholder}
+      onbeforeinput={(event) => { if (!open) event.currentTarget.select(); }}
+      onclick={show} onkeydown={keydown} onblur={() => close(false)}
+      oninput={(event) => {
+        show();
+        query = event.currentTarget.value;
+        highlighted = undefined;
+      }}
+    />
+    <svg class="chevron" viewBox="0 0 10 14" aria-hidden="true"><path d="M2 5.2 5 2.2l3 3M2 8.8l3 3 3-3" /></svg>
+  </span>
+{:else}
 <button
   bind:this={button}
   type="button"
@@ -155,6 +213,7 @@
   </span>
   <svg class="chevron" viewBox="0 0 10 14" aria-hidden="true"><path d="M2 5.2 5 2.2l3 3M2 8.8l3 3 3-3" /></svg>
 </button>
+{/if}
 
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events (the keyboard stays on the button) -->
@@ -171,30 +230,37 @@
     onmousedown={(event) => event.preventDefault()}
     onclick={(event) => event.preventDefault()}
   >
-    {#each options as option, i}
+    {#each visible as option, i}
       <div
         id="{uid}-{i}"
         data-index={i}
         class="option"
-        class:active={i === active}
+        class:active={i === cursor}
         class:disabled={option.disabled}
         role="option"
         tabindex="-1"
-        aria-selected={i === index}
+        aria-selected={option.value === value}
         aria-disabled={option.disabled || undefined}
-        onmousemove={() => { if (!option.disabled && active !== i) active = i; }}
+        onmousemove={() => { if (!option.disabled) { if (searchable) highlighted = option.value; else active = i; } }}
         onclick={() => choose(i)}
         onkeydown={() => {}}
       >
-        <span class="check">{#if i === index}<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6.4 4.8 9 9.8 3.2" /></svg>{/if}</span>
+        <span class="check">{#if option.value === value}<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6.4 4.8 9 9.8 3.2" /></svg>{/if}</span>
         <span class="label">{option.label}</span>
         {#if option.hint}<span class="hint">{option.hint}</span>{/if}
       </div>
+    {:else}
+      <div class="empty" role="option" aria-selected="false" aria-disabled="true">No matching models</div>
     {/each}
   </div>
 {/if}
 
 <style>
+  .search-picker { position: relative; min-width: 0; }
+  .search-picker input { width: 100%; box-sizing: border-box; padding-right: 22px; text-overflow: ellipsis; }
+  .search-picker .chevron { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+  .search-picker .unset, .empty { color: var(--dim); }
+  .empty { padding: 4px 8px; }
   .dropdown {
     display: inline-flex;
     align-items: center;

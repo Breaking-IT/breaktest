@@ -56,6 +56,9 @@
             // bt gave conditions or an identity through their DevTools session, and the
             // contexts whose pages get them.
             network: undefined, targets: new Map(), contexts: new Set(),
+            // Page stats, in a validation: the pages measured, the own transaction frames a
+            // long frame may have started in, and how many long frames this scope showed.
+            statsPages: new Set(), statsFrames: [], longFrames: undefined,
         });
         return s;
     };
@@ -79,7 +82,12 @@
             if (ps.streams) { ps.streams.clear(); ps.early.clear(); }
             if (ps.metrics) { ps.metrics.current = undefined; ps.metrics.loads.clear(); }
             if (ps.film) { ps.film.pending = undefined; ps.film.image = ""; }
+            // What the page did for the user before is no one's: its totals count from the
+            // next reading.
+            if (ps.stats) ps.stats = stats.page(true);
         }
+        s.statsFrames = [];
+        s.longFrames = undefined;
         s.filmed = 0;
         // A new user starts from the setting's throttling; the reset gives the page it.
         s.network = undefined;
@@ -250,6 +258,8 @@
     delete globalThis.__btCapture;
     const metrics = globalThis.__btPageMetrics;
     delete globalThis.__btPageMetrics;
+    const stats = globalThis.__btPageStats;
+    delete globalThis.__btPageStats;
     // `__browserCapture()` flags.
     const CAPTURE = 1, INSPECT = 2, ERROR_DETAILS = 4, METRICS = 16, FILTER = 1024, FILMSTRIP = 2048;
     // The page metrics, one flag each from METRICS on, in this order.
@@ -274,6 +284,8 @@
         };
         if (parent) parent.children++;
         s.frames.add(f);
+        // A validation's page stats count from here (nothing without a measured page).
+        if (f.own && s.statsPages.size) statsOpen(s, f);
         changed(s);
         return f;
     };
@@ -283,13 +295,15 @@
     // now (`__browserTxMark`) and the returned promise waits for them, bodies at most
     // BODY_TIMEOUT, the screenshot at most SHOT_TIMEOUT and the entry INTERACTION_WAIT: their
     // samples stay in the transaction and its attempt, and the wait does not count toward its
-    // duration.
+    // duration. So do a validation's page stats (`statsClose`), at most STATS_TIMEOUT: read
+    // before the screenshot is asked for, whose painting is no part of the transaction.
     const close = (f, tx, failed, error) => {
         if (f.closed) return undefined;
         f.closed = true;
         const s = f.session;
         s.frames.delete(f);
         if (f.parent) f.parent.children--;
+        if (f.statsOpen !== undefined) f.statsClose = Date.now();
         changed(s);
         const bodies = f.pending && f.pending.size ? [...f.pending] : undefined;
         const report = f.own && !f.reported && f.used;
@@ -299,12 +313,16 @@
             try { __browserTxEnd(f.tx, JSON.stringify({filtered: tallied(f.filtered)})); }
             catch (e) { log.error("browser: " + (e && e.stack || e)); }
         }
+        const measured = f.own && f.used && tx >= 0 && s.statsPages.size > 0 && !s.resetting;
+        if (measured) __browserTxMark(tx);
+        const read = measured ? statsClose(s, f) : undefined;
         // What it waits for starts now: the screenshot's call is only queued for the pump.
         const ending = report ? finish(s, f, failed, error, SHOT_TIMEOUT) : undefined;
         const entry = f.own && f.used && interacting(s);
-        if (!bodies && !ending && !entry) return undefined;
-        if (tx >= 0) __browserTxMark(tx);
+        if (!bodies && !ending && !entry && !read) return undefined;
+        if (tx >= 0 && !measured) __browserTxMark(tx);
         const waits = bodies ? [Promise.allSettled(bodies).then(() => flush(s))] : [];
+        if (read) waits.push(read);
         if (ending) waits.push(ending);
         if (entry) waits.push(settleMetrics(s, INTERACTION_WAIT, false));
         return Promise.all(waits);
@@ -423,6 +441,8 @@
             // document: what a page-load mark is placed and counted by.
             if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
             if (started.document) ps.document = started.start;
+            // The old document's last reading: its renderer process may go with it.
+            if (started.document && ps.stats) statsRead(s, ps);
             if (started.document && ps.film) filmNavigates(s, ps, params.wallTime > 0 ? params.wallTime * 1000 : Date.now());
             if (started.ignored !== undefined && ps.inspect) tally(s, started.start, started.ignored, "ignored");
             // A validation follows the frames of a WebSocket it records.
@@ -646,7 +666,7 @@
         // command shows what the renderer kept, as before.
         if (flags & INSPECT) await cdp.send("Network.configureDurableMessages", buffers(flags)).catch(() => {});
         if (filter) await filtering(s, cdp, filter, true);
-        if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps)]);
+        if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps), statsOf(s, ps, page)]);
         if (selectedMetrics(flags).length) await measure(s, ps);
         if (flags & FILMSTRIP) await filmstrip(s, ps, page);
         page.once("close", () => {
@@ -658,6 +678,7 @@
             capture.clear(ps.page);
             if (ps.metrics) { finalise(s, ps); s.metricPages.delete(ps); }
             if (ps.film) filmEnds(s, ps);
+            s.statsPages.delete(ps);
         });
     };
 
@@ -1181,6 +1202,134 @@
         } catch (e) { log.warn("browser: " + firstLine(e)); }
     };
 
+    // ---- page stats, in a validation ----
+    // `browser-stats.js` turns the pages' readings into numbers. Each transaction that used the
+    // browser shows, as it ends, what the main thread of the user's measured pages did while it
+    // ran and the state of each page then (`__browserStats`); each long animation frame that
+    // blocked shows as it arrives, in the innermost transaction open when the frame started
+    // (`__browserLongFrame`). A reading (`Performance.getMetrics`) is taken when an own frame
+    // opens (not awaited: it is sent ahead of what the body does next), at each main-frame
+    // document request and commit (`browser-stats.js` says why), and as the transaction ends,
+    // after its end is taken, at most STATS_TIMEOUT. A run takes none of them and installs
+    // nothing: `statsPages` stays empty.
+    const STATS_TIMEOUT = 1000;
+    // A scope shows at most LONG_FRAMES long frames. One arrives after its frame was
+    // presented: a transaction that ended up to LONG_FRAME_LATE ms before still gets it.
+    const LONG_FRAMES = 500, LONG_FRAME_LATE = 2000;
+    // How long a flow's end waits for the long frames of its last transaction.
+    const LONG_FRAME_SETTLE = 300;
+    // The baseline of a page opened since a transaction started: its totals from zero.
+    const OPENED_SINCE = freeze({total: undefined});
+    // A call bt makes for itself, in no transaction: none counts as having used the browser.
+    const quietly = (s, call) => {
+        const previous = flowContextGet();
+        if (previous && previous.root) flowContextSet({vu: s.vu, root: previous.root, tx: -1, hook: false});
+        try { return Promise.resolve(call()); } catch (e) { return Promise.reject(e); }
+        finally { flowContextSet(previous); }
+    };
+    // A reading of page `ps` added to its totals, as they are after it (`browser-stats.js`'s
+    // `feed`); undefined when the call failed. Replies come in the order of the calls, and each
+    // is added in the same step, so the totals follow the page's order.
+    const statsRead = (s, ps) => quietly(s, () => ps.cdp.send("Performance.getMetrics"))
+        .then(reply => ps.stats ? stats.feed(ps.stats, reply) : undefined, () => undefined);
+    const statsOf = async (s, ps, page) => {
+        ps.tab = page;
+        ps.stats = stats.page();
+        // The new document's first reading: near zero when its process is new. Its Page events
+        // are on for the marks.
+        ps.cdp.on("Page.frameNavigated", e => {
+            const frame = e && e.frame;
+            if (frame && !frame.parentId && frame.id === ps.page.mainFrame) statsRead(s, ps);
+        });
+        ps.cdp.on("Runtime.bindingCalled", e => {
+            try { longFrame(s, ps, e); } catch (error) { log.error("browser: Runtime.bindingCalled: " + (error && error.stack || error)); }
+        });
+        s.statsPages.add(ps);
+        // Transactions open now started before anything this page did.
+        for (const f of s.frames) if (f.own && f.statsOpen === undefined) { f.statsOpen = -Infinity; s.statsFrames.push(f); }
+        // Its own binding and world: the INP script's, when it runs too, are not touched. The
+        // Runtime domain is on for the console.
+        const calls = [
+            ps.cdp.send("Performance.enable"),
+            ps.cdp.send("Runtime.addBinding", {name: stats.BINDING, executionContextName: stats.WORLD}),
+            ps.cdp.send("Page.addScriptToEvaluateOnNewDocument", {source: stats.SCRIPT, worldName: stats.WORLD, runImmediately: true}),
+        ];
+        // Page stats never keep a page from being recorded.
+        await Promise.all(calls.map(call => call.catch(e => log.warn("browser: a page's stats are incomplete: " + firstLine(e)))));
+    };
+    // An own frame opens: when it did, for long frames, and each measured page's totals now.
+    const statsOpen = (s, f) => {
+        const now = Date.now(), root = s.vu.__scope;
+        f.statsOpen = now;
+        let kept = s.statsFrames.filter(g => g.root === root && !(g.statsClose < now - LONG_FRAME_LATE));
+        if (kept.length > 1000) kept = kept.filter(g => !g.closed);
+        s.statsFrames = kept;
+        kept.push(f);
+        // While the session is reset for a new user the pages' totals are rebased: the
+        // transaction counts from there.
+        if (s.resetting) return;
+        f.statsStart = new Map();
+        for (const ps of s.statsPages) f.statsStart.set(ps, statsRead(s, ps));
+    };
+    // Transaction frame `f` ended (its end is taken): each measured page read again, with its
+    // element count, then what they did since it started and their state now.
+    const statsClose = (s, f) => {
+        const start = f.statsStart, scope = f.root, pages = [...s.statsPages];
+        f.statsStart = undefined;
+        const each = pages.map(ps => Promise.all([
+            statsRead(s, ps),
+            quietly(s, () => ps.cdp.send("Runtime.evaluate", {expression: stats.ELEMENTS, returnByValue: true})).then(
+                reply => reply && reply.result && typeof reply.result.value === "number" ? reply.result.value : undefined,
+                () => undefined),
+            start && start.has(ps) ? start.get(ps) : OPENED_SINCE,
+        ]));
+        let read;
+        try { read = withTimeout(Promise.all(each), STATS_TIMEOUT, "page stats"); } catch (e) { read = Promise.reject(e); }
+        return read.then(results => {
+            const deltas = [], entries = [];
+            results.forEach(([end, elements, began], i) => {
+                if (!end) return;
+                // A page whose reading at the start failed adds no work: it is not known.
+                if (began) deltas.push(stats.delta(began.total, end.total));
+                if (end.gauges) entries.push(stats.pageEntry(pathOf(urlOf(pages[i].tab)), end.gauges, elements));
+            });
+            // A scope that ended meanwhile has its transactions recorded already.
+            if (!entries.length || scope !== s.vu.__scope) return;
+            __browserStats(f.tx, JSON.stringify(stats.summary(deltas, entries)));
+        }).catch(e => log.warn(`browser: no page stats of transaction ${f.name}: ${firstLine(e)}`));
+    };
+    // The innermost own transaction of this scope open when a long frame started at `at` (the
+    // page's wall clock, which is bt's own when the browser runs on this machine), the latest
+    // opened of several as deep.
+    const startedIn = (s, at) => {
+        const root = s.vu.__scope;
+        let found;
+        for (const f of s.statsFrames) {
+            if (f.root !== root || !(f.statsOpen <= at) || f.statsClose <= at) continue;
+            if (!found || f.depth > found.depth || f.depth === found.depth && f.statsOpen >= found.statsOpen) found = f;
+        }
+        return found;
+    };
+    const longFrame = (s, ps, e) => {
+        // The INP script's calls, and what the previous user's page did while it is reset.
+        if (!e || e.name !== stats.BINDING || s.resetting) return;
+        const r = stats.longFrame(e.payload);
+        if (!r) return;
+        const root = s.vu.__scope;
+        if (!s.longFrames || s.longFrames.root !== root) s.longFrames = {root, count: 0};
+        const n = ++s.longFrames.count;
+        if (n > LONG_FRAMES) {
+            if (n === LONG_FRAMES + 1) log.warn(`browser: more than ${LONG_FRAMES} long animation frames in this iteration; the rest are not shown`);
+            return;
+        }
+        const f = startedIn(s, r.epochMs);
+        const {url, ...rest} = r;
+        // The page's document then, as the page reported it.
+        const record = {page: pathOf(url || urlOf(ps.tab)), ...rest};
+        try { __browserLongFrame(f ? f.tx : -1, JSON.stringify(record)); }
+        catch (error) { log.warn("browser: a long animation frame is not shown: " + firstLine(error)); }
+    };
+
     // ---- page metrics: FCP, LCP, CLS, INP, DOMContentLoaded and Load of each page load ----
     // `browser-metrics.js` turns the page's events into metrics. A page load's metrics belong
     // to what was open on the main branch when its navigation started (as its document's
@@ -1231,7 +1380,8 @@
     const onMetric = (s, ps, method, params) => {
         const out = [];
         metrics.feed(ps.metrics, method, params, out);
-        if (method === "Runtime.bindingCalled" && metrics.outstanding(ps.metrics)) s.announced = __browserNow();
+        // An interaction's announcement; page stats' calls of their own binding are none.
+        if (method === "Runtime.bindingCalled" && params.name === metrics.BINDING && metrics.outstanding(ps.metrics)) s.announced = __browserNow();
         // A validation names the largest contentful element, while it is still there.
         if (method === "PerformanceTimeline.timelineEventAdded" && __browserCapture() & INSPECT) describe(ps, params.event);
         if (out.length) send(s, ps, out);
@@ -1352,11 +1502,16 @@
     };
     // The flow's end waits for body fetches still under way, at most BODY_TIMEOUT, so their
     // samples are recorded in the scope they ran in; before that, at most METRICS_WAIT for a
-    // page load's lifecycle metrics or an interaction's entry still to come.
+    // page load's lifecycle metrics or an interaction's entry still to come. A validation's
+    // long frames come after their frame was presented: the last transaction's are waited
+    // for first (`browser-stats.js`'s FLUSH), at most LONG_FRAME_SETTLE.
     const settle = (vu, run) => {
         const s = sessions.get(vu);
         if (!s) return run;
         const wait = async () => {
+            if (s.statsPages.size && !s.resetting) await Promise.all([...s.statsPages].map(ps =>
+                withTimeout(quietly(s, () => ps.cdp.send("Runtime.evaluate", {expression: stats.FLUSH, awaitPromise: true})), LONG_FRAME_SETTLE, "long frames")
+                    .catch(() => {})));
             if (s.metricPages.size && pendingMetrics(s)) await settleMetrics(s, METRICS_WAIT, true);
             if (s.fetching.size) { await Promise.allSettled([...s.fetching]); flush(s); }
             if ([...s.captures].some(ps => ps.film)) await settleFilm(s);
@@ -1580,6 +1735,8 @@
             if (old) own(() => old.close()).catch(() => {});
         } finally {
             s.handover = s.resetting = false;
+            // Where the new user's page stats count from.
+            for (const ps of s.statsPages) statsRead(s, ps);
         }
     });
     const connect = s => s.browser ? Promise.resolve(s.browser) : once(s, "browser", async () => {

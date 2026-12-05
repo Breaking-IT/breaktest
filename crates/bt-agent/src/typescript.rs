@@ -31,7 +31,7 @@ what this tool is for.
 - run_status reports what happened: outcome, every error with its cause (script errors with
   file, line and code; failed transactions with the page's URL, title, text and a screenshot
   file; failed requests with status, headers and a body excerpt), each transaction's request
-  count, and the engine log. It reads this session's validation, else the one Studio shows, so
+  count (browser: `page` stats), and the engine log. It reads this session's validation, else the one Studio shows, so
   "why did this fail?" after the user validated in Studio is answered with run_status. Drill down
   with run_event {index}, run_events {transaction}, run_log {level}, response_search.
 - Never ask the user to paste log lines, errors, requests or responses: the tools return them.
