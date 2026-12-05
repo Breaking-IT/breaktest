@@ -376,7 +376,12 @@ fn run_list(executable: &Path, args: &[&str]) -> Option<String> {
 
 /// The catalog of `agent` as `chat_models` returns it. `list` runs a list command and gives its
 /// output (none on failure).
-fn load(agent: &str, dirs: &Dirs, list: impl FnOnce(&[&str]) -> Option<String>) -> Value {
+fn load(
+    agent: &str,
+    dirs: &Dirs,
+    refresh: bool,
+    list: impl FnOnce(&[&str]) -> Option<String>,
+) -> Value {
     let mut catalog = Catalog::default();
     let setting = |path: PathBuf, key: &str| json_file(&path)?[key].as_str().map(str::to_owned);
     match agent {
@@ -384,16 +389,24 @@ fn load(agent: &str, dirs: &Dirs, list: impl FnOnce(&[&str]) -> Option<String>) 
             catalog.configured(
                 text_file(&dirs.codex.join("config.toml")).and_then(|t| toml_string(&t, "model")),
             );
-            let cache = text_file(&dirs.codex.join("models_cache.json"))
+            let live = refresh
+                .then(|| list(&["debug", "models"]))
+                .flatten()
                 .as_deref()
                 .and_then(codex_cache);
+            let source = if live.is_some() { "loaded" } else { "cache" };
+            let cache = live.or_else(|| {
+                text_file(&dirs.codex.join("models_cache.json"))
+                    .as_deref()
+                    .and_then(codex_cache)
+            });
             let status = match cache {
                 Some(cache) => {
                     for (id, label) in &cache.models {
                         catalog.add(id, label.as_deref());
                     }
                     catalog.efforts = cache.efforts;
-                    "cache"
+                    source
                 }
                 None if catalog.models.is_empty() => "none",
                 None => "configured",
@@ -420,6 +433,7 @@ fn load(agent: &str, dirs: &Dirs, list: impl FnOnce(&[&str]) -> Option<String>) 
         }
         "pi" | "opencode" | "cursor" => {
             let args: &[&str] = match agent {
+                "pi" if refresh => &["--list-models"],
                 "pi" => &["--offline", "--list-models"],
                 "opencode" => &["models"],
                 _ => &["--list-models"],
@@ -468,7 +482,7 @@ pub async fn chat_models(agent: String, refresh: bool) -> Result<Value, String> 
         let Some(dirs) = Dirs::from_env() else {
             return json!({"models": [], "status": "failed"});
         };
-        load(&found.id, &dirs, |args| {
+        load(&found.id, &dirs, refresh, |args| {
             let executable = found.executable()?;
             // OpenCode 2 lists through a private server, as the chat runs it; 1.x has no flag.
             let standalone =
@@ -476,6 +490,7 @@ pub async fn chat_models(agent: String, refresh: bool) -> Result<Value, String> 
             let args: Vec<&str> = args
                 .iter()
                 .copied()
+                .chain((found.id == "opencode" && !standalone && refresh).then_some("--refresh"))
                 .chain(standalone.then_some("--standalone"))
                 .collect();
             run_list(&executable, &args)
@@ -596,12 +611,12 @@ mod tests {
     fn codex_lists_its_cache_after_the_configured_model() {
         let root = tempfile::tempdir().unwrap();
         let dirs = dirs(root.path());
-        assert_eq!(load("codex", &dirs, NO_LIST)["status"], "none");
+        assert_eq!(load("codex", &dirs, false, NO_LIST)["status"], "none");
         write(
             dirs.codex.join("config.toml"),
             "# Codex\nmodel = \"gpt-b\" # mine\nmodel_reasoning_effort = \"medium\"\n[profiles.x]\nmodel = \"other\"\n",
         );
-        let configured = load("codex", &dirs, NO_LIST);
+        let configured = load("codex", &dirs, false, NO_LIST);
         assert_eq!(configured["status"], "configured");
         assert_eq!(configured["default"], "gpt-b");
         assert_eq!(configured["efforts"], json!(["low", "medium", "high"]));
@@ -614,11 +629,18 @@ mod tests {
                 {"slug":"bad\"slug","visibility":"list"}
             ]}"#,
         );
-        let cached = load("codex", &dirs, NO_LIST);
+        let cached = load("codex", &dirs, false, NO_LIST);
         assert_eq!(cached["status"], "cache");
         assert_eq!(ids(&cached), ["gpt-b", "gpt-a"]);
         assert_eq!(cached["models"][0], json!({"id":"gpt-b","label":"GPT-B"}));
         assert_eq!(cached["efforts"], json!(["low", "medium", "xhigh", "max"]));
+        let live = load("codex", &dirs, true, |args| {
+            assert_eq!(args, ["debug", "models"]);
+            Some(r#"{"models":[{"slug":"gpt-new"}]}"#.into())
+        });
+        assert_eq!(live["status"], "loaded");
+        assert_eq!(ids(&live), ["gpt-b", "gpt-new"]);
+        assert_eq!(load("codex", &dirs, true, |_| None), cached);
         assert_eq!(toml_string("model='x'", "model").as_deref(), Some("x"));
         assert_eq!(toml_string("[a]\nmodel=\"x\"", "model"), None);
     }
@@ -627,24 +649,24 @@ mod tests {
     fn claude_and_copilot_have_their_configured_model() {
         let root = tempfile::tempdir().unwrap();
         let dirs = dirs(root.path());
-        let claude = load("claude", &dirs, NO_LIST);
+        let claude = load("claude", &dirs, false, NO_LIST);
         assert_eq!(ids(&claude), CLAUDE_ALIASES);
         assert!(claude.get("default").is_none());
         write(dirs.claude.join("settings.json"), r#"{"model":"opus"}"#);
-        let claude = load("claude", &dirs, NO_LIST);
+        let claude = load("claude", &dirs, false, NO_LIST);
         assert_eq!(ids(&claude), ["opus", "fable", "sonnet"]);
         assert_eq!(
             (&claude["default"], &claude["status"]),
             (&json!("opus"), &json!("configured"))
         );
         assert_eq!(
-            load("copilot", &dirs, NO_LIST),
+            load("copilot", &dirs, false, NO_LIST),
             json!({"models":[],"status":"none"})
         );
         write(dirs.copilot.join("config.json"), r#"{"model":"gpt-x"}"#);
-        assert_eq!(load("copilot", &dirs, NO_LIST)["default"], "gpt-x");
+        assert_eq!(load("copilot", &dirs, false, NO_LIST)["default"], "gpt-x");
         assert_eq!(
-            load("antigravity", &dirs, NO_LIST),
+            load("antigravity", &dirs, false, NO_LIST),
             json!({"models":[],"status":"none"})
         );
     }
@@ -662,7 +684,7 @@ mod tests {
             openrouter  ~vendor/model-latest          1M       128K     yes       yes   \n\
             openrouter  vendor/model-a                200K     64K      no        yes   \n";
         let mut asked: Vec<String> = Vec::new();
-        let pi = load("pi", &dirs, |args| {
+        let pi = load("pi", &dirs, false, |args| {
             asked = args.iter().map(|a| a.to_string()).collect();
             Some(output.into())
         });
@@ -677,7 +699,7 @@ mod tests {
                 "openrouter/~vendor/model-latest"
             ]
         );
-        let failed = load("pi", &dirs, |_| None);
+        let failed = load("pi", &dirs, false, |_| None);
         assert_eq!(failed["status"], "failed");
         assert_eq!(ids(&failed), ["openrouter/vendor/model-a", "local/model-b"]);
     }
@@ -686,7 +708,7 @@ mod tests {
     fn opencode_and_cursor_list_lines() {
         let root = tempfile::tempdir().unwrap();
         let dirs = dirs(root.path());
-        let opencode = load("opencode", &dirs, |args| {
+        let opencode = load("opencode", &dirs, false, |args| {
             assert_eq!(args, ["models"]);
             Some("\u{1b}[32mlmstudio/qwen/qwen3-coder-30b\u{1b}[0m\nollama/qwen3:8b\nnot a model line\nnoslash\n".into())
         });
@@ -696,14 +718,14 @@ mod tests {
             ["lmstudio/qwen/qwen3-coder-30b", "ollama/qwen3:8b"]
         );
         assert_eq!(
-            load("opencode", &dirs, |_| Some("Error\n".into()))["status"],
+            load("opencode", &dirs, false, |_| Some("Error\n".into()))["status"],
             "failed"
         );
         write(
             dirs.cursor.join("cli-config.json"),
             r#"{"model":{"modelId":"auto"}}"#,
         );
-        let cursor = load("cursor", &dirs, |args| {
+        let cursor = load("cursor", &dirs, false, |args| {
             assert_eq!(args, ["--list-models"]);
             Some("Available models\n\nauto - Auto\ngpt-5 - GPT-5 (current)\nsonnet-4-thinking - Claude 4 Sonnet Thinking\nTip: use --model <id> - to switch\n".into())
         });

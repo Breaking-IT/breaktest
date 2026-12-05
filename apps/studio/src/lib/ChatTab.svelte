@@ -59,7 +59,6 @@
   let catalogRound=0;
   async function loadModels(currentAgent:string, refresh=false){
     const round=++catalogRound;
-    offered=null;
     let value:ModelCatalog;
     try{value=await (await backend).chatModels(currentAgent, refresh);}catch{value={models:[],status:'failed'};}
     if(round===catalogRound && agent===currentAgent)offered=value;
@@ -240,7 +239,7 @@
 {/snippet}
 <div class="chat-tab" role="tabpanel" id="chat-panel-{chatId}" aria-labelledby="chat-tab-{chatId}" hidden={!visible}>
   <div class="connection"><label title={agentFixed && chat.turns.length ? 'This conversation stays with its agent: open a new tab (+) for another' : undefined}>Agent <Dropdown aria-label="Chat agent" value={agent} onchange={value=>void pickAgent(value)} placeholder="Select agent" disabled={agentFixed||!agents.length} options={agents.map(value=>({value,label:label(value)}))}/></label>
-    {#if agent}<label>Model <Dropdown class="model-pick" aria-label="Chat model" value={choice.model ?? ''} unset={!choice.model} onchange={pickModel} disabled={chat.running||sending||!agents.length||agent==='antigravity'} options={modelOptions(agent,offered,choice)}/></label>{/if}
+    {#if agent}<label>Model <Dropdown searchable onopen={() => void loadModels(agent,true)} class="model-pick" aria-label="Chat model" value={choice.model ?? ''} unset={!choice.model} onchange={pickModel} disabled={chat.running||sending||!agents.length||agent==='antigravity'} options={modelOptions(agent,offered,choice)}/></label>{/if}
     {#if agent==='codex'}<label>Effort <Dropdown aria-label="Reasoning effort" value={choice.effort ?? ''} unset={!choice.effort} onchange={value=>setChoice({...choice,effort:value||undefined})} disabled={chat.running||sending||!agents.length} options={effortOptions(offered,choice)}/></label>{/if}
     <span class="connection-state">{discovering?'Looking for installed CLIs…':!agents.length?'No CLI detected':loading?'Restoring conversation…':chat.running?'Working…':chat.session?'Conversation connected':'Ready'}</span></div>
   {#if otherOpen}<form class="other-model" onsubmit={e=>{e.preventDefault();useOther();}}><input aria-label="Model name" placeholder="Model name, as the CLI takes it" bind:value={otherText} disabled={chat.running||sending} onkeydown={e=>{if(e.key==='Escape')otherOpen=false;e.stopPropagation();}}/><button type="submit" disabled={!otherText.trim()||chat.running||sending}>Use</button><button type="button" class="ghost" onclick={()=>otherOpen=false}>Cancel</button></form>{/if}
