@@ -74,6 +74,8 @@
   import CorrelationRules from "./lib/CorrelationRules.svelte";
   import ExportPack from "./lib/ExportPack.svelte";
   import OpenPack from "./lib/OpenPack.svelte";
+  import SaveAs from "./lib/SaveAs.svelte";
+  import { carryProjectSettings, isProjectPlan, savedAsNotes, unsavedBuffers, type ProjectSavedAs } from "./lib/save-as";
   import { droppedPack, isPack, unpackNotes } from "./lib/pack-open.ts";
   import { menuDispatcher, recentTarget } from "./lib/app-menu";
   import Backdrop from "./lib/Backdrop.svelte";
@@ -1088,6 +1090,7 @@
   let jmx = $state<(JmxImported & { source: string }) | null>(null);
   let jmxOpen = $state(false);
   let exportOpen = $state(false);
+  let saveAsOpen = $state(false);
   /** A JMX being converted, or why it could not be opened: shown over everything until done. */
   let jmxImport = $state<JmxImportState>(null);
   // Coding-agent CLIs on PATH (none in the browser), the one that translates imported scripts
@@ -1871,6 +1874,44 @@
     } catch (error) { message = String(error); }
   }
 
+  /** File › Save As…: the project saved into another folder, where Studio continues (SaveAs).
+   *  A plan in one file has no folder of its own: it is saved under another name. */
+  async function saveAs() {
+    if (!api || plan === null) return;
+    if (running) { message = "Stop the run before saving the project elsewhere"; return; }
+    if (isProjectPlan(plan)) { saveAsOpen = true; return; }
+    try {
+      const target = (await api.pickSavePlan(plan))?.replaceAll("\\", "/");
+      if (!target || target === plan) return;
+      await api.save(target, path === plan ? text : others[plan]?.text ?? await api.readFile(plan, false));
+      await openPath(target);
+      if (plan === target) message = `Saved as ${fileName}`;
+    } catch (error) { message = String(error); }
+  }
+
+  /** After Save As wrote the project: Studio continues in the new folder, on the file and the
+   *  section it was on, with what it remembers per project. */
+  async function savedAs(saved: ProjectSavedAs, includedResults: boolean) {
+    if (plan === null) return;
+    const from = plan, config = saved.config.replaceAll("\\", "/");
+    const file = activeFile, results = section === "results", at = selected ? nodeKey(selected) : "";
+    // Recordings whose requests were deleted without saving: the new project saved that.
+    const recordings = pendingRecordings.get(from);
+    carryProjectSettings(localStorage, from, config);
+    saveAsOpen = false;
+    await openPath(config);
+    // openPath shows its own failures in the status line.
+    if (plan !== config) return;
+    if (recordings?.size) { pendingRecordings.set(config, recordings); void cleanupSavedRecordings(); }
+    const node = at ? findNode(tree, at) : null;
+    if (node) await select(node, "none");
+    else if (file) await switchFile(file);
+    if (results) section = "results";
+    message = `Saved as ${base}`;
+    const told = savedAsNotes(saved, includedResults);
+    if (told.length) { notesTitle = "Project saved"; notes = told; }
+  }
+
   /** Back to the start screen. Unsaved changes are lost, after a question. */
   async function closeProject() {
     if (!api || plan === null) return;
@@ -1881,13 +1922,13 @@
     activeFile = ""; others = {}; text = savedText = checkedText = outlineText = "";
     lastShown = []; pendingLine = null;
     checked = { name: null, diagnostics: [], outline: [], tests: [] };
-    selected = null; removal = null; flags = []; flagSets = []; flagsOpen = false; jmx = null; jmxOpen = false; exportOpen = false; files = []; message = "";
+    selected = null; removal = null; flags = []; flagSets = []; flagsOpen = false; jmx = null; jmxOpen = false; exportOpen = false; saveAsOpen = false; files = []; message = "";
   }
 
   // The application menu (and its shortcuts) run the same actions as the buttons.
   const runMenu = menuDispatcher({
     "enable-editor-support": enableEditorSupport, "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
-    "import-har": () => (importing = "import"), "import-jmx": () => importJmx(), save: saveCurrent, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
+    "import-har": () => (importing = "import"), "import-jmx": () => importJmx(), save: saveCurrent, "save-as": saveAs, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
     "studio-settings": openSettings, "find-replace": findInCode, palette: () => (palette = true),
     "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
     ...Object.fromEntries(themes.map(({value}) => ["theme-" + value, () => theme = value])),
@@ -2797,7 +2838,7 @@
     { id: "import-neoload", title: "Import NeoLoad project…", hint: plan ? "add it to the open project" : "convert it to a plan beside the project", run: () => importJmx(true) },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
-    ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "close-project", title: "Close project", run: closeProject }, { id: "export-pack", title: "Export pack…", hint: "the project as one .btz archive, with or without its data files", run: () => (exportOpen = true) }] : []),
+    ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "save-as", title: "Save as…", hint: "the project in another folder, with or without its results; Studio continues there", keys: `${mod}⇧S`, run: saveAs }, { id: "close-project", title: "Close project", run: closeProject }, { id: "export-pack", title: "Export pack…", hint: "the project as one .btz archive, with or without its data files and its results", run: () => (exportOpen = true) }] : []),
     ...(jmx ? [{ id: "jmx-report", title: "Show JMX import report", hint: jmx.summary, run: () => (jmxOpen = true) }] : []),
     ...scriptMarkers.flatMap((m) => agents.map((agent) => ({ id: `translate-${m.line}-${agent}`, title: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, hint: `imported script · line ${m.line} · ${m.script}`, run: () => void translateHere(m, agent) }))),
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
@@ -2836,6 +2877,7 @@
       if (event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); runMenu("find-replace", "keyboard"); return; }
       if (event.shiftKey && event.key.toLowerCase() === "i") { event.preventDefault(); runMenu("import-jmx"); return; }
       if (event.altKey && event.code === "KeyS") { event.preventDefault(); runMenu("save-all"); return; }
+      if (event.shiftKey && event.key.toLowerCase() === "s") { event.preventDefault(); runMenu("save-as"); return; }
       const actions: Record<string, string> = { s: "save", o: "open-plan", i: "import-har", k: "palette", p: "palette", e: "toggle-mode", r: "run", ".": "stop", Enter: "validate" };
       if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected?.path[0] === "@ts") void toggleStep(selected); return; }
       const action = actions[event.key];
@@ -2847,7 +2889,7 @@
       help = true;
     } else if (event.key === "Escape") {
       // The floating validation panel hides when nothing else takes the key.
-      const other = help || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || exportOpen || packToOpen !== null || jmxImport !== null || notes.length > 0;
+      const other = help || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || exportOpen || saveAsOpen || packToOpen !== null || jmxImport !== null || notes.length > 0;
       help = false;
       if (!other && validationOpen && !validationDetached) closeValidation();
     }
@@ -3302,6 +3344,10 @@
   <ExportPack {api} {plan} folder={base} beforeExport={async () => !dirty || !!(await save())} onClose={() => (exportOpen = false)} />
 {/if}
 
+{#if saveAsOpen && api && plan}
+  <SaveAs {api} {plan} folder={base} buffers={() => unsavedBuffers(path, text, savedText, others)} onSaved={savedAs} onClose={() => (saveAsOpen = false)} />
+{/if}
+
 {#if jmx && jmxOpen}
   <ImportReport
     imported={jmx}
@@ -3383,7 +3429,7 @@
     <div class="sheet">
       <h3>Keyboard shortcuts</h3>
       <dl>
-        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / Code", `${mod}E`], ["Save", `${mod}S`], ["Save all", `${mod}⌥S`], ["Open plan", `${mod}O`], ["Import", `${mod}I`], ["Import JMX", `${mod}⇧I`], ["Go to Definition", "F12"], ["Find in code", `${mod}F`], ["This list", "?"]] as [what, keys]}
+        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / Code", `${mod}E`], ["Save", `${mod}S`], ["Save all", `${mod}⌥S`], ["Save as", `${mod}⇧S`], ["Open plan", `${mod}O`], ["Import", `${mod}I`], ["Import JMX", `${mod}⇧I`], ["Go to Definition", "F12"], ["Find in code", `${mod}F`], ["This list", "?"]] as [what, keys]}
           <dt>{what}</dt>
           <dd><kbd>{keys}</kbd></dd>
         {/each}

@@ -456,6 +456,64 @@ mod tests {
     }
 
     #[test]
+    fn a_held_directory_names_the_runs_to_copy_and_not_one_being_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(hold(&root.join("missing")).unwrap().is_none());
+        for id in ["done", "live"] {
+            fs::create_dir_all(root.join(id).join("data")).unwrap();
+            atomic_json(
+                &root.join(id).join("run.json"),
+                &json!({"id":id,"status":"finished"}),
+            )
+            .unwrap();
+            File::create(root.join(id).join("data/writer.lock")).unwrap();
+        }
+        // Not runs: a folder of the user's, and an edit's stage.
+        fs::create_dir(root.join("notes")).unwrap();
+        fs::create_dir(root.join(".bt-result-stage-x")).unwrap();
+        // What an interrupted edit left is settled first, as listing does.
+        ids_to_repair(root, &["done".into()]).unwrap();
+        let writer = File::options()
+            .write(true)
+            .open(root.join("live/data/writer.lock"))
+            .unwrap();
+        writer.lock().unwrap();
+        let held = hold(root).unwrap().unwrap();
+        assert!(!root.join(PENDING).exists());
+        assert_eq!(
+            held.runs().unwrap(),
+            HeldRuns {
+                saved: vec!["done".into()],
+                writing: vec!["live".into()]
+            }
+        );
+        drop(writer);
+        assert_eq!(held.runs().unwrap().saved, ["done", "live"]);
+        for name in [
+            ".index.lock",
+            ".edit.lock",
+            PUBLICATION_LOCK,
+            PENDING,
+            REPLACING,
+            ".bt-result-stage-x",
+            ".bt-previous-done",
+            ".publish-done.lock",
+            ".tmpAbC123",
+        ] {
+            assert!(working_entry(name), "{name}");
+        }
+        for name in [
+            "index.json",
+            "done",
+            ".done-studio-dashboard-v1.zst",
+            "notes",
+        ] {
+            assert!(!working_entry(name), "{name}");
+        }
+    }
+
+    #[test]
     fn portable_publication_recovers_interrupted_moves() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

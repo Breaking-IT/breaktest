@@ -295,8 +295,25 @@ To share a run, select it in **Results**, open **Edit**, and choose **Export res
 The single compressed `.btresult` file includes the saved dashboard, run metadata, and sealed database with its retained samples and errors. On another machine, choose **Import test result…** on Studio’s welcome screen (or run
 `bt results import`). The run then appears under **Saved results**, even without the original test script or project. To keep it in an open project instead, use **Results → Import result…**.
 
+**File › Save** (⌘S) saves the file in the editor, **Save All** (⌥⌘S) every changed file.
+**File › Save As…** (⇧⌘S) saves the whole project as a new folder and continues there. You
+give the folder its name and choose where it goes (it proposes `<project>-copy` beside the
+project). Every file in the project folder goes along, with the unsaved changes in place of
+the files they belong to, and the saved runs (`results/`) when **Include results** is ticked,
+as it is by default. The folder the project was in is only read, so it stays as it was on
+disk, unsaved changes not included. A folder that holds files is never written into: another
+name or location is asked for. The copy is written beside its place and moved
+there when it is complete, so a copy that fails leaves nothing and Studio stays in the open
+project. Not copied, since they are made again where needed: Studio's own `.bt/` folder (chat
+history included), `node_modules/` (the editor support is set up again), cache folders (those
+with a `CACHEDIR.TAG`), the results store's locks, and a run the engine is still writing. For
+a plan in one file, Save As saves that file under another name.
+
 To share a project, choose **File › Export pack…**: one `.btz` archive (`bt pack`) that `bt check`,
-`validate` and `run` open as it is, with or without its data files. **File › Open…** opens a
+`validate` and `run` open as it is, with or without its data files. Tick **Include results** to
+pack the saved runs too: unpacking the archive then gives the project with its results. They
+are left out by default, as a run loads the whole archive, and an archive holds at most 2 GiB;
+**Save As** copies a project with results of any size. **File › Open…** opens a
 `.btz` too (so does dropping one on the window, or passing it on the command line): Studio
 unpacks it into a project folder, by default a new folder named after the archive next to it,
 and opens that (`bt unpack` does the same). A folder that holds files is used only when you

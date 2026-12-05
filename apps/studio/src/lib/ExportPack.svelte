@@ -2,8 +2,12 @@
   // File › Export Pack…: packs the open project into one `.btz` archive (`bt pack`) that
   // `bt check`, `validate` and `run` open directly. The data files (the CSV files the flows
   // read) go in by default; left out, the archive lists them and a run reads each one from
-  // beside the archive, at its path in the project folder.
+  // beside the archive, at its path in the project folder. The saved runs go in when that is
+  // ticked (they are left out by default: a pack that only runs elsewhere has no use for
+  // them); unpacking such an archive gives the project with its results.
+  import { onMount } from "svelte";
   import type { Backend, PackExported } from "./backend.ts";
+  import { overPackLimit, resultsLabel, resultsSummary, type ResultsSummary } from "./save-as.ts";
 
   let { api, plan, folder, beforeExport, onClose }: {
     api: Backend;
@@ -17,6 +21,12 @@
   } = $props();
 
   let includeData = $state(true);
+  let includeResults = $state(false);
+  let results = $state<ResultsSummary | null>(null);
+  onMount(async () => {
+    try { results = resultsSummary(await api.history(plan, true)); }
+    catch { results = { runs: 0, bytes: null }; }
+  });
   let phase = $state<"ask" | "packing" | "done" | "failed">("ask");
   let result = $state<PackExported | null>(null);
   let error = $state("");
@@ -32,7 +42,7 @@
       const out = await api.pickSavePack(suggested);
       if (!out) return;
       phase = "packing";
-      result = await api.exportPack(plan, out.toLowerCase().endsWith(".btz") ? out : `${out}.btz`, includeData);
+      result = await api.exportPack(plan, out.toLowerCase().endsWith(".btz") ? out : `${out}.btz`, includeData, includeResults && !!results?.runs);
       phase = "done";
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -57,6 +67,13 @@
         <p>Data files left out; put them beside the archive at these paths before it runs:</p>
         <ul>{#each result.external as file (file)}<li><code>{file}</code></li>{/each}</ul>
       {/if}
+      {#if result.results}
+        <p>{result.results.runs.toLocaleString("en-US")} saved run{result.results.runs === 1 ? "" : "s"} packed; unpacking the archive gives the project with {result.results.runs === 1 ? "it" : "them"}.</p>
+        {#if result.results.leftOut.length}
+          <p>Left out, as the engine was still writing {result.results.leftOut.length === 1 ? "it" : "them"}:</p>
+          <ul>{#each result.results.leftOut as run (run)}<li><code>{run}</code></li>{/each}</ul>
+        {/if}
+      {/if}
       {#if result.warnings.length}
         <ul class="warnings">{#each result.warnings as warning (warning)}<li>{warning}</li>{/each}</ul>
       {/if}
@@ -69,6 +86,18 @@
         <span>
           Include data files
           <span class="dim">The CSV files the flows read. Leave them out for data that is large, private or supplied where the test runs: the archive then reads each one from beside it, at its path in the project folder.</span>
+        </span>
+      </label>
+      <label class="check" class:off={!results?.runs}>
+        <input type="checkbox" checked={includeResults && !!results?.runs} onchange={(event) => (includeResults = event.currentTarget.checked)} disabled={phase === "packing" || !results?.runs} />
+        <span>
+          Include results
+          <span class="dim">
+            {#if results === null}Looking for saved runs…
+            {:else if results.runs}{resultsLabel(results)}. With them, unpacking the archive gives the project with its results. Leave them out of a pack that only runs elsewhere: a run loads the whole archive.
+            {:else}The project has no saved runs.{/if}
+          </span>
+          {#if includeResults && results && overPackLimit(results)}<span class="warn">An archive holds at most 2 GB: these runs do not fit. File › Save As copies a project with results of any size.</span>{/if}
         </span>
       </label>
       {#if phase === "failed"}<pre class="error">{error}</pre>{/if}
@@ -91,6 +120,8 @@
   .check input { flex: none; margin-top: 3px; }
   .check > span { display: flex; flex-direction: column; gap: 2px; }
   .check .dim { font-size: 12px; }
+  .check.off { cursor: default; }
+  .check .warn { font-size: 12px; color: var(--warn, var(--bad)); }
   ul { margin: 0 0 10px; padding-left: 18px; font-size: 12px; }
   .warnings { color: var(--warn, var(--bad)); }
   .error { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--bad); font-size: 12px; }
