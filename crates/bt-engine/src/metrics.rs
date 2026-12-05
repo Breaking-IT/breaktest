@@ -147,6 +147,8 @@ struct KeptDetail {
 
 pub struct Stats {
     successful_by_second: BTreeMap<u64, u64>,
+    /// Exact successful timings at the resolution stored in BreakTest DB.
+    successful_ms: BTreeMap<i32, u64>,
     /// The histogram's values are in the selected load-run precision.
     pub times: Histogram<u64>,
     /// Sum of sample durations in the histogram's unit, independent of bucket rounding.
@@ -178,21 +180,40 @@ impl Stats {
     pub(crate) fn percentile_ms(&self, q: f64) -> f64 {
         self.ms(self.times.value_at_quantile(q) as f64)
     }
+    pub(crate) fn reported_percentiles(&self) -> [Option<f64>; 3] {
+        let n = self.count - self.errors;
+        if n == 0 {
+            return [None; 3];
+        }
+        // percentile_cont over the ordered successful samples, including ties.
+        let at = |rank: u64| {
+            let mut end = 0;
+            for (&ms, &count) in &self.successful_ms {
+                end += count;
+                if end > rank {
+                    return f64::from(ms);
+                }
+            }
+            unreachable!("rank exceeds successful sample count")
+        };
+        [0.50, 0.95, 0.99].map(|q| {
+            let position = q * (n - 1) as f64;
+            let low = at(position.floor() as u64);
+            Some((at(position.ceil() as u64) - low).mul_add(position.fract(), low))
+        })
+    }
+
     pub(crate) fn latency_bins(&self) -> Vec<(f64, u64)> {
-        self.times
-            .iter_recorded()
-            .map(|bin| {
-                (
-                    self.ms(bin.value_iterated_to() as f64),
-                    bin.count_at_value(),
-                )
-            })
+        self.successful_ms
+            .iter()
+            .map(|(&ms, &n)| (f64::from(ms), n))
             .collect()
     }
 
     pub(crate) fn new(precision: MetricsPrecision) -> Stats {
         Stats {
             successful_by_second: BTreeMap::new(),
+            successful_ms: BTreeMap::new(),
             times: Histogram::new(3).expect("histogram"),
             total_ticks: 0,
             micros_per_tick: micros_per_tick(precision),
@@ -207,6 +228,9 @@ impl Stats {
     pub(crate) fn merge_timings(&mut self, other: &Stats) {
         for (&second, &count) in &other.successful_by_second {
             *self.successful_by_second.entry(second).or_default() += count;
+        }
+        for (&ms, &count) in &other.successful_ms {
+            *self.successful_ms.entry(ms).or_default() += count;
         }
         self.total_ticks += other.total_ticks;
         self.count += other.count;
@@ -242,6 +266,7 @@ impl Stats {
     }
 
     fn json(&self, kind: Kind, name: &str, seconds: f64) -> serde_json::Value {
+        let [p50, p95, p99] = self.reported_percentiles();
         let mut row = serde_json::json!({
             "kind": kind.as_str(),
             "name": name,
@@ -249,9 +274,9 @@ impl Stats {
             "errors": self.errors,
             "avgMs": self.mean_ms(),
             "minMs": self.min_ms(),
-            "p50Ms": self.percentile_ms(0.50),
-            "p95Ms": self.percentile_ms(0.95),
-            "p99Ms": self.percentile_ms(0.99),
+            "p50Ms": p50,
+            "p95Ms": p95,
+            "p99Ms": p99,
             "maxMs": self.max_ms(),
             "perSecond": self.count as f64 / seconds,
             "reasons": self.reasons,
@@ -1034,7 +1059,15 @@ impl Recorder {
             stats.received += sample.received;
             stats.total_ticks += u128::from(ticks);
             let _ = stats.times.record(ticks);
-            if !sample.ok {
+            if sample.ok {
+                // Match the whole-millisecond response time written to BreakTest DB.
+                let ms = match self.precision {
+                    MetricsPrecision::Milliseconds => ticks,
+                    MetricsPrecision::Microseconds => ticks / 1000,
+                }
+                .min(i32::MAX as u64) as i32;
+                *stats.successful_ms.entry(ms).or_default() += 1;
+            } else {
                 stats.errors += 1;
                 let reason = sample.error.unwrap_or("failed");
                 let reason = reason.split('\n').next().unwrap_or(reason);
@@ -1279,11 +1312,17 @@ impl Summary {
                 // A page metric's score (CLS) is recorded times 1000 as milliseconds.
                 let score = kind == Kind::Custom && bt_sink::is_score(name);
                 let human = |d: Duration| if score { score_text(d) } else { human(d) };
-                let at = |q: f64| {
-                    human(Duration::from_micros(
-                        stats.times.value_at_quantile(q) * stats.micros_per_tick,
-                    ))
-                };
+                let [p50, p95, p99] = stats.reported_percentiles().map(|value| {
+                    value
+                        .map(|ms| {
+                            if score {
+                                format!("{:.3}", ms / 1000.0)
+                            } else {
+                                format!("{ms:.2} ms")
+                            }
+                        })
+                        .unwrap_or_else(|| "—".into())
+                });
                 let shown: String = name.chars().take(width).collect();
                 writeln!(
                     f,
@@ -1291,9 +1330,9 @@ impl Summary {
                     stats.count,
                     stats.errors,
                     human(Duration::from_micros(stats.mean_us() as u64)),
-                    at(0.50),
-                    at(0.95),
-                    at(0.99),
+                    p50,
+                    p95,
+                    p99,
                     human(Duration::from_micros(
                         stats.times.max() * stats.micros_per_tick
                     )),
@@ -1537,7 +1576,13 @@ mod timing_tests {
             live_sum as f64 / 4.0 / 1000.0
         );
         assert_eq!(row["minMs"].as_f64(), Some(0.0));
-        assert!(row["p95Ms"].as_f64().unwrap() < 188.0);
+        assert_eq!(
+            row["p95Ms"].as_f64(),
+            Some(match precision {
+                MetricsPrecision::Milliseconds => 187.0,
+                MetricsPrecision::Microseconds => 186.0,
+            })
+        );
     }
 }
 

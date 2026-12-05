@@ -15,7 +15,11 @@
 //! event has its `index` for `run_event`. A failed browser transaction or browser request
 //! carries `console`: the browser console lines of that transaction (errors) or that mention
 //! the request's URL. `console {errors, warnings, entries[], more?}` lists the validation's
-//! browser console, errors first.
+//! browser console, errors first. A browser transaction's entry in `transactions[]` has `page`
+//! when the validation measured it: `{cpuMs, scriptMs, layoutMs, styleMs, blockingMs, longFrames,
+//! worst {ms, blockingMs, cause?}, elements, nodes, listeners, heapMb}`, each left out when not
+//! known (the main thread's time in the transaction, the long animation frames that blocked it
+//! and the state of its first page at its end; `worst` is the frame with the most blocking).
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -85,6 +89,8 @@ pub fn is_log(event: &Value) -> bool {
                 | "flow"
                 | "browserMark"
                 | "browserConsole"
+                | "browserStats"
+                | "browserLongFrame"
                 | "held"
                 | "paused"
                 | "resumed"
@@ -597,6 +603,7 @@ pub fn report(
         .filter(|e| transaction(e))
         .count()
         .saturating_sub(TRANSACTIONS);
+    let page_stats = PageStats::new(events);
     let tx_lines: Vec<Value> = events
         .iter()
         .enumerate()
@@ -610,6 +617,9 @@ pub fn report(
             }
             if !e["transaction"].is_null() {
                 line["parent"] = e["transaction"].clone();
+            }
+            if let Some(page) = page_stats.of(e) {
+                line["page"] = page;
             }
             line
         })
@@ -724,6 +734,118 @@ impl<'a> RequestCounts<'a> {
     }
 }
 
+/// A number rounded to whole units, as JSON; None when it is not a number.
+fn whole(value: &Value) -> Option<Value> {
+    value.as_f64().map(|n| json!(n.round() as i64))
+}
+
+/// The last path segment of a script's URL: `https://x.test/js/app.js?v=3` is `app.js`.
+fn url_file(url: &str) -> Option<&str> {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let path = path.trim_end_matches('/');
+    let file = path.rsplit('/').next().unwrap_or("");
+    (!file.is_empty() && !file.ends_with(':')).then_some(file)
+}
+
+/// What a long frame's longest script was, in a few words: its function, else its invoker,
+/// and the file of its URL (`hydrate · app.js`). None without scripts or names.
+fn frame_cause(frame: &Value) -> Option<String> {
+    let script = frame["scripts"].as_array()?.iter().max_by(|a, b| {
+        let d = |s: &Value| s["durationMs"].as_f64().unwrap_or(0.0);
+        // The first of equally long ones (the list is longest first).
+        d(a).total_cmp(&d(b)).then(std::cmp::Ordering::Greater)
+    })?;
+    let text = |key: &str| script[key].as_str().filter(|t| !t.is_empty());
+    let parts: Vec<String> = [
+        text("function").or(text("invoker")).map(|t| short(t, 60)),
+        text("url").and_then(url_file).map(|f| short(f, 60)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The page stats of each transaction, by its id: its `browserStats` and its long frames.
+/// Long frames without a `transactionId` belong to no transaction and are left out.
+#[derive(Default)]
+struct PageStats<'a> {
+    stats: std::collections::HashMap<&'a str, &'a Value>,
+    frames: std::collections::HashMap<&'a str, Vec<&'a Value>>,
+}
+
+impl<'a> PageStats<'a> {
+    fn new(events: &'a [Value]) -> Self {
+        let mut found = Self::default();
+        for e in events {
+            let Some(id) = e["transactionId"].as_str() else {
+                continue;
+            };
+            match e["type"].as_str() {
+                Some("browserStats") => {
+                    found.stats.insert(id, e);
+                }
+                Some("browserLongFrame") => found.frames.entry(id).or_default().push(e),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// The compact `page` object of transaction `tx`; None when it has neither.
+    fn of(&self, tx: &Value) -> Option<Value> {
+        let id = tx["transactionId"].as_str()?;
+        let stats = self.stats.get(id).copied();
+        let frames = self.frames.get(id).filter(|f| !f.is_empty());
+        if stats.is_none() && frames.is_none() {
+            return None;
+        }
+        let mut page = serde_json::Map::new();
+        let mut put = |key: &str, value: Option<Value>| {
+            if let Some(value) = value {
+                page.insert(key.to_owned(), value);
+            }
+        };
+        if let Some(stats) = stats {
+            put("cpuMs", whole(&stats["cpu"]["taskMs"]));
+            put("scriptMs", whole(&stats["cpu"]["scriptMs"]));
+            put("layoutMs", whole(&stats["cpu"]["layoutMs"]));
+            put("styleMs", whole(&stats["cpu"]["styleMs"]));
+        }
+        if let Some(frames) = frames {
+            let blocking = |f: &Value| f["blockingMs"].as_f64().unwrap_or(0.0);
+            let total: f64 = frames.iter().map(|f| blocking(f)).sum();
+            put("blockingMs", Some(json!(total.round() as i64)));
+            put("longFrames", Some(json!(frames.len())));
+            let worst = frames.iter().copied().fold(frames[0], |best, f| {
+                if blocking(f) > blocking(best) {
+                    f
+                } else {
+                    best
+                }
+            });
+            let mut entry =
+                json!({"ms":whole(&worst["durationMs"]),"blockingMs":whole(&worst["blockingMs"])});
+            if let Some(cause) = frame_cause(worst) {
+                entry["cause"] = cause.into();
+            }
+            put("worst", Some(entry));
+        }
+        if let Some(first) = stats.and_then(|s| s["pages"].get(0)) {
+            put("elements", first["elements"].as_u64().map(Into::into));
+            put("nodes", first["nodes"].as_u64().map(Into::into));
+            put("listeners", first["listeners"].as_u64().map(Into::into));
+            put(
+                "heapMb",
+                first["heapUsed"]
+                    .as_f64()
+                    .map(|b| json!((b / 1048576.0 * 10.0).round() / 10.0)),
+            );
+        }
+        (!page.is_empty()).then(|| Value::Object(page))
+    }
+}
+
 /// A request announced but never finished: what the run was doing when it ended.
 fn unfinished(events: &[Value]) -> Option<Value> {
     let mut open: Vec<(usize, String)> = Vec::new();
@@ -782,6 +904,27 @@ fn fit(mut out: Value) -> Value {
             items.pop();
         }
         out["console"]["more"] = (out["console"]["more"].as_u64().unwrap_or(0) + 1).into();
+    }
+    // The page stats of the transactions, the later ones first: their worst frame, then all.
+    let count = out["transactions"].as_array().map_or(0, Vec::len);
+    for drop in ["worst", "page"] {
+        for i in (0..count).rev() {
+            if size(&out) <= REPORT_BYTES {
+                return out;
+            }
+            match drop {
+                "worst" => {
+                    if let Some(page) = out["transactions"][i]["page"].as_object_mut() {
+                        page.remove("worst");
+                    }
+                }
+                _ => {
+                    if let Some(line) = out["transactions"][i].as_object_mut() {
+                        line.remove("page");
+                    }
+                }
+            }
+        }
     }
     for list in ["transactions", "log", "errors"] {
         while size(&out) > REPORT_BYTES && out[list].as_array().is_some_and(|a| a.len() > 1) {
@@ -895,6 +1038,19 @@ pub fn studio_events(validation: &Value) -> Vec<Value> {
     for entry in validation["console"].as_array().into_iter().flatten() {
         if entry["type"] == "browserConsole" {
             out.push(entry.clone());
+        }
+    }
+    // The page stats of its browser transactions and their long frames.
+    for (key, kind) in [
+        ("stats", "browserStats"),
+        ("longFrames", "browserLongFrame"),
+    ] {
+        for entry in validation[key].as_array().into_iter().flatten() {
+            if entry.is_object() {
+                let mut event = entry.clone();
+                event["type"] = kind.into();
+                out.push(event);
+            }
         }
     }
     let diagnostics = validation["diagnostics"].as_array();
@@ -1275,6 +1431,237 @@ mod tests {
         assert_eq!(lines[2]["name"], "Old");
         assert_eq!(lines[2]["requests"], 1);
         assert_eq!(lines[3]["requests"], 0);
+    }
+
+    fn stats_event(id: &str) -> Value {
+        json!({"type":"browserStats","transactionId":id,"transaction":"Checkout","cpu":{"taskMs":355.7,"scriptMs":269.4,"layoutMs":10.9,"styleMs":2.2},
+            "layouts":1,"styleRecalcs":3,
+            "pages":[{"page":"/checkout","elements":5006,"nodes":10017,"listeners":14,"documents":2,"frames":1,"heapUsed":25737720,"heapTotal":28819456},
+                     {"page":"/other","elements":1,"nodes":2,"listeners":3,"documents":1,"frames":1,"heapUsed":1,"heapTotal":2}]})
+    }
+    fn frame_event(id: Option<&str>, duration: f64, blocking: f64, scripts: Value) -> Value {
+        let mut e = json!({"type":"browserLongFrame","page":"/checkout","startMs":10.0,"durationMs":duration,"blockingMs":blocking,"scripts":scripts});
+        if let Some(id) = id {
+            e["transactionId"] = id.into();
+        }
+        e
+    }
+    fn page_events() -> Vec<Value> {
+        vec![
+            json!({"type":"sample","kind":"transaction","name":"Checkout","ok":true,"ms":400.0,"transactionId":"t1","protocol":"browser"}),
+            json!({"type":"sample","kind":"transaction","name":"Plain","ok":true,"ms":5.0,"transactionId":"t2"}),
+            stats_event("t1"),
+            frame_event(
+                Some("t1"),
+                120.4,
+                70.2,
+                json!([{"function":"hydrate","url":"https://shop.test/static/app.js?v=3","durationMs":90.0},{"invoker":"BUTTON#buy.onclick","durationMs":10.0}]),
+            ),
+            frame_event(
+                Some("t1"),
+                200.0,
+                150.0,
+                json!([{"invoker":"Window.requestAnimationFrame","url":"https://shop.test/js/vendor.js","durationMs":30.0},{"function":"small","durationMs":5.0}]),
+            ),
+            frame_event(Some("t1"), 80.0, 30.0, json!([])),
+            // Belongs to no transaction (or one that is not listed): ignored.
+            frame_event(None, 900.0, 800.0, json!([])),
+            frame_event(Some("gone"), 900.0, 800.0, json!([])),
+        ]
+    }
+
+    #[test]
+    fn a_transaction_with_page_stats_gets_a_compact_page_object() {
+        let out = report(
+            &page_events(),
+            "agent",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &none(),
+        );
+        let page = &out["transactions"][0]["page"];
+        assert_eq!(
+            page,
+            &json!({"cpuMs":356,"scriptMs":269,"layoutMs":11,"styleMs":2,
+                "blockingMs":250,"longFrames":3,
+                "worst":{"ms":200,"blockingMs":150,"cause":"Window.requestAnimationFrame · vendor.js"},
+                "elements":5006,"nodes":10017,"listeners":14,"heapMb":24.5}),
+            "{out:#}"
+        );
+        // One without either has none.
+        assert!(out["transactions"][1].get("page").is_none());
+    }
+
+    #[test]
+    fn the_cause_of_a_long_frame_is_its_longest_script_in_a_few_words() {
+        let frame = |scripts: Value| frame_cause(&json!({"scripts":scripts}));
+        assert_eq!(
+            frame(
+                json!([{"function":"hydrate","url":"https://x.test/a/app.js?v=3#h","durationMs":90},{"function":"other","durationMs":10}])
+            ),
+            Some("hydrate · app.js".into())
+        );
+        // Longest wins even when it is not first; the invoker stands in for a missing function.
+        assert_eq!(
+            frame(json!([{"function":"a","durationMs":1},{"invoker":"IMG.onload","durationMs":9}])),
+            Some("IMG.onload".into())
+        );
+        assert_eq!(frame(json!([{"durationMs":1}])), None);
+        assert_eq!(frame(json!([])), None);
+        assert_eq!(frame_cause(&json!({})), None);
+    }
+
+    #[test]
+    fn a_transaction_with_only_long_frames_or_only_stats_leaves_out_what_it_lacks() {
+        let mut only_frames = page_events();
+        only_frames.retain(|e| e["type"] != "browserStats");
+        let out = report(
+            &only_frames,
+            "agent",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &none(),
+        );
+        let page = out["transactions"][0]["page"].as_object().unwrap();
+        assert!(page.get("cpuMs").is_none() && page.get("nodes").is_none());
+        assert_eq!(page["longFrames"], 3);
+        let mut only_stats = page_events();
+        only_stats.retain(|e| e["type"] != "browserLongFrame");
+        let out = report(
+            &only_stats,
+            "agent",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &none(),
+        );
+        let page = out["transactions"][0]["page"].as_object().unwrap();
+        assert_eq!(page["cpuMs"], 356);
+        assert!(page.get("worst").is_none() && page.get("blockingMs").is_none());
+        // A frame without scripts has a worst frame without a cause.
+        let out = report(
+            &[
+                json!({"type":"sample","kind":"transaction","name":"T","ok":true,"ms":1.0,"transactionId":"t"}),
+                frame_event(Some("t"), 90.0, 40.0, json!([])),
+            ],
+            "agent",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &none(),
+        );
+        assert_eq!(
+            out["transactions"][0]["page"]["worst"],
+            json!({"ms":90,"blockingMs":40})
+        );
+    }
+
+    #[test]
+    fn studios_page_stats_give_the_same_page_object() {
+        let events = page_events();
+        let validation = json!({
+            "samples":[events[0].clone(), events[1].clone()],
+            "stats":[stats_event("t1")],
+            "longFrames":events[3..].to_vec(),
+        });
+        let studio = report(
+            &studio_events(&validation),
+            "studio",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &none(),
+        );
+        let agent = report(
+            &events,
+            "studio",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &none(),
+        );
+        assert_eq!(studio["transactions"], agent["transactions"], "{studio:#}");
+        assert!(studio["transactions"][0].get("page").is_some());
+        // The events carry their type even when the snapshot's entries do not.
+        let mut untyped = validation.clone();
+        untyped["stats"][0].as_object_mut().unwrap().remove("type");
+        assert!(
+            studio_events(&untyped)
+                .iter()
+                .any(|e| e["type"] == "browserStats")
+        );
+        // A Studio that sends neither gives no page object.
+        let old = json!({"samples":[events[0].clone()]});
+        let out = report(
+            &studio_events(&old),
+            "studio",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &none(),
+        );
+        assert!(out["transactions"][0].get("page").is_none());
+    }
+
+    #[test]
+    fn the_report_with_page_stats_for_every_transaction_stays_in_budget() {
+        let mut events = vec![];
+        for i in 0..TRANSACTIONS {
+            let id = format!("t{i}");
+            events.push(json!({"type":"sample","kind":"transaction","name":format!("Step {i}"),"ok":true,"ms":400.0,"transactionId":id,"protocol":"browser"}));
+            events.push(stats_event(&id));
+            for _ in 0..5 {
+                events.push(frame_event(
+                    Some(&id),
+                    120.0,
+                    70.0,
+                    json!([{"function":"f".repeat(500),"url":format!("https://shop.test/{}.js", "u".repeat(500)),"durationMs":90.0}]),
+                ));
+            }
+        }
+        for i in 0..200 {
+            events.push(
+                json!({"type":"stderr","message":format!("[info] line {i} {}", "x".repeat(200))}),
+            );
+        }
+        let out = report(
+            &events,
+            "agent",
+            "finished",
+            exit(0).as_ref(),
+            None,
+            &none(),
+        );
+        assert!(
+            out.to_string().len() <= REPORT_BYTES,
+            "{}",
+            out.to_string().len()
+        );
+        // Trimming starts from the last transaction, so the first keeps its page object, which
+        // is small (the cause is cut).
+        let page = out["transactions"][0]["page"].to_string();
+        assert!(page.len() < 600, "{page}");
+        // A report crowded by failed requests loses page objects, then transactions, but fits.
+        let mut crowded = events.clone();
+        for i in 0..30 {
+            crowded.push(json!({"type":"sample","kind":"request","name":format!("GET /{i}"),"ok":false,"status":500,"ms":1.0,"error":"status 500","url":format!("https://shop.test/{i}"),
+                "responseBody":"z".repeat(20_000),"requestHeaders":"x-pad: 1\n".repeat(400)}));
+        }
+        let out = report(
+            &crowded,
+            "agent",
+            "finished",
+            exit(1).as_ref(),
+            None,
+            &none(),
+        );
+        assert!(
+            out.to_string().len() <= REPORT_BYTES,
+            "{}",
+            out.to_string().len()
+        );
     }
 
     #[test]

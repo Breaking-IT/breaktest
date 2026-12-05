@@ -159,6 +159,15 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     };
   };
 
+  // What the transaction cost the browser, sent as it closes: the main thread's time and the
+  // pages' state at its end (`browserStats`), and a long animation frame that blocked it (`browserLongFrame`).
+  type PageState = { page: string; elements?: number; nodes: number; listeners: number; documents: number; frames: number; heapUsed: number; heapTotal: number };
+  const pageStats = (tx: { id: string; name: string }, cpu: [number, number, number, number], counts: [number, number], pages: PageState[]): EngineEvent =>
+    ({ type: "browserStats", transactionId: tx.id, transaction: tx.name, flowId, flowName, cpu: { taskMs: cpu[0], scriptMs: cpu[1], layoutMs: cpu[2], styleMs: cpu[3] }, layouts: counts[0], styleRecalcs: counts[1], pages });
+  const longFrame = (tx: { id: string; name: string }, page: string, at: number, durationMs: number, blockingMs: number, scripts?: { invoker?: string; invokerType?: string; url?: string; function?: string; durationMs: number }[]): EngineEvent =>
+    ({ type: "browserLongFrame", transactionId: tx.id, transaction: tx.name, flowId, flowName, page, startMs: at, durationMs, blockingMs, scripts });
+  const MiB = 1048576;
+
   // An event stream's record: its response's headers, no body (its events follow it).
   const stream: Partial<Sample> = { responseHeaders: "HTTP/2 200\ncontent-type: text/event-stream\ncache-control: no-cache\n", responseBody: null, received: 160,
     responseBodyUnavailable: "an event stream: its body is its server-sent events, shown as they arrived" };
@@ -217,6 +226,10 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     metric(shop, "Load", 131, s),
     // Its analytics beacon is ignored and two ad requests are blocked: counts, not rows.
     transaction(shop, 136, { screenshot: MOCK_SCREENSHOT, filtered: [{ pattern: "*.doubleclick.net", blocked: 2, ignored: 0 }, { pattern: "**/collect?*", blocked: 0, ignored: 1 }] }),
+    pageStats(shop, [118, 61, 14, 9], [6, 11], [{ page: "/", elements: 1240, nodes: 2318, listeners: 164, documents: 2, frames: 2, heapUsed: 11.4 * MiB, heapTotal: 18 * MiB }]),
+    longFrame(shop, "/", s + 74, 112, 62, [{ invoker: "Window.onload", invokerType: "event-listener", url: `${origin}/assets/app.js?v=8f3e1c`, function: "hydrate", durationMs: 71 }, { invoker: "SCRIPT", invokerType: "classic-script", url: `${origin}/assets/vendor.js`, durationMs: 18 }]),
+    // A long frame can arrive after its transaction's stats.
+    longFrame(shop, "/", s + 120, 64, 14, [{ invoker: "TimerHandler:setTimeout", invokerType: "user-callback", url: `${origin}/assets/app.js?v=8f3e1c`, durationMs: 39 }]),
     // Late: they finish after the transaction's event, and belong to it all the same.
     request(shop, "GET", "/img/lazy/product-teaser-1.jpg", "image", s + 128, 64),
     request(shop, "GET", "/img/lazy/product-teaser-2.jpg", "image", s + 129, 71),
@@ -241,6 +254,7 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
     say(cart, "error", "network", "Failed to load resource: net::ERR_FAILED", clock + 49.2, api),
     say(cart, "warning", "console", "recommendations unavailable TypeError: Failed to fetch", clock + 49.5, `${origin}/assets/app.js?v=8f3e1c`, 1042),
     metric(cart, "INP", 88, clock), transaction(cart, 52, { screenshot: MOCK_SCREENSHOT }),
+    pageStats(cart, [47, 22, 6, 3], [2, 4], [{ page: "/", elements: 1262, nodes: 2351, listeners: 171, documents: 2, frames: 2, heapUsed: 12.1 * MiB, heapTotal: 18 * MiB }]),
   );
   clock += 60;
 
@@ -256,7 +270,12 @@ function browserEvents(options: StreamOptions): EngineEvent[] {
   }
   const galleryEnd = 45 + many * 1.5 + 40;
   events.push(mark(gallery, "load", clock + galleryEnd - 2), metric(gallery, "Load", galleryEnd - 2, clock), transaction(gallery, galleryEnd, { screenshot: MOCK_SCREENSHOT }),
-    metric(gallery, "LCP", 74, clock, { url: `${origin}/img/products/1000/thumbnail-400x400.jpg`, element: "img" }), metric(gallery, "CLS", 0, clock));
+    metric(gallery, "LCP", 74, clock, { url: `${origin}/img/products/1000/thumbnail-400x400.jpg`, element: "img" }), metric(gallery, "CLS", 0, clock),
+    // Two pages (the gallery opened a pop-up), the second without an element count.
+    pageStats(gallery, [96, 38, 21, 12], [9, 16], [
+      { page: "/gallery", elements: 3480 + many * 3, nodes: 7120 + many * 6, listeners: 412, documents: 3, frames: 3, heapUsed: 24.8 * MiB, heapTotal: 33 * MiB },
+      { page: "/gallery/zoom", nodes: 640, listeners: 22, documents: 1, frames: 1, heapUsed: 780 * 1024, heapTotal: 2.5 * MiB },
+    ]));
   clock += galleryEnd + 200;
 
   // No browser call: no screenshot.

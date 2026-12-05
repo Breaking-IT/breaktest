@@ -350,6 +350,49 @@ impl Embedded {
         .unwrap_or_else(|_| Err("500 storage engine panicked".into()))
     }
 
+    /// Run-wide percentiles of successful timings, for samplers and transactions respectively.
+    /// Retained SQL snapshots contain final aggregates but no latency distributions.
+    pub fn pooled_percentiles(&self, id: &str) -> Result<(Value, Value)> {
+        crate::engine::memory::admit("/query")?;
+        let run = self.0.load(id)?;
+        let state = run.state.read().map_err(|_| "503 run lock poisoned")?;
+        if state.halted {
+            return Err("503 run halted".into());
+        }
+        if state.root.join(retained::NAME).exists() {
+            return Ok((Value::Null, Value::Null));
+        }
+        let engine = state.engine.as_ref().ok_or("409 shared engine required")?;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut requests = Hist::default();
+            // Read the same success histograms as the per-sampler final statistics.
+            // They remain available when the raw requests are cleared.
+            for stream in ["histograms_1s", storage::live::SUCCESS_HISTOGRAMS] {
+                engine.scan_projected(stream, 0, i64::MAX, &[0, 3], |row| {
+                    for (ms, count) in stats::hist_decode(row[3].as_ref().unwrap()) {
+                        requests.add(ms, count);
+                    }
+                });
+            }
+            for groups in state.open_groups.values() {
+                for group in groups.values() {
+                    requests.merge(&group.success);
+                }
+            }
+            let mut transactions = Hist::default();
+            engine.scan_projected("transactions", 0, i64::MAX, &[0, 3, 4, 7], |row| {
+                if row[3].is_some()
+                    && row[4].as_deref() == Some(&[1])
+                    && let Some(ms) = &row[7]
+                {
+                    transactions.add(i32v(ms), 1);
+                }
+            });
+            (stats::percentiles(&requests), stats::percentiles(&transactions))
+        }))
+        .map_err(|_| "503 invalid latency distribution".into())
+    }
+
     /// Counts and exact histograms for [start_us, end_us), per (transaction, sampler), or per
     /// transaction with `sampler` absent. Enterprise's `window_statistics` also bins failed
     /// timings; final statistics use successful timings only, and so do these.

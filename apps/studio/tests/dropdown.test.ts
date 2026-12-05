@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { moveIndex, typeahead, TypeBuffer, placeList, type DropdownOption } from "../src/lib/dropdown.ts";
+import { filterOptions, moveIndex, typeahead, TypeBuffer, placeList, type DropdownOption } from "../src/lib/dropdown.ts";
 
 const options: DropdownOption[] = [
   { value: "", label: "Default (auto)" },
@@ -65,4 +65,16 @@ test("the list opens below, flips up when there is more room above, and scrolls 
   assert.equal(tight.maxHeight, 200 - 84 - 3 - 6, "no room either way: below, as high as fits");
   const right = placeList({ top: 100, bottom: 124, left: 950, width: 40 }, 100, 200, viewport);
   assert.equal(right.left, 1000 - 6 - 200, "kept inside the window's right edge");
+});
+
+test("model searches match partial IDs and display names", () => {
+  const models = [
+    {value: "", label: "Default", hint: "vendor/fast-v2, as configured"},
+    {value: "vendor/fast-v2", label: "vendor/fast-v2", hint: "Swift Runner"},
+  ];
+  for (const query of ["FAST", " runner "]) {
+    assert.deepEqual(filterOptions(models, query), [models[1]]);
+  }
+  assert.deepEqual(filterOptions(models, "missing"), []);
+  assert.deepEqual(filterOptions(models, ""), models);
 });

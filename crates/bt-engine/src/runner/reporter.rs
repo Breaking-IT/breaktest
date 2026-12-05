@@ -228,7 +228,10 @@ impl Reporter {
                     .into_iter()
                     .map(|(key, mut w)| {
                         let (kind, name, parent) = &key;
-                        let stats = cumulative.get(&key);
+                        let [p50, p95, p99] = cumulative
+                            .get(&key)
+                            .map(|s| s.reported_percentiles())
+                            .unwrap_or_default();
                         let points = w.points.make_contiguous();
                         points.sort_by_key(|p| p.0);
                         let mut row = serde_json::json!({
@@ -241,9 +244,9 @@ impl Reporter {
                             "avgMs": w.total_us as f64 / w.count.max(1) as f64 / 1000.0,
                             "minMs": w.min_us as f64 / 1000.0,
                             "maxMs": w.max_us as f64 / 1000.0,
-                            "p50Ms": stats.map(|s| s.percentile_ms(0.50)),
-                            "p95Ms": stats.map(|s| s.percentile_ms(0.95)),
-                            "p99Ms": stats.map(|s| s.percentile_ms(0.99)),
+                            "p50Ms": p50,
+                            "p95Ms": p95,
+                            "p99Ms": p99,
                         });
                         if let Some(values) = bins.remove(&key) {
                             row["latencyBins"] = serde_json::json!(values);
