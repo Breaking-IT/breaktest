@@ -569,10 +569,8 @@ fn a_browser_flow_needs_a_reachable_server_of_its_version() {
     };
     assert!(message(Options::new()).contains("pass --browser-endpoint"));
     assert!(message(Options::new().browser_endpoint("http://127.0.0.1:9/")).contains("ws://"));
-    let closed = bt_test_support::free_port();
     assert!(
-        message(Options::new().browser_endpoint(format!("ws://127.0.0.1:{closed}/")))
-            .contains("cannot connect")
+        message(Options::new().browser_endpoint("ws://127.0.0.1:0/")).contains("cannot connect")
     );
     let refusing = server(Some(
         "HTTP/1.1 428 Precondition Required\r\n\r\nPlaywright version mismatch:\n  - server version: v1.57\n",
@@ -589,26 +587,23 @@ fn a_browser_flow_needs_a_reachable_server_of_its_version() {
 fn a_stop_latched_before_the_first_browser_call_ends_the_iteration() {
     let server = server(None);
     let dir = bt_test_support::TestDir::new("browser-latched");
-    let closed = bt_test_support::free_port();
     let loaded = plan(
         &dir,
-        &format!(
-            r#"
-        await vu.transaction("started", async () => {{}});
-        if (vu.iteration === 0) {{
+        r#"
+        await vu.transaction("started", async () => {});
+        if (vu.iteration === 0) {
             await vu.page();
-        }} else {{
+        } else {
             await vu.parallel([
-                () => vu.get("http://127.0.0.1:{closed}/", {{name: "refused"}}),
-                async () => {{
+                () => vu.get("http://127.0.0.1:0/", {name: "refused"}),
+                async () => {
                     await vu.sleep("300ms");
                     const page = await vu.page();
                     await page.goto("http://127.0.0.1:9/never");
-                }},
+                },
             ]);
-        }}
-        "#
-        ),
+        }
+        "#,
         json!({"browser": true, "newUserEachIteration": false, "onError": "stop"}),
         json!({"flow": "main", "loops": 3}),
     );
