@@ -209,7 +209,7 @@ pub fn screenshot_args(index: usize, event: &Value) -> Option<Value> {
         return None;
     }
     if shot["base64"].as_str().is_some_and(|s| !s.is_empty()) {
-        return Some(json!({"source":"agent","index":index}));
+        return Some(json!({"source":"agent","run":shot["run"].as_u64()?,"index":index}));
     }
     Some(
         json!({"source":"studio","run":shot["run"].as_u64()?,"index":shot["sampleIndex"].as_u64()?}),

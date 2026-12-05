@@ -48,6 +48,7 @@ pub struct Server {
     studio_timeout: Option<Duration>,
 }
 struct Capture {
+    run: u64,
     events: Vec<Value>,
     bytes: usize,
     truncated: bool,
@@ -67,6 +68,9 @@ impl Capture {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
             fields.insert("capturedAtMs".into(), (now.as_millis() as u64).into());
+        }
+        if let Some(shot) = value.get_mut("screenshot").and_then(Value::as_object_mut) {
+            shot.insert("run".into(), self.run.into());
         }
         let mut size = results::cap_fields(&mut value);
         let passed = value["type"] == "sample" && value["ok"] != false;
@@ -438,11 +442,15 @@ impl Server {
                     self.studio_action("screenshot", &json!({"index":index,"run":args["run"]}))?
                 } else {
                     self.with_events(args, |events| {
-                        events
+                        let transaction = events
                             .get(index)
                             .filter(|e| e["kind"] == "transaction")
-                            .map(|e| e["screenshot"].clone())
-                            .ok_or_else(|| format!("No transaction at index {index}"))
+                            .ok_or_else(|| format!("No transaction at index {index}"))?;
+                        let shot = &transaction["screenshot"];
+                        if args["run"].as_u64().is_none() || shot["run"] != args["run"] {
+                            return Err("The validation has changed. Read run_status again.".into());
+                        }
+                        Ok(shot.clone())
                     })?
                 };
                 screenshot_image(shot)
@@ -829,7 +837,9 @@ impl Server {
             }
         }
         let mut child = cmd.spawn().map_err(err)?;
+        static NEXT_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let events = Arc::new(Mutex::new(Capture {
+            run: NEXT_RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             events: Vec::new(),
             bytes: 0,
             truncated: false,
@@ -1033,7 +1043,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
             "run_screenshot",
             "Inspect one captured browser transaction as an image. Pass the run_screenshot arguments from run_status or run_events. Studio references include its validation run and original sample index.",
             json!({"index":{"type":"integer","minimum":0},"run":{"type":"integer","minimum":0},"source":{"type":"string","enum":["agent","studio"]}}),
-            &["index"],
+            &["index", "run"],
         ),
         tool(
             "run_log",

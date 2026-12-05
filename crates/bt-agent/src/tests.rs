@@ -273,6 +273,32 @@ fn finished(server: &mut Server) -> Value {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+#[cfg(unix)]
+#[test]
+fn an_agent_screenshot_reference_expires_on_the_next_validation() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let sample = json!({"type":"sample","kind":"transaction","name":"Checkout","ok":true,"screenshot":{"mimeType":"image/jpeg","base64":"/9j/"}});
+    let exe = fake_engine(&f, &format!("echo '{sample}'"));
+    let mut server = Server::new(&f.path, exe, false).unwrap();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    server.call("validate", &json!({})).unwrap();
+    let reference = finished(&mut server)["transactions"][0]["run_screenshot"].clone();
+    assert_eq!(
+        server.call("run_screenshot", &reference).unwrap()["data"],
+        "/9j/"
+    );
+    server.call("validate", &json!({})).unwrap();
+    let next = finished(&mut server)["transactions"][0]["run_screenshot"].clone();
+    assert_eq!(next["index"], reference["index"]);
+    assert_ne!(next["run"], reference["run"]);
+    assert!(
+        server
+            .call("run_screenshot", &reference)
+            .unwrap_err()
+            .contains("changed")
+    );
+}
 /// A long run with large bodies: the failure and summary at the end still reach the agent, in a
 /// short answer, and the failing response can be read in windows.
 #[cfg(unix)]
