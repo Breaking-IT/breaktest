@@ -150,7 +150,12 @@ fn write_into(folder: &Path, name: &str) -> Result<PathBuf, Error> {
     };
     let made_flows = match fs::create_dir(&flows) {
         Ok(()) => true,
-        Err(e) if e.kind() == ErrorKind::AlreadyExists && flows.is_dir() => false,
+        Err(e)
+            if e.kind() == ErrorKind::AlreadyExists
+                && flows.symlink_metadata().is_ok_and(|meta| meta.is_dir()) =>
+        {
+            false
+        }
         Err(source) => return Err(failed(&flows, source)),
     };
     let result = write_new(&main, flow)

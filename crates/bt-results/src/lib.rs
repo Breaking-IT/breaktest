@@ -450,7 +450,7 @@ pub fn import_all(root: &Path, file: &Path) -> Result<Vec<RunRecord>, Error> {
 /// and gives its record. Importing the same run again changes nothing.
 pub fn import(root: &Path, file: &Path) -> Result<RunRecord, Error> {
     let archive = File::open(file).map_err(|e| Error(format!("{}: {e}", file.display())))?;
-    Ok(RunRecord::from_value(archive::import(root, archive)?))
+    Ok(RunRecord::from_value(archive::import(root, archive, None)?))
 }
 
 /// A results directory held still while its files are read as they are, to copy or pack them:
