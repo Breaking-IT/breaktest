@@ -1314,6 +1314,35 @@ Only such requests are samples, in a run and in a validation alike:
   answers 500 fails the step that looks for what should be on it; `page.goto` itself throws
   only when the navigation fails on the network. Error-rate thresholds count the failed
   requests as for any request.
+- **Expected HTTP errors.** Register an absolute URL (including its query) and a status on the virtual user.
+  Omit the method to match any HTTP method, or supply one to narrow the rule. The rule applies across its browser pages, transactions and iterations
+  until removed or the user ends.
+
+  ```ts
+  const refresh401 = { method: "POST", url: "https://api.example.com/auth/refresh", status: 401 };
+  vu.allowedBrowserErrors.add(refresh401);
+  try {
+    await vu.transaction("Homepage", () => page.goto("/"));
+  } finally {
+    vu.allowedBrowserErrors.remove(refresh401);
+  }
+  ```
+
+  Each request uses the rules in effect when it starts. A matching response keeps its status,
+  timing and bytes and counts as successful. For transport failures, supply the exact Chromium
+  error code, for example `{ url, networkError: "net::ERR_CONNECTION_RESET" }`. An optional
+  `method` narrows a network rule. The browser still reports the failed fetch to the page
+  and console. To allow every request error at an exact URL, use
+  `vu.allowedBrowserErrors.add({ url })`. Studio also skips network error console entries
+  for that URL while the URL-only rule is active. Remove it with
+  `vu.allowedBrowserErrors.remove({ url })`. Adding a duplicate or
+  removing an absent rule returns `false`.
+
+  In Studio validation, right-click a browser request or a network entry in the browser console
+  to add a rule to the flow. Choose the HTTP status on a request to allow only that status, or
+  allow all errors for the exact URL. Studio inserts the registration before the owning
+  transaction. If it cannot identify the transaction, choose the step to insert it before.
+  The editor supports Undo, and the next validation uses the edited flow.
 - **Why it failed.** The error is Chromium's code, then after ` · ` what explains it, in a
   line that is the same for every request it hits (so a run groups them; the URL is the
   sample's, not part of the error):

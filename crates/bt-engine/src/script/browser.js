@@ -269,7 +269,7 @@
     // How long a response body may take to arrive; past it the sample goes without.
     const BODY_TIMEOUT = 2000;
 
-    const open = (c, tx, attempt, name) => {
+    const open = (c, tx, attempt, name, source) => {
         if (!c || !c.vu || c.vu.__background) return undefined;
         const s = sessionOf(c.vu);
         const parent = c.frame && !c.frame.closed ? c.frame : undefined;
@@ -277,6 +277,7 @@
             parent, root: c.root, depth: parent ? parent.depth + 1 : 1, children: 0, closed: false,
             // A transaction's own frame (not a retry attempt's); whether a browser call was
             // made in it or in a frame inside; whether it reported.
+            ruleSource: tx >= 0 ? source : parent?.ruleSource,
             own: tx >= 0, used: false, reported: false,
             tx: tx >= 0 ? tx : c.tx === undefined ? -1 : c.tx,
             name: name !== undefined ? name : parent ? parent.name : undefined,
@@ -401,7 +402,10 @@
         sample.requestBodyBase64 = d.bodyBase64;
         sample.requestBodySize = d.bodySize;
         sample.contentType = d.contentType;
-        if (flags & INSPECT) Object.assign(sample, capture.links(ps.page, r));
+        if (flags & INSPECT) {
+            sample.ruleSource = frame?.ruleSource;
+            Object.assign(sample, capture.links(ps.page, r));
+        }
         const status = sample.status;
         // A 304 sent no body: the page used its cached copy, which is not shown.
         if (status === 304) sample.bodyError = "none was sent: the server answered 304 Not Modified and the browser used its cached copy";
@@ -437,6 +441,7 @@
             // While the session is reset for a new user its requests are no one's.
             const at = s.resetting ? undefined : ownerAt(s, started.wall * 1000);
             started.start = at ? {frame: at.frame, root: at.root, vu: s.vu} : {frame: undefined, root: undefined, vu: undefined};
+            started.allowedErrors = browserErrorRules.get(s.vu.vars)?.get(started.url);
             // Chromium's wall clock beside its monotonic one, and the page's latest main
             // document: what a page-load mark is placed and counted by.
             if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
@@ -1182,6 +1187,10 @@
     const consoleEntry = (s, entry) => {
         // What the previous user's page logs while it is reset is no one's.
         if (s.resetting) return;
+        // Chromium also logs failed resources. A URL-only allowance covers every network
+        // error at this URL, even when the log entry has no method or request id.
+        if (entry.source === "network" && entry.level === "error" &&
+            browserErrorRules.get(s.vu.vars)?.get(entry.url)?.some(rule => rule.method === undefined && rule.value === undefined)) return;
         const frame = owner(s), holder = consoleHolder(s, frame);
         holder.consoleCount = (holder.consoleCount || 0) + 1;
         if (holder.consoleCount > CONSOLE_PER_TX) { holder.consoleDropped = (holder.consoleDropped || 0) + 1; return; }

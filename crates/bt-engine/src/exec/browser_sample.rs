@@ -15,6 +15,7 @@ pub(super) struct BrowserRequest {
     pub url: String,
     pub method: String,
     pub resource_type: String,
+    pub rule_source: Option<Vec<String>>,
     /// The page's main-frame document.
     pub document: bool,
     pub status: u16,
@@ -461,6 +462,9 @@ impl User<'_> {
         shown.insert("resourceType".into(), request.resource_type.as_str().into());
         if request.aborted {
             shown.insert("aborted".into(), true.into());
+        }
+        if let Some(source) = &request.rule_source {
+            shown.insert("ruleSource".into(), serde_json::json!(source));
         }
         if let Some(id) = &request.request_id {
             shown.insert("requestId".into(), id.as_str().into());
