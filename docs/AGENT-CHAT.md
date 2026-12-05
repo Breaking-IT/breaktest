@@ -204,8 +204,8 @@ this noninteractive workflow.
 so the CLI uses its own configured model (shown as the hint of Default when Studio can read
 it); Codex's Default effort is `low`, as before. **Other…** takes a model name the list does
 not have: letters, digits and `._-/:@+[]=,~#`, at most 200 characters, not starting with `-`
-(it becomes one process argument). **Refresh list** reads the list again; otherwise it is read
-once per agent while Studio runs. The choice is disabled while a turn runs and applies from the
+(it becomes one process argument). Opening **Model** refreshes the list. Type part of a model ID or display name to
+filter it, then click a match or use the arrow keys and Enter. **Refresh list** retries the lookup. The choice is disabled while a turn runs and applies from the
 next turn, in a continued conversation too: every CLI below takes the model per run, so the
 session is kept. The model that answered is still shown on each reply.
 
@@ -218,10 +218,10 @@ same choice for its agent.
 
 | Agent | List from | Flag |
 |---|---|---|
-| Codex | `model` in `$CODEX_HOME/config.toml` (or `~/.codex`), then `models_cache.json` (entries with `visibility: "list"`; their efforts) | `-c model="…"`, `-c model_reasoning_effort="…"` |
+| Codex | `model` in `$CODEX_HOME/config.toml` (or `~/.codex`), then `codex debug models` on refresh, falling back to `models_cache.json` (entries with `visibility: "list"`; their efforts) | `-c model="…"`, `-c model_reasoning_effort="…"` |
 | Claude Code | `model` in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), then the aliases its help names: `fable`, `opus`, `sonnet` | `--model` |
-| Pi | `defaultProvider`/`defaultModel` and `enabledModels` (without wildcards) in `~/.pi/agent/settings.json` (or `$PI_CODING_AGENT_DIR`), then `pi --offline --list-models` | `--model provider/id` |
-| OpenCode | `model` in `~/.config/opencode/opencode.json`, then `opencode models --standalone` (`opencode models` for 1.x) | `--model provider/model` (`#variant` allowed) |
+| Pi | `defaultProvider`/`defaultModel` and `enabledModels` (without wildcards) in `~/.pi/agent/settings.json` (or `$PI_CODING_AGENT_DIR`), then `pi --list-models` (offline for the initial lookup) | `--model provider/id` |
+| OpenCode | `model` in `~/.config/opencode/opencode.json`, then `opencode models --standalone` (`opencode models --refresh` on refresh for 1.x) | `--model provider/model` (`#variant` allowed) |
 | Cursor CLI | `model.modelId` in `~/.cursor/cli-config.json`, then `cursor-agent --list-models` | `--model` |
 | Copilot CLI | `model` in `~/.copilot/config.json` (or `$COPILOT_HOME`) only | `--model` |
 | Antigravity CLI | none: its CLI documents no model option | none (Default only) |
