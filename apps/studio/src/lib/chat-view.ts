@@ -17,7 +17,7 @@ export type RunBrief = { id: string; name: string; test: string; status: string 
 export type ResultsBrief = { shown: "list" | "choosing" | "run" | "comparison"; run?: RunBrief; compare?: [RunBrief, RunBrief]; range?: TimeRange };
 /** The Run tab: the form that starts a run, or the dashboard of the run going or just ended
  * (`id` once the engine has saved it under one). */
-export type RunBriefState = { state: "setup" | "running" | "stopping" | "finished"; name?: string; test?: string; id?: string; range?: TimeRange };
+export type RunBriefState = { state: "setup" | "running" | "paused" | "stopping" | "finished"; name?: string; test?: string; id?: string; range?: TimeRange };
 export type ChatView = { section: Section; run?: RunBriefState; results?: ResultsBrief };
 
 export const briefOf = (run: RunRecord): RunBrief => ({ id: run.id, name: run.name, test: run.test, status: run.status });
@@ -189,7 +189,7 @@ const RUN_GOING = "The run is still going: these are its numbers now; studio_vie
 
 /** How the agent reads on from what the view shows. */
 export function viewHint(view: ChatView): string {
-  const going = !!view.run && (view.run.state === "running" || view.run.state === "stopping");
+  const going = !!view.run && (view.run.state === "running" || view.run.state === "paused" || view.run.state === "stopping");
   if (view.section === "run") {
     if (!view.run || view.run.state === "setup") return "No run is shown: the Run tab has the form that starts one. studio_run {test} starts a load test when the user's request calls for one.";
     if (going) return RUN_GOING;

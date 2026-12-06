@@ -1047,8 +1047,7 @@ code the check cannot see through. In a run without any browser flow, `vu.page()
 
 ### Pausing a validation
 
-`bt validate --control` reads control lines on its standard input: `stop`, and for a validation
-`pause` and `resume` (a load run ignores them). Studio's **Pause** button (F8) sends them; with
+`bt validate --control` reads control lines on its standard input: `stop`, `pause` and `resume`. Studio's **Pause** button (F8) sends them; with
 **Show browser** (`--headed`) you can then look at the page or act in the browser window by hand,
 and **Resume** goes on from there.
 

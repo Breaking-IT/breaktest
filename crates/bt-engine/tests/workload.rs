@@ -1020,3 +1020,61 @@ async function main(vu) {{
     .unwrap();
     assert_eq!(names(&summary), ["Main local", "Seen none", "Shared local"]);
 }
+
+#[test]
+fn pause_holds_arrivals_and_ramps_while_active_users_continue() {
+    use bt_test_support::{HttpServer, Response};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    for open in [false, true] {
+        let pause = Arc::new(bt_engine::Pause::new());
+        let control = pause.clone();
+        let first = AtomicBool::new(true);
+        let (began, paused) = mpsc::channel();
+        let server = HttpServer::start(move |_| {
+            if first.swap(false, Ordering::Relaxed) {
+                control.set(true);
+                began.send(()).unwrap();
+            }
+            Response::ok("ok")
+        });
+        let workload = if open {
+            json!({"flow":"main", "model":"open", "stages":[{"rate":5}]})
+        } else {
+            json!({"flow":"main", "newUserEachIteration":false, "pacing":"50ms", "stages":[{"users":1,"hold":"250ms"},{"users":2,"hold":"250ms"},{"users":0}]})
+        };
+        // The first open arrival works past the original test deadline.
+        let delay = if open { "750ms" } else { "20ms" };
+        let main = common::flow(&format!(
+            "await vu.get('/start/' + vu.id); await vu.sleep('{delay}'); await vu.get('/end/' + vu.id);"
+        ));
+        let spec = common::plan(
+            &server.base_url(),
+            &[("main", main)],
+            json!({"duration":"700ms","flows":[workload]}),
+        );
+        let program = Arc::new(compile(
+            if open { "pause-open" } else { "pause-closed" },
+            &spec,
+        ));
+        let options = common::options("test").pause(pause.clone());
+        let handle = std::thread::spawn(move || bt_engine::run(program, &options).unwrap());
+        paused.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        let held = server.requests();
+        let still_running = !handle.is_finished();
+        let resumed = std::time::Instant::now();
+        pause.set(false);
+        let summary = handle.join().unwrap();
+        assert!(resumed.elapsed() >= Duration::from_millis(200), "{summary}");
+        assert!(still_running, "{summary}");
+        assert!(held.iter().all(|r| r.target.ends_with("/1")), "{held:?}");
+        if open {
+            assert_eq!(held.len(), 2, "{held:?}");
+        } else {
+            assert!(held.len() >= 20, "{held:?}");
+        }
+        assert!(server.requests().iter().any(|r| r.target == "/start/2"));
+    }
+}

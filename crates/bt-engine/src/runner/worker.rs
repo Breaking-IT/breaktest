@@ -174,7 +174,7 @@ pub(super) struct Worker {
     pub(super) script_stop: Arc<AtomicBool>,
     pub(super) run_stop: crate::exec::RunStop,
     pub(super) schedule_stop: crate::exec::RunStop,
-    /// A validation's pause switch.
+    /// Holds the workload timeline, or step boundaries during validation.
     pub(super) pause: Option<Arc<crate::Pause>>,
     pub(super) program: Arc<Program>,
     /// The TLS configuration of each flow's users, by flow id.
@@ -395,6 +395,25 @@ impl Worker {
         }
     }
 
+    fn schedule_clock(&self) -> Option<&crate::Pause> {
+        self.pause.as_deref().filter(|_| !self.validate)
+    }
+
+    fn schedule_now(&self) -> tokio::time::Instant {
+        self.schedule_clock()
+            .map_or_else(tokio::time::Instant::now, |p| p.schedule_now().into())
+    }
+
+    async fn wait_schedule(&self, deadline: tokio::time::Instant) -> bool {
+        let Some(clock) = self.schedule_clock() else {
+            return self.wait_until(deadline).await;
+        };
+        tokio::select! {
+            _ = self.schedule_stop.wait() => false,
+            _ = clock.wait_until(deadline) => !self.stopping(),
+        }
+    }
+
     /// When workload `index` starts: the run start, or in a sequence the end of the workload
     /// before it. `None` when the run is stopped while waiting.
     async fn start_of(&self, index: usize) -> Option<tokio::time::Instant> {
@@ -425,7 +444,7 @@ impl Worker {
         if let Some(gate) = self.gates.as_ref().map(|gates| &gates[index])
             && gate.left.fetch_sub(1, Ordering::AcqRel) == 1
         {
-            let _ = gate.ended.set(Instant::now());
+            let _ = gate.ended.set(self.schedule_now().into_std());
             gate.notify.notify_waiters();
         }
     }
@@ -470,7 +489,7 @@ impl Worker {
                 println!("\nFlow `{}`", self.program.flows[&workload.flow].name);
             }
         }
-        if !self.wait_until(base + after).await {
+        if !self.wait_schedule(base + after).await {
             return;
         }
         let limits = &self.limits[index];
@@ -480,36 +499,43 @@ impl Worker {
             let expires = stage_end.map_or(end, |u| end.min(u));
             tokio::select! {
                 biased;
-                _ = self.wait_until(expires) => return,
+                _ = self.wait_schedule(expires) => return,
                 permits = limits.acquire() => Some(permits),
             }
         } else {
             None
         };
-        let admitted = if permits.is_some() {
-            tokio::time::Instant::now()
-        } else {
-            base + after
-        };
+        let schedule_end = stage_end.into_iter().chain(deadline).min();
+        // A permit can become available while the schedule is held.
+        if permits.is_some()
+            && (!self.wait_schedule(base + after).await
+                || schedule_end.is_some_and(|end| self.schedule_now() >= end))
+        {
+            return;
+        }
         let own_end = user_duration
             .filter(|_| !self.validate)
-            .map(|d| admitted + d);
-        let until = match (stage_end, own_end) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+            .map(|d| tokio::time::Instant::now() + d);
         let progress = self.recorder.borrow().progress.clone();
         let flow = &self.program.flows[&workload.flow];
         let mut done = 0u64;
-        // The clock is read only when a deadline can end the user, and `now` carries one
-        // reading across checks that follow each other without a wait.
-        let can_continue = |done: u64, now: &mut Option<tokio::time::Instant>| {
-            !self.stopping() && iterations.is_none_or(|n| done < n) && {
-                let now = (deadline.is_some() || until.is_some())
-                    .then(|| *now.get_or_insert_with(tokio::time::Instant::now));
-                now.is_none_or(|now| {
-                    deadline.is_none_or(|d| now < d) && until.is_none_or(|u| now < u)
-                })
+        let can_continue = |done: u64| {
+            !self.stopping()
+                && iterations.is_none_or(|n| done < n)
+                && own_end.is_none_or(|end| tokio::time::Instant::now() < end)
+                && schedule_end.is_none_or(|end| self.schedule_now() < end)
+        };
+        // Pacing and the user's own duration run on wall time. Stage removal and
+        // the hard test deadline follow the workload timeline.
+        let wait_pacing = |next: tokio::time::Instant| async move {
+            let wall_end = own_end.map_or(next, |end| next.min(end));
+            if let Some(end) = schedule_end.filter(|end| *end < wall_end) {
+                tokio::select! {
+                    ready = self.wait_until(wall_end) => ready,
+                    _ = self.wait_schedule(end) => false,
+                }
+            } else {
+                self.wait_until(wall_end).await
             }
         };
         // The slot is one active user from here until it ends, through the pacing waits
@@ -529,11 +555,9 @@ impl Worker {
             }
             // When the next iteration may start: after the pacing, within the test and stage.
             let next_at = |began: tokio::time::Instant| {
-                let next = pacing
+                pacing
                     .map(|p| began + p.pick(&mut user.rng.borrow_mut()))
-                    .unwrap_or(began);
-                let next = deadline.map_or(next, |d| next.min(d));
-                until.map_or(next, |u| next.min(u))
+                    .unwrap_or(began)
             };
             // A stopped user (a failed setup, `stopUser`, `vu.stop("user")`) ends only itself
             // when every iteration has a new user anyway: the slot starts the next user after
@@ -556,21 +580,24 @@ impl Worker {
                 done += 1;
                 next_user_at = Some(next_at(setup_began));
             }
-            let mut now = None;
-            while outcome.is_ok() && can_continue(done, &mut now) {
-                // The base of the pacing, from the reading that allowed this iteration: only a
-                // paced or new user needs it.
+            while outcome.is_ok() && can_continue(done) {
+                // Pacing is measured from the start of the iteration.
                 let began = (pacing.is_some() || workload.new_user_each_iteration)
-                    .then(|| *now.get_or_insert_with(tokio::time::Instant::now));
+                    .then(tokio::time::Instant::now);
                 outcome = match deadline {
                     Some(d) => {
-                        until_deadline(&user, d, std::pin::pin!(self.iteration(&user, steps))).await
+                        until_deadline(
+                            &user,
+                            self.schedule_clock(),
+                            d,
+                            std::pin::pin!(self.iteration(&user, steps)),
+                        )
+                        .await
                     }
                     None => self.iteration(&user, steps).await,
                 };
                 done += 1;
-                now = None;
-                if matches!(outcome, Err(Abort::StopTest)) || !can_continue(done, &mut now) {
+                if matches!(outcome, Err(Abort::StopTest)) || !can_continue(done) {
                     break;
                 }
                 if matches!(outcome, Err(Abort::StopUser)) && !slot_goes_on(&outcome) {
@@ -582,14 +609,11 @@ impl Worker {
                         next_user_at = Some(next);
                         break;
                     }
-                    if pacing.is_some() {
-                        if !user.drive(std::pin::pin!(self.wait_until(next))).await {
-                            break;
-                        }
-                        now = None;
+                    if pacing.is_some() && !user.drive(std::pin::pin!(wait_pacing(next))).await {
+                        break;
                     }
                 }
-                if !can_continue(done, &mut now) {
+                if !can_continue(done) {
                     break;
                 }
                 user.iteration.set(done);
@@ -601,7 +625,7 @@ impl Worker {
                 self.script_stop.store(true, Ordering::Relaxed);
             }
             let stopped = self.stopping();
-            let ending = stopped || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
+            let ending = stopped || deadline.is_some_and(|d| self.schedule_now() >= d);
             end_background(&user, self.validate && stopped, ending).await;
             let cleanup = self.iteration(&user, &flow.teardown).await;
             if matches!(cleanup, Err(Abort::StopTest)) {
@@ -615,7 +639,7 @@ impl Worker {
             drop(user);
             progress.change_users(0, 0, 1);
             let Some(next) = next_user_at else { break };
-            if !self.wait_until(next).await || !can_continue(done, &mut None) {
+            if !wait_pacing(next).await || !can_continue(done) {
                 break;
             }
         }
@@ -667,7 +691,7 @@ impl Worker {
             if deadline.is_some_and(|d| arrival >= d) {
                 break;
             }
-            match wait_for_arrival(&mut running, self.wait_until(arrival)).await {
+            match wait_for_arrival(&mut running, self.wait_schedule(arrival)).await {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) => {
@@ -698,13 +722,19 @@ impl Worker {
                 let result = match (setup, deadline) {
                     // At the end of the test, a user stops where it is.
                     (Ok(()), Some(deadline)) => {
-                        until_deadline(&user, deadline, std::pin::pin!(user.iteration(steps))).await
+                        until_deadline(
+                            &user,
+                            worker.schedule_clock(),
+                            deadline,
+                            std::pin::pin!(user.iteration(steps)),
+                        )
+                        .await
                     }
                     (Ok(()), None) => user.iteration(steps).await,
                     (failed, _) => failed,
                 };
                 let ending =
-                    worker.stopping() || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
+                    worker.stopping() || deadline.is_some_and(|d| worker.schedule_now() >= d);
                 end_background(&user, false, ending).await;
                 let cleanup = user.iteration(&flow.teardown).await;
                 if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest))
@@ -729,13 +759,20 @@ impl Worker {
 /// Borrow the pinned iteration so the deadline future stays small for every live user.
 async fn until_deadline<'p>(
     user: &User<'p>,
+    clock: Option<&crate::Pause>,
     deadline: tokio::time::Instant,
     mut iteration: std::pin::Pin<&mut impl std::future::Future<Output = Result<(), Abort>>>,
 ) -> Result<(), Abort> {
+    let expires = async {
+        match clock {
+            Some(clock) => clock.wait_until(deadline).await,
+            None => tokio::time::sleep_until(deadline).await,
+        }
+    };
     tokio::select! {
         biased;
         result = &mut iteration => result,
-        _ = tokio::time::sleep_until(deadline) => {
+        _ = expires => {
             if user.run_stopped() {
                 // An explicit Stop is already draining in-flight requests.
                 iteration.await

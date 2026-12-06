@@ -167,6 +167,7 @@
   let errorHistory = $state.raw<import("./lib/backend").ErrorHistory | null>(null);
   let runErrors = $state.raw<import("./lib/backend").RunError[]>([]);
   let runStartMs=$state(0);
+  let runPausedAt = $state<number>();
   let workload = $state.raw<{start:number; duration:number}>();
   // Engine time places samples. The browser's monotonic clock advances the viewport between them.
   let metricClock = $state.raw<{engineSeconds:number; zeroAt:number} | null>(null);
@@ -679,7 +680,7 @@
     const dashboard = activeRun || reviewLast;
     const id = savedRun?.id ?? liveRunId ?? undefined;
     const run: ChatView["run"] = dashboard
-      ? { state: activeRun ? (stopping ? "stopping" : "running") : "finished", name: lastRun || undefined, test: selectedRunTest || undefined, ...(id ? { id } : {}), ...(section === "run" && runRange ? { range: runRange } : {}) }
+      ? { state: activeRun ? (stopping ? "stopping" : runPausedAt !== undefined ? "paused" : "running") : "finished", name: lastRun || undefined, test: selectedRunTest || undefined, ...(id ? { id } : {}), ...(section === "run" && runRange ? { range: runRange } : {}) }
       : { state: "setup", test: selectedRunTest || undefined };
     return { section, ...(section === "run" || dashboard ? { run } : {}), ...(section === "results" ? { results: resultsBrief } : {}) };
   }
@@ -2124,6 +2125,7 @@
         localStorage.setItem("bt-validation-target:" + plan, target);
       }
       agentRun = false;
+      runPausedAt = undefined;
       runMode = validate ? "validate" : "run";
       running = true;
       stopping = false;
@@ -3076,6 +3078,12 @@
       for (const line of eventLogLines(event)) appendRunLog(line);
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
       else if (runMode === "validate") queueValidation(event);
+      else if (event.type === "stopping") stopping = true;
+      else if (event.type === "paused") runPausedAt ??= performance.now();
+      else if (event.type === "resumed" && runPausedAt !== undefined) {
+        if (workload) workload = { ...workload, start: workload.start + performance.now() - Math.max(workload.start, runPausedAt) };
+        runPausedAt = undefined;
+      }
       else if(event.type==="workloadStarted") { workload={start:performance.now() - (Date.now()-event.startMs),duration:event.durationSeconds}; }
       else if(event.type==="savedRun") savedRun=event;
       else if(event.type==="runCreated") liveRunId=event.id;
@@ -3172,6 +3180,9 @@
       </div>
     {/if}
     {#if path && running}
+      {#if activeRun}
+        <button disabled={stopping} onclick={() => api?.pause(runPausedAt === undefined).catch(error => { message = String(error); })} title="Pause or resume the load schedule. Active users continue working.">{runPausedAt === undefined ? "Pause" : "Resume"}</button>
+      {/if}
       <button onclick={stop} disabled={forceStopping || (stopping && runMode==="validate")}>{stopping ? (activeRun ? "Force stop" : "Stopping…") : "Stop"} <kbd>{mod}.</kbd></button>
     {/if}
     <button class="ghost" onclick={() => (palette = true)} title="Command palette"><kbd>{mod}K</kbd></button>
@@ -3232,7 +3243,7 @@
           <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
             window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
             section="results";
-          } : undefined} bind:this={runDashboard} onZoom={range=>runRange=range} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} {liveRunId} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPrecision} {rawPoints} scatterMessage={savedScatterState.message || undefined} scatterLoading={savedScatterState.loading} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
+          } : undefined} bind:this={runDashboard} onZoom={range=>runRange=range} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} {liveRunId} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPausedAt} {runPrecision} {rawPoints} scatterMessage={savedScatterState.message || undefined} scatterLoading={savedScatterState.loading} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
         {:else}
           <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
             <h1>Start a run</h1>

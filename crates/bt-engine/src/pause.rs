@@ -1,26 +1,29 @@
-//! Pausing a validation by hand (`bt validate --control`: a `pause` and a `resume` line).
+//! Manual control of load schedules and validation steps.
 //!
-//! While paused, a flow holds at its next step boundary: the start of a `vu.transaction`, a
+//! In a paused validation, a flow holds at its next step boundary: the start of a `vu.transaction`, a
 //! `vu.sleep`, or the next message its Playwright client sends to the browser. Nothing is
 //! cancelled: what was sent before completes, and its results are recorded. The time a flow
 //! held is no part of the transactions open around it, and the browser glue's clock stands
 //! still meanwhile, so the client's own timers do not run out during a pause.
 
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 /// A run's pause switch, shared by the thread that reads the control lines and the workers.
 pub struct Pause {
-    state: tokio::sync::watch::Sender<bool>,
-    /// Since when it is paused, and how long earlier pauses took together.
-    clock: Mutex<(Option<Instant>, Duration)>,
+    state: watch::Sender<Clock>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Clock {
+    since: Option<Instant>,
+    total: Duration,
 }
 
 impl Default for Pause {
     fn default() -> Self {
-        Pause {
-            state: tokio::sync::watch::Sender::new(false),
-            clock: Mutex::new((None, Duration::ZERO)),
+        Self {
+            state: watch::Sender::new(Clock::default()),
         }
     }
 }
@@ -32,36 +35,56 @@ impl Pause {
 
     /// Pauses or resumes; true when that changed anything.
     pub fn set(&self, paused: bool) -> bool {
-        let mut clock = self.clock.lock().unwrap();
-        let changed = self.state.send_if_modified(|state| {
-            let changed = *state != paused;
-            *state = paused;
-            changed
-        });
-        if changed {
-            match (paused, clock.0.take()) {
-                (true, _) => clock.0 = Some(Instant::now()),
-                (false, Some(since)) => clock.1 += since.elapsed(),
-                (false, None) => {}
+        self.state.send_if_modified(|clock| {
+            match (paused, clock.since) {
+                (true, None) => clock.since = Some(Instant::now()),
+                (false, Some(since)) => {
+                    clock.total += since.elapsed();
+                    clock.since = None;
+                }
+                _ => return false,
             }
-        }
-        changed
+            true
+        })
     }
 
     pub fn is_paused(&self) -> bool {
-        *self.state.borrow()
+        self.state.borrow().since.is_some()
     }
 
     /// Resolves once the run is not paused.
     pub(crate) async fn resumed(&self) {
         let mut state = self.state.subscribe();
-        let _ = state.wait_for(|paused| !*paused).await;
+        let _ = state.wait_for(|clock| clock.since.is_none()).await;
     }
 
     /// How long the run has been paused so far, the current pause included.
     pub(crate) fn paused_for(&self) -> Duration {
-        let clock = self.clock.lock().unwrap();
-        clock.1 + clock.0.map_or(Duration::ZERO, |since| since.elapsed())
+        let clock = self.state.borrow();
+        clock.total + clock.since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
+    /// An instant on the workload timeline, which stands still throughout a pause.
+    pub(crate) fn schedule_now(&self) -> Instant {
+        let clock = self.state.borrow();
+        clock.since.unwrap_or_else(Instant::now) - clock.total
+    }
+
+    pub(crate) async fn wait_until(&self, deadline: tokio::time::Instant) {
+        loop {
+            let clock = *self.state.borrow();
+            if clock.since.is_some() {
+                self.resumed().await;
+            } else {
+                // A pause can only move the wall deadline later. Recheck on waking
+                // so running timers need no subscription to pause notifications.
+                let wall_deadline = deadline + clock.total;
+                if wall_deadline <= tokio::time::Instant::now() {
+                    return;
+                }
+                tokio::time::sleep_until(wall_deadline).await;
+            }
+        }
     }
 }
 

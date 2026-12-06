@@ -768,7 +768,7 @@ impl Server {
     /// unreachable Studio has none.
     fn load_run_going(&self) -> bool {
         matches!(self.snapshot(), Ok(Some(snapshot))
-            if matches!(snapshot["view"]["run"]["state"].as_str(), Some("running" | "stopping")))
+            if matches!(snapshot["view"]["run"]["state"].as_str(), Some("running" | "paused" | "stopping")))
     }
     /// While Studio has a load run going, waits until it has ended or `limit` has passed; at
     /// once when none is going.

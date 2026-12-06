@@ -2,6 +2,7 @@
 pub mod agent;
 pub mod browser;
 pub mod check;
+pub mod control;
 pub mod execute;
 pub mod import;
 pub mod pack;
