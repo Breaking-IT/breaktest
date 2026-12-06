@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 mod browser_processes;
 mod reporter;
+mod schedule;
 mod worker;
 
 use reporter::{Browsers, Reporter};
@@ -809,6 +810,7 @@ pub fn run_controlled(
             script_stop: script_stop.clone(),
             run_stop: crate::exec::RunStop::new(stop.clone()),
             pause: options.pause.clone(),
+            schedule: None,
             program: program.clone(),
             tls: tls.clone(),
             dns: Dns::default(),
@@ -854,6 +856,14 @@ pub fn run_controlled(
         );
     }
 
+    let schedule = if options.validate {
+        None
+    } else {
+        Some(Arc::new(
+            schedule::Schedule::new((started + test.duration).into(), options.pause.clone())
+                .map_err(|e| EngineError::Setup(format!("cannot start workload scheduler: {e}")))?,
+        ))
+    };
     let handles: Vec<_> = plans
         .into_iter()
         .enumerate()
@@ -881,6 +891,7 @@ pub fn run_controlled(
             let script_runtime = script_runtime.clone();
             let browser = browser.clone();
             let pause = options.pause.clone();
+            let schedule = schedule.clone();
             std::thread::spawn(move || -> (Recorder, Option<String>) {
                 let _cancel_on_panic = CancelOnWorkerPanic(stop.clone());
                 let recorder = Rc::new(RefCell::new(Recorder::new(
@@ -933,6 +944,7 @@ pub fn run_controlled(
                     script_stop,
                     run_stop: crate::exec::RunStop::new(stop.clone()),
                     pause,
+                    schedule,
                     program,
                     tls,
                     dns: Dns::default(),

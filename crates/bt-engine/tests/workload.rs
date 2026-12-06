@@ -1027,13 +1027,14 @@ fn pause_holds_arrivals_and_ramps_while_active_users_continue() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
 
-    for open in [false, true] {
+    for (open, ramp_down) in [(true, false), (false, false), (false, true)] {
         let pause = Arc::new(bt_engine::Pause::new());
         let control = pause.clone();
         let first = AtomicBool::new(true);
         let (began, paused) = mpsc::channel();
-        let server = HttpServer::start(move |_| {
-            if first.swap(false, Ordering::Relaxed) {
+        let server = HttpServer::start(move |request| {
+            if (!ramp_down || request.target == "/start/2") && first.swap(false, Ordering::Relaxed)
+            {
                 control.set(true);
                 began.send(()).unwrap();
             }
@@ -1041,6 +1042,8 @@ fn pause_holds_arrivals_and_ramps_while_active_users_continue() {
         });
         let workload = if open {
             json!({"flow":"main", "model":"open", "stages":[{"rate":5}]})
+        } else if ramp_down {
+            json!({"flow":"main", "newUserEachIteration":false, "pacing":"50ms", "stages":[{"users":2,"hold":"250ms"},{"users":1,"hold":"250ms"},{"users":0}]})
         } else {
             json!({"flow":"main", "newUserEachIteration":false, "pacing":"50ms", "stages":[{"users":1,"hold":"250ms"},{"users":2,"hold":"250ms"},{"users":0}]})
         };
@@ -1069,7 +1072,19 @@ fn pause_holds_arrivals_and_ramps_while_active_users_continue() {
         let summary = handle.join().unwrap();
         assert!(resumed.elapsed() >= Duration::from_millis(200), "{summary}");
         assert!(still_running, "{summary}");
-        assert!(held.iter().all(|r| r.target.ends_with("/1")), "{held:?}");
+        if ramp_down {
+            for id in [1, 2] {
+                assert!(
+                    held.iter()
+                        .filter(|r| r.target == format!("/start/{id}"))
+                        .count()
+                        >= 10,
+                    "{held:?}"
+                );
+            }
+        } else {
+            assert!(held.iter().all(|r| r.target.ends_with("/1")), "{held:?}");
+        }
         if open {
             assert_eq!(held.len(), 2, "{held:?}");
         } else {

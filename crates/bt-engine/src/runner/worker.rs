@@ -176,6 +176,7 @@ pub(super) struct Worker {
     pub(super) schedule_stop: crate::exec::RunStop,
     /// Holds the workload timeline, or step boundaries during validation.
     pub(super) pause: Option<Arc<crate::Pause>>,
+    pub(super) schedule: Option<Arc<schedule::Schedule>>,
     pub(super) program: Arc<Program>,
     /// The TLS configuration of each flow's users, by flow id.
     pub(super) tls: Arc<std::collections::HashMap<String, Arc<Tls>>>,
@@ -513,6 +514,15 @@ impl Worker {
         {
             return;
         }
+        let hard_stop = self.schedule.as_ref().map(|s| s.hard_stop.end.as_ref());
+        let retire = self.schedule.as_ref().and_then(|s| {
+            stage_end
+                .filter(|end| deadline.is_none_or(|hard| *end < hard))
+                .map(|end| s.retire_at(end))
+        });
+        let leaving = retire.as_ref().map(|a| a.end.as_ref()).or(hard_stop);
+        let mut interrupted = std::pin::pin!(wait_for_end(hard_stop));
+        let mut leave_pacing = std::pin::pin!(wait_for_end(leaving));
         let own_end = user_duration
             .filter(|_| !self.validate)
             .map(|d| tokio::time::Instant::now() + d);
@@ -523,20 +533,8 @@ impl Worker {
             !self.stopping()
                 && iterations.is_none_or(|n| done < n)
                 && own_end.is_none_or(|end| tokio::time::Instant::now() < end)
-                && schedule_end.is_none_or(|end| self.schedule_now() < end)
-        };
-        // Pacing and the user's own duration run on wall time. Stage removal and
-        // the hard test deadline follow the workload timeline.
-        let wait_pacing = |next: tokio::time::Instant| async move {
-            let wall_end = own_end.map_or(next, |end| next.min(end));
-            if let Some(end) = schedule_end.filter(|end| *end < wall_end) {
-                tokio::select! {
-                    ready = self.wait_until(wall_end) => ready,
-                    _ = self.wait_schedule(end) => false,
-                }
-            } else {
-                self.wait_until(wall_end).await
-            }
+                && !leaving.is_some_and(schedule::End::reached)
+                && !(retire.is_some() && hard_stop.is_some_and(schedule::End::reached))
         };
         // The slot is one active user from here until it ends, through the pacing waits
         // between the new users of `newUserEachIteration`; each of those users is counted as
@@ -584,17 +582,15 @@ impl Worker {
                 // Pacing is measured from the start of the iteration.
                 let began = (pacing.is_some() || workload.new_user_each_iteration)
                     .then(tokio::time::Instant::now);
-                outcome = match deadline {
-                    Some(d) => {
-                        until_deadline(
-                            &user,
-                            self.schedule_clock(),
-                            d,
-                            std::pin::pin!(self.iteration(&user, steps)),
-                        )
-                        .await
-                    }
-                    None => self.iteration(&user, steps).await,
+                outcome = if hard_stop.is_some() {
+                    until_deadline(
+                        &user,
+                        interrupted.as_mut(),
+                        std::pin::pin!(self.iteration(&user, steps)),
+                    )
+                    .await
+                } else {
+                    self.iteration(&user, steps).await
                 };
                 done += 1;
                 if matches!(outcome, Err(Abort::StopTest)) || !can_continue(done) {
@@ -609,7 +605,15 @@ impl Worker {
                         next_user_at = Some(next);
                         break;
                     }
-                    if pacing.is_some() && !user.drive(std::pin::pin!(wait_pacing(next))).await {
+                    if pacing.is_some()
+                        && !user
+                            .drive(std::pin::pin!(self.wait_pacing(
+                                next,
+                                own_end,
+                                leave_pacing.as_mut()
+                            )))
+                            .await
+                    {
                         break;
                     }
                 }
@@ -625,7 +629,7 @@ impl Worker {
                 self.script_stop.store(true, Ordering::Relaxed);
             }
             let stopped = self.stopping();
-            let ending = stopped || deadline.is_some_and(|d| self.schedule_now() >= d);
+            let ending = stopped || hard_stop.is_some_and(schedule::End::reached);
             end_background(&user, self.validate && stopped, ending).await;
             let cleanup = self.iteration(&user, &flow.teardown).await;
             if matches!(cleanup, Err(Abort::StopTest)) {
@@ -639,11 +643,25 @@ impl Worker {
             drop(user);
             progress.change_users(0, 0, 1);
             let Some(next) = next_user_at else { break };
-            if !wait_pacing(next).await || !can_continue(done) {
+            if !self.wait_pacing(next, own_end, leave_pacing.as_mut()).await || !can_continue(done)
+            {
                 break;
             }
         }
         progress.change_users(-1, 0, 0);
+    }
+
+    async fn wait_pacing(
+        &self,
+        next: tokio::time::Instant,
+        own_end: Option<tokio::time::Instant>,
+        leaving: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
+    ) -> bool {
+        tokio::select! {
+            biased;
+            _ = leaving => false,
+            ready = self.wait_until(own_end.map_or(next, |end| next.min(end))) => ready,
+        }
     }
 
     /// The user ended normally: its browser session waits for the next new user of this worker,
@@ -719,13 +737,13 @@ impl Worker {
                     Ok(()) => user.iteration(&flow.setup).await,
                     other => other,
                 };
-                let result = match (setup, deadline) {
+                let hard_stop = worker.schedule.as_ref().map(|s| s.hard_stop.end.as_ref());
+                let result = match (setup, hard_stop) {
                     // At the end of the test, a user stops where it is.
-                    (Ok(()), Some(deadline)) => {
+                    (Ok(()), Some(end)) => {
                         until_deadline(
                             &user,
-                            worker.schedule_clock(),
-                            deadline,
+                            std::pin::pin!(end.wait()),
                             std::pin::pin!(user.iteration(steps)),
                         )
                         .await
@@ -733,8 +751,7 @@ impl Worker {
                     (Ok(()), None) => user.iteration(steps).await,
                     (failed, _) => failed,
                 };
-                let ending =
-                    worker.stopping() || deadline.is_some_and(|d| worker.schedule_now() >= d);
+                let ending = worker.stopping() || hard_stop.is_some_and(schedule::End::reached);
                 end_background(&user, false, ending).await;
                 let cleanup = user.iteration(&flow.teardown).await;
                 if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest))
@@ -753,22 +770,22 @@ impl Worker {
     }
 }
 
+async fn wait_for_end(end: Option<&schedule::End>) {
+    match end {
+        Some(end) => end.wait().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Runs `iteration` until the test's hard stop. At the deadline the user stops where it is:
 /// [`User::ending`] is set before the iteration is dropped, so a request it has in flight is
 /// counted as interrupted rather than failed. Once per iteration, not per request.
 /// Borrow the pinned iteration so the deadline future stays small for every live user.
 async fn until_deadline<'p>(
     user: &User<'p>,
-    clock: Option<&crate::Pause>,
-    deadline: tokio::time::Instant,
+    expires: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
     mut iteration: std::pin::Pin<&mut impl std::future::Future<Output = Result<(), Abort>>>,
 ) -> Result<(), Abort> {
-    let expires = async {
-        match clock {
-            Some(clock) => clock.wait_until(deadline).await,
-            None => tokio::time::sleep_until(deadline).await,
-        }
-    };
     tokio::select! {
         biased;
         result = &mut iteration => result,
