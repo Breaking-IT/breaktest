@@ -32,8 +32,12 @@ jobs:
           cache: pnpm
           cache-dependency-path: apps/studio/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run check
-      - run: pnpm test
+      - name: Check and test the Studio frontend
+        run: |
+          pnpm run check &
+          check_pid=$!
+          pnpm test
+          wait "$check_pid"
 
   rust:
     name: Rust (ubuntu-latest)
@@ -76,9 +80,9 @@ jobs:
       # bt-local-db is vendored and kept in sync with upstream by patch files, so it is not formatted here.
       - name: rustfmt
         run: |
-          for crate in bt-plan bt-cli bt-agent bt-engine bt-writer-db bt-writer-csv bt-codegen bt-recorder bt-import bt-test-support bt-studio; do
-            cargo fmt --check -p "$crate"
-          done
+          printf '%s\n' bt-plan bt-cli bt-agent bt-engine bt-writer-db bt-writer-csv \
+            bt-codegen bt-recorder bt-import bt-test-support bt-studio |
+            xargs -n 1 -P "$(getconf _NPROCESSORS_ONLN)" cargo fmt --check -p
       - name: clippy
         run: cargo clippy --workspace --all-targets --exclude bt-local-db -- -D warnings
       - name: test
