@@ -53,7 +53,6 @@ jobs:
       - name: Limit build footprint on the shared Linux machine
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
           echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
           echo "CARGO_PROFILE_TEST_DEBUG=0" >> "$GITHUB_ENV"
@@ -85,5 +84,8 @@ jobs:
             xargs -n 1 -P "$(getconf _NPROCESSORS_ONLN)" cargo fmt --check -p
       - name: clippy
         run: cargo clippy --workspace --all-targets --exclude bt-local-db -- -D warnings
+      - uses: taiki-e/install-action@nextest
       - name: test
-        run: cargo test --workspace
+        run: cargo nextest run --workspace
+      - name: doctests
+        run: cargo test --workspace --doc
