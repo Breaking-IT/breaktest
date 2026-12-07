@@ -484,9 +484,14 @@ declare module "breaktest" {
         /** Record a failed sample on timeout. Defaults to false (successful no-content sample). */
         failOnTimeout?: boolean;
     }
-    /** Match the exact absolute URL (including its query). A URL alone allows every request error at that URL. */
+    /** Which browser requests' errors are expected. A URL alone allows every request error at the URLs it matches. */
     export type BrowserErrorRule = {
-        /** Absolute HTTP(S) URL, including its query. */
+        /** An absolute HTTP(S) URL without `*` matches that URL exactly, query included. Anything
+         * else is a URL pattern, as in `browser.block`: a host (`cdn.example.com` with its
+         * subdomains, `*.example.com` only them, optionally `:port`), or a glob over the whole URL
+         * where `*` matches within a path segment and `**` across segments
+         * (`api.example.com/v1/**`, `https://example.com/auth/*`, `**` + `/collect?**`).
+         * @example "api.example.com/v1/**" */
         url: string;
         /** Limit the rule to this HTTP method. Omit to match any method. */
         method?: string;

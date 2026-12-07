@@ -51,6 +51,7 @@
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
   import { applyForm, formModel } from "./lib/typescript-forms";
+  import { addBrowserBlock, blockPattern, flowBlockSettings, validationProfile } from "./lib/browser-block";
   import { addProfileFile, freeName } from "./lib/profile-edit";
   import ExtractorReview from "./lib/ExtractorReview.svelte";
   import type { TextRange } from "./lib/literal-use";
@@ -488,6 +489,11 @@
       case "allowBrowserError":
         void queued(() => addValidationAllowance(command)).catch(error => {
           dispatch({ type: "patch", fields: { notice: String(error) } });
+        });
+        break;
+      case "blockBrowserRequest":
+        void queued(() => addValidationBlock(command)).catch(error => {
+          dispatch({ type: "patch", fields: { notice: String(error).replace(/^Error: /, "") } });
         });
         break;
       case "navigate": {
@@ -2593,7 +2599,10 @@
     if (command.run !== validation.run || !row || "flow" in row) return;
     if (row.type === "sample" ? !row.resourceType || row.kind !== "request" : row.source !== "network") return;
     if (!row.url || !/^https?:\/\//i.test(row.url)) throw new Error("This request has no HTTP URL to allow.");
-    const url = row.url, status = command.match === "status" && row.type === "sample" ? row.status : undefined;
+    // The domain or path of the request as a URL pattern (browser.block's language), else the exact URL.
+    const pattern = command.match === "domain" || command.match === "path" ? blockPattern(row.url, command.match) : row.url;
+    if (!pattern) throw new Error("This request has no HTTP URL to allow.");
+    const url = row.url, rule: string = pattern, status = command.match === "status" && row.type === "sample" ? row.status : undefined;
     if (status !== undefined && (status < 400 || status > 599)) return;
     const flow = validationFlows.find(f => f.detail === row.flowId);
     const origin = row.type === "sample" ? row.ruleSource : validation.samples.find((s): s is Sample =>
@@ -2606,8 +2615,8 @@
     const expected = text;
     const apply = async (target: OutlineNode) => {
       if (project !== plan || file !== activeFile || expected !== text) throw new Error(PLAN_CHANGED);
-      const next = insertBrowserAllowance(text, target, url, status);
-      const notice = next === text ? "This rule already appears before the step." : `Added browser error allowance before ${target.label}.`;
+      const next = insertBrowserAllowance(text, target, rule, status);
+      const notice = next === text ? "This rule already appears before the step." : `Added a browser error allowance for ${rule} before ${target.label}.`;
       if (next !== text) await showEdit(next, null);
       dispatch({ type: "patch", fields: { notice } });
       message = notice;
@@ -2627,6 +2636,46 @@
       run: () => { void apply(node).catch(error => { message = String(error); }); },
     }));
     if (validationDetached) await focusMainWindow(); else closeValidation();
+  }
+
+  /** Adds the request's domain or path to the `browser.block` list its flow validates with: the
+   * flow's own `overrides.browser.block` when it has one (it replaces the profile's), else the
+   * list of the flow's validation profile in the project configuration. */
+  async function addValidationBlock(command: Extract<ValidationCommand, { type: "blockBrowserRequest" }>) {
+    const row = command.list === "samples" ? validation.samples[command.index] : validation.console?.[command.index];
+    if (command.run !== validation.run || !row || "flow" in row) return;
+    if (row.type === "sample" ? !row.resourceType || row.kind !== "request" : row.source !== "network") return;
+    const pattern = row.url ? blockPattern(row.url, command.scope) : null;
+    if (!pattern) throw new Error("This request has no HTTP URL to block.");
+    const project = plan;
+    if (!project) return;
+    const flow = validationFlows.find(f => f.detail === row.flowId);
+    const origin = row.type === "sample" ? row.ruleSource : undefined;
+    const file = origin?.[1] === nameOf(project) ? "" : origin?.[1] ?? flow?.file;
+    if (file === undefined || (file && !projectFileList.includes(file))) throw new Error("The request's flow file is unavailable.");
+    const still = (want: string) => {
+      if (project !== plan || want !== activeFile || command.run !== validation.run) throw new Error(PLAN_CHANGED);
+    };
+    if (file !== activeFile) await switchFile(file);
+    still(file);
+    const settings = flowBlockSettings(text, file, row.flowId);
+    if (settings.overrides && settings.node) {
+      const next = addBrowserBlock(text, settings.node, pattern, { config: configText });
+      const notice = next === text ? `The flow's browser.block already has ${pattern}.` : `Added ${pattern} to the flow's browser.block.`;
+      if (next !== text) await showEdit(next, null);
+      dispatch({ type: "patch", fields: { notice } });
+      message = notice;
+      return;
+    }
+    if (activeFile) await switchFile("");
+    still("");
+    const profile = validationProfile(text, settings.profile);
+    if (!profile) throw new Error(settings.profile ? `The profile ${settings.profile} is not in the project configuration.` : "The project has no default profile to add the block pattern to.");
+    const next = addBrowserBlock(text, profile, pattern, { config: text });
+    const notice = next === text ? `Profile ${profile.label}'s browser.block already has ${pattern}.` : `Added ${pattern} to profile ${profile.label}'s browser.block.`;
+    if (next !== text) await showEdit(next, null);
+    dispatch({ type: "patch", fields: { notice } });
+    message = notice;
   }
 
   async function navigateSample(sample: Sample) {

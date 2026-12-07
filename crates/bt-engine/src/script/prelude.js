@@ -458,13 +458,39 @@ globalThis.__flowInstallBrowser = implementation => {
 const notBrowser = name => Promise.reject(new TypeError(`vu.${name}() needs a browser flow: no flow of this run drives a browser. Calls on the flow's vu are found by themselves; otherwise set browser: true in the flow's options`));
 // `vu.testStartedAt` is the same for every user of the run: kept once per engine, not per user.
 let testStartedAt;
-// Keyed by the variables object shared by one user's foreground and background scopes.
+// Keyed by the variables object shared by one user's foreground and background scopes: per
+// rule URL (the exact URL, or the pattern as written) what it matches and its entries.
 const browserErrorRules = new WeakMap();
+// What a rule's `url` matches. An absolute HTTP(S) URL without `*` is that URL exactly, query
+// included. Anything else is a pattern of the `browser.block` language, compiled by the engine:
+// a host (`cdn.example.com`, its subdomains too, `*.example.com` only them) or a URL glob where
+// `*` matches within a path segment and `**` across them (`api.example.com/v1/**`).
+function browserErrorUrl(text) {
+    if (typeof text !== "string" || !text.trim())
+        throw new TypeError("allowedBrowserErrors requires a url: an absolute HTTP URL or a URL pattern such as `cdn.example.com` or `api.example.com/v1/**`");
+    const url = !text.includes("*") && URL.parse(text);
+    if (url && ["http:", "https:"].includes(url.protocol)) {
+        if (url.hash) throw new TypeError("allowedBrowserErrors url: an absolute URL cannot have a fragment");
+        const href = url.href;
+        return {key: href, test: candidate => candidate === href};
+    }
+    if (url && text.includes("://"))
+        throw new TypeError(`allowedBrowserErrors url: ${url.protocol} is not HTTP; give an HTTP URL or a URL pattern`);
+    const regex = new RegExp(__browserUrlPattern(text));
+    return {key: "pattern " + text, test: candidate => regex.test(candidate)};
+}
+// The entries of every rule whose URL matches `url`, or undefined. Each in-flight request keeps
+// the array it got: rules replace their entries rather than change them.
+function browserErrorRulesFor(vars, url) {
+    const rules = browserErrorRules.get(vars);
+    if (!rules || typeof url !== "string") return undefined;
+    let found;
+    for (const rule of rules.values()) if (rule.test(url)) found = found ? [...found, ...rule.entries] : rule.entries;
+    return found;
+}
 function updateBrowserErrorRule(vu, rule, add) {
     flowScope(vu);
-    const url = typeof rule?.url === "string" && URL.parse(rule.url);
-    if (!url || !["http:", "https:"].includes(url.protocol) || url.hash)
-        throw new TypeError("allowedBrowserErrors requires an absolute HTTP URL without a fragment");
+    const url = browserErrorUrl(rule?.url);
     const method = typeof rule.method === "string" ? rule.method.trim().toUpperCase() : undefined;
     if (rule.method !== undefined && !method)
         throw new TypeError("allowedBrowserErrors method must be a nonempty string when supplied");
@@ -474,14 +500,14 @@ function updateBrowserErrorRule(vu, rule, add) {
         : (value !== undefined && (!Number.isInteger(value) || value < 400 || value > 599)))
         throw new TypeError("Specify either an HTTP status from 400 to 599 or an exact net::ERR_ networkError");
     let rules = browserErrorRules.get(vu.vars);
-    const entries = rules?.get(url.href) || [];
+    const entries = rules?.get(url.key)?.entries || [];
     const index = entries.findIndex(entry => entry.method === method && entry.value === value);
     if ((index >= 0) === add) return false;
     if (!rules) browserErrorRules.set(vu.vars, rules = new Map());
     // Each in-flight request holds the list that applied when it started.
     const next = add ? [...entries, {method, value}] : entries.filter((_, i) => i !== index);
-    if (next.length) rules.set(url.href, next);
-    else rules.delete(url.href);
+    if (next.length) rules.set(url.key, {test: url.test, entries: next});
+    else rules.delete(url.key);
     if (!rules.size) browserErrorRules.delete(vu.vars);
     return true;
 }

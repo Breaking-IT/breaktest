@@ -1047,6 +1047,20 @@ export async function locateTypeScriptCall(text: string, sourcePath: string[]): 
   return candidates.sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start))[0]??null;
 }
 
+/** What is wrong with the `url` of a browser error rule, or "". The engine checks patterns with
+ *  the parser of `browser.block` (bt-plan's url_pattern.rs) when the rule is added; this catches
+ *  what is plainly wrong as it is typed. */
+export function browserAllowanceUrlProblem(input: string): string {
+  const text = input.trim();
+  if (!text) return "Enter a URL or a URL pattern such as api.example.com/v1/**.";
+  const url = !text.includes("*") && URL.canParse(text) ? new URL(text) : null;
+  if (url && ["http:", "https:"].includes(url.protocol)) return url.hash ? "Leave out the fragment (#…): requests are matched without it." : "";
+  if (url && text.includes("://")) return `${url.protocol} is not HTTP. Enter an HTTP URL or a URL pattern.`;
+  if (/[\s#{}"<>`\\]/.test(text)) return "A URL pattern cannot contain spaces, #, {, }, quotes, < > or \\.";
+  if (text.includes("***")) return "Use * within a path segment or ** across segments, not ***.";
+  return "";
+}
+
 /** Register a browser rule immediately before a statement, preserving its leading comments. */
 export function insertBrowserAllowance(text: string, target: OutlineNode, url: string, status?: number): string {
   const {root, syntax} = selected(text, target);
@@ -1240,8 +1254,8 @@ export function editControlField(text:string,node:OutlineNode,name:string,input:
       return text.slice(0,range.start) + text.slice(range.end);
     }
     if (name === "url") {
-      const url = URL.canParse(input) && new URL(input);
-      if (!url || !["http:", "https:"].includes(url.protocol) || url.hash) throw new Error("Enter an absolute HTTP URL without a fragment.");
+      const problem = browserAllowanceUrlProblem(input);
+      if (problem) throw new Error(problem);
     }
     if (name === "status" && !/^[45][0-9]{2}$/.test(input)) throw new Error("Enter a status from 400 to 599.");
     if (name === "networkError" && !/^net::ERR_[A-Z0-9_]+$/.test(input)) throw new Error("Enter a Chromium network error such as net::ERR_CONNECTION_RESET.");
