@@ -328,7 +328,11 @@ mod tests {
                 path,
                 chat.session.as_deref(),
                 &Default::default(),
-                &super::super::permissions::Guard::new(path, path, Default::default()),
+                super::super::ToolAccess::Standard(&super::super::permissions::Guard::new(
+                    path,
+                    path,
+                    Default::default(),
+                )),
             )
             .unwrap();
             assert!(args.ends_with(&[resume.into(), session.into()]), "{agent}");

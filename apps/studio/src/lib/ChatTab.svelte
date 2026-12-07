@@ -11,7 +11,6 @@
   import { listen } from '@tauri-apps/api/event';
   import ChatMarkdown from './ChatMarkdown.svelte';
   import Dropdown from './Dropdown.svelte';
-  import AgentPermissions from './AgentPermissions.svelte';
   import {emptyChat, type ChatActivity, type ChatState} from './agent-chat';
   import type {TabReport} from './chat-tabs';
   import {MARK_SIGN, toolFold, toolMark, turnLayout, turnTime} from './chat-turn';
@@ -39,7 +38,8 @@
   let appliedDefault=untrack(() => defaultAgent);
   let settingsDialog:HTMLDialogElement|undefined=$state();
   let fullAccess=$state(false);
-  const accessKey=$derived(fullAccessKey(path,chatId));
+  const supportsAccess=$derived(agent==='claude' || agent==='opencode');
+  const accessKey=$derived(fullAccessKey(path,chatId,agent));
   $effect(()=>{fullAccess=localStorage.getItem(accessKey)==='true';});
   function setFullAccess(enabled:boolean){
     fullAccess=enabled;
@@ -47,7 +47,7 @@
     else localStorage.removeItem(accessKey);
   }
   let modelError=$state('');
-  let permsOpen=$state(false), deciding=$state<string|null>(null);
+  let deciding=$state<string|null>(null);
   let draft=$state(''), error=$state(''), sending=$state(false);
   let composer:HTMLTextAreaElement|undefined=$state();
   let screenshot=$state<File|null>(null);
@@ -134,7 +134,7 @@
   });
   $effect(()=>{
     const currentPath=path,currentChat=chatId,round=++generation,currentAgent=untrack(()=>agent);
-    chat=emptyChat(currentPath,currentAgent);permsOpen=false;deciding=null;error='';loading=!preview;
+    chat=emptyChat(currentPath,currentAgent);deciding=null;error='';loading=!preview;
     demo=preview && CHAT_DEMO && untrack(()=>visible) ? playChatDemo(currentPath,currentAgent,value=>chat=value,()=>round===generation) : null;
     if(!preview)restored=invoke<ChatState>('agent_chat_state',{path:currentPath,chat:currentChat}).then(value=>{if(round===generation && !chat.turns.length){chat=value;agent=value.agent;}}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
   });
@@ -209,7 +209,7 @@
       if(clearDraft){draft='';screenshot=null;}
       return true;
     }
-    const currentPath=path,currentAgent=agent,round=generation,chosen={...choiceArguments(choice),fullAccess:agent==='opencode' && fullAccess,maxSteps:agent==='opencode'?choice.maxSteps:null};
+    const currentPath=path,currentAgent=agent,round=generation,chosen={...choiceArguments(choice),fullAccess:supportsAccess && fullAccess,maxSteps:agent==='opencode'?choice.maxSteps:null};
     sending=true;error='';follow=true;
     try{
       await sync();
@@ -261,23 +261,22 @@
 {/snippet}
 <div class="chat-tab" role="tabpanel" id="chat-panel-{chatId}" aria-labelledby="chat-tab-{chatId}" hidden={!visible}>
   <div class="chat-summary"><strong>{label(agent)}</strong>{#if choice.model}<span class="summary-model" title={choice.model}>{choice.model}</span>{/if}
-    {#if agent==='opencode' && fullAccess}<span class="summary-access" title="OpenCode runs every tool in this chat without asking, also outside the project. Change it in Chat settings.">Full access</span>{/if}
+    {#if supportsAccess && fullAccess}<span class="summary-access" title="{label(agent)} runs every tool in this chat without asking, also outside the project. Change it in Chat settings.">Full access</span>{/if}
     <span class="connection-state">{discovering?'Looking for installed CLIs…':!agents.length?'No CLI detected':loading?'Restoring conversation…':chat.running?'Working…':chat.session?'Conversation connected':'Ready'}</span></div>
   {#if access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
-  <dialog class="chat-settings" aria-label="Chat settings" bind:this={settingsDialog} onclose={()=>{permsOpen=false;otherOpen=false;modelError='';}}>
+  <dialog class="chat-settings" aria-label="Chat settings" bind:this={settingsDialog} onclose={()=>{otherOpen=false;modelError='';}}>
     <div class="settings-head"><h3>Chat settings</h3><button class="ghost" aria-label="Close chat settings" onclick={()=>settingsDialog?.close()}>×</button></div>
-    {#if permsOpen && agent==='claude' && !preview}
-      <AgentPermissions {path} onClose={()=>permsOpen=false}/>
-    {:else}
       <div class="connection"><label title={agentFixed && chat.turns.length ? 'This conversation stays with its agent: open a new tab (+) for another' : undefined}>Agent <Dropdown aria-label="Chat agent" value={agent} onchange={value=>void pickAgent(value)} placeholder="Select agent" disabled={agentFixed||!agents.length} options={agents.map(value=>({value,label:label(value)}))}/></label>
         {#if agent}<label>Model <Dropdown searchable onopen={() => void loadModels(agent,true)} class="model-pick" aria-label="Chat model" value={choice.model ?? ''} unset={!choice.model} onchange={pickModel} disabled={chat.running||sending||!agents.length||agent==='antigravity'} options={modelOptions(agent,offered,choice)}/></label>{/if}
         {#if agent==='codex'}<label>Effort <Dropdown aria-label="Reasoning effort" value={choice.effort ?? ''} unset={!choice.effort} onchange={value=>setChoice({...choice,effort:value||undefined})} disabled={chat.running||sending||!agents.length} options={effortOptions(offered,choice)}/></label>{/if}
-        {#if agent==='opencode'}
+        {#if supportsAccess}
           <label>Tool access
             <Dropdown aria-label="Tool access" value={fullAccess?'full':'standard'} disabled={busy || loading}
-              options={[{value:'standard',label:'Standard'},{value:'full',label:'Full access'}]} onchange={v=>setFullAccess(v==='full')}/>
+              options={[{value:'standard',label:'Standard'},{value:'full',label:'Full'}]} onchange={v=>setFullAccess(v==='full')}/>
           </label>
-          <p class="access-detail">{fullAccess?'All available tools can run automatically, including arbitrary shell commands and access to files outside the project.':'Studio allows project tools, common shell commands and Python scripts in .bt/scratch. A script runs with your account’s access.'}</p>
+          <p class="access-detail">{fullAccess?'All available tools can run automatically, including arbitrary shell commands and access to files outside the project.':agent==='claude'?'Uses project rules, including previous approvals. Claude asks when a tool needs approval.':'Studio allows project tools, common shell commands and Python scripts in .bt/scratch. A script runs with your account’s access.'}</p>
+        {/if}
+        {#if agent==='opencode'}
           <label title="Maximum model steps per turn. Leave blank to use the OpenCode profile setting.">Max steps
             <input class="step-limit" type="number" min="1" max="4294967295" step="1" placeholder="Default" value={choice.maxSteps ?? ''} disabled={chat.running||sending||!agents.length}
               onchange={e=>{
@@ -292,8 +291,6 @@
       {#if otherOpen && modelError}<p class="error" role="alert">{modelError}</p>{/if}
       {#if catalogHint(agent,offered)}<p class="hint notice">{catalogHint(agent,offered)}</p>{/if}
       {#if access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
-      {#if agent==='claude' && !preview}<button class="project-permissions" onclick={()=>permsOpen=true}>Project permissions…</button>{/if}
-    {/if}
   </dialog>
   <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" bind:this={transcript} onscroll={e=>{const t=e.currentTarget;follow=t.scrollHeight-t.scrollTop-t.clientHeight<70;}}>
     {#if !chat.turns.length}
@@ -351,7 +348,7 @@
     <div class="approval" role="alertdialog" aria-label="Permission request: {req.tool}" aria-describedby="perm-{req.id}">
       <div id="perm-{req.id}"><strong>{label(agent)} wants to use {req.tool}</strong><pre>{req.summary}</pre><small class="hint">in {req.folder}</small>{#if req.reason}<small class="hint">{req.reason}</small>{/if}</div>
       <div class="approval-actions"><button class="primary" disabled={!!deciding} onclick={()=>decide(req.id,'once')}>Allow once</button>{#if req.rule}<button disabled={!!deciding} title={req.rule} onclick={()=>decide(req.id,'always')}>Always allow for this project</button>{/if}<button class="ghost" disabled={!!deciding} onclick={()=>decide(req.id,'deny')}>Deny</button></div>
-      {#if req.rule}<small class="hint">Always allow saves the rule <code>{req.rule}</code> under Permissions</small>{:else}<small class="hint">No rule can cover this exact command, so it can only be allowed once.</small>{/if}
+      {#if req.rule}<small class="hint">Always allow saves the rule <code>{req.rule}</code> for this project</small>{:else}<small class="hint">No rule can cover this exact command, so it can only be allowed once.</small>{/if}
     </div>
   {/each}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -379,7 +376,6 @@
 .connection label{display:grid;grid-template-columns:78px minmax(0,1fr);align-items:center;gap:10px;font-size:12px;color:var(--dim)}
 .connection :global(.dropdown){width:100%;font-size:12px}
 .access-detail{margin:0;color:var(--dim);font-size:12px;line-height:1.45}
-.project-permissions{margin-top:16px}
 .other-model{display:flex;gap:6px;padding:8px 12px 0;border:0}.other-model input{flex:1;min-width:0;font:inherit;font-size:12px;padding:4px 7px}.other-model button{font-size:11px}.step-limit{width:7em;font:inherit}.connection-state{font-size:10px;color:var(--dim);margin-left:auto}.transcript{flex:1;min-height:0;overflow:auto;padding:16px;scrollbar-gutter:stable}.welcome{padding:24px 4px;color:var(--dim)}.mark{color:var(--accent);font-size:24px}h3{font-size:15px;color:var(--text);font-weight:600}.welcome p{line-height:1.6}.suggestion{display:block;text-align:left;width:100%;margin:8px 0;background:var(--bg);font-size:12px}.who{font-size:11px;font-weight:600;color:var(--dim);display:block;margin-bottom:5px}article{overflow-wrap:anywhere;line-height:1.6}.user{display:flex;flex-direction:column;align-items:flex-end;margin:0 0 14px 28px}.user .who{margin-right:4px}.bubble{white-space:pre-wrap;padding:9px 13px;border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));border-radius:12px 12px 3px 12px;background:color-mix(in srgb,var(--accent) 11%,var(--panel));color:var(--text);max-width:100%;box-sizing:border-box}.attached{display:block;margin-top:4px}.assistant{margin:0 0 26px;padding:10px 12px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}.agent-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:6px}.agent-head .who{margin:0;font-weight:500;flex:1 1 auto;min-width:0}.agent-head .who b{color:var(--text);font-weight:600}.time{font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}.time.live{color:var(--accent)}
 .steps{list-style:none;margin:4px 0 0;padding:0 0 0 14px;border-left:1px solid var(--line);font-size:12px;color:color-mix(in srgb,var(--text) 72%,var(--dim))}.step{position:relative;padding:2px 0 6px}.step::before{content:"";position:absolute;left:-18px;top:.62em;width:7px;height:7px;border-radius:50%;background:var(--raised);border:1px solid var(--dim);box-sizing:border-box}.step.tools::before{border-radius:2px;background:var(--dim);border-color:var(--dim);transform:scale(.8)}.note :global(p){margin:0 0 .5em}.note :global(p:last-child){margin-bottom:0}.note :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.tools summary{cursor:pointer;color:var(--dim);font-size:11px}.tools .failed{color:var(--bad)}.calls{list-style:none;margin:2px 0 0;padding:0}.latest{margin:0}details+.latest{margin-top:2px}.tool{display:flex;align-items:flex-start;gap:6px;padding:2px 0 2px 2px;font-size:11px;line-height:1.5;color:var(--dim)}.sign{flex:none;width:1em;text-align:center}.tool .label{font-family:var(--mono);overflow-wrap:anywhere;white-space:pre-wrap;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}.latest .tool{color:color-mix(in srgb,var(--text) 72%,var(--dim))}.mark-done{color:var(--ok)}.mark-failed{color:var(--bad)}.mark-running{color:var(--accent)}.mark-stopped{color:var(--dim)}
 .reply{white-space:normal;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);color:var(--text)}.agent-head+.reply{margin-top:2px;padding-top:0;border-top:0}.outcome{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-size:12px}.outcome details{width:100%}.outcome summary{cursor:pointer;color:var(--dim)}.outcome details div{font-family:var(--mono);font-size:11px;padding:2px 0 0 14px}.outcome .error{padding:0}

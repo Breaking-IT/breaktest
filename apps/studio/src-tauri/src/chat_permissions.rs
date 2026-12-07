@@ -296,9 +296,7 @@ impl Guard {
         }
         for rule in &self.rules.deny {
             if self.matches(rule, tool, input, &commands) {
-                return format!(
-                    "Refused by this project's deny rule {rule}. To allow it, remove the rule under Permissions in the chat header."
-                );
+                return format!("Refused by this project's deny rule {rule}.");
             }
         }
         "Refused by a deny rule in your Claude Code settings (~/.claude/settings.json or the project's .claude/settings*.json), not by Studio's rules.".into()
@@ -428,7 +426,7 @@ impl Guard {
             }
         };
         format!(
-            "Permissions in this chat: you may read and search any file, edit and create files inside the project, and run file commands (mkdir, rm, cp, mv, touch) on paths inside it. For mechanical changes to many lines or files, use a helper script: create it with your Write tool in {SCRATCH}/ (the folder exists; never write a script with a shell heredoc, echo or cat), then run it as its own plain command from the project folder, `node {SCRATCH}/<name>.js [args]` or `python3 {SCRATCH}/<name>.py [args]` (no `cd`, `&&`, `;`, pipes, redirects or `$`): that runs without asking, as does any script in the project run that way. Delete your scripts with `rm` when you are done; Studio also empties {SCRATCH}/ when your reply ends, so keep nothing there you need later. `sed -i '' -e 's/…/…/g' <project files>` with only s substitutions also runs without asking. The user's rules for this project (they can change them under Permissions in the chat header): allowed without asking: {allow}; refused: {deny}. Studio always refuses, whatever the user's rules: {fixed}, any change outside the project folder, and background commands (run_in_background). A load test is not a shell command: start it with the studio_run tool (it runs in Studio), never `bt run`. Any other command makes Studio ask the user in the chat, so run it once as a single plain command. If a command is refused, the result says which rule refused it: do not retry it or work around it (no other tool, script or path for the same effect); tell the user what you need, and for a project rule, that they can change it under Permissions.",
+            "Permissions in this chat: you may read and search any file, edit and create files inside the project, and run file commands (mkdir, rm, cp, mv, touch) on paths inside it. For mechanical changes to many lines or files, use a helper script: create it with your Write tool in {SCRATCH}/ (the folder exists; never write a script with a shell heredoc, echo or cat), then run it as its own plain command from the project folder, `node {SCRATCH}/<name>.js [args]` or `python3 {SCRATCH}/<name>.py [args]` (no `cd`, `&&`, `;`, pipes, redirects or `$`): that runs without asking, as does any script in the project run that way. Delete your scripts with `rm` when you are done; Studio also empties {SCRATCH}/ when your reply ends, so keep nothing there you need later. `sed -i '' -e 's/…/…/g' <project files>` with only s substitutions also runs without asking. The user's rules for this project: allowed without asking: {allow}; refused: {deny}. Studio always refuses, whatever the user's rules: {fixed}, any change outside the project folder, and background commands (run_in_background). A load test is not a shell command: start it with the studio_run tool (it runs in Studio), never `bt run`. Any other command makes Studio ask the user in the chat, so run it once as a single plain command. If a command is refused, the result says which rule refused it: do not retry it or work around it (no other tool, script or path for the same effect); tell the user what you need.",
             allow = list(&self.rules.allow),
             deny = list(&self.rules.deny),
             fixed = self

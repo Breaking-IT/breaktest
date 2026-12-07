@@ -187,13 +187,13 @@ why). Undo is unavailable while any chat of the project is working.
   The authenticated Studio bridge currently requires Unix file permissions.
 - CLI authentication, quota and execution errors appear in the conversation.
   There is no approval popup for individual edits; the files are ordinary files, so use
-  version control to review and undo what the agent changed. Claude Code asks in the chat
+  version control to review and undo what the agent changed. In Standard, Claude Code asks in the chat
   before a command Studio's rules do not cover (see [Claude Code permissions](#claude-code-permissions)).
 
 Codex uses `exec --json` and an explicit session ID with `resume`, with a writable sandbox for
 the project folder and network access (validation reaches the target host). Claude Code uses
 print mode with `stream-json` in both directions (the message comes on stdin), partial messages
-and an explicit `--resume` ID; its tools are Read, Glob, Grep, Edit, Write and Bash, with edits
+and an explicit `--resume` ID. In Standard its tools are Read, Glob, Grep, Edit, Write and Bash, with edits
 confined to the project folder, and every call its rules do not settle comes to Studio, which
 allows it, refuses it or asks you. Both receive an explicit MCP configuration
 (`bt mcp --root <project> --project <config>`); Codex approves tools of the BreakTest server for
@@ -237,7 +237,7 @@ the JMeter fork, unverified (not installed here).
 
 ## Permissions
 
-Every agent runs in the project folder (its working directory, and its workspace where the CLI
+With the default access level, every agent runs in the project folder (its working directory, and its workspace where the CLI
 has one), with no blanket approval flag (`--yolo`, `--force`, `--auto`, bypass or `dangerously`
 modes). Only Claude Code stops to ask, in the chat ([below](#claude-code-permissions)); the
 others refuse what they may not do. The aim is Claude Code's and Codex's confinement: edits
@@ -279,7 +279,7 @@ are the ones Studio already used, unverified.
 
 Studio’s New Project command and `bt init` create a short `AGENTS.md` for shared project conventions. Studio chat follows the current request and applies project instructions ahead of conflicting Studio workflow and authoring defaults. Tool permissions still apply. The agent can record a new convention when the user establishes it for future work. Studio keeps its own defaults in the chat prompt.
 
-OpenCode’s **Tool access** setting applies from the next turn and is remembered for that chat on this machine. New chats start at **Standard**, with the command rules above. **Full access** allows all available OpenCode tools, arbitrary shell commands and access outside the project. In **Standard**, Python runs only a script in `.bt/scratch`, and such a script still runs with your account’s permissions. A chat set to **Full access** shows that in its header line.
+OpenCode’s **Tool access** setting applies from the next turn and is remembered for that chat on this machine. New chats start at **Standard**, with the command rules above. **Full** allows all available OpenCode tools, arbitrary shell commands and access outside the project. In **Standard**, Python runs only a script in `.bt/scratch`, and such a script still runs with your account’s permissions. A chat set to **Full** shows that in its header line.
 
 For OpenCode, **Max steps** in Chat settings overrides the primary profile’s model-step allowance for each new turn, including turns in a resumed chat. Enter a positive integer for longer work. Clear the field to use OpenCode’s configured allowance. OpenCode uses its final step for a text summary. Studio remembers the selection on this machine.
 
@@ -288,7 +288,9 @@ Claude-compatible MCP entry, and `bt mcp --root <project>` serves the tools over
 
 ### Claude Code permissions
 
-A Claude Code chat runs in `acceptEdits` mode with `--permission-prompt-tool stdio`. Claude Code
+Claude Code chats start with **Standard** tool access. Standard remembers approvals saved with **Always allow for this project**. Select **Full** in Chat settings to run Claude Code in `bypassPermissions` mode, including shell commands and access outside the project. Studio remembers the choice per chat on this machine and applies it on the next turn.
+
+In Standard, Claude Code runs in `acceptEdits` mode with `--permission-prompt-tool stdio`. Claude Code
 itself applies the allow and deny rules Studio passes, and allows file edits and file commands
 (`mkdir`, `rm`, `cp`, `mv`, `touch`) inside the project. Every other tool call comes to Studio as a
 permission request, and Studio:
@@ -311,9 +313,7 @@ folder and deletes them; Studio creates the folder before each Claude Code, Code
 removes it when the reply ends (unless another agent's turn on the project is still running).
 `.bt/` is excluded from the turn's undo backup.
 
-**Project permissions** in Chat settings (Claude Code only) lists Studio's built-in rules and the
-project's own allow and deny rules, which you can edit (Claude Code's syntax: `Tool` or
-`Tool(pattern)`, such as `Bash(npm test *)` or `Edit(./data/**)`). Deny rules start as
+Standard uses the project’s saved allow and deny rules. Deny rules start as
 `Bash(curl *)`, `Bash(wget *)`, `Bash(nc *)`, `Bash(ncat *)`, `Bash(scp *)`, `Bash(sftp *)`,
 `Bash(rsync *)`, `Bash(ssh *)`, `Bash(ftp *)` and `Bash(telnet *)`. They are kept per project in
 `~/.bt/agent-permissions.json` (outside every project, so the agent cannot grant itself more) and
@@ -323,7 +323,7 @@ them too, so it does not try what will be refused. Fixed, whatever the project's
 Code settings there would change the agent's permissions on the next turn).
 
 A refused call shows, under its line in the tool calls, which rule refused it: Studio's fixed
-rule, the project's deny rule (remove it under Permissions), your own answer, or a deny rule
+rule, the project's deny rule, your own answer, or a deny rule
 from Claude Code's own settings (`~/.claude/settings.json`, the project's
 `.claude/settings*.json`), which Studio still loads.
 

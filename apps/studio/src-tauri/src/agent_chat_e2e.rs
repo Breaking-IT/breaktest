@@ -133,7 +133,7 @@ fn turn_answering(
         config,
         chat.session.as_deref(),
         choice,
-        &guard,
+        ToolAccess::Standard(&guard),
     )
     .unwrap();
     let path = config.to_string_lossy();

@@ -1070,8 +1070,13 @@ fn opencode_legacy_arguments(args: Vec<String>, root: &Path) -> Vec<String> {
         })
         .collect()
 }
+enum ToolAccess<'a> {
+    Standard(&'a permissions::Guard),
+    Full,
+}
+
 /// The command line of one turn. Every agent reads and edits the TypeScript project's files
-/// itself, gets no blanket approval flag (`--yolo`, `--force`, `--auto`, bypass modes) and
+/// itself. With Standard access it gets no blanket approval flag (`--yolo`, `--force`, `--auto`, bypass modes) and
 /// nothing that would stop to ask, except Claude Code: Codex gets a writable sandbox for the
 /// project folder with network (validation reaches the target host); Claude Code the file tools
 /// with edits confined to the project folder (`acceptEdits`), the engine's `check` and
@@ -1090,7 +1095,7 @@ fn arguments(
     plan: &Path,
     session: Option<&str>,
     choice: &Choice,
-    guard: &permissions::Guard,
+    access: ToolAccess,
 ) -> Result<Vec<String>, String> {
     let mcp = json!(["mcp", "--root", root, "--project", plan]);
     let server = format!(
@@ -1169,23 +1174,30 @@ fn arguments(
         _ => return Err("Unknown chat provider".into()),
     };
     if agent == "claude" {
-        args.extend([
-            "--tools".into(),
-            "Read,Edit,Write,Glob,Grep,Bash".into(),
-            "--allowedTools".into(),
-        ]);
-        args.extend(guard.allowed());
-        args.push("--disallowedTools".into());
-        args.extend(guard.denied());
-        args.extend(
-            [
-                "--permission-mode",
-                "acceptEdits",
-                "--permission-prompt-tool",
-                "stdio",
-            ]
-            .map(String::from),
-        );
+        match access {
+            ToolAccess::Full => {
+                args.extend(["--permission-mode", "bypassPermissions"].map(String::from))
+            }
+            ToolAccess::Standard(guard) => {
+                args.extend([
+                    "--tools".into(),
+                    "Read,Edit,Write,Glob,Grep,Bash".into(),
+                    "--allowedTools".into(),
+                ]);
+                args.extend(guard.allowed());
+                args.push("--disallowedTools".into());
+                args.extend(guard.denied());
+                args.extend(
+                    [
+                        "--permission-mode",
+                        "acceptEdits",
+                        "--permission-prompt-tool",
+                        "stdio",
+                    ]
+                    .map(String::from),
+                );
+            }
+        }
     }
     args.extend(choice.arguments(agent));
     if let Some(session) = session {
@@ -1413,8 +1425,8 @@ pub fn agent_send(
         return Err("The open plan changed; send again from its chat".into());
     }
     let full_access = full_access.unwrap_or(false);
-    if full_access && agent != "opencode" {
-        return Err("Full access applies to OpenCode".into());
+    if full_access && !matches!(agent.as_str(), "opencode" | "claude") {
+        return Err("Full access applies to Claude Code and OpenCode".into());
     }
     let step_overrides =
         match max_steps {
@@ -1476,7 +1488,7 @@ pub fn agent_send(
     }
     let engine = resolve_program(&super::super::engine())
         .ok_or("Build the bt engine or set BT_BIN before chatting")?;
-    let rules = if agent == "claude" {
+    let rules = if agent == "claude" && !full_access {
         permissions::load(&permissions::store_path()?, root)?
     } else {
         permissions::Rules::default()
@@ -1491,7 +1503,11 @@ pub fn agent_send(
         Path::new(&path),
         resume.as_deref(),
         &choice,
-        &guard,
+        if full_access {
+            ToolAccess::Full
+        } else {
+            ToolAccess::Standard(&guard)
+        },
     )?;
     if legacy_opencode {
         args = opencode_legacy_arguments(args, root);
@@ -1537,7 +1553,7 @@ pub fn agent_send(
     if let Some(file) = &screenshot {
         attach_screenshot(&agent, file.path(), &mut args, &mut instruction);
     }
-    if agent == "claude" {
+    if agent == "claude" && !full_access {
         instruction.push('\n');
         instruction.push_str(&guard.instructions());
     }
@@ -1591,7 +1607,7 @@ pub fn agent_send(
     chat.session = resume;
     chat.begin_turn();
     chat.overlapped = overlapped;
-    chat.guard = Some(guard);
+    chat.guard = (!full_access).then_some(guard);
     chat.child = Some(child.clone());
     if chat.turns.len() >= 100 {
         let old = chat.turns.remove(0);
@@ -1826,7 +1842,9 @@ fn instruction(
             .as_deref()
             .unwrap_or(path),
     );
-    let shell = if agent == "opencode" && full_access {
+    let shell = if agent == "claude" && full_access {
+        " This chat has full tool access.".into()
+    } else if agent == "opencode" && full_access {
         " This chat has full access to the available OpenCode tools, including shell commands and files outside the project.".into()
     } else if agent == "opencode" {
         let commands = OPENCODE_PROJECT_COMMANDS.join(", ");
@@ -1911,7 +1929,7 @@ mod tests {
                     &root.join("breaktest.config.ts"),
                     session,
                     &Choice::default(),
-                    &test_guard(),
+                    ToolAccess::Standard(&test_guard()),
                 )
                 .unwrap();
                 let mut prompt = "inspect".to_string();
@@ -2155,7 +2173,7 @@ mod tests {
                 &config,
                 Some("specific-session"),
                 &Choice::default(),
-                &test_guard(),
+                ToolAccess::Standard(&test_guard()),
             )
             .unwrap();
             let project = format!(r#""--project",{}"#, serde_json::to_string(&config).unwrap());
@@ -2182,12 +2200,32 @@ mod tests {
                 &config,
                 session,
                 &Choice::default(),
-                &test_guard(),
+                ToolAccess::Standard(&test_guard()),
             )
             .unwrap();
             assert!(args.iter().any(|s| s.starts_with("mcp_servers.breaktest=")
                 && s.contains("default_tools_approval_mode=\"approve\"")));
             assert!(!args.iter().any(|s| s.contains("dangerously-bypass")));
+        }
+    }
+    #[test]
+    fn claude_full_access_applies_to_new_and_resumed_turns() {
+        for session in [None, Some("session-id")] {
+            let args = arguments(
+                "claude",
+                Path::new("/opt/bt"),
+                Path::new("/p"),
+                Path::new("/p/shop.ts"),
+                session,
+                &Choice::default(),
+                ToolAccess::Full,
+            )
+            .unwrap();
+            assert!(pair(&args, "--permission-mode", "bypassPermissions"));
+            assert!(!args.iter().any(|arg| matches!(
+                arg.as_str(),
+                "--allowedTools" | "--disallowedTools" | "--tools" | "--permission-prompt-tool"
+            )));
         }
     }
     fn args(agent: &str, plan: &str) -> Vec<String> {
@@ -2198,7 +2236,7 @@ mod tests {
             Path::new(plan),
             None,
             &Choice::default(),
-            &test_guard(),
+            ToolAccess::Standard(&test_guard()),
         )
         .unwrap()
     }
@@ -2284,7 +2322,11 @@ mod tests {
             Path::new("/p/breaktest.config.ts"),
             None,
             &Choice::default(),
-            &permissions::Guard::new(Path::new("/p"), Path::new("/opt/bt"), rules),
+            ToolAccess::Standard(&permissions::Guard::new(
+                Path::new("/p"),
+                Path::new("/opt/bt"),
+                rules,
+            )),
         )
         .unwrap();
         assert!(pair(
@@ -2308,7 +2350,7 @@ mod tests {
             Path::new("/p/shop.ts"),
             Some("s"),
             &Choice::default(),
-            &test_guard(),
+            ToolAccess::Standard(&test_guard()),
         )
         .unwrap();
         assert!(
@@ -2354,7 +2396,7 @@ mod tests {
                 Path::new("/p/breaktest.config.ts"),
                 Some(resume[1]),
                 &Choice::default(),
-                &test_guard(),
+                ToolAccess::Standard(&test_guard()),
             )
             .unwrap();
             assert_eq!(
@@ -2461,7 +2503,7 @@ mod tests {
                 Path::new("/p/breaktest.config.ts"),
                 session,
                 choice,
-                &test_guard(),
+                ToolAccess::Standard(&test_guard()),
             )
             .unwrap()
         };
@@ -2630,7 +2672,7 @@ mod tests {
             Path::new("/p/breaktest.config.ts"),
             Some("s-1"),
             &Choice::default(),
-            &test_guard(),
+            ToolAccess::Standard(&test_guard()),
         )
         .unwrap();
         assert_eq!(
