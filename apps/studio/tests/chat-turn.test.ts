@@ -60,6 +60,14 @@ test('while running, a message followed by tool calls is a step, not the reply',
   assert.equal(turnLayout(latest).reply, 'Writing');
 });
 
+test('bare reads are omitted from groups while targets and refusal reasons remain visible', () => {
+  const layout = turnLayout(turn({activity: [
+    tool(1, 'read'), tool(2, 'Read · src/a.ts'), {...tool(3, 'Read', 'failed'), note: 'Permission denied'},
+  ]}));
+  assert.deepEqual(shape(layout), ['Read · src/a.ts+Read']);
+  assert.deepEqual(turnLayout(turn({activity: [tool(1, 'Read')]})).steps, []);
+});
+
 test('blank blocks are left out', () => {
   const layout = turnLayout(turn({parts: [{step: 1, text: '  '}, {step: 3, text: 'Done'}], activity: [tool(2, 'a')]}));
   assert.deepEqual(shape(layout), ['a']);

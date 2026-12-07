@@ -307,6 +307,14 @@ impl Chat {
             let activity = turn["activity"].as_array_mut().unwrap();
             let mut value = json!({"id":id,"label":limited(label,300),"status":status});
             if let Some(old) = activity.iter_mut().find(|v| v["id"] == id) {
+                // Some providers only send the read target when the call starts.
+                if label.eq_ignore_ascii_case("read")
+                    && old["label"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with(&format!("{label} · ")))
+                {
+                    value["label"] = old["label"].clone();
+                }
                 value["step"] = old["step"].clone();
                 *old = value;
             } else if activity.len() < 100 {

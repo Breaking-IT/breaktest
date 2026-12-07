@@ -2,6 +2,28 @@ use super::Chat;
 use serde_json::Value;
 
 impl Chat {
+    fn provider_tool_label(&self, tool: &str, input: &Value) -> String {
+        let detail = if tool.eq_ignore_ascii_case("read") {
+            ["filePath", "path", "file_path"]
+                .iter()
+                .find_map(|key| input[*key].as_str().filter(|s| !s.trim().is_empty()))
+                .map(|path| {
+                    self.session_root
+                        .as_ref()
+                        .and_then(|root| std::path::Path::new(path).strip_prefix(root).ok())
+                        .and_then(|relative| relative.to_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(path)
+                })
+        } else {
+            input["command"].as_str()
+        };
+        match detail {
+            Some(detail) => format!("{tool} · {detail}"),
+            None => tool.to_owned(),
+        }
+    }
+
     pub(super) fn output_line(&mut self, line: &str) {
         if self.agent == "copilot" {
             self.block("reply", line, true);
@@ -42,7 +64,7 @@ impl Chat {
                 }
                 "tool_execution_start" | "tool_execution_end" => self.activity(
                     v["toolCallId"].as_str().unwrap_or("tool"),
-                    v["toolName"].as_str().unwrap_or("tool"),
+                    &self.provider_tool_label(v["toolName"].as_str().unwrap_or("tool"), &v["args"]),
                     if kind.ends_with("start") {
                         "running"
                     } else if v["isError"] == true {
@@ -61,13 +83,10 @@ impl Chat {
                     "text" => self.block(id, part["text"].as_str().unwrap_or_default(), false),
                     "tool_use" => self.activity(
                         id,
-                        &match (
+                        &self.provider_tool_label(
                             part["tool"].as_str().unwrap_or("tool"),
-                            part["state"]["input"]["command"].as_str(),
-                        ) {
-                            (tool, Some(command)) => format!("{tool} · {command}"),
-                            (tool, None) => tool.to_owned(),
-                        },
+                            &part["state"]["input"],
+                        ),
                         match part["state"]["status"].as_str() {
                             Some("error") => "failed",
                             Some("completed") => "completed",
@@ -163,6 +182,35 @@ impl Chat {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn read_targets_survive_status_updates() {
+        for (agent, start, end) in [
+            (
+                "opencode",
+                json!({"type":"tool_use","part":{"id":"a","tool":"read","state":{"input":{"filePath":"/project/src/a.ts"}}}}),
+                json!({"type":"tool_use","part":{"id":"a","tool":"read","state":{"status":"completed"}}}),
+            ),
+            (
+                "pi",
+                json!({"type":"tool_execution_start","toolCallId":"a","toolName":"read","args":{"path":"src/a.ts"}}),
+                json!({"type":"tool_execution_end","toolCallId":"a","toolName":"read"}),
+            ),
+        ] {
+            let mut chat = Chat {
+                agent: agent.into(),
+                session_root: Some("/project".into()),
+                ..Default::default()
+            };
+            chat.turns.push(json!({"activity":[]}));
+            chat.output_line(&start.to_string());
+            chat.output_line(&end.to_string());
+            assert_eq!(
+                chat.turns[0]["activity"],
+                json!([{"id":"a","label":"read · src/a.ts","status":"completed","step":1}])
+            );
+        }
+    }
 
     /// Lines as OpenCode 2.4 writes them with `--format json`: a refused shell call, then the reply.
     #[test]
