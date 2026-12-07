@@ -76,6 +76,7 @@
   import ImportReport from "./lib/ImportReport.svelte";
   import CorrelationRules from "./lib/CorrelationRules.svelte";
   import ExportPack from "./lib/ExportPack.svelte";
+  import ExportSingleFile from "./lib/ExportSingleFile.svelte";
   import OpenPack from "./lib/OpenPack.svelte";
   import SaveAs from "./lib/SaveAs.svelte";
   import { carryProjectSettings, isProjectPlan, savedAsNotes, unsavedBuffers, type ProjectSavedAs } from "./lib/save-as";
@@ -1199,6 +1200,7 @@
   let jmx = $state<(JmxImported & { source: string }) | null>(null);
   let jmxOpen = $state(false);
   let exportOpen = $state(false);
+  let singleFileOpen = $state(false);
   let saveAsOpen = $state(false);
   /** A JMX being converted, or why it could not be opened: shown over everything until done. */
   let jmxImport = $state<JmxImportState>(null);
@@ -2049,13 +2051,13 @@
     activeFile = ""; others = {}; text = savedText = checkedText = outlineText = "";
     lastShown = []; pendingLine = null;
     checked = { name: null, diagnostics: [], outline: [], tests: [] };
-    selected = null; removal = null; flags = []; flagSets = []; flagsOpen = false; jmx = null; jmxOpen = false; exportOpen = false; saveAsOpen = false; files = []; message = "";
+    selected = null; removal = null; flags = []; flagSets = []; flagsOpen = false; jmx = null; jmxOpen = false; exportOpen = false; singleFileOpen = false; saveAsOpen = false; files = []; message = "";
   }
 
   // The application menu (and its shortcuts) run the same actions as the buttons.
   const runMenu = menuDispatcher({
     "enable-editor-support": enableEditorSupport, "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
-    "import-har": () => (importing = "import"), "import-jmx": () => importJmx(), save: saveCurrent, "save-as": saveAs, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
+    "import-har": () => (importing = "import"), "import-jmx": () => importJmx(), save: saveCurrent, "save-as": saveAs, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; }, "export-single-file": () => { if (plan) singleFileOpen = true; },
     "studio-settings": openSettings, "find-replace": findInCode, palette: () => (palette = true),
     "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (chatOpen[section] = !chatOpen[section]), "next-problem": nextProblem,
     ...Object.fromEntries(themes.map(({value}) => ["theme-" + value, () => theme = value])),
@@ -3007,7 +3009,7 @@
     { id: "import-neoload", title: "Import NeoLoad project…", hint: plan ? "add it to the open project" : "convert it to a plan beside the project", run: () => importJmx(true) },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
-    ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "save-as", title: "Save as…", hint: "the project in another folder, with or without its results; Studio continues there", keys: `${mod}⇧S`, run: saveAs }, { id: "close-project", title: "Close project", run: closeProject }, { id: "export-pack", title: "Export pack…", hint: "the project as one .btz archive, with or without its data files and its results", run: () => (exportOpen = true) }] : []),
+    ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "save-as", title: "Save as…", hint: "the project in another folder, with or without its results; Studio continues there", keys: `${mod}⇧S`, run: saveAs }, { id: "close-project", title: "Close project", run: closeProject }, { id: "export-pack", title: "Export pack…", hint: "the project as one .btz archive, with or without its data files and its results", run: () => (exportOpen = true) }, { id: "export-single-file", title: "Export single file…", hint: "chosen flows as one .ts plan, with a profile and their tests", run: () => (singleFileOpen = true) }] : []),
     ...(jmx ? [{ id: "jmx-report", title: "Show JMX import report", hint: jmx.summary, run: () => (jmxOpen = true) }] : []),
     ...scriptMarkers.flatMap((m) => agents.map((agent) => ({ id: `translate-${m.line}-${agent}`, title: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, hint: `imported script · line ${m.line} · ${m.script}`, run: () => void translateHere(m, agent) }))),
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
@@ -3058,7 +3060,7 @@
       help = true;
     } else if (event.key === "Escape") {
       // The floating validation panel hides when nothing else takes the key.
-      const other = help || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || exportOpen || saveAsOpen || packToOpen !== null || jmxImport !== null || notes.length > 0;
+      const other = help || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || exportOpen || singleFileOpen || saveAsOpen || packToOpen !== null || jmxImport !== null || notes.length > 0;
       help = false;
       if (!other && validationOpen && !validationDetached) closeValidation();
     }
@@ -3517,6 +3519,10 @@
 
 {#if exportOpen && api && plan}
   <ExportPack {api} {plan} folder={base} beforeExport={async () => !dirty || !!(await save())} onClose={() => (exportOpen = false)} />
+{/if}
+
+{#if singleFileOpen && api && plan && editorProject}
+  <ExportSingleFile {api} {plan} folder={base} sources={projectSources} onClose={() => { singleFileOpen = false; void refreshFiles(); }} />
 {/if}
 
 {#if saveAsOpen && api && plan}

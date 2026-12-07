@@ -326,6 +326,16 @@ another name (`shop-smoke`), a pack's profile is never the project's default, an
 the project already has with other contents stops the import before anything is written.
 After either, Studio lists the data files a pack was exported without, to copy into the project.
 
+To run part of a project on its own, choose **File › Export Single File…**: it asks which flows to
+export, which one profile to embed (the project's default is proposed) and which of the tests
+that run those flows to embed. The result is one `.ts` plan that holds the chosen flows with the
+code they use from other files, that one profile and the chosen tests; it runs as it is with
+`bt run`. The project stays as it is: the file is proposed beside the project's folder, since inside
+it the project's check would report a flow module that nothing imports. A test loses the entries of
+flows that are not chosen, and a test or flow that named another profile runs with the file's one.
+Data files are not part of the file: Studio lists them, and they must be in the folder the file is
+saved in, at those relative paths.
+
 `results/index.json` holds the overview across runs. Each run's `run.json` holds its
 metadata alongside the portable Enterprise bundle in `data/`. A graceful stop drains
 the writers and seals completed samples. After an abrupt termination, Results marks the run as interrupted and allows deletion once the writer lock is free.
