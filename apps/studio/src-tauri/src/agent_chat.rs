@@ -302,10 +302,16 @@ impl Chat {
         }
     }
     fn activity(&mut self, id: &str, label: &str, status: &str) {
+        self.activity_with_note(id, label, status, None);
+    }
+    fn activity_with_note(&mut self, id: &str, label: &str, status: &str, note: Option<&str>) {
         let step = self.step + 1;
         if let Some(turn) = self.turns.last_mut() {
             let activity = turn["activity"].as_array_mut().unwrap();
             let mut value = json!({"id":id,"label":limited(label,300),"status":status});
+            if let Some(note) = note {
+                value["note"] = json!(limited(note, 500));
+            }
             if let Some(old) = activity.iter_mut().find(|v| v["id"] == id) {
                 // Some providers only send a call's detail (read target, command) when it starts,
                 // so a bare update keeps the detailed label it had, whatever the case of the name.
@@ -962,10 +968,14 @@ fn engine_shell(engine: &Path) -> Vec<String> {
         })
         .collect()
 }
+const OPENCODE_PROJECT_COMMANDS: &[&str] = &[
+    "pwd", "ls", "cat", "head", "tail", "grep", "wc", "python3", "python",
+];
+
 /// Environment for one turn. OpenCode takes its permissions as JSON: deny every tool, then
 /// allow reading and editing (inside the project; `external_directory` is denied), the
-/// BreakTest MCP server's tools (OpenCode names them `breaktest_<tool>`) and only the engine
-/// commands in the shell. Later rules win, so the catch-all comes first. OpenCode 1 reads them
+/// BreakTest MCP server's tools (OpenCode names them `breaktest_<tool>`) and the project and
+/// engine commands in the shell. Later rules win, so the catch-all comes first. OpenCode 1 reads them
 /// from `OPENCODE_PERMISSION`, 2 only from the `permission` of `OPENCODE_CONFIG_CONTENT` (it
 /// calls the shell tool `shell` but still takes `bash` rules); the server comes from its `mcp`.
 /// The project's own OpenCode config is left out: the agent may edit project files, and one
@@ -976,25 +986,33 @@ fn environment(
     root: &Path,
     plan: &Path,
     step_overrides: Option<Value>,
+    full_access: bool,
 ) -> Vec<(String, String)> {
     if agent != "opencode" {
         return Vec::new();
     }
-    let mut bash = serde_json::Map::new();
-    bash.insert("*".into(), json!("deny"));
-    for command in engine_shell(engine) {
-        bash.insert(command.clone(), json!("allow"));
-        bash.insert(format!("{command} *"), json!("allow"));
-    }
-    let mut permission = serde_json::Map::new();
-    permission.insert("*".into(), json!("deny"));
-    for tool in ["read", "glob", "grep", "list", "edit", "todowrite"] {
-        permission.insert(tool.into(), json!("allow"));
-    }
-    permission.insert("breaktest_*".into(), json!("allow"));
-    permission.insert("bash".into(), Value::Object(bash));
-    permission.insert("external_directory".into(), json!("deny"));
-    let permission = Value::Object(permission);
+    let permission = if full_access {
+        json!({"*": "allow"})
+    } else {
+        let mut bash = serde_json::Map::new();
+        bash.insert("*".into(), json!("deny"));
+        for command in engine_shell(engine)
+            .into_iter()
+            .chain(OPENCODE_PROJECT_COMMANDS.iter().map(|s| s.to_string()))
+        {
+            bash.insert(command.clone(), json!("allow"));
+            bash.insert(format!("{command} *"), json!("allow"));
+        }
+        let mut permission = serde_json::Map::new();
+        permission.insert("*".into(), json!("deny"));
+        for tool in ["read", "glob", "grep", "list", "edit", "todowrite"] {
+            permission.insert(tool.into(), json!("allow"));
+        }
+        permission.insert("breaktest_*".into(), json!("allow"));
+        permission.insert("bash".into(), Value::Object(bash));
+        permission.insert("external_directory".into(), json!("deny"));
+        Value::Object(permission)
+    };
     let server = json!({
         "type": "local",
         "command": [engine, "mcp", "--root", root, "--project", plan],
@@ -1366,6 +1384,7 @@ pub fn agent_send(
     model: Option<String>,
     effort: Option<String>,
     max_steps: Option<std::num::NonZeroU32>,
+    full_access: Option<bool>,
 ) -> Result<Value, String> {
     if (prompt.trim().is_empty() && image.is_none()) || prompt.len() > 32768 {
         return Err("Enter a message of at most 32 KiB".into());
@@ -1385,6 +1404,10 @@ pub fn agent_send(
     let folder = root.join(".bt");
     if state.0.lock().unwrap().snapshot["path"] != path {
         return Err("The open plan changed; send again from its chat".into());
+    }
+    let full_access = full_access.unwrap_or(false);
+    if full_access && agent != "opencode" {
+        return Err("Full access applies to OpenCode".into());
     }
     let step_overrides =
         match max_steps {
@@ -1493,7 +1516,15 @@ pub fn agent_send(
     .map_err(|e| e.to_string())?;
     let mut instruction = format!(
         "{}\nCurrent validation selection: {}.",
-        instruction(&agent, &prompt, &path, root, context.path(), &engine),
+        instruction(
+            &agent,
+            &prompt,
+            &path,
+            root,
+            context.path(),
+            &engine,
+            full_access
+        ),
         inner.snapshot["validationTarget"]
     );
     if let Some(file) = &screenshot {
@@ -1503,14 +1534,21 @@ pub fn agent_send(
         instruction.push('\n');
         instruction.push_str(&guard.instructions());
     }
-    if matches!(agent.as_str(), "claude" | "codex") {
+    if matches!(agent.as_str(), "claude" | "codex" | "opencode") {
         permissions::scratch(root, true).map_err(|e| e.to_string())?;
     }
     let (mut command, first_message) = turn_command(
         &executable,
         &agent,
         root,
-        environment(&agent, &engine, root, Path::new(&path), step_overrides),
+        environment(
+            &agent,
+            &engine,
+            root,
+            Path::new(&path),
+            step_overrides,
+            full_access,
+        ),
         args,
         instruction,
     );
@@ -1771,6 +1809,7 @@ fn instruction(
     root: &Path,
     context: &Path,
     engine: &Path,
+    full_access: bool,
 ) -> String {
     let bt = shell_word(&engine.to_string_lossy());
     let config = shell_word(
@@ -1780,10 +1819,12 @@ fn instruction(
             .as_deref()
             .unwrap_or(path),
     );
-    // OpenCode checks every part of a shell command, so a pipe or redirect is refused too.
-    let shell = if agent == "opencode" {
+    let shell = if agent == "opencode" && full_access {
+        " This chat has full access to the available OpenCode tools, including shell commands and files outside the project.".into()
+    } else if agent == "opencode" {
+        let commands = OPENCODE_PROJECT_COMMANDS.join(", ");
         format!(
-            " Use the breaktest tools for the guide, check and validate, and the file tools (read, glob, grep, list) for files; do not explore with the shell. The shell only runs `{bt} guide`, `{bt} check …`, `{bt} validate …`, `{bt} import-k6 …` or `{bt} import-playwright …` as a single command, without pipes, redirects or `&&`; everything else there is refused."
+            " Use the breaktest tools for the guide, check and validate. Use the file tools (read, glob, grep, list) or the available project shell commands ({commands}). For example, use grep -c to count matching lines. For bulk edits, write a temporary helper with your file tools and run it from the project root, e.g. `python3 .bt/scratch/rewrite.py`. The shell also allows `{bt} guide`, `{bt} check …`, `{bt} validate …`, `{bt} import-k6 …` and `{bt} import-playwright …`. If a command is denied, use the available tools to continue. Shell permissions stay fixed throughout the turn."
         )
     } else {
         String::new()
@@ -1832,9 +1873,9 @@ fn instruction(
         "Do not start load tests (`bt run`); the user starts them on Studio's Run tab."
     };
     // Claude Code is told its permissions, the scratch folder included, after this text.
-    let scratch = if agent == "codex" {
+    let scratch = if matches!(agent, "codex" | "opencode") {
         format!(
-            " Put helper scripts in {}/ (create it if needed); Studio empties that folder when your reply ends.",
+            " Put helper scripts in {}/ (create it if needed); Studio cleans that folder after the last active chat turn on this project ends.",
             permissions::SCRATCH
         )
     } else {
@@ -1871,7 +1912,14 @@ mod tests {
                     engine,
                     agent,
                     root,
-                    environment(agent, engine, root, &root.join("breaktest.config.ts"), None),
+                    environment(
+                        agent,
+                        engine,
+                        root,
+                        &root.join("breaktest.config.ts"),
+                        None,
+                        false,
+                    ),
                     args,
                     prompt,
                 );
@@ -2347,6 +2395,7 @@ mod tests {
                     Path::new("/p"),
                     Path::new("/p/breaktest.config.ts"),
                     None,
+                    false,
                 ),
                 fresh.clone(),
                 "Fix it".into(),
@@ -2468,10 +2517,10 @@ mod tests {
         }
     }
     #[test]
-    fn opencode_denies_everything_but_project_files_the_server_and_the_engine_commands() {
+    fn opencode_allows_project_commands_and_engine_commands() {
         let (root, plan) = (Path::new("/p"), Path::new("/p/breaktest.config.ts"));
-        let env = environment("opencode", Path::new("/opt/bt"), root, plan, None);
-        let permission = r#"{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","edit":"allow","todowrite":"allow","breaktest_*":"allow","bash":{"*":"deny","/opt/bt guide":"allow","/opt/bt guide *":"allow","/opt/bt check":"allow","/opt/bt check *":"allow","/opt/bt validate":"allow","/opt/bt validate *":"allow","/opt/bt import-k6":"allow","/opt/bt import-k6 *":"allow","/opt/bt import-playwright":"allow","/opt/bt import-playwright *":"allow"},"external_directory":"deny"}"#;
+        let env = environment("opencode", Path::new("/opt/bt"), root, plan, None, false);
+        let permission = r#"{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","edit":"allow","todowrite":"allow","breaktest_*":"allow","bash":{"*":"deny","/opt/bt guide":"allow","/opt/bt guide *":"allow","/opt/bt check":"allow","/opt/bt check *":"allow","/opt/bt validate":"allow","/opt/bt validate *":"allow","/opt/bt import-k6":"allow","/opt/bt import-k6 *":"allow","/opt/bt import-playwright":"allow","/opt/bt import-playwright *":"allow","pwd":"allow","pwd *":"allow","ls":"allow","ls *":"allow","cat":"allow","cat *":"allow","head":"allow","head *":"allow","tail":"allow","tail *":"allow","grep":"allow","grep *":"allow","wc":"allow","wc *":"allow","python3":"allow","python3 *":"allow","python":"allow","python *":"allow"},"external_directory":"deny"}"#;
         let server = r#"{"type":"local","command":["/opt/bt","mcp","--root","/p","--project","/p/breaktest.config.ts"],"enabled":true,"timeout":130000}"#;
         // OpenCode 1 reads the first, 2 only the config content; neither the project's config.
         assert_eq!(
@@ -2485,12 +2534,18 @@ mod tests {
                 ("OPENCODE_DISABLE_PROJECT_CONFIG".into(), "1".into()),
             ]
         );
+        let full = environment("opencode", Path::new("/opt/bt"), root, plan, None, true);
+        let full_config: Value = serde_json::from_str(&full[1].1).unwrap();
+        assert_eq!(full_config["permission"], json!({"*": "allow"}));
+        assert_eq!(full[0].1, full_config["permission"].to_string());
+        assert_eq!(full_config["mcp"]["breaktest"]["enabled"], true);
         let custom = environment(
             "opencode",
             Path::new("/opt/bt"),
             root,
             plan,
             Some(json!({"breaktest":{"steps":500}})),
+            false,
         );
         let config: Value = serde_json::from_str(&custom[1].1).unwrap();
         assert_eq!(config["agent"]["breaktest"]["steps"], 500);
@@ -2498,7 +2553,7 @@ mod tests {
             config["permission"],
             serde_json::from_str::<Value>(permission).unwrap()
         );
-        // A quoted engine path may be run either way; nothing else reaches the shell.
+        // A quoted engine path may be run either way.
         let spaced: Value = serde_json::from_str(
             &environment(
                 "opencode",
@@ -2506,19 +2561,22 @@ mod tests {
                 root,
                 plan,
                 None,
+                false,
             )[0]
             .1,
         )
         .unwrap();
         assert_eq!(spaced["bash"]["'/Apps/Break Test/bt' validate *"], "allow");
         assert_eq!(spaced["bash"]["/Apps/Break Test/bt validate *"], "allow");
-        // `*`, and each of guide, check, validate, import-k6 and import-playwright alone and
-        // with arguments, for the path quoted and not.
-        assert_eq!(spaced["bash"].as_object().unwrap().len(), 21);
-        assert!(environment("claude", Path::new("/opt/bt"), root, plan, None).is_empty());
+        // Quoting the engine path adds a second set of engine rules.
+        assert_eq!(
+            spaced["bash"].as_object().unwrap().len(),
+            21 + 2 * OPENCODE_PROJECT_COMMANDS.len()
+        );
+        assert!(environment("claude", Path::new("/opt/bt"), root, plan, None, false).is_empty());
     }
     #[test]
-    fn opencode_is_told_to_use_the_tools_and_a_single_engine_command() {
+    fn opencode_is_told_which_shell_tools_can_inspect_project_files() {
         let text = instruction(
             "opencode",
             "Fix it",
@@ -2526,12 +2584,14 @@ mod tests {
             Path::new("/p"),
             Path::new("/p/.bt/context-1.json"),
             Path::new("/opt/bt"),
+            false,
         );
         for part in [
             "guide tool",
             "Use the breaktest tools for the guide, check and validate",
             "file tools (read, glob, grep, list)",
-            "without pipes, redirects or `&&`",
+            "use grep -c to count matching lines",
+            "python3 .bt/scratch/rewrite.py",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
@@ -2542,8 +2602,9 @@ mod tests {
             Path::new("/p"),
             Path::new("/p/.bt/context-1.json"),
             Path::new("/opt/bt"),
+            false,
         );
-        assert!(!codex.contains("without pipes"), "{codex}");
+        assert!(!codex.contains("use grep -c"), "{codex}");
     }
     #[test]
     fn opencode_1_gets_the_project_folder_instead_of_a_private_server() {
@@ -2575,6 +2636,7 @@ mod tests {
                 Path::new("/p"),
                 Path::new("/p/.bt/context-1.json"),
                 Path::new("/opt/bt"),
+                false,
             )
         };
         // The MCP agents ask for the guide in parts.
@@ -2619,6 +2681,7 @@ mod tests {
             Path::new("/p"),
             Path::new("/p/.bt/context-1.json"),
             Path::new("/opt/bt"),
+            false,
         );
         assert!(
             text.contains("no shell") && !text.contains("/opt/bt validate"),
@@ -2634,6 +2697,7 @@ mod tests {
             Path::new("/p"),
             Path::new("/p/.bt/context-1.json"),
             Path::new("/opt/bt"),
+            false,
         );
         assert!(
             text.contains("Prefer a literal `contains` body assertion")
@@ -2676,6 +2740,7 @@ mod tests {
                 Path::new("/p"),
                 Path::new("/p/.bt/context-1.json"),
                 Path::new("/opt/bt"),
+                false,
             )
         };
         for agent in ["codex", "claude", "copilot", "opencode"] {

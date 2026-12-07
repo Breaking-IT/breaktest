@@ -118,6 +118,7 @@
     else{const next=neighbour(index.open, active, action==='next' ? 1 : -1);if(next)void activate(next);}
   }
   function keys(event:KeyboardEvent){
+    if(event.target instanceof Element && event.target.closest("dialog"))return;
     const action=tabShortcut(event);
     if(!action || event.isComposing)return;
     event.preventDefault();event.stopPropagation();
@@ -156,7 +157,7 @@
     <button class="ghost add" onclick={newTab} disabled={loading} aria-label="New chat" title="New chat with this agent and model (⌘T)">+</button>
     {#if !preview && closed.length}<Dropdown class="history" aria-label="Reopen a closed chat" title="Reopen a closed chat" value="" placeholder="Closed" onchange={id=>void reopen(id)}
       options={closed.map(c=>({value:c.id, label:c.title || 'Chat without a message', hint:`${label(c.agent)} · ${new Date(c.updated).toLocaleDateString()}`}))}/>{/if}
-    {#if active && agentOf(active)==='claude' && !preview}<button class="ghost" onclick={()=>tabs[active!]?.togglePermissions()} title="Rules for what Claude Code may run in this project">Permissions</button>{/if}
+    <button class="ghost settings-button" aria-label="Chat settings" aria-haspopup="dialog" title="Chat settings" disabled={!active} onclick={()=>active && tabs[active]?.openSettings()}><span aria-hidden="true">⚙</span></button>
     <button class="ghost" onclick={onClose} aria-label="Hide chat">×</button>
   </header>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -171,6 +172,7 @@
 header{height:37px;display:flex;align-items:stretch;gap:4px;padding:0 8px 0 0;border-bottom:1px solid var(--line);background:var(--raised);flex:none}
 header>button{align-self:center;font-size:11px;padding:2px 5px}
 header :global(.history){align-self:center;font-size:11px;max-width:110px}
+.settings-button{width:28px;height:28px;display:grid;place-items:center;font-size:17px;line-height:1}
 .add{font-size:16px!important;line-height:1;padding:0 7px!important}
 .tabs{flex:1 1 auto;min-width:0;display:flex;align-items:stretch;overflow-x:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}

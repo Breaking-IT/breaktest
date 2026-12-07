@@ -201,7 +201,7 @@ this noninteractive workflow.
 
 ## Choosing a model
 
-**Model** beside the agent picker chooses the model the CLI is asked to use; for Codex,
+Open the gear icon in the chat header for the active tab’s settings. **Model** chooses the model the CLI is asked to use; for Codex,
 **Effort** chooses its reasoning effort. **Default** (the initial choice) passes no model flag,
 so the CLI uses its own configured model (shown as the hint of Default when Studio can read
 it); Codex's Default effort is `low`, as before. **Other…** takes a model name the list does
@@ -250,14 +250,14 @@ beside the agent picker.
 | Codex | project folder (sandbox) | any command, in the sandbox | yes, in the sandbox (validation) | `--sandbox workspace-write`, `network_access=true` |
 | Claude Code | project folder | the engine's commands, scripts in the project, `sed -i` substitutions; anything else after you approve it | through `bt validate`; `curl`, `wget`, `ssh` and the like refused | `--allowedTools`, `--disallowedTools`, `acceptEdits`, `--permission-prompt-tool stdio` (below) |
 | Copilot CLI | working directory | none | none (BreakTest MCP only) | `--allow-tool=write`, `--allow-tool=breaktest` |
-| OpenCode | project folder | `bt guide`, `bt check`, `bt validate` | only through `bt validate` | `OPENCODE_PERMISSION`: `*` denied, file tools allowed, `external_directory` denied, `bash` limited to the engine |
+| OpenCode | project file tools and Python scripts | `python3`, `python`, `pwd`, `ls`, `cat`, `head`, `tail`, `grep`, `wc` and the engine’s guide, check, validate and import commands | through Python or `bt validate` | Studio passes the shell command rules and denies `external_directory` |
 | Cursor CLI | workspace | Cursor's own allowlist, in its sandbox | as Cursor's sandbox settings allow | `--sandbox enabled --workspace <project>`, no `--force` |
 | Pi | **not confined** | none | none | `--tools read,grep,find,ls,edit,write` |
 | Antigravity CLI | **not confined by Studio** | its own settings | its own settings | none verified |
 
 Reading is not confined for Codex (its sandbox reads the whole disk), Claude Code (`Read`,
-`Glob` and `Grep` without a path), Pi or Antigravity; OpenCode and Copilot keep reads
-in the project too, and Cursor's reads follow its own permissions.
+`Glob` and `Grep` without a path), Pi or Antigravity; OpenCode’s file tools and Copilot keep reads
+in the project. OpenCode checks shell commands with its own permission scanner. Python code runs with the Studio process’s filesystem and network access. Cursor’s reads follow its own permissions.
 
 What cannot be confined:
 
@@ -279,7 +279,9 @@ are the ones Studio already used, unverified.
 
 Studio’s New Project command and `bt init` create a short `AGENTS.md` for shared project conventions. Studio chat follows the current request and applies project instructions ahead of conflicting Studio workflow and authoring defaults. Tool permissions still apply. The agent can record a new convention when the user establishes it for future work. Studio keeps its own defaults in the chat prompt.
 
-For OpenCode, **Max steps** in the chat header overrides the primary profile’s model-step allowance for each new turn, including turns in a resumed chat. Enter a positive integer for longer work. Clear the field to use OpenCode’s configured allowance. OpenCode uses its final step for a text summary. Studio remembers the selection on this machine.
+OpenCode’s **Tool access** setting applies from the next turn and is remembered for that chat on this machine. New chats start at **Standard**, with the command rules above. **Full access** allows all available OpenCode tools, arbitrary shell commands and access outside the project. Both levels can run Python with your account’s permissions.
+
+For OpenCode, **Max steps** in Chat settings overrides the primary profile’s model-step allowance for each new turn, including turns in a resumed chat. Enter a positive integer for longer work. Clear the field to use OpenCode’s configured allowance. OpenCode uses its final step for a text summary. Studio remembers the selection on this machine.
 
 Outside Studio, `bt init-agent <project>` preserves existing project guidance and adds agent setup files and a
 Claude-compatible MCP entry, and `bt mcp --root <project>` serves the tools over stdio.
@@ -305,11 +307,11 @@ permission request, and Studio:
   closed: the turn waits until you answer or stop it.
 
 The agent writes helper scripts to `.bt/scratch/` with its Write tool, runs them from the project
-folder and deletes them; Studio creates the folder before each Claude Code or Codex turn and
+folder and deletes them; Studio creates the folder before each Claude Code, Codex or OpenCode turn and
 removes it when the reply ends (unless another agent's turn on the project is still running).
 `.bt/` is excluded from the turn's undo backup.
 
-**Permissions** in the chat header (Claude Code only) lists Studio's built-in rules and the
+**Project permissions** in Chat settings (Claude Code only) lists Studio's built-in rules and the
 project's own allow and deny rules, which you can edit (Claude Code's syntax: `Tool` or
 `Tool(pattern)`, such as `Bash(npm test *)` or `Edit(./data/**)`). Deny rules start as
 `Bash(curl *)`, `Bash(wget *)`, `Bash(nc *)`, `Bash(ncat *)`, `Bash(scp *)`, `Bash(sftp *)`,
