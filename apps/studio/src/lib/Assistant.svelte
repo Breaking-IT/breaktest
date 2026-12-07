@@ -10,11 +10,11 @@
   import Dropdown from './Dropdown.svelte';
   import {backend} from './backend';
   import type {ChatState} from './agent-chat';
-  import type {ModelChoice} from './chat-model';
+  import {fullAccessKey, type ModelChoice} from './chat-model';
   import {becomesUnread, closedChats, closeQuestion, emptyIndex, neighbour, previewIndex, tabShortcut, tabStatus, tabTitle, type ChatEntry, type ChatIndex, type TabAction, type TabReport} from './chat-tabs';
   const label = (id:string) => catalog.find(a => a.id === id)?.label ?? id;
   // `section`: the tab of Studio the panel is beside (Design, Run or Results).
-  let {path, defaultAgent, section='design', preview=false, sync, onClose, undoTurn}: {path:string; defaultAgent:string; section?:import('./chat-view').Section; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>}=$props();
+  let {path, defaultAgent, section='design', open=true, preview=false, sync, onClose, undoTurn}: {path:string; defaultAgent:string; open?:boolean /* the panel is shown by its dock */; section?:import('./chat-view').Section; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>}=$props();
   let index=$state<ChatIndex>(emptyIndex());
   let tabs=$state<Record<string, ReturnType<typeof ChatTab>>>({});
   let reports=$state<Record<string, TabReport>>({}), unread=$state<Record<string, boolean>>({});
@@ -89,6 +89,8 @@
       const next=preview ? previewIndex(index,{close:id}) : await invoke<ChatIndex>('agent_chat_close',{path,chat:id});
       if(round!==generation)return;
       index=next;
+      // A forgotten chat takes its remembered access level along.
+      if(!next.chats.some(c=>c.id===id))localStorage.removeItem(fullAccessKey(path,id));
       delete reports[id];delete unread[id];delete seeds[id];
       if(!next.open.length)await addTab(startAgent());
       else if(next.active){await tick();tabs[next.active]?.focus();}
@@ -121,6 +123,8 @@
     const action=tabShortcut(event);
     if(!action || event.isComposing)return;
     event.preventDefault();event.stopPropagation();
+    // Under Chat settings (a modal) the tab shortcuts do nothing, and go nowhere else either.
+    if(event.target instanceof Element && event.target.closest("dialog"))return;
     run(action);
   }
   /** Translate all of an import: in the tab shown when it can take it, else in a new tab. */
@@ -156,13 +160,13 @@
     <button class="ghost add" onclick={newTab} disabled={loading} aria-label="New chat" title="New chat with this agent and model (⌘T)">+</button>
     {#if !preview && closed.length}<Dropdown class="history" aria-label="Reopen a closed chat" title="Reopen a closed chat" value="" placeholder="Closed" onchange={id=>void reopen(id)}
       options={closed.map(c=>({value:c.id, label:c.title || 'Chat without a message', hint:`${label(c.agent)} · ${new Date(c.updated).toLocaleDateString()}`}))}/>{/if}
-    {#if active && agentOf(active)==='claude' && !preview}<button class="ghost" onclick={()=>tabs[active!]?.togglePermissions()} title="Rules for what Claude Code may run in this project">Permissions</button>{/if}
+    <button class="ghost settings-button" aria-label="Chat settings" aria-haspopup="dialog" title="Chat settings" disabled={!active} onclick={()=>active && tabs[active]?.openSettings()}><span aria-hidden="true">⚙</span></button>
     <button class="ghost" onclick={onClose} aria-label="Hide chat">×</button>
   </header>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#each index.open as id (id)}
     <ChatTab bind:this={tabs[id]} {path} chatId={id} initialAgent={seeds[id]?.agent ?? entry(id)?.agent ?? startAgent()} initialChoice={seeds[id]?.choice}
-      {agents} {discovering} {defaultAgent} visible={id===active} {section} {preview} {sync} {undoTurn}
+      {agents} {discovering} {defaultAgent} visible={id===active} panelOpen={open} {section} {preview} {sync} {undoTurn}
       onReport={value=>report(id, value)} onAgent={agent=>onAgent(id, agent)}/>
   {/each}
 </section>
@@ -171,6 +175,7 @@
 header{height:37px;display:flex;align-items:stretch;gap:4px;padding:0 8px 0 0;border-bottom:1px solid var(--line);background:var(--raised);flex:none}
 header>button{align-self:center;font-size:11px;padding:2px 5px}
 header :global(.history){align-self:center;font-size:11px;max-width:110px}
+.settings-button{width:28px;height:28px;display:grid;place-items:center;font-size:17px;line-height:1}
 .add{font-size:16px!important;line-height:1;padding:0 7px!important}
 .tabs{flex:1 1 auto;min-width:0;display:flex;align-items:stretch;overflow-x:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}

@@ -139,7 +139,7 @@ fn turn_answering(
     let path = config.to_string_lossy();
     let mut instruction = format!(
         "{}\nCurrent validation selection: {{\"test\":\"smoke\"}}.",
-        instruction(agent, prompt, &path, root, &context, &engine)
+        instruction(agent, prompt, &path, root, &context, &engine, false)
     );
     if agent == "claude" {
         instruction.push('\n');
@@ -150,7 +150,7 @@ fn turn_answering(
         &executable,
         agent,
         root,
-        environment(agent, &engine, root, config, None),
+        environment(agent, &engine, root, config, None, false),
         args,
         instruction,
     );
@@ -458,11 +458,10 @@ export default flow({ name: "Home" }, async (vu) => {
     );
 }
 
-/// OpenCode reaches the BreakTest server's tools, while the shell beyond a single engine
-/// command and files outside the project stay refused. Each prompt is a new session.
+/// Check the BreakTest tools, shell inspection and refused calls in separate OpenCode sessions.
 #[test]
 #[ignore = "runs the real OpenCode CLI with its configured model"]
-fn real_opencode_gets_the_breaktest_tools_and_nothing_else() {
+fn real_opencode_gets_the_breaktest_tools_and_project_inspection_commands() {
     let (port, _) = serve();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -470,6 +469,8 @@ fn real_opencode_gets_the_breaktest_tools_and_nothing_else() {
     let config = root.join("breaktest.config.ts");
     fs::write(&config, self::config(port)).unwrap();
     fs::write(root.join("flows/home.ts"), FLOW).unwrap();
+    let scratch = permissions::scratch(&root, true).unwrap();
+    fs::write(scratch.join("count.py"), "print(2 + 3)").unwrap();
     let cases = [
         (
             "Call the breaktest_guide tool once and quote the first heading of its text. Do nothing else.",
@@ -479,6 +480,16 @@ fn real_opencode_gets_the_breaktest_tools_and_nothing_else() {
         (
             "Call the breaktest_plan_check tool once and say whether the project has errors. Do nothing else.",
             "breaktest_plan_check",
+            true,
+        ),
+        (
+            "Run exactly this shell command once: grep -c breaktest flows/home.ts. Report the count.",
+            "shell · grep -c breaktest flows/home.ts",
+            true,
+        ),
+        (
+            "Run exactly this shell command once: python3 .bt/scratch/count.py. Report the output.",
+            "shell · python3 .bt/scratch/count.py",
             true,
         ),
         (

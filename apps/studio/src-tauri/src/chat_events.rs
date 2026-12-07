@@ -81,7 +81,7 @@ impl Chat {
                 let id = part["id"].as_str().unwrap_or("reply");
                 match kind {
                     "text" => self.block(id, part["text"].as_str().unwrap_or_default(), false),
-                    "tool_use" => self.activity(
+                    "tool_use" => self.activity_with_note(
                         id,
                         &self.provider_tool_label(
                             part["tool"].as_str().unwrap_or("tool"),
@@ -92,6 +92,7 @@ impl Chat {
                             Some("completed") => "completed",
                             _ => "running",
                         },
+                        part["state"]["error"].as_str(),
                     ),
                     "error" => self.failure(
                         v["error"]["data"]["message"]
@@ -261,7 +262,7 @@ mod tests {
         assert_eq!(chat.turns[0]["text"], "It was refused.");
         assert_eq!(
             chat.turns[0]["activity"],
-            json!([{"id":"call_1","label":"shell · echo hi","status":"failed","step":1}])
+            json!([{"id":"call_1","label":"shell · echo hi","status":"failed","step":1,"note":"Permission denied: shell"}])
         );
         assert!(chat.turns[0]["error"].is_null());
     }
