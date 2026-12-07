@@ -3243,7 +3243,7 @@
           <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
             window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
             section="results";
-          } : undefined} bind:this={runDashboard} onZoom={range=>runRange=range} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} {liveRunId} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPausedAt} {runPrecision} {rawPoints} scatterMessage={savedScatterState.message || undefined} scatterLoading={savedScatterState.loading} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
+          } : undefined} bind:this={runDashboard} onZoom={range=>runRange=range} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} {liveRunId} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPausedAt} {stopping} {runPrecision} {rawPoints} scatterMessage={savedScatterState.message || undefined} scatterLoading={savedScatterState.loading} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
         {:else}
           <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
             <h1>Start a run</h1>

@@ -2578,7 +2578,19 @@ fn independent_processes_control_only_the_selected_run_and_discard_stale_registr
     };
     let id = id_for(first.id() as u64);
     let other_id = id_for(other.id() as u64);
+    // A client that connects and sends nothing does not hold up the run's controller.
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(registry.join(format!("bt-run-{id}.json"))).unwrap())
+            .unwrap();
+    let port = record["port"].as_u64().unwrap() as u16;
+    let _silent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let asked = Instant::now();
     assert_eq!(command(&["pause", id])["state"], "paused");
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
     assert_eq!(command(&["pause", id])["state"], "paused");
     assert_eq!(command(&["status", other_id])["state"], "running");
     assert_eq!(command(&["resume", id])["state"], "running");

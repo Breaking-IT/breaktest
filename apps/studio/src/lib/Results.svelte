@@ -50,7 +50,7 @@
     mode,
     running,
     samples,
-    ticks, runStartMs=0, liveClockStart, workload, runPausedAt, runPrecision, rawPoints=new Map(), runErrors=[], errorHistory=null,
+    ticks, runStartMs=0, liveClockStart, workload, runPausedAt, stopping=false, runPrecision, rawPoints=new Map(), runErrors=[], errorHistory=null,
     summary,
     logs,
     exitCode,
@@ -84,6 +84,8 @@
     onNewRun?: () => void;
     runPrecision?: MetricsPrecision;
     runPausedAt?: number;
+    /** A live run was asked to stop and is draining. */
+    stopping?: boolean;
     workload?: {start:number; duration:number};
     /** Validation: the list's share of the room, in percent. */
     split?: number;
@@ -677,7 +679,7 @@
           {#if running && !summary && !last?.finished}
             <progress aria-label="Elapsed workload time" max={liveWorkload?.duration || 1} value={liveWorkload ? workloadElapsed : undefined}></progress>
           {/if}
-          <div class="time-label"><span>{history ? ["finished","failed"].includes(history.status) ? "Duration" : history.status.charAt(0).toUpperCase()+history.status.slice(1) : running ? (runPausedAt !== undefined ? "Paused" : clockStart !== undefined || last ? "Running" : "Starting") : "Finished"}</span>
+          <div class="time-label"><span>{history ? ["finished","failed"].includes(history.status) ? "Duration" : history.status.charAt(0).toUpperCase()+history.status.slice(1) : running ? (stopping ? "Stopping" : runPausedAt !== undefined ? "Paused" : clockStart !== undefined || last ? "Running" : "Starting") : "Finished"}</span>
             {#if liveWorkload}<small>{formatDuration(Math.ceil(liveWorkload.duration-workloadElapsed))} left</small>{/if}
           </div>
           {#if liveWorkload}<b>{formatDuration(Math.floor(workloadElapsed))} / {formatDuration(liveWorkload.duration)}</b>

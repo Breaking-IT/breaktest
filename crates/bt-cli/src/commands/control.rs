@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -93,8 +93,12 @@ impl Switch {
         match action {
             "status" => {}
             "stop" => {
-                if !self.stop.swap(true, Ordering::AcqRel) && external && self.events {
-                    println!("{}", json!({"type":"stopping"}));
+                if !self.stop.swap(true, Ordering::AcqRel) && external {
+                    if self.events {
+                        println!("{}", json!({"type":"stopping"}));
+                    } else {
+                        eprintln!("Stop requested by bt control: active iterations drain.");
+                    }
                 }
             }
             "pause" | "resume" => {
@@ -103,6 +107,15 @@ impl Switch {
                     // In validation the acknowledgement precedes the first held step.
                     if self.events {
                         println!("{}", json!({"type":if paused {"paused"} else {"resumed"}}));
+                    } else if external {
+                        eprintln!(
+                            "{}",
+                            if paused {
+                                "Paused by bt control: the workload schedule holds; active users continue."
+                            } else {
+                                "Resumed by bt control."
+                            }
+                        );
                     }
                     self.pause.set(paused);
                 }
@@ -139,6 +152,8 @@ fn secret() -> io::Result<String> {
 }
 
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// Controllers served at once; a connection beyond them is closed unanswered.
+const MAX_HANDLERS: usize = 8;
 
 fn read_message(mut stream: &TcpStream, limit: usize) -> io::Result<Value> {
     let deadline = Instant::now() + TIMEOUT;
@@ -204,7 +219,7 @@ impl Registration {
         let port = listener.local_addr()?.port();
         let token = secret()?;
         let id = secret()?;
-        let mut info = json!({"id":id, "pid":std::process::id(), "project":bt_plan::load::resolve(plan).canonicalize()?.to_string_lossy(), "test":test});
+        let info = json!({"id":id, "pid":std::process::id(), "project":bt_plan::load::resolve(plan).canonicalize()?.to_string_lossy(), "test":test});
         let mut file = tempfile::NamedTempFile::new_in(&root)?;
         writeln!(file, "{}", json!({"token":token, "port":port}))?;
         // A shared lock permits reading the credentials. An exclusive lock can
@@ -214,6 +229,9 @@ impl Registration {
         let lease = file.persist_noclobber(&path).map_err(|e| e.error)?;
         let done = Arc::new(AtomicBool::new(false));
         let closing = done.clone();
+        let info = Arc::new(info);
+        let credential = Arc::new((id, token));
+        let handlers = Arc::new(AtomicUsize::new(0));
         let worker = std::thread::Builder::new()
             .name("bt-run-control".into())
             .spawn(move || {
@@ -221,27 +239,35 @@ impl Registration {
                     if closing.load(Ordering::Acquire) {
                         break;
                     }
-                    let Ok(mut stream) = incoming else { break };
-                    let reply = (|| -> io::Result<()> {
-                        stream.set_write_timeout(Some(TIMEOUT))?;
-                        let message = read_message(&stream, 1024)?;
-                        if message["id"].as_str() != Some(id.as_str())
-                            || message["token"].as_str() != Some(token.as_str())
-                        {
-                            return Err(io::Error::other("invalid run control credential"));
+                    let stream = match incoming {
+                        Ok(stream) => stream,
+                        // A load test can briefly use up its descriptors. Keep the run
+                        // controllable once some are free again.
+                        Err(_) => {
+                            std::thread::sleep(Duration::from_millis(100));
+                            continue;
                         }
-                        info["state"] = switch
-                            .apply(message["action"].as_str().unwrap_or_default(), true)?
-                            .into();
-                        Ok(())
-                    })();
-                    match reply {
-                        Ok(()) => {
-                            let _ = writeln!(stream, "{info}");
-                        }
-                        Err(e) => {
-                            let _ = writeln!(stream, "{}", json!({"error":e.to_string()}));
-                        }
+                    };
+                    // Each connection gets its own thread, so a client that sends nothing
+                    // cannot hold up the others before it is authenticated.
+                    if handlers.fetch_add(1, Ordering::AcqRel) >= MAX_HANDLERS {
+                        handlers.fetch_sub(1, Ordering::AcqRel);
+                        continue;
+                    }
+                    let (info, credential, switch, active) = (
+                        info.clone(),
+                        credential.clone(),
+                        switch.clone(),
+                        handlers.clone(),
+                    );
+                    let spawned = std::thread::Builder::new()
+                        .name("bt-run-control-client".into())
+                        .spawn(move || {
+                            serve(stream, &info, &credential, &switch);
+                            active.fetch_sub(1, Ordering::AcqRel);
+                        });
+                    if spawned.is_err() {
+                        handlers.fetch_sub(1, Ordering::AcqRel);
                     }
                 }
             })?;
@@ -255,12 +281,38 @@ impl Registration {
     }
 }
 
+/// Answers one controller: its action applied, then the run's description and state.
+fn serve(mut stream: TcpStream, info: &Value, credential: &(String, String), switch: &Switch) {
+    let reply = (|| -> io::Result<Value> {
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        let message = read_message(&stream, 1024)?;
+        let (id, token) = credential;
+        if message["id"].as_str() != Some(id.as_str())
+            || message["token"].as_str() != Some(token.as_str())
+        {
+            return Err(io::Error::other("invalid run control credential"));
+        }
+        let state = switch.apply(message["action"].as_str().unwrap_or_default(), true)?;
+        let mut reply = info.clone();
+        reply["state"] = state.into();
+        Ok(reply)
+    })();
+    let _ = match reply {
+        Ok(reply) => writeln!(stream, "{reply}"),
+        Err(e) => writeln!(stream, "{}", json!({"error":e.to_string()})),
+    };
+}
+
 impl Drop for Registration {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
         self.done.store(true, Ordering::Release);
-        let _ = TcpStream::connect_timeout(&self.address.into(), Duration::from_secs(1));
-        if let Some(worker) = self.worker.take() {
+        // Wake the accept loop. If that fails (no descriptors left), leave the thread
+        // waiting rather than hang the run's exit on it.
+        let woken = TcpStream::connect_timeout(&self.address.into(), Duration::from_secs(1));
+        if let Some(worker) = self.worker.take()
+            && woken.is_ok()
+        {
             let _ = worker.join();
         }
     }
@@ -276,7 +328,10 @@ fn request(id: &str, action: &str) -> io::Result<Value> {
     match lease.try_lock() {
         Ok(()) => {
             let _ = fs::remove_file(&file);
-            return Err(io::Error::other(format!("run {id} has ended")));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("run {id} has ended"),
+            ));
         }
         Err(fs::TryLockError::WouldBlock) => {}
         Err(fs::TryLockError::Error(e)) => return Err(e),
@@ -313,12 +368,18 @@ fn list() -> io::Result<Vec<Value>> {
     let mut rows = Vec::new();
     for entry in entries {
         let name = entry?.file_name();
-        if let Some(id) = name
+        let Some(id) = name
             .to_str()
             .and_then(|s| s.strip_prefix("bt-run-")?.strip_suffix(".json"))
-            && let Ok(row) = request(id, "status")
-        {
-            rows.push(row);
+        else {
+            continue;
+        };
+        match request(id, "status") {
+            Ok(row) => rows.push(row),
+            // It ended since the directory was read, or before.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            // Still running, but it did not answer: say so rather than leave it out unseen.
+            Err(e) => eprintln!("warning: run {id} did not answer: {e}"),
         }
     }
     rows.sort_by_key(|row| row["pid"].as_u64());
