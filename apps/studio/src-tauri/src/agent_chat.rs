@@ -968,9 +968,10 @@ fn engine_shell(engine: &Path) -> Vec<String> {
         })
         .collect()
 }
-const OPENCODE_PROJECT_COMMANDS: &[&str] = &[
-    "pwd", "ls", "cat", "head", "tail", "grep", "wc", "python3", "python",
-];
+const OPENCODE_PROJECT_COMMANDS: &[&str] = &["pwd", "ls", "cat", "head", "tail", "grep", "wc"];
+/// Python runs a helper the agent wrote into the scratch folder (as for Claude Code), named
+/// from the project root, and nothing else: no `-c` one-liner, module or script elsewhere.
+const OPENCODE_SCRIPT_RUNNERS: &[&str] = &["python3", "python"];
 
 /// Environment for one turn. OpenCode takes its permissions as JSON: deny every tool, then
 /// allow reading and editing (inside the project; `external_directory` is denied), the
@@ -1002,6 +1003,12 @@ fn environment(
         {
             bash.insert(command.clone(), json!("allow"));
             bash.insert(format!("{command} *"), json!("allow"));
+        }
+        for runner in OPENCODE_SCRIPT_RUNNERS {
+            for folder in ["", "./"] {
+                let scripts = format!("{runner} {folder}{}/*", permissions::SCRATCH);
+                bash.insert(scripts, json!("allow"));
+            }
         }
         let mut permission = serde_json::Map::new();
         permission.insert("*".into(), json!("deny"));
@@ -1823,8 +1830,9 @@ fn instruction(
         " This chat has full access to the available OpenCode tools, including shell commands and files outside the project.".into()
     } else if agent == "opencode" {
         let commands = OPENCODE_PROJECT_COMMANDS.join(", ");
+        let scratch = permissions::SCRATCH;
         format!(
-            " Use the breaktest tools for the guide, check and validate. Use the file tools (read, glob, grep, list) or the available project shell commands ({commands}). For example, use grep -c to count matching lines. For bulk edits, write a temporary helper with your file tools and run it from the project root, e.g. `python3 .bt/scratch/rewrite.py`. The shell also allows `{bt} guide`, `{bt} check …`, `{bt} validate …`, `{bt} import-k6 …` and `{bt} import-playwright …`. If a command is denied, use the available tools to continue. Shell permissions stay fixed throughout the turn."
+            " Use the breaktest tools for the guide, check and validate. Use the file tools (read, glob, grep, list) or the available project shell commands ({commands}). For example, use grep -c to count matching lines. For bulk edits, write a temporary helper into {scratch}/ with your file tools and run it from the project root, e.g. `python3 {scratch}/rewrite.py`; Python runs only scripts in that folder, named that way. The shell also allows `{bt} guide`, `{bt} check …`, `{bt} validate …`, `{bt} import-k6 …` and `{bt} import-playwright …`. If a command is denied, use the available tools to continue. Shell permissions stay fixed throughout the turn."
         )
     } else {
         String::new()
@@ -2517,10 +2525,10 @@ mod tests {
         }
     }
     #[test]
-    fn opencode_allows_project_commands_and_engine_commands() {
+    fn opencode_allows_project_commands_scratch_scripts_and_engine_commands() {
         let (root, plan) = (Path::new("/p"), Path::new("/p/breaktest.config.ts"));
         let env = environment("opencode", Path::new("/opt/bt"), root, plan, None, false);
-        let permission = r#"{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","edit":"allow","todowrite":"allow","breaktest_*":"allow","bash":{"*":"deny","/opt/bt guide":"allow","/opt/bt guide *":"allow","/opt/bt check":"allow","/opt/bt check *":"allow","/opt/bt validate":"allow","/opt/bt validate *":"allow","/opt/bt import-k6":"allow","/opt/bt import-k6 *":"allow","/opt/bt import-playwright":"allow","/opt/bt import-playwright *":"allow","pwd":"allow","pwd *":"allow","ls":"allow","ls *":"allow","cat":"allow","cat *":"allow","head":"allow","head *":"allow","tail":"allow","tail *":"allow","grep":"allow","grep *":"allow","wc":"allow","wc *":"allow","python3":"allow","python3 *":"allow","python":"allow","python *":"allow"},"external_directory":"deny"}"#;
+        let permission = r#"{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","edit":"allow","todowrite":"allow","breaktest_*":"allow","bash":{"*":"deny","/opt/bt guide":"allow","/opt/bt guide *":"allow","/opt/bt check":"allow","/opt/bt check *":"allow","/opt/bt validate":"allow","/opt/bt validate *":"allow","/opt/bt import-k6":"allow","/opt/bt import-k6 *":"allow","/opt/bt import-playwright":"allow","/opt/bt import-playwright *":"allow","pwd":"allow","pwd *":"allow","ls":"allow","ls *":"allow","cat":"allow","cat *":"allow","head":"allow","head *":"allow","tail":"allow","tail *":"allow","grep":"allow","grep *":"allow","wc":"allow","wc *":"allow","python3 .bt/scratch/*":"allow","python3 ./.bt/scratch/*":"allow","python .bt/scratch/*":"allow","python ./.bt/scratch/*":"allow"},"external_directory":"deny"}"#;
         let server = r#"{"type":"local","command":["/opt/bt","mcp","--root","/p","--project","/p/breaktest.config.ts"],"enabled":true,"timeout":130000}"#;
         // OpenCode 1 reads the first, 2 only the config content; neither the project's config.
         assert_eq!(
@@ -2571,8 +2579,12 @@ mod tests {
         // Quoting the engine path adds a second set of engine rules.
         assert_eq!(
             spaced["bash"].as_object().unwrap().len(),
-            21 + 2 * OPENCODE_PROJECT_COMMANDS.len()
+            21 + 2 * OPENCODE_PROJECT_COMMANDS.len() + 2 * OPENCODE_SCRIPT_RUNNERS.len()
         );
+        // Python reaches the shell only for a script in the scratch folder.
+        for open in ["python3", "python3 *", "python", "python *"] {
+            assert!(spaced["bash"].get(open).is_none(), "{open}");
+        }
         assert!(environment("claude", Path::new("/opt/bt"), root, plan, None, false).is_empty());
     }
     #[test]

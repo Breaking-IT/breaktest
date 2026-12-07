@@ -5,7 +5,7 @@
   import catalog from "./agents.json";
   const label = (id:string) => catalog.find(a => a.id === id)?.label ?? id;
   import { onMount, tick, untrack } from 'svelte';
-  // What Studio cannot confine for this agent, shown beside the picker.
+  // What Studio cannot confine for this agent, shown under the chat's summary line and beside the picker in Chat settings.
   const access = (id:string) => catalog.find(a => a.id === id)?.access;
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
@@ -20,7 +20,7 @@
   // Whether the agent's CLI reads messages while it works (agents.json `followUp`).
   const takesFollowUps = (id:string) => !!(catalog.find(a => a.id === id) as {followUp?:boolean}|undefined)?.followUp;
   import {backend} from './backend';
-  import {catalogHint, choiceArguments, effortOptions, modelOptions, OTHER, readChoice, REFRESH, storeChoice, validModel, type ModelCatalog, type ModelChoice} from './chat-model';
+  import {catalogHint, choiceArguments, effortOptions, fullAccessKey, modelOptions, OTHER, readChoice, REFRESH, storeChoice, validModel, type ModelCatalog, type ModelChoice} from './chat-model';
   import type {Section} from './chat-view';
   // What an empty chat offers under each of Studio's tabs: the agent is told which one is shown.
   const WELCOME:Record<Section,{title:string; text:string; about:string; suggestions:[label:string, message:string][]}>={
@@ -31,15 +31,15 @@
     results:{title:'Ask about these results', text:'The agent reads the saved runs: the one shown here with the time range you zoomed to, a comparison, or the list. It can open a run or a comparison for you.', about:'these results',
       suggestions:[['Summarize what is shown','Summarize the results shown here: load, response times, errors and thresholds.'],['Compare with the previous run','Compare the run shown with the previous run of the same test and tell me what changed. Open the comparison.']]},
   };
-  let {path, chatId, initialAgent, initialChoice, agents, discovering, defaultAgent, visible, section='design', preview=false, sync, undoTurn, onReport, onAgent}: {
-    path:string; chatId:string; initialAgent:string; initialChoice?:ModelChoice; agents:string[]; discovering:boolean; defaultAgent:string; visible:boolean; section?:Section; preview?:boolean;
+  let {path, chatId, initialAgent, initialChoice, agents, discovering, defaultAgent, visible, panelOpen=true, section='design', preview=false, sync, undoTurn, onReport, onAgent}: {
+    path:string; chatId:string; initialAgent:string; initialChoice?:ModelChoice; agents:string[]; discovering:boolean; defaultAgent:string; visible:boolean; panelOpen?:boolean; section?:Section; preview?:boolean;
     sync:()=>Promise<void>; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>;
     onReport:(report:TabReport)=>void; onAgent:(agent:string)=>void}=$props();
   let agent=$state(untrack(() => initialAgent));
   let appliedDefault=untrack(() => defaultAgent);
   let settingsDialog:HTMLDialogElement|undefined=$state();
   let fullAccess=$state(false);
-  const accessKey=$derived(`bt-opencode-full-access:${JSON.stringify([path,chatId])}`);
+  const accessKey=$derived(fullAccessKey(path,chatId));
   $effect(()=>{fullAccess=localStorage.getItem(accessKey)==='true';});
   function setFullAccess(enabled:boolean){
     fullAccess=enabled;
@@ -159,8 +159,9 @@
   }
   /** The agent and model choice a new tab opened from this one starts with. */
   export function current():{agent:string; choice:ModelChoice}{return {agent, choice:{...choice}};}
-  export function openSettings(){if(visible)settingsDialog?.showModal();}
-  $effect(()=>{if(!visible)settingsDialog?.close();});
+  export function openSettings(){if(visible && panelOpen)settingsDialog?.showModal();}
+  // A modal dialog in a hidden panel would still block the window: it closes with its tab and with the panel.
+  $effect(()=>{if(!visible || !panelOpen)settingsDialog?.close();});
   export function focus(){composer?.focus();}
   // A tab shown again follows its conversation from where it is.
   $effect(()=>{if(visible && follow)void tick().then(()=>{if(transcript)transcript.scrollTop=transcript.scrollHeight;});});
@@ -260,7 +261,9 @@
 {/snippet}
 <div class="chat-tab" role="tabpanel" id="chat-panel-{chatId}" aria-labelledby="chat-tab-{chatId}" hidden={!visible}>
   <div class="chat-summary"><strong>{label(agent)}</strong>{#if choice.model}<span class="summary-model" title={choice.model}>{choice.model}</span>{/if}
+    {#if agent==='opencode' && fullAccess}<span class="summary-access" title="OpenCode runs every tool in this chat without asking, also outside the project. Change it in Chat settings.">Full access</span>{/if}
     <span class="connection-state">{discovering?'Looking for installed CLIs…':!agents.length?'No CLI detected':loading?'Restoring conversation…':chat.running?'Working…':chat.session?'Conversation connected':'Ready'}</span></div>
+  {#if access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
   <dialog class="chat-settings" aria-label="Chat settings" bind:this={settingsDialog} onclose={()=>{permsOpen=false;otherOpen=false;modelError='';}}>
     <div class="settings-head"><h3>Chat settings</h3><button class="ghost" aria-label="Close chat settings" onclick={()=>settingsDialog?.close()}>×</button></div>
     {#if permsOpen && agent==='claude' && !preview}
@@ -274,7 +277,7 @@
             <Dropdown aria-label="Tool access" value={fullAccess?'full':'standard'} disabled={busy || loading}
               options={[{value:'standard',label:'Standard'},{value:'full',label:'Full access'}]} onchange={v=>setFullAccess(v==='full')}/>
           </label>
-          <p class="access-detail">{fullAccess?'All available tools can run automatically, including arbitrary shell commands and access to files outside the project.':'Studio allows project tools, common shell commands and Python scripts. Python runs with your account’s access.'}</p>
+          <p class="access-detail">{fullAccess?'All available tools can run automatically, including arbitrary shell commands and access to files outside the project.':'Studio allows project tools, common shell commands and Python scripts in .bt/scratch. A script runs with your account’s access.'}</p>
           <label title="Maximum model steps per turn. Leave blank to use the OpenCode profile setting.">Max steps
             <input class="step-limit" type="number" min="1" max="4294967295" step="1" placeholder="Default" value={choice.maxSteps ?? ''} disabled={chat.running||sending||!agents.length}
               onchange={e=>{
@@ -366,6 +369,7 @@
 .chat-summary,.settings-head{display:flex;align-items:center;gap:8px}
 .chat-summary{padding:5px 12px;border-bottom:1px solid var(--line);font-size:11px}
 .summary-model{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.summary-access{flex:none;padding:0 6px;border:1px solid var(--bad);border-radius:8px;color:var(--bad);font-weight:600;white-space:nowrap}
 .connection-state{flex:none}
 .chat-settings{box-sizing:border-box;width:min(440px,92vw);max-height:85vh;overflow:auto;padding:16px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px #0005}
 .chat-settings::backdrop{background:#0006}

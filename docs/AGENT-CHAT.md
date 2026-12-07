@@ -243,21 +243,21 @@ modes). Only Claude Code stops to ask, in the chat ([below](#claude-code-permiss
 others refuse what they may not do. The aim is Claude Code's and Codex's confinement: edits
 only inside the project folder, and in the shell the engine's commands plus what Studio can
 confine or you approve (Codex: any command, but in its sandbox). Where a CLI cannot be confined that way, the chat panel says so
-beside the agent picker.
+under the chat's header line, and beside the agent picker in Chat settings.
 
 | Agent | Edits | Shell | Network | How |
 |---|---|---|---|---|
 | Codex | project folder (sandbox) | any command, in the sandbox | yes, in the sandbox (validation) | `--sandbox workspace-write`, `network_access=true` |
 | Claude Code | project folder | the engine's commands, scripts in the project, `sed -i` substitutions; anything else after you approve it | through `bt validate`; `curl`, `wget`, `ssh` and the like refused | `--allowedTools`, `--disallowedTools`, `acceptEdits`, `--permission-prompt-tool stdio` (below) |
 | Copilot CLI | working directory | none | none (BreakTest MCP only) | `--allow-tool=write`, `--allow-tool=breaktest` |
-| OpenCode | project file tools and Python scripts | `python3`, `python`, `pwd`, `ls`, `cat`, `head`, `tail`, `grep`, `wc` and the engine’s guide, check, validate and import commands | through Python or `bt validate` | Studio passes the shell command rules and denies `external_directory` |
+| OpenCode | project file tools and Python scripts in `.bt/scratch` | `pwd`, `ls`, `cat`, `head`, `tail`, `grep`, `wc`, `python3` or `python` for a script in `.bt/scratch`, and the engine’s guide, check, validate and import commands | through a scratch script or `bt validate` | Studio passes the shell command rules and denies `external_directory` |
 | Cursor CLI | workspace | Cursor's own allowlist, in its sandbox | as Cursor's sandbox settings allow | `--sandbox enabled --workspace <project>`, no `--force` |
 | Pi | **not confined** | none | none | `--tools read,grep,find,ls,edit,write` |
 | Antigravity CLI | **not confined by Studio** | its own settings | its own settings | none verified |
 
 Reading is not confined for Codex (its sandbox reads the whole disk), Claude Code (`Read`,
 `Glob` and `Grep` without a path), Pi or Antigravity; OpenCode’s file tools and Copilot keep reads
-in the project. OpenCode checks shell commands with its own permission scanner. Python code runs with the Studio process’s filesystem and network access. Cursor’s reads follow its own permissions.
+in the project. OpenCode checks shell commands with its own permission scanner. A Python script the agent writes into `.bt/scratch` runs with the Studio process’s filesystem and network access; `python3 -c` and scripts elsewhere are refused. Cursor’s reads follow its own permissions.
 
 What cannot be confined:
 
@@ -279,7 +279,7 @@ are the ones Studio already used, unverified.
 
 Studio’s New Project command and `bt init` create a short `AGENTS.md` for shared project conventions. Studio chat follows the current request and applies project instructions ahead of conflicting Studio workflow and authoring defaults. Tool permissions still apply. The agent can record a new convention when the user establishes it for future work. Studio keeps its own defaults in the chat prompt.
 
-OpenCode’s **Tool access** setting applies from the next turn and is remembered for that chat on this machine. New chats start at **Standard**, with the command rules above. **Full access** allows all available OpenCode tools, arbitrary shell commands and access outside the project. Both levels can run Python with your account’s permissions.
+OpenCode’s **Tool access** setting applies from the next turn and is remembered for that chat on this machine. New chats start at **Standard**, with the command rules above. **Full access** allows all available OpenCode tools, arbitrary shell commands and access outside the project. In **Standard**, Python runs only a script in `.bt/scratch`, and such a script still runs with your account’s permissions. A chat set to **Full access** shows that in its header line.
 
 For OpenCode, **Max steps** in Chat settings overrides the primary profile’s model-step allowance for each new turn, including turns in a resumed chat. Enter a positive integer for longer work. Clear the field to use OpenCode’s configured allowance. OpenCode uses its final step for a text summary. Studio remembers the selection on this machine.
 
