@@ -307,11 +307,13 @@ impl Chat {
             let activity = turn["activity"].as_array_mut().unwrap();
             let mut value = json!({"id":id,"label":limited(label,300),"status":status});
             if let Some(old) = activity.iter_mut().find(|v| v["id"] == id) {
-                // Some providers only send the read target when the call starts.
-                if label.eq_ignore_ascii_case("read")
-                    && old["label"]
-                        .as_str()
-                        .is_some_and(|s| s.starts_with(&format!("{label} · ")))
+                // Some providers only send a call's detail (read target, command) when it starts,
+                // so a bare update keeps the detailed label it had, whatever the case of the name.
+                if !label.contains(" · ")
+                    && old["label"].as_str().is_some_and(|s| {
+                        s.to_lowercase()
+                            .starts_with(&format!("{} · ", label.to_lowercase()))
+                    })
                 {
                     value["label"] = old["label"].clone();
                 }

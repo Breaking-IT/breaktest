@@ -66,6 +66,10 @@ test('bare reads are omitted from groups while targets and refusal reasons remai
   ]}));
   assert.deepEqual(shape(layout), ['Read · src/a.ts+Read']);
   assert.deepEqual(turnLayout(turn({activity: [tool(1, 'Read')]})).steps, []);
+  // A bare read that failed without a reason, or is still running, stays visible.
+  assert.deepEqual(shape(turnLayout(turn({status: 'running', activity: [
+    tool(1, 'read'), tool(2, 'Read', 'failed'), tool(3, 'read', 'running'),
+  ]}))), ['Read+read']);
 });
 
 test('blank blocks are left out', () => {

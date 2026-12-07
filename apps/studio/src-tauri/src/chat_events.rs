@@ -212,6 +212,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn details_survive_bare_end_events_whatever_the_case() {
+        for (start, end, label) in [
+            (
+                json!({"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"pnpm test"}}),
+                json!({"type":"tool_execution_end","toolCallId":"a","toolName":"bash"}),
+                "bash · pnpm test",
+            ),
+            (
+                json!({"type":"tool_execution_start","toolCallId":"a","toolName":"Read","args":{"path":"src/a.ts"}}),
+                json!({"type":"tool_execution_end","toolCallId":"a","toolName":"read"}),
+                "Read · src/a.ts",
+            ),
+        ] {
+            let mut chat = Chat {
+                agent: "pi".into(),
+                ..Default::default()
+            };
+            chat.turns.push(json!({"activity":[]}));
+            chat.output_line(&start.to_string());
+            chat.output_line(&end.to_string());
+            assert_eq!(
+                chat.turns[0]["activity"],
+                json!([{"id":"a","label":label,"status":"completed","step":1}])
+            );
+        }
+    }
+
     /// Lines as OpenCode 2.4 writes them with `--format json`: a refused shell call, then the reply.
     #[test]
     fn opencode_2_events_show_the_reply_and_the_refused_command() {
