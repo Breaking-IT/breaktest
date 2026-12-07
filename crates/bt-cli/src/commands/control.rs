@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 #[derive(clap::Args)]
@@ -74,31 +74,80 @@ pub(super) struct Switch {
     pub pause: Arc<bt_engine::Pause>,
     stop: Arc<AtomicBool>,
     events: bool,
-    // Preserve acknowledgement order across stdin and external controllers.
-    serial: Mutex<()>,
+    /// A load run's acknowledgements, queued in order to a thread of their own. Applying a
+    /// command then never waits on stdout or stderr, so `status` and `stop` answer even
+    /// while whoever reads the run's output has stopped reading. A validation prints its
+    /// own at once, as its acknowledgement must precede the first held step.
+    printer: Mutex<Option<Printer>>,
+}
+
+struct Printer {
+    lines: mpsc::Sender<Ack>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+enum Ack {
+    /// An event line on stdout.
+    Event(Value),
+    /// A note on stderr, for a run without events.
+    Note(&'static str),
+}
+
+impl Ack {
+    fn print(self) {
+        match self {
+            Ack::Event(event) => println!("{event}"),
+            Ack::Note(note) => eprintln!("{note}"),
+        }
+    }
 }
 
 impl Switch {
-    pub fn new(stop: Arc<AtomicBool>, events: bool) -> Self {
+    pub fn new(stop: Arc<AtomicBool>, events: bool, validate: bool) -> Self {
+        Self::with_output(stop, events, validate, Ack::print)
+    }
+
+    fn with_output(
+        stop: Arc<AtomicBool>,
+        events: bool,
+        validate: bool,
+        output: impl FnMut(Ack) + Send + 'static,
+    ) -> Self {
+        let printer = (!validate).then(|| {
+            let (lines, queue) = mpsc::channel::<Ack>();
+            let thread = std::thread::Builder::new()
+                .name("bt-run-control-output".into())
+                .spawn(move || queue.into_iter().for_each(output))
+                .ok()?;
+            Some(Printer { lines, thread })
+        });
         Self {
             pause: Arc::default(),
             stop,
             events,
-            serial: Mutex::new(()),
+            printer: Mutex::new(printer.flatten()),
         }
     }
 
     pub fn apply(&self, action: &str, external: bool) -> io::Result<&'static str> {
-        let _guard = self.serial.lock().unwrap();
+        // The lock orders the changes and their acknowledgements; it is never held while
+        // writing to an output that may block, except in a validation.
+        let printer = self.printer.lock().unwrap();
+        let say = |ack: Ack| match printer.as_ref() {
+            Some(printer) => {
+                let _ = printer.lines.send(ack);
+            }
+            None => ack.print(),
+        };
         match action {
             "status" => {}
             "stop" => {
                 if !self.stop.swap(true, Ordering::AcqRel) && external {
-                    if self.events {
-                        println!("{}", json!({"type":"stopping"}));
+                    say(if self.events {
+                        Ack::Event(json!({"type":"stopping"}))
                     } else {
-                        eprintln!("Stop requested by bt control: active iterations drain.");
-                    }
+                        Ack::Note("Stop requested by bt control: active iterations drain.")
+                    });
                 }
             }
             "pause" | "resume" => {
@@ -106,16 +155,15 @@ impl Switch {
                 if !self.stop.load(Ordering::Acquire) && self.pause.is_paused() != paused {
                     // In validation the acknowledgement precedes the first held step.
                     if self.events {
-                        println!("{}", json!({"type":if paused {"paused"} else {"resumed"}}));
+                        say(Ack::Event(
+                            json!({"type":if paused {"paused"} else {"resumed"}}),
+                        ));
                     } else if external {
-                        eprintln!(
-                            "{}",
-                            if paused {
-                                "Paused by bt control: the workload schedule holds; active users continue."
-                            } else {
-                                "Resumed by bt control."
-                            }
-                        );
+                        say(Ack::Note(if paused {
+                            "Paused by bt control: the workload schedule holds; active users continue."
+                        } else {
+                            "Resumed by bt control."
+                        }));
                     }
                     self.pause.set(paused);
                 }
@@ -129,6 +177,16 @@ impl Switch {
         } else {
             "running"
         })
+    }
+
+    /// Prints the acknowledgements still queued, before the run's own last output. Later
+    /// commands print theirs at once.
+    pub fn flush(&self) {
+        let printer = self.printer.lock().unwrap().take();
+        if let Some(Printer { lines, thread }) = printer {
+            drop(lines);
+            let _ = thread.join();
+        }
     }
 }
 
@@ -384,4 +442,40 @@ fn list() -> io::Result<Vec<Value>> {
     }
     rows.sort_by_key(|row| row["pid"].as_u64());
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With its output stalled, a load run still takes and answers every command.
+    #[test]
+    fn commands_do_not_wait_on_stalled_output() {
+        let (release, stalled) = mpsc::channel::<()>();
+        let stalled = Mutex::new(stalled);
+        let (printed, seen) = mpsc::channel();
+        let switch = Switch::with_output(Arc::default(), true, false, move |ack| {
+            let _ = stalled.lock().unwrap().recv();
+            if let Ack::Event(event) = ack {
+                let _ = printed.send(event["type"].as_str().unwrap_or_default().to_owned());
+            }
+        });
+        let started = Instant::now();
+        for (action, state) in [
+            ("pause", "paused"),
+            ("resume", "running"),
+            ("pause", "paused"),
+            ("status", "paused"),
+            ("stop", "stopping"),
+        ] {
+            assert_eq!(switch.apply(action, true).unwrap(), state);
+        }
+        assert!(started.elapsed() < Duration::from_millis(500));
+        drop(release);
+        switch.flush();
+        assert_eq!(
+            seen.try_iter().collect::<Vec<_>>(),
+            ["paused", "resumed", "paused", "stopping"]
+        );
+    }
 }

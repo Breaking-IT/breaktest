@@ -70,19 +70,24 @@ impl Pause {
         clock.since.unwrap_or_else(Instant::now) - clock.total
     }
 
+    /// Resolves once the workload timeline reaches `deadline`. A deadline the timeline had
+    /// reached when a pause began is honoured, even when this waiter is polled only later.
     pub(crate) async fn wait_until(&self, deadline: tokio::time::Instant) {
         loop {
             let clock = *self.state.borrow();
+            let position = clock
+                .since
+                .map_or_else(tokio::time::Instant::now, tokio::time::Instant::from_std)
+                - clock.total;
+            if position >= deadline {
+                return;
+            }
             if clock.since.is_some() {
                 self.resumed().await;
             } else {
                 // A pause can only move the wall deadline later. Recheck on waking
                 // so running timers need no subscription to pause notifications.
-                let wall_deadline = deadline + clock.total;
-                if wall_deadline <= tokio::time::Instant::now() {
-                    return;
-                }
-                tokio::time::sleep_until(wall_deadline).await;
+                tokio::time::sleep_until(deadline + clock.total).await;
             }
         }
     }
@@ -109,6 +114,33 @@ mod tests {
             first,
             "the clock stands still only while paused"
         );
+    }
+
+    /// A deadline the timeline passed before the pause ends the wait at once; one still
+    /// ahead of it waits for the resume.
+    #[test]
+    fn a_pause_holds_only_deadlines_still_ahead_of_it() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let pause = Pause::new();
+        let passed = tokio::time::Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        pause.set(true);
+        let ahead = tokio::time::Instant::now() + Duration::from_millis(1);
+        std::thread::sleep(Duration::from_millis(5));
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_millis(200), pause.wait_until(passed))
+                .await
+                .expect("a deadline reached before the pause is not held");
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), pause.wait_until(ahead))
+                    .await
+                    .is_err(),
+                "a deadline still ahead waits for the resume"
+            );
+        });
     }
 
     #[test]

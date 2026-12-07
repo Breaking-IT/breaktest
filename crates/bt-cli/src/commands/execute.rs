@@ -726,7 +726,11 @@ fn execute(
         return ExitCode::FAILURE;
     }
     let (scatter, subscription) = bt_engine::scatter_channel();
-    let switch = std::sync::Arc::new(super::control::Switch::new(stop.clone(), target.events));
+    let switch = std::sync::Arc::new(super::control::Switch::new(
+        stop.clone(),
+        target.events,
+        validate,
+    ));
     let registration = if validate {
         None
     } else {
@@ -825,6 +829,7 @@ fn execute(
         target.control.then_some(subscription),
     );
     drop(registration);
+    switch.flush();
     if let Some(log) = capture {
         use bt_engine::run_log::record;
         match &outcome {
