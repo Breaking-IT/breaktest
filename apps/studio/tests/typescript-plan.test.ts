@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addTypeScriptStep, editControlField, controlFields, changeSamplerRewrite, samplerRewriteRows, parseSource, insertSamplerRewrite, insertBrowserAllowance, typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
+import { addTypeScriptStep, editControlField, controlFields, changeSamplerRewrite, samplerRewriteRows, parseSource, insertSamplerRewrite, insertBrowserAllowance, browserAllowanceUrlProblem, typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
 import { formModel } from "../src/lib/typescript-forms.ts";
 import { requestIds } from "../src/lib/request-ids.ts";
 import { scanVars } from "../src/lib/list-vars.ts";
@@ -124,6 +124,15 @@ test("insert the URL allowance before the owning transaction, retaining its comm
   assert.equal(after, script.replace('  //', '  user.allowedBrowserErrors.add({ url: "https://example.test/refresh?v=1", status: 401 });\n  //'));
   const next = typescriptOutline(after).outline[0].children[1];
   assert.equal(insertBrowserAllowance(after, next, url, 401), after);
+  const pattern = insertBrowserAllowance(script, target, "example.test/api/**");
+  assert.match(pattern, /user\.allowedBrowserErrors\.add\(\{ url: "example\.test\/api\/\*\*" \}\);/);
+});
+
+test("browser error rule URLs are exact URLs or block-style patterns", () => {
+  for (const ok of ["https://example.test/a?b=1", "example.test", "*.example.test", "localhost:8080", "example.test/api/**", "https://example.test/auth/*", "**/collect?**"])
+    assert.equal(browserAllowanceUrlProblem(ok), "", ok);
+  for (const bad of ["", "  ", "https://example.test/#top", "ws://example.test/", "example.test/a b", "example.test/{a,b}", "example.test/***"])
+    assert.notEqual(browserAllowanceUrlProblem(bad), "", bad);
 });
 
 test("adds project sampler rewrites in order and preserves an existing rule", () => {

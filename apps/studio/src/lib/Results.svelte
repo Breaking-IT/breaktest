@@ -2,6 +2,7 @@
   import LocalFind from "./LocalFind.svelte";
   import ResultStatus from "./ResultStatus.svelte";
   import { failedOnlyThresholds } from "./thresholds";
+  import { blockPattern } from "./block-pattern";
   import { createChartCursor } from "./chart-crosshair";
   import GraphColumns, {graphColumns} from "./GraphColumns.svelte";
   import Dropdown from "./Dropdown.svelte";
@@ -44,7 +45,7 @@
 
   const chartCursor = createChartCursor();
   let {
-    onSamplerRewrite, onAllowBrowserError, onNavigate, onScatter, onZoom, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
+    onSamplerRewrite, onAllowBrowserError, onBlockBrowserRequest, onNavigate, onScatter, onZoom, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
     pending,
     phase,
     mode,
@@ -76,7 +77,7 @@
     held = "",
   }: { savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void;
     /** A load run's charts were zoomed to a time range, or back to the whole run (null): seconds from the run's start, as its saved run counts them. */
-    onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onSamplerRewrite?: (sample: Sample, pattern: string, replacement: string) => void; onAllowBrowserError?:(sample:Sample | BrowserConsoleEvent, match:"url"|"status")=>void; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+    onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onSamplerRewrite?: (sample: Sample, pattern: string, replacement: string) => void; onAllowBrowserError?:(sample:Sample | BrowserConsoleEvent, match:"url"|"status"|"domain"|"path")=>void; onBlockBrowserRequest?:(sample:Sample | BrowserConsoleEvent, scope:"domain"|"path")=>void; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
@@ -532,13 +533,25 @@
     event.preventDefault();
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     menu = { row, run, x: Math.max(0, Math.min(event.clientX || rect.left, window.innerWidth - 254)),
-      y: Math.max(0, Math.min(event.clientY || rect.bottom, window.innerHeight - 125)) };
+      y: Math.max(0, Math.min(event.clientY || rect.bottom, window.innerHeight - 200)) };
     void tick().then(() => document.querySelector<HTMLButtonElement>(".allow-menu button")?.focus());
   }
-  function allow(match: "url" | "status") {
+  function allow(match: "url" | "status" | "domain" | "path") {
     if (menu && menu.run === run) onAllowBrowserError?.(menu.row, match);
     menu = null;
   }
+  function block(scope: "domain" | "path") {
+    if (menu && menu.run === run) onBlockBrowserRequest?.(menu.row, scope);
+    menu = null;
+  }
+  /** The patterns "Block …" would add, for the menu's labels; none for a request already blocked. */
+  const blockTargets = $derived.by(() => {
+    const row = menu?.row;
+    if (!onBlockBrowserRequest || !row?.url || (row.type === "sample" && !row.resourceType)) return null;
+    if (row.type === "sample" && row.error?.includes("browser.block")) return null;
+    const domain = blockPattern(row.url, "domain"), path = blockPattern(row.url, "path");
+    return domain ? { domain, path } : null;
+  });
 
   function menuKey(event: KeyboardEvent) {
     if (menu && event.key === "Escape") { event.stopPropagation(); menu = null; }
@@ -743,6 +756,14 @@
     {/if}
     {#if menu.row.type !== "sample" || menu.row.resourceType}
       <button onclick={() => allow("url")}>Allow all errors for this URL</button>
+      {#if blockTargets?.path}
+        <button aria-label={`Allow all errors for domain ${blockTargets.domain}`} title={`Adds an allowance for ${blockTargets.domain}`} onclick={() => allow("domain")}>Allow all errors for domain <code>{blockTargets.domain}</code></button>
+        <button aria-label="Allow all errors for this path" title={`Adds an allowance for ${blockTargets.path}`} onclick={() => allow("path")}>Allow all errors for this path</button>
+      {/if}
+    {/if}
+    {#if blockTargets}
+      <button aria-label={`Block domain ${blockTargets.domain}`} title={`Adds ${blockTargets.domain} to browser.block`} onclick={() => block("domain")}>Block domain <code>{blockTargets.domain}</code></button>
+      {#if blockTargets.path}<button aria-label="Block request path" title={`Adds ${blockTargets.path} to browser.block`} onclick={() => block("path")}>Block request path</button>{/if}
     {/if}
     {#if onSamplerRewrite && menu.row.type === "sample"}
       <button onclick={() => { if (menu?.row.type === "sample") rewrite = { row: menu.row, run }; menu = null; }}>Add sampler name rewrite…</button>
@@ -754,6 +775,7 @@
   .allow-backdrop { position: fixed; inset: 0; z-index: 20; background: transparent; border: 0; }
   .allow-menu { position: fixed; z-index: 21; background: var(--raised); border: 1px solid color-mix(in srgb, var(--accent) 65%, var(--line)); padding: 5px; border-radius: 8px; box-shadow: 0 8px 26px #0008, 0 2px 6px #0006; }
   .allow-menu button { display: block; width: 100%; text-align: left; background: transparent; border: 0; padding: 7px 10px; }
+  .allow-menu button code { font-size: 11px; color: var(--muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
   .allow-menu button:hover, .allow-menu button:focus-visible { background: var(--select); outline: 1px solid var(--accent); outline-offset: -1px; }
   td.child-row { padding-left: 30px; }
   .recorded-actions { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:12px; }

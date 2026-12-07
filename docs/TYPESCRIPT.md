@@ -1314,7 +1314,7 @@ Only such requests are samples, in a run and in a validation alike:
   answers 500 fails the step that looks for what should be on it; `page.goto` itself throws
   only when the navigation fails on the network. Error-rate thresholds count the failed
   requests as for any request.
-- **Expected HTTP errors.** Register an absolute URL (including its query) and a status on the virtual user.
+- **Expected HTTP errors.** Register a URL, or a URL pattern, and a status on the virtual user.
   Omit the method to match any HTTP method, or supply one to narrow the rule. The rule applies across its browser pages, transactions and iterations
   until removed or the user ends.
 
@@ -1328,23 +1328,47 @@ Only such requests are samples, in a run and in a validation alike:
   }
   ```
 
+  The `url` is an exact URL when it is an absolute HTTP(S) URL without `*`: it matches that
+  URL only, query included. Anything else is a URL pattern of the same language as
+  `browser.block` and `browser.ignore`, checked when the rule is added:
+
+  | `url` | Matches |
+  |---|---|
+  | `"https://api.example.com/auth/refresh"` | that URL, without a query |
+  | `"api.example.com"` | every request to that host and its subdomains, any scheme and port |
+  | `"*.example.com"` | only the subdomains of `example.com` |
+  | `"api.example.com/v1/**"` | everything under `/v1/` on that host, over HTTP or HTTPS |
+  | `"https://api.example.com/auth/*"` | one path segment under `/auth/`, without a query |
+  | `"api.example.com/search?**"` | `/search` with any query |
+  | `"**/collect?**"` | `/collect` with a query, on any host |
+
+  `*` matches any characters but `/`, `**` any characters, and `?` is itself. An invalid
+  pattern throws a `TypeError` that says why.
+
   Each request uses the rules in effect when it starts. A matching response keeps its status,
   timing and bytes and counts as successful. For transport failures, supply the exact Chromium
   error code, for example `{ url, networkError: "net::ERR_CONNECTION_RESET" }`. An optional
   `method` narrows a network rule. The browser still reports the failed fetch to the page
-  and console. To allow every request error at an exact URL, use
+  and console. To allow every request error at a URL, or at every URL a pattern matches, use
   `vu.allowedBrowserErrors.add({ url })`. Studio also skips network error console entries
-  for that URL while the URL-only rule is active. Remove it with
+  for those URLs while the URL-only rule is active. Rules whose URLs both match a request
+  all apply to it. Remove a rule with
   `vu.allowedBrowserErrors.remove({ url })`. Adding a duplicate or
   removing an absent rule returns `false`.
 
-  In **Design → UI**, right-click a flow or step and open **Browser errors**. Choose **Allow browser errors** to register a rule or **Remove browser allowance** to stop applying it at that point. Set the request URL and, optionally, the method and either an HTTP status or a Chromium network error.
+  In **Design → UI**, right-click a flow or step and open **Browser errors**. Choose **Allow browser errors** to register a rule or **Remove browser allowance** to stop applying it at that point. Set the URL or URL pattern and, optionally, the method and either an HTTP status or a Chromium network error.
 
   In Studio validation, right-click a browser request or a network entry in the browser console
   to add a rule to the flow. Choose the HTTP status on a request to allow only that status, or
-  allow all errors for the exact URL. Studio inserts the registration before the owning
+  allow all errors for the exact URL, for its domain (`api.example.com`) or for its path
+  (`api.example.com/v1/items`, with `?**` when the request had a query). Studio inserts the registration before the owning
   transaction. If it cannot identify the transaction, choose the step to insert it before.
   The editor supports Undo, and the next validation uses the edited flow.
+
+  The same menu blocks a request from the next validation: **Block domain** adds its host and
+  **Block request path** its path (as above) to `browser.block`: to the flow's
+  `overrides.browser.block` when the flow has one (it replaces the profile's list), else to the
+  list of the profile the flow validates with, in `breaktest.config.ts`.
 - **Why it failed.** The error is Chromium's code, then after ` · ` what explains it, in a
   line that is the same for every request it hits (so a run groups them; the URL is the
   sample's, not part of the error):

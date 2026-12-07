@@ -19,7 +19,7 @@ pub(super) use browser::{
     browser_now_callback, browser_options_callback, browser_read_file_callback,
     browser_samples_callback, browser_send_callback, browser_shots_callback,
     browser_socket_callback, browser_stats_callback, browser_tx_end_callback,
-    browser_tx_mark_callback, browser_wait_callback,
+    browser_tx_mark_callback, browser_url_pattern_callback, browser_wait_callback,
 };
 pub(super) use control::{
     background_callback, background_control_callback, custom_metric_callback, drain_callback,

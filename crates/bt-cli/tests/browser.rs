@@ -2373,6 +2373,68 @@ fn allowed_browser_network_errors_match_the_url_and_chromium_code() {
 }
 
 #[test]
+fn allowed_browser_errors_take_host_patterns_and_url_globs() {
+    if !browser_installed("allowed_browser_errors_take_host_patterns_and_url_globs") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-allowed-error-patterns");
+    let body = r#"  const page = await vu.page();
+  await page.goto('/');
+  const origin = new URL(page.url());
+  await page.route('**/api/**', route => route.fulfill({status: 503, body: 'unavailable'}));
+  const get = path => page.evaluate(async p => { await (await fetch(p)).text(); }, path);
+  for (const bad of ['ws://x.example/', 'a b', 'https://x.example/#f', 'x.example/a{b}', '']) {
+    let error;
+    try { vu.allowedBrowserErrors.add({url: bad}); } catch (e) { error = e; }
+    if (!(error instanceof TypeError)) throw Error('accepted ' + JSON.stringify(bad));
+  }
+  const path = {url: origin.host + '/api/v1/**', status: 503};
+  if (!vu.allowedBrowserErrors.add(path) || vu.allowedBrowserErrors.add({...path})) throw Error('duplicate');
+  await vu.transaction('Path glob', () => get('/api/v1/items?id=7'));
+  await vu.transaction('Outside the glob', () => get('/api/v2/items'));
+  if (!vu.allowedBrowserErrors.remove({...path})) throw Error('remove');
+  await vu.transaction('Glob removed', () => get('/api/v1/items?id=8'));
+  const domain = {url: origin.hostname};
+  vu.allowedBrowserErrors.add(domain);
+  await vu.transaction('Domain', () => get('/api/v2/items'));
+  vu.allowedBrowserErrors.remove(domain);
+  const query = {url: '**/items?**', method: 'GET', status: 503};
+  vu.allowedBrowserErrors.add(query);
+  await vu.transaction('Any host with a query', () => get('/api/v3/items?x=1'));
+  await vu.transaction('Without the query', () => get('/api/v3/items'));
+  vu.allowedBrowserErrors.remove(query);
+  vu.allowedBrowserErrors.add({url: origin.origin + '/api/v4/items'});
+  await vu.transaction('Exact URL', () => get('/api/v4/items'));
+  await vu.transaction('Exact URL with a query', () => get('/api/v4/items?y=2'));"#;
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    for (name, ok) in [
+        ("Path glob", true),
+        ("Outside the glob", false),
+        ("Glob removed", false),
+        ("Domain", true),
+        ("Any host with a query", true),
+        ("Without the query", false),
+        ("Exact URL", true),
+        ("Exact URL with a query", false),
+    ] {
+        let sample = events
+            .iter()
+            .find(|e| {
+                e["type"] == "sample"
+                    && e["transaction"] == name
+                    && e["url"].as_str().is_some_and(|u| u.contains("/api/"))
+            })
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)));
+        assert_eq!(sample["ok"], ok, "{name}: {sample}");
+        assert_eq!(sample["status"], 503, "{sample}");
+    }
+}
+
+#[test]
 fn a_validation_with_a_viewport_sizes_the_page_and_its_screenshots() {
     if !browser_installed("a_validation_with_a_viewport_sizes_the_page_and_its_screenshots") {
         return;

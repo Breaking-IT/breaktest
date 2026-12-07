@@ -272,6 +272,7 @@ impl Engine {
             native!("__txBegin", flow::tx_begin_callback);
             native!("__txEnd", flow::tx_end_callback);
             native!("__txWait", flow::tx_wait_callback);
+            native!("__browserUrlPattern", flow::browser_url_pattern_callback);
             if runtime.browser.is_some() {
                 native!("__browserConnect", flow::browser_connect_callback);
                 native!("__browserAdopt", flow::browser_adopt_callback);
