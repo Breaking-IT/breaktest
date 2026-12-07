@@ -10,10 +10,11 @@ use tauri::menu::{
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 /// Items that need an open plan.
-const NEED_PLAN: [&str; 13] = [
+const NEED_PLAN: [&str; 14] = [
     "enable-editor-support",
     "close-project",
     "export-pack",
+    "export-single-file",
     "save",
     "save-as",
     "save-all",
@@ -60,7 +61,10 @@ const SAVE: &[(&str, &str, Option<&str>)] = &[
     ("save-as", "Save As…", Some("CmdOrCtrl+Shift+S")),
     ("save-all", "Save All", Some("CmdOrCtrl+Alt+S")),
 ];
-const EXPORT: &[(&str, &str, Option<&str>)] = &[("export-pack", "Export Pack…", None)];
+const EXPORT: &[(&str, &str, Option<&str>)] = &[
+    ("export-pack", "Export Pack…", None),
+    ("export-single-file", "Export Single File…", None),
+];
 const EDIT: &[(&str, &str, Option<&str>)] = &[(
     "find-replace",
     "Search and Replace…",
@@ -377,6 +381,7 @@ mod tests {
             "license",
             "close-project",
             "export-pack",
+            "export-single-file",
             "save-as",
             "recent:0",
             "correlation-rules",
