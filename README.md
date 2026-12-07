@@ -389,9 +389,29 @@ dedicated writer thread flushes every second and at completion; its bounded queu
 most 1024 rows of 64 KiB each. Queue saturation or disk errors stop new iterations, mark the
 CSV incomplete in the summary and cause a nonzero exit. `--events` prints JSON lines instead of
 text and cannot be combined with `--csv -`. `--control` accepts a `stop` line on stdin:
-cancel validation immediately, or drain active load-test iterations. A validation also takes
-`pause` and `resume` lines: its flows hold at their next step (see [Pausing a
-validation](docs/TYPESCRIPT.md#pausing-a-validation)).
+cancel validation immediately, or drain active load-test iterations. Studio’s **Pause** and **Resume** buttons and the
+`pause` and `resume` control lines hold and restart the workload clock. Open workloads stop
+admitting arrivals. Closed workloads hold their ramp. Active users continue their work,
+including paced iterations. Resuming continues from the same point in the schedule.
+Validation holds at the next step (see [Pausing a validation](docs/TYPESCRIPT.md#pausing-a-validation)).
+
+To control a running `bt run` from another terminal on the same machine, use its live control ID.
+Discovery works for ordinary runs, including `--no-db` and runs started by Studio.
+
+```sh
+bt control list
+bt control pause <id>
+bt control status <id>
+bt control resume <id>
+bt control stop <id>
+```
+
+For a controller on the runner host, `bt control list --format json` returns an array of
+objects with `id`, `pid`, `project`, `test` and `state` (`running`, `paused` or `stopping`).
+Each action accepts that ID and returns the updated object with `--format json`. The ID
+identifies one process lifetime. Each runner listens on an authenticated loopback connection
+and publishes its credentials in the user's `~/.bt/runs` directory. Set `BT_RUN_CONTROL_DIR`
+to the same private absolute directory in the runner and controller to isolate a group of runs.
 
 Response time runs from the first required network operation (DNS lookup, connection attempt,
 or request send on a reused connection) through the last received response byte, as observed

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 mod browser_processes;
 mod reporter;
+mod schedule;
 mod worker;
 
 use reporter::{Browsers, Reporter};
@@ -55,7 +56,7 @@ pub struct Options {
     /// How to start browser servers for a run with a browser flow and no endpoints: they
     /// start before any user and stop when the run ends.
     pub browser_launch: Option<crate::browser::Launch>,
-    /// A validation's pause switch (`pause` and `resume` control lines); a load run has none.
+    /// Holds a load run's schedule or a validation's steps.
     pub pause: Option<Arc<crate::Pause>>,
     /// The page size of every browser flow's context, instead of its `viewport` setting
     /// (`--viewport`). Contexts a flow makes itself (`newContext`) are not changed.
@@ -630,8 +631,14 @@ pub fn run_controlled(
     let tls = Arc::new(tls);
     let script_stop = Arc::new(AtomicBool::new(false));
 
-    let mut started = Instant::now();
-    let run_started = started;
+    let schedule_now = || {
+        options
+            .pause
+            .as_deref()
+            .map_or_else(Instant::now, crate::Pause::schedule_now)
+    };
+    let mut started = schedule_now();
+    let run_started = Instant::now();
     let start_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -802,7 +809,8 @@ pub fn run_controlled(
             schedule_stop: crate::exec::RunStop::for_schedule(stop.clone(), script_stop.clone()),
             script_stop: script_stop.clone(),
             run_stop: crate::exec::RunStop::new(stop.clone()),
-            pause: options.pause.clone().filter(|_| options.validate),
+            pause: options.pause.clone(),
+            schedule: None,
             program: program.clone(),
             tls: tls.clone(),
             dns: Dns::default(),
@@ -832,18 +840,30 @@ pub fn run_controlled(
         Some((runtime, local, worker, recorder, plans.len()))
     };
     // Workload durations start after setup, rather than consuming the setup time.
-    if lifecycle.is_some() {
-        started = Instant::now();
-    }
+    let workload_start = if lifecycle.is_some() {
+        started = schedule_now();
+        Instant::now()
+    } else {
+        run_started
+    };
 
     if range_details {
-        let workload_start_ms = start_ms + started.duration_since(run_started).as_millis() as u64;
+        let workload_start_ms =
+            start_ms + workload_start.duration_since(run_started).as_millis() as u64;
         println!(
             "{}",
             serde_json::json!({"type":"workloadStarted","startMs":workload_start_ms,"durationSeconds":test.duration.as_secs_f64()})
         );
     }
 
+    let schedule = if options.validate {
+        None
+    } else {
+        Some(Arc::new(
+            schedule::Schedule::new((started + test.duration).into(), options.pause.clone())
+                .map_err(|e| EngineError::Setup(format!("cannot start workload scheduler: {e}")))?,
+        ))
+    };
     let handles: Vec<_> = plans
         .into_iter()
         .enumerate()
@@ -870,7 +890,8 @@ pub fn run_controlled(
             let slots = slots.clone();
             let script_runtime = script_runtime.clone();
             let browser = browser.clone();
-            let pause = options.pause.clone().filter(|_| options.validate);
+            let pause = options.pause.clone();
+            let schedule = schedule.clone();
             std::thread::spawn(move || -> (Recorder, Option<String>) {
                 let _cancel_on_panic = CancelOnWorkerPanic(stop.clone());
                 let recorder = Rc::new(RefCell::new(Recorder::new(
@@ -923,6 +944,7 @@ pub fn run_controlled(
                     script_stop,
                     run_stop: crate::exec::RunStop::new(stop.clone()),
                     pause,
+                    schedule,
                     program,
                     tls,
                     dns: Dns::default(),

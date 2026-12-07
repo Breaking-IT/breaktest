@@ -50,7 +50,7 @@
     mode,
     running,
     samples,
-    ticks, runStartMs=0, liveClockStart, workload, runPrecision, rawPoints=new Map(), runErrors=[], errorHistory=null,
+    ticks, runStartMs=0, liveClockStart, workload, runPausedAt, stopping=false, runPrecision, rawPoints=new Map(), runErrors=[], errorHistory=null,
     summary,
     logs,
     exitCode,
@@ -83,6 +83,9 @@
     onCompare?: () => void;
     onNewRun?: () => void;
     runPrecision?: MetricsPrecision;
+    runPausedAt?: number;
+    /** A live run was asked to stop and is draining. */
+    stopping?: boolean;
     workload?: {start:number; duration:number};
     /** Validation: the list's share of the room, in percent. */
     split?: number;
@@ -409,8 +412,10 @@
   $effect(() => {
     const schedule = liveWorkload;
     if (!schedule) return;
-    const update = () => { workloadElapsed = Math.min(schedule.duration, Math.max(0,(performance.now()-schedule.start)/1000)); };
+    const held = runPausedAt;
+    const update = () => { workloadElapsed = Math.min(schedule.duration, Math.max(0,((held ?? performance.now())-schedule.start)/1000)); };
     update();
+    if (held !== undefined) return;
     const timer = setInterval(update,250);
     return () => clearInterval(timer);
   });
@@ -674,7 +679,7 @@
           {#if running && !summary && !last?.finished}
             <progress aria-label="Elapsed workload time" max={liveWorkload?.duration || 1} value={liveWorkload ? workloadElapsed : undefined}></progress>
           {/if}
-          <div class="time-label"><span>{history ? ["finished","failed"].includes(history.status) ? "Duration" : history.status.charAt(0).toUpperCase()+history.status.slice(1) : running ? (clockStart !== undefined || last ? "Running" : "Starting") : "Finished"}</span>
+          <div class="time-label"><span>{history ? ["finished","failed"].includes(history.status) ? "Duration" : history.status.charAt(0).toUpperCase()+history.status.slice(1) : running ? (stopping ? "Stopping" : runPausedAt !== undefined ? "Paused" : clockStart !== undefined || last ? "Running" : "Starting") : "Finished"}</span>
             {#if liveWorkload}<small>{formatDuration(Math.ceil(liveWorkload.duration-workloadElapsed))} left</small>{/if}
           </div>
           {#if liveWorkload}<b>{formatDuration(Math.floor(workloadElapsed))} / {formatDuration(liveWorkload.duration)}</b>

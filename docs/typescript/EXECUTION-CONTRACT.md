@@ -210,7 +210,10 @@ During a load run, Studio Stop (or `stop` on control stdin) ends sleeps and rate
 waits immediately. Requests already in flight finish under their request timeouts. The
 engine records their results, skips subsequent flow and teardown steps, and flushes output.
 
-A validation also takes `pause` and `resume` on control stdin (a load run ignores them). While
+During a load run, `pause` holds the stage clock, including the test deadline. Open arrivals
+and closed ramps resume from that point on `resume`. Active users continue to execute.
+
+A validation also takes `pause` and `resume` on control stdin. While
 paused, the op loop holds every operation from the first transaction start or sleep it meets
 on, in order (the browser pump's wait excepted), and a browser session holds the messages its
 client sends; operations and calls already dispatched complete and are recorded. On resume

@@ -251,7 +251,7 @@ struct Target {
     /// Stream samples to a new CSV file, or `-` for CSV-only stdout.
     #[arg(long, value_name = "FILE")]
     csv: Option<PathBuf>,
-    /// Accept `stop` on stdin: cancel validation, or drain load-test iterations, then flush results.
+    /// Accept stop, pause and resume on stdin. Pause holds load stages or validation steps.
     #[arg(long)]
     control: bool,
     /// Override every flow's `onError` for this run: `continue`, `stop` (end the iteration),
@@ -726,8 +726,26 @@ fn execute(
         return ExitCode::FAILURE;
     }
     let (scatter, subscription) = bt_engine::scatter_channel();
-    // A validation can be paused by hand: its flows hold at their next step boundary.
-    let pause = (validate && target.control).then(|| std::sync::Arc::new(bt_engine::Pause::new()));
+    let switch = std::sync::Arc::new(super::control::Switch::new(
+        stop.clone(),
+        target.events,
+        validate,
+    ));
+    let registration = if validate {
+        None
+    } else {
+        let test = target
+            .test
+            .as_deref()
+            .or_else(|| program.tests.keys().next().map(String::as_str));
+        match super::control::Registration::start(plan, test, switch.clone()) {
+            Ok(registration) => Some(registration),
+            Err(error) => {
+                eprintln!("warning: external run control unavailable: {error}");
+                None
+            }
+        }
+    };
     if target.control {
         let errors = local_run.as_ref().map(|run| run.error_history(|(range, types), result| {
             let event = match result {
@@ -745,25 +763,15 @@ fn execute(
                 Err(error) => eprintln!("Scatter history: {error}"),
             })
         });
-        let flag = stop.clone();
-        let switch = pause.clone();
-        let announce = target.events;
+        let switch = switch.clone();
         std::thread::spawn(move || {
             use std::io::BufRead;
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                if line.trim() == "stop" {
-                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                    break;
-                }
-                if let (Some(pause), command @ ("pause" | "resume")) = (&switch, line.trim()) {
-                    // Said before it takes effect: where a flow then holds comes after it.
-                    let paused = command == "pause";
-                    if pause.is_paused() != paused {
-                        if announce {
-                            let kind = if paused { "paused" } else { "resumed" };
-                            println!("{}", serde_json::json!({ "type": kind }));
-                        }
-                        pause.set(paused);
+                let command = line.trim();
+                if matches!(command, "stop" | "pause" | "resume") {
+                    let _ = switch.apply(command, false);
+                    if command == "stop" {
+                        break;
                     }
                     continue;
                 }
@@ -806,7 +814,7 @@ fn execute(
     options.viewport = target.viewport;
     options.network = target.network;
     options.filmstrip = target.filmstrip;
-    options.pause = pause;
+    options.pause = (target.control || registration.is_some()).then(|| switch.pause.clone());
     if let Some(config) = writer {
         options = options.sink(std::sync::Arc::new(bt_writer_db::Sink::new(config)));
     }
@@ -820,6 +828,8 @@ fn execute(
         parallel,
         target.control.then_some(subscription),
     );
+    drop(registration);
+    switch.flush();
     if let Some(log) = capture {
         use bt_engine::run_log::record;
         match &outcome {
