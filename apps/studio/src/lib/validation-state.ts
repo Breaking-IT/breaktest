@@ -510,7 +510,9 @@ export type ViewCommand =
   /** Show the request at this place in `samples` in the editor. */
   | { type: "navigate"; index: number }
   | { type: "samplerRewrite"; run: number; index: number; pattern: string; replacement: string }
-  | { type: "allowBrowserError"; list: "console" | "samples"; run: number; index: number; match: "url" | "status" }
+  | { type: "allowBrowserError"; list: "console" | "samples"; run: number; index: number; match: "url" | "status" | "domain" | "path" }
+  /** Add the request's domain, or its path, to the `browser.block` list its flow validates with. */
+  | { type: "blockBrowserRequest"; list: "console" | "samples"; run: number; index: number; scope: "domain" | "path" }
   /** Save the browser flow with this id ("" for samples without one) as an HTTP flow. Its inputs
    * are the main window's, so the detached window asks for it there. */
   | { type: "saveHttp"; flow: string };
@@ -880,7 +882,8 @@ export function isCommand(value: unknown): value is WireCommand {
     case "options": return isOptions(value.options);
     case "navigate": return place(value.index);
     case "samplerRewrite": return place(value.index) && place(value.run) && typeof value.pattern === "string" && !!value.pattern && typeof value.replacement === "string" && !!value.replacement.trim();
-    case "allowBrowserError": return (value.list === "samples" || value.list === "console") && place(value.index) && place(value.run) && (value.match === "url" || value.match === "status");
+    case "allowBrowserError": return (value.list === "samples" || value.list === "console") && place(value.index) && place(value.run) && ["url", "status", "domain", "path"].includes(value.match as string);
+    case "blockBrowserRequest": return (value.list === "samples" || value.list === "console") && place(value.index) && place(value.run) && (value.scope === "domain" || value.scope === "path");
     case "saveHttp": return typeof value.flow === "string";
     case "attach": return Number.isInteger(value.pick) && Number.isInteger(value.run);
     case "edit": return Number.isInteger(value.id) && isObject(value.edit) && isObject(value.edit.target);

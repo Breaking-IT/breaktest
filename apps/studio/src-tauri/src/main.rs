@@ -1107,19 +1107,17 @@ fn scatter(
     Ok(())
 }
 
-/// Pauses the running validation at its next step, or resumes it: a `pause` or `resume` line
-/// on its control input. The engine reports `paused` and `resumed` back.
+/// Controls the active engine. It acknowledges the change with `paused` or `resumed`.
 #[tauri::command]
 fn validation_pause(running: State<Running>, paused: bool) -> Result<(), String> {
     if let Some(active) = running.0.lock().unwrap().as_mut()
-        && active.validate
         && !active.exited
         && let Some(stdin) = &mut active.child.stdin
     {
         stdin
             .write_all(if paused { b"pause\n" } else { b"resume\n" })
             .and_then(|_| stdin.flush())
-            .map_err(|e| format!("cannot pause the validation: {e}"))?;
+            .map_err(|e| format!("cannot update pause state: {e}"))?;
     }
     Ok(())
 }

@@ -24,7 +24,9 @@ export function turnLayout(turn: Pick<ChatTurn, "parts" | "text" | "activity" | 
   const items: TurnStep[] = [
     ...parts.filter((p) => p !== reply).map((p): TurnStep => ({ kind: "message", step: p.step, text: p.text })),
     ...asked.map((m): TurnStep => ({ kind: "asked", step: m.step, text: m.text })),
-    ...turn.activity.map((a): TurnStep => ({ kind: "tools", step: a.step ?? 0, items: [a] })),
+    ...turn.activity
+      .filter((a) => a.label.trim().toLowerCase() !== "read" || a.status !== "completed" || a.note)
+      .map((a): TurnStep => ({ kind: "tools", step: a.step ?? 0, items: [a] })),
   ].sort((a, b) => a.step - b.step);
   const steps: TurnStep[] = [];
   for (const item of items) {

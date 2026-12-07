@@ -2373,6 +2373,68 @@ fn allowed_browser_network_errors_match_the_url_and_chromium_code() {
 }
 
 #[test]
+fn allowed_browser_errors_take_host_patterns_and_url_globs() {
+    if !browser_installed("allowed_browser_errors_take_host_patterns_and_url_globs") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-allowed-error-patterns");
+    let body = r#"  const page = await vu.page();
+  await page.goto('/');
+  const origin = new URL(page.url());
+  await page.route('**/api/**', route => route.fulfill({status: 503, body: 'unavailable'}));
+  const get = path => page.evaluate(async p => { await (await fetch(p)).text(); }, path);
+  for (const bad of ['ws://x.example/', 'a b', 'https://x.example/#f', 'x.example/a{b}', '']) {
+    let error;
+    try { vu.allowedBrowserErrors.add({url: bad}); } catch (e) { error = e; }
+    if (!(error instanceof TypeError)) throw Error('accepted ' + JSON.stringify(bad));
+  }
+  const path = {url: origin.host + '/api/v1/**', status: 503};
+  if (!vu.allowedBrowserErrors.add(path) || vu.allowedBrowserErrors.add({...path})) throw Error('duplicate');
+  await vu.transaction('Path glob', () => get('/api/v1/items?id=7'));
+  await vu.transaction('Outside the glob', () => get('/api/v2/items'));
+  if (!vu.allowedBrowserErrors.remove({...path})) throw Error('remove');
+  await vu.transaction('Glob removed', () => get('/api/v1/items?id=8'));
+  const domain = {url: origin.hostname};
+  vu.allowedBrowserErrors.add(domain);
+  await vu.transaction('Domain', () => get('/api/v2/items'));
+  vu.allowedBrowserErrors.remove(domain);
+  const query = {url: '**/items?**', method: 'GET', status: 503};
+  vu.allowedBrowserErrors.add(query);
+  await vu.transaction('Any host with a query', () => get('/api/v3/items?x=1'));
+  await vu.transaction('Without the query', () => get('/api/v3/items'));
+  vu.allowedBrowserErrors.remove(query);
+  vu.allowedBrowserErrors.add({url: origin.origin + '/api/v4/items'});
+  await vu.transaction('Exact URL', () => get('/api/v4/items'));
+  await vu.transaction('Exact URL with a query', () => get('/api/v4/items?y=2'));"#;
+    let plan = project(&dir, &site, body, "{ flow: main, loops: 1 }");
+    let output = validate(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let events = lines(&output);
+    for (name, ok) in [
+        ("Path glob", true),
+        ("Outside the glob", false),
+        ("Glob removed", false),
+        ("Domain", true),
+        ("Any host with a query", true),
+        ("Without the query", false),
+        ("Exact URL", true),
+        ("Exact URL with a query", false),
+    ] {
+        let sample = events
+            .iter()
+            .find(|e| {
+                e["type"] == "sample"
+                    && e["transaction"] == name
+                    && e["url"].as_str().is_some_and(|u| u.contains("/api/"))
+            })
+            .unwrap_or_else(|| panic!("no {name}: {}", describe(&output)));
+        assert_eq!(sample["ok"], ok, "{name}: {sample}");
+        assert_eq!(sample["status"], 503, "{sample}");
+    }
+}
+
+#[test]
 fn a_validation_with_a_viewport_sizes_the_page_and_its_screenshots() {
     if !browser_installed("a_validation_with_a_viewport_sizes_the_page_and_its_screenshots") {
         return;
@@ -2404,13 +2466,20 @@ fn a_validation_with_a_viewport_sizes_the_page_and_its_screenshots() {
     );
 }
 
-/// `bt validate --control --format json` of `plan`, its JSON lines read on another thread as
-/// they come.
-fn controlled(plan: &Path) -> (std::process::Child, std::sync::mpsc::Receiver<Value>) {
-    let mut child = bt()
-        .arg("validate")
+/// Runs the command with control stdin and streams its JSON events.
+fn controlled(
+    command: &str,
+    plan: &Path,
+) -> (std::process::Child, std::sync::mpsc::Receiver<Value>) {
+    let mut process = bt();
+    process
+        .arg(command)
         .arg(plan)
-        .args(["--control", "--format", "json"])
+        .args(["--control", "--format", "json"]);
+    if command == "run" {
+        process.args(["--test", "load", "--no-db"]);
+    }
+    let mut child = process
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(std::fs::File::create(plan.with_file_name("stderr.txt")).unwrap())
@@ -2476,7 +2545,7 @@ fn a_validation_pauses_and_resumes_on_its_control_lines() {
   await vu.transaction('B', async () => { await vu.get('/'); });"#,
         "{ flow: main, loops: 1 }",
     );
-    let (mut child, events) = controlled(&plan);
+    let (mut child, events) = controlled("validate", &plan);
     control(&mut child, "pause");
     let seen = events_until(&events, Duration::from_secs(30), |e| e["type"] == "held");
     assert!(seen.iter().any(|e| e["type"] == "paused"), "{seen:#?}");
@@ -2499,6 +2568,112 @@ fn a_validation_pauses_and_resumes_on_its_control_lines() {
     assert!(child.wait().unwrap().success());
 }
 
+#[test]
+fn a_load_run_resumes_and_stops_while_paused_on_its_control_lines() {
+    let dir = TestDir::new("run-pause");
+    let plan = project(
+        &dir,
+        &site(),
+        "  await vu.sleep('1s');",
+        "{ flow: main, stages: [{ users: 0, hold: '30s' }, { users: 1 }] }",
+    );
+    let (mut child, events) = controlled("run", &plan);
+    for (command, acknowledgement) in [
+        ("pause", "paused"),
+        ("resume", "resumed"),
+        ("pause", "paused"),
+    ] {
+        control(&mut child, command);
+        events_until(&events, Duration::from_secs(10), |e| {
+            e["type"] == acknowledgement
+        });
+    }
+    control(&mut child, "stop");
+    events_until(&events, Duration::from_secs(10), |e| e["type"] == "summary");
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn independent_processes_control_only_the_selected_run_and_discard_stale_registrations() {
+    let dir = TestDir::new("run-control");
+    let registry = dir.join("discovery");
+    let plan = project(&dir, &site(), "  await vu.sleep('1s');", "{ flow: main }");
+    let start = |stdout: Stdio| {
+        bt().arg("run")
+            .arg(&plan)
+            .args(["--test", "load", "--no-db", "--events"])
+            .env("BT_RUN_CONTROL_DIR", &registry)
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .spawn()
+            .unwrap()
+    };
+    let first = start(Stdio::piped());
+    let mut other = start(Stdio::null());
+    let command = |args: &[&str]| {
+        let output = bt()
+            .args(["control", "--format", "json"])
+            .args(args)
+            .env("BT_RUN_CONTROL_DIR", &registry)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", describe(&output));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let runs = loop {
+        let runs = command(&["list"]);
+        if runs.as_array().unwrap().len() == 2 {
+            break runs;
+        }
+        assert!(Instant::now() < deadline, "{runs}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let id_for = |pid| {
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["pid"].as_u64() == Some(pid))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+    };
+    let id = id_for(first.id() as u64);
+    let other_id = id_for(other.id() as u64);
+    // A client that connects and sends nothing does not hold up the run's controller.
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(registry.join(format!("bt-run-{id}.json"))).unwrap())
+            .unwrap();
+    let port = record["port"].as_u64().unwrap() as u16;
+    let _silent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let asked = Instant::now();
+    assert_eq!(command(&["pause", id])["state"], "paused");
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(command(&["pause", id])["state"], "paused");
+    assert_eq!(command(&["status", other_id])["state"], "running");
+    assert_eq!(command(&["resume", id])["state"], "running");
+    assert_eq!(command(&["pause", id])["state"], "paused");
+    assert_eq!(command(&["stop", id])["state"], "stopping");
+    let output = first.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let states: Vec<_> = lines(&output)
+        .iter()
+        .filter_map(|event| match event["type"].as_str()? {
+            state @ ("paused" | "resumed" | "stopping") => Some(state.to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, ["paused", "resumed", "paused", "stopping"]);
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert_eq!(command(&["list"]), serde_json::json!([]));
+    assert_eq!(registry.read_dir().unwrap().count(), 0);
+}
+
 /// A headed or headless validation paused between two browser transactions resumes and
 /// completes; the time paused is no part of a transaction. The page-load marks of a
 /// navigation come in order, inside its transaction.
@@ -2519,7 +2694,7 @@ fn a_browser_validation_pauses_between_transactions_and_marks_its_page_loads() {
   await vu.transaction('Home', () => page.goto('/'));"#,
         "{ flow: main, loops: 1 }",
     );
-    let (mut child, events) = controlled(&plan);
+    let (mut child, events) = controlled("validate", &plan);
     let before = events_until(&events, Duration::from_secs(60), |e| {
         e["type"] == "sample" && e["name"] == "Shop"
     });

@@ -219,7 +219,8 @@ An integration running load tests need not support these; they serve `bt validat
 
 - `--headed` (full Chromium with a window; it needs a display, and with an endpoint the server
   decides).
-- `--control` lines `pause` and `resume` (a load run ignores them; `stop` works in both).
+- Holding a validation at a browser step with the `pause` control line. During a load run,
+  `pause` freezes the workload schedule and active browser sessions continue.
 - The per-transaction screenshot in each transaction's event, `browserMark` page-load events
   (DOMContentLoaded and load), `browserConsole` events (the page's console, uncaught errors
   and Chromium's log entries, from `Runtime.consoleAPICalled`, `Runtime.exceptionThrown` and

@@ -65,23 +65,21 @@ fn read_host_memory()->Option<(u64,u64)> {
 }
 #[cfg(target_os="macos")]
 mod mac {
-    use super::OnceLock;
     pub(super) fn physical_bytes() -> Option<u64> {
         let mut total=0u64;
         let mut len=size_of::<u64>();
         let code=unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &mut len, std::ptr::null_mut(), 0) };
         (code==0 && len==size_of::<u64>()).then_some(total)
     }
+    // Free plus inactive pages leaves out purgeable, file-backed and compressible
+    // memory, so a busy Mac reads under 10% while the kernel sees no shortage.
+    // kern.memorystatus_level is the kernel's own available percentage: the figure
+    // `memory_pressure` prints and the one jetsam acts on.
     pub(super) fn available_bytes() -> Option<u64> {
-        static HOST:OnceLock<libc::mach_port_t>=OnceLock::new();
-        let host=*HOST.get_or_init(||unsafe { libc::mach_host_self() });
-        let mut vm=std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
-        let mut count=libc::HOST_VM_INFO64_COUNT;
-        let code=unsafe { libc::host_statistics64(host, libc::HOST_VM_INFO64, vm.as_mut_ptr().cast(), &mut count) };
-        if code!=0 { return None; }
-        let vm=unsafe { vm.assume_init() };
-        let page=unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        (page>0).then(||(u64::from(vm.free_count)+u64::from(vm.inactive_count))*page as u64)
+        let mut level=0u32;
+        let mut len=size_of::<u32>();
+        let code=unsafe { libc::sysctlbyname(c"kern.memorystatus_level".as_ptr(), (&raw mut level).cast(), &mut len, std::ptr::null_mut(), 0) };
+        (code==0 && len==size_of::<u32>() && level<=100).then(||physical_bytes().map(|total|total/100*u64::from(level))).flatten()
     }
 }
 #[cfg(target_os="macos")]

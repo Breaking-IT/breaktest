@@ -152,7 +152,7 @@ export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
 export type EngineEvent = ErrorHistory | {type:"runCreated";id:string} | {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null; flowId?: string; flowName?: string; transactionId?: string; transaction?: string } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string }
   /** A validation paused and resumed by hand (`pause` and `resume` control lines), and where
    * a flow then holds: before a transaction (`name`), a sleep, or a browser call (`name`). */
-  | { type: "paused" } | { type: "resumed" } | { type: "held"; at: "transaction" | "sleep" | "browser"; name?: string | null; flowId?: string; flowName?: string }
+  | { type: "stopping" } | { type: "paused" } | { type: "resumed" } | { type: "held"; at: "transaction" | "sleep" | "browser"; name?: string | null; flowId?: string; flowName?: string }
   /** A validation's page-load mark of a browser transaction, on the clock of `startMs`. */
   | { type: "browserMark"; transactionId: string; name: "domContentLoaded" | "load"; startMs: number }
   /** A validation's browser console line: what the page logged, an uncaught error, or what
@@ -424,7 +424,7 @@ export interface Backend {
    *  `filmstrip`: a validation's browser flows capture their pages' frames (`--filmstrip`).
    *  `network` (a preset or `none`): a validation's browser flows are throttled so instead of their settings (`--network`). */
   start(path: string, test: string | null, validate: boolean, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean, options?:RunOptions, headed?: boolean, viewport?: string | null, filmstrip?: boolean, network?: string | null): Promise<void>;
-  /** Pauses the running validation at its next step, or resumes it. */
+  /** Pauses or resumes the load schedule or validation steps. */
   pause(paused: boolean): Promise<void>;
   editResult(path:string, edit:HistoryEdit):Promise<void>;
   resultAnnotations(path:string,id:string):Promise<GraphAnnotations>;
@@ -944,6 +944,7 @@ function previewBackend(): Transport {
     start: async (_path, _test, validate, _onError, _thinkTime = false, _flow = null, _parallel = false, _options, _headed = false, _viewport = null, filmstrip = false) => {
       clearInterval(timer);
       stopStream?.();
+      stopStream = undefined; pauseStream = undefined;
       if (validate && STREAM > 0) {
         const stream = streamValidation((event) => onEvent(event), (code) => onExit(code), { requests: STREAM, stopOnError: _onError === "stop", thinkTime: _thinkTime, browser: BROWSER_STREAM, bigMb: BIG_MB, filmstrip });
         stopStream = stream.stop; pauseStream = stream.pause;
@@ -969,10 +970,16 @@ function previewBackend(): Transport {
         return;
       }
       onEvent({type:"workloadStarted",startMs:Date.now(),durationSeconds:30});
-      let second = 0;
+      let second = 0, stageSecond = 0, paused = false;
+      pauseStream = (hold) => {
+        if (paused === hold) return;
+        paused = hold;
+        onEvent({ type: hold ? "paused" : "resumed" });
+      };
       const totals = names.map(() => ({ count: 0, errors: 0 }));
       timer = setInterval(() => {
         second += 1;
+        if (!paused) stageSecond += 1;
         const rows = names.map((name, i) => {
           const count = 40 + Math.round(Math.random() * 20);
           const errors = i === 2 && Math.random() < 0.5 ? 1 : 0;
@@ -987,7 +994,7 @@ function previewBackend(): Transport {
           custom("Open homepage › Load", "Open homepage", 650 + Math.random() * 90), custom("Open homepage › CLS", "Open homepage", 40 + Math.random() * 30),
           custom("/checkout › FCP", null, 240 + Math.random() * 50), custom("Basket total", "Open homepage", 12 + Math.random() * 4));
         // Resources as a run with a browser bt started reports them, so the preview shows its charts.
-        const users = Math.min(20, second * 2), mib = 1024 * 1024;
+        const users = Math.min(20, stageSecond * 2), mib = 1024 * 1024;
         const resources = { generator_cpu_percent: 6 + Math.random() * 3, generator_rss_bytes: (90 + second) * mib, controller_cpu_percent: 3 + Math.random() * 2, controller_rss_bytes: 210 * mib,
           browser_cpu_percent: users * (4 + Math.random() * 2), browser_footprint_bytes: (180 + users * 38) * mib, browser_processes: 6 + users };
         // A failed browser transaction, as the results store lists it: no times, its error whole.
@@ -1007,7 +1014,7 @@ function previewBackend(): Transport {
         // throughput chart moves from Ki to Mi as it grows.
         const receivedBytes = Math.round((0.1 + users * users * 0.3) * mib * (0.9 + Math.random() * 0.2)), sentBytes = Math.round(receivedBytes / 300);
         onEvent({ type: "tick", seconds: second, users, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), rows, resources, logicalCpus: 10, receivedBytes, sentBytes, browserResources: "measured", errorTypes, recentErrors: recentErrors.length ? recentErrors : undefined });
-        if (second >= 30) {
+        if (stageSecond >= 30) {
           clearInterval(timer);
           onEvent({ type: "summary", seconds: second, requests: totals.reduce((a, t) => a + t.count, 0), errors: totals.reduce((a, t) => a + t.errors, 0), startupMs: 2.1, rows: names.map((name, i) => ({ kind: "request", name, count: totals[i].count, errors: totals[i].errors, avgMs: 10 + i * 6, minMs: 4 + i, p50Ms: 9 + i * 5, p95Ms: 22 + i * 9, p99Ms: 41 + i * 12, maxMs: 90 + i * 20, perSecond: totals[i].count / second, reasons: {} })) });
           onExit(0);

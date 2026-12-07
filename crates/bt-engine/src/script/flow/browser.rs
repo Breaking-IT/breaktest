@@ -127,6 +127,22 @@ pub(in crate::script) fn browser_options_callback(
     host::set_text(scope, &mut rv, &options);
 }
 
+/// `__browserUrlPattern(source)`: the regular expression of a URL pattern of the `browser.block`
+/// language (bt-plan's url_pattern.rs), for `vu.allowedBrowserErrors`. Throws a TypeError with
+/// the parser's message when the pattern is not valid. Every flow has it: a rule is checked
+/// when it is added, whether or not the run drives a browser.
+pub(in crate::script) fn browser_url_pattern_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let source = host::arg(scope, &args, 0);
+    match bt_plan::url_pattern::UrlPattern::parse(&source) {
+        Ok(pattern) => host::set_text(scope, &mut rv, pattern.regex()),
+        Err(error) => host::throw_type(scope, &format!("allowedBrowserErrors url: {error}")),
+    }
+}
+
 /// `__browserNetwork(json)`: what `vu.browserNetwork()` was given, read as the `browser.network`
 /// setting is, as the conditions the browser is given (JSON, `null` for no throttling). Throws
 /// the setting's message when it is not valid.
