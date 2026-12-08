@@ -10,6 +10,7 @@ license-file.workspace = true
 [dependencies]
 bt-plan.workspace = true
 futures-util.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 yawc.workspace = true
 brotli.workspace = true

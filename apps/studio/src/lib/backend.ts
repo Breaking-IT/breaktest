@@ -279,6 +279,22 @@ export function decodeDashboard({series,ticks,...detail}: StoredDashboard): RunD
 }
 
 
+export type RecorderBody = { text: string; base64?: boolean };
+export type RecorderHeader = { name: string; value: string };
+export type RecorderDetail = {
+  revision: number;
+  requestHeaders: RecorderHeader[];
+  requestBody: RecorderBody | null;
+  responseHeaders: RecorderHeader[] | null;
+  responseBody: RecorderBody | null;
+  streamed: boolean;
+};
+
+export type RecorderUpdate =
+  | { kind: "transaction"; name: string }
+  | { kind: "start"; id: number; method: string; url: string }
+  | { kind: "finish"; id: number; status: number | null; body_bytes: number | null };
+
 export interface Backend {
   /** A data or value file (CSV, JSON, XML) the user picks to copy into the project: its name and
    *  text. The browser preview reads it from the file picker. */
@@ -356,12 +372,13 @@ export interface Backend {
   rulesSave(scope: "user" | "project", project: string | null, data: unknown): Promise<string>;
   /** The values a rule finds in a sample response text. */
   rulesTest(rule: unknown, sample: string): Promise<string[]>;
+  recordInterfaces(): Promise<{ name: string; address: string }[]>;
   /** Starts the recording proxy; `include` and `exclude` are host lists, comma separated. */
-  recordStart(port: number, include: string, exclude: string, caDir: string, caDays: number, setup?: string): Promise<{ address: string; caPath: string }>;
+  recordStart(listenAddress: string, port: number, include: string, exclude: string, caDir: string, caDays: number, setup?: string): Promise<{ address: string; caPath: string }>;
   /** Starts a transaction in the recording. */
   recordMark(name: string): Promise<void>;
-  /** Requests recorded so far. */
-  recordStatus(): Promise<number>;
+  recordRequestDetail(id: number, revision?: number): Promise<RecorderDetail | null>;
+  recordStatus(cursor: number): Promise<RecorderUpdate[]>;
   /** Stops the recording and writes it as a HAR file; returns its path. */
   recordStop(): Promise<string>;
   /** Writes the HAR of one flow of a browser validation (`events`: its samples and inputs) beside the recordings; returns its path. */
@@ -542,9 +559,11 @@ async function tauriBackend(): Promise<Transport> {
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
     curlImport: (text, out, name) => invoke("curl_import", { text, out, name }),
     harCorrelations: (path, options) => invoke("har_correlations", { path, options }),
-    recordStart: (port, include, exclude, caDir, caDays, setup) => invoke("record_start", { port, include, exclude, caDir, caDays, setup }),
+    recordInterfaces: () => invoke("record_interfaces"),
+    recordStart: (listenAddress, port, include, exclude, caDir, caDays, setup) => invoke("record_start", { listenAddress, port, include, exclude, caDir, caDays, setup }),
     recordMark: (name) => invoke("record_mark", { name }),
-    recordStatus: () => invoke("record_status"),
+    recordRequestDetail: (id, revision) => invoke("record_request_detail", { id, revision }),
+    recordStatus: (cursor) => invoke("record_status", { cursor }),
     recordStop: () => invoke("record_stop"),
     validationHar: (events, flow) => invoke("validation_har", { events, flow: flow ?? null }),
     validationHarDiscard: (path) => invoke("validation_har_discard", { path }),
@@ -757,6 +776,7 @@ function previewThinkNotes(options: HarOptions): string[] {
 }
 
 function previewBackend(): Transport {
+  let recorderUpdates: RecorderUpdate[] = [];
   const files = previewFiles();
   let onEvent: (event: EngineEvent) => void = () => {};
   let onExit: (code: number | null) => void = () => {};
@@ -764,7 +784,6 @@ function previewBackend(): Transport {
   let stopStream: (() => void) | undefined;
   let pauseStream: ((paused: boolean) => void) | undefined;
   const names = ["Homepage", "Cart", "Pay"];
-  let recorded = 0;
   // The preview's store of recordings: two the requests of the project use, one nothing uses.
   const store = new Map<string, Recorded>([
     ["p3c6", { version: 1, id: "p3c6", source: "shop.har", startedAt: "2026-11-10T10:00:00.000Z",
@@ -917,9 +936,17 @@ function previewBackend(): Transport {
     rulesLoad: async (project) => ({ builtin: { groups: [{ name: "OAuth", rules: [{ id: "oauth-access-token", name: "OAuth access token", variableName: "oauth_access_token", extractorType: "JSON_PATH", responseField: "BODY", expression: "$.access_token" }] }, { name: "ASP.NET", rules: [{ id: "aspnet-viewstate", name: "ASP.NET ViewState", variableName: "aspnet_viewstate", extractorType: "REGEX", responseField: "BODY", expression: "name=\"__VIEWSTATE\" value=\"([^\"]+)\"", template: "$1$" }] }] }, user: { path: "~/.bt/correlation-rules.json", data: previewRules }, project: project ? { path: `${project}/correlation-rules.json`, data: null } : null }),
     rulesSave: async (scope, project, data) => { if (scope === "user") previewRules = data; return scope === "user" ? "~/.bt/correlation-rules.json" : `${project}/correlation-rules.json`; },
     rulesTest: async (rule, sample) => { const r = rule as { expression: string }; try { return [...sample.matchAll(new RegExp(r.expression.replace(/^\(\?i\)/, ""), "g"))].map((m) => m[1] ?? m[0]).slice(0, 5); } catch (error) { throw String(error); } },
-    recordStart: async (port) => ((recorded = 0), { address: `127.0.0.1:${port}`, caPath: "~/.bt/recorder-ca/breaktest-preview.cer" }),
-    recordMark: async () => {},
-    recordStatus: async () => (recorded += 3),
+    recordInterfaces: async () => [],
+    recordStart: async (listenAddress, port) => {
+      recorderUpdates = [
+        { kind: "start", id: 0, method: "GET", url: "https://example.com/" },
+        { kind: "finish", id: 0, status: 200, body_bytes: 16 },
+      ];
+      return { address: `${listenAddress}:${port}`, caPath: "~/.bt/recorder-ca/breaktest-preview.cer" };
+    },
+    recordMark: async (name) => { recorderUpdates.push({ kind: "transaction", name }); },
+    recordRequestDetail: async () => ({ revision: 1, requestHeaders: [{ name: "host", value: "example.com" }], requestBody: { text: "" }, responseHeaders: [{ name: "content-type", value: "text/plain" }], responseBody: { text: "Preview response" }, streamed: false }),
+    recordStatus: async (cursor) => recorderUpdates.slice(cursor),
     recordStop: async () => "recording.har",
     validationHar: async () => { throw new Error("Saving a validation as an HTTP flow needs the desktop app: the browser preview has no browser validations."); },
     validationHarDiscard: async () => {},

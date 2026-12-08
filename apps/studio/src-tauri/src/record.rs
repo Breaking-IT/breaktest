@@ -29,7 +29,7 @@ impl Prepared {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Started {
-    /// `127.0.0.1:<port>`: the browser's HTTP and HTTPS proxy.
+    /// Bound listener address and port.
     address: String,
     /// The certificate authority to trust.
     ca_path: String,
@@ -96,10 +96,36 @@ pub fn record_prepare_certificate(
     Ok(path.display().to_string())
 }
 
+#[derive(Serialize)]
+pub struct RecorderInterface {
+    name: String,
+    address: std::net::Ipv4Addr,
+}
+
+#[tauri::command(async)]
+pub fn record_interfaces() -> Result<Vec<RecorderInterface>, String> {
+    let networks = sysinfo::Networks::new_with_refreshed_list().map_err(|e| e.to_string())?;
+    let mut interfaces = Vec::new();
+    for (name, network) in &networks {
+        for ip in network.ip_networks() {
+            if let std::net::IpAddr::V4(address) = ip.addr {
+                interfaces.push(RecorderInterface {
+                    name: name.to_string_lossy().into_owned(),
+                    address,
+                });
+            }
+        }
+    }
+    interfaces.sort_by(|a, b| (a.address, &a.name).cmp(&(b.address, &b.name)));
+    interfaces.dedup_by_key(|i| i.address);
+    Ok(interfaces)
+}
+
 #[tauri::command]
 pub fn record_start(
     state: State<Recorder>,
     port: u16,
+    listen_address: Option<std::net::Ipv4Addr>,
     include: String,
     exclude: String,
     setup: Option<String>,
@@ -111,6 +137,10 @@ pub fn record_start(
         return Err("A recording is already running".into());
     }
     let mut options = options(port, ca_dir, ca_days)?;
+    if let Some(address) = listen_address {
+        options.listen_address = address;
+    }
+    options.monitor_requests = true;
     options.include = hosts(&include);
     options.exclude = hosts(&exclude);
     let mut prepared = state.prepared.lock().map_err(|e| e.to_string())?;
@@ -155,16 +185,34 @@ pub fn record_mark(state: State<Recorder>, name: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Requests recorded so far.
+#[tauri::command(async)]
+pub fn record_request_detail(
+    state: State<Recorder>,
+    id: usize,
+    revision: Option<usize>,
+) -> Result<Option<serde_json::Value>, String> {
+    state
+        .active
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .ok_or("Recording has ended")?
+        .request_detail(id, revision)
+}
+
+/// Live request changes since the caller's last poll.
 #[tauri::command]
-pub fn record_status(state: State<Recorder>) -> Result<usize, String> {
+pub fn record_status(
+    state: State<Recorder>,
+    cursor: usize,
+) -> Result<Vec<bt_recorder::proxy::RequestUpdate>, String> {
     Ok(state
         .active
         .lock()
         .map_err(|e| e.to_string())?
         .as_ref()
-        .map(|r| r.requests())
-        .unwrap_or(0))
+        .map(|r| r.request_updates(cursor))
+        .unwrap_or_default())
 }
 
 /// Stops and writes the recording to `~/.bt/recordings/recording-<time>.har`; returns its path.

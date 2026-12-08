@@ -154,8 +154,8 @@ pub(super) fn request(
     }
 
     let post = entry.post.as_ref();
-    let multipart = post.is_some_and(|p| is_multipart(&p.mime));
-    let form = post.is_some_and(|p| is_form(&p.mime));
+    let multipart = post.is_some_and(|p| !p.base64_encoded && is_multipart(&p.mime));
+    let form = post.is_some_and(|p| !p.base64_encoded && is_form(&p.mime));
     let keep_recorded_body = multipart
         && options.uploads == Uploads::RecordedBody
         && post.is_some_and(|p| p.text.is_some());
@@ -208,7 +208,18 @@ pub(super) fn request(
     }
 
     if let Some(post) = post {
-        if structured_multipart {
+        if post.base64_encoded {
+            if let Some(bytes) = post.text.as_deref().and_then(super::base64_decode) {
+                let relative = format!("files/request-bodies/{}.bin", entry.index);
+                out.insert("body".into(), json!({ "file": relative }));
+                files.push((relative, bytes));
+            } else {
+                notes.push(format!(
+                    "Request {} has an invalid base64 body in the HAR",
+                    entry.index
+                ));
+            }
+        } else if structured_multipart {
             let mut body = Map::new();
             let fields: Vec<&Param> = post
                 .params

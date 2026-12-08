@@ -10,7 +10,12 @@ pub(super) async fn upgrade(
     secure: bool,
     host: &str,
     port: u16,
+    pending: Option<&activity::Pending<'_>>,
+    transaction: Option<(u32, String)>,
 ) -> Result<Response<ProxyBody>, String> {
+    if let Some(pending) = pending {
+        pending.request_body(&Bytes::new());
+    }
     let started = Instant::now();
     let wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -47,6 +52,9 @@ pub(super) async fn upgrade(
     } else {
         handshake(tcp, out).await?
     };
+    if let Some(pending) = pending {
+        pending.response_headers(upstream.headers());
+    }
     let status = upstream.status();
     let mut response = Response::builder().status(status);
     *response.headers_mut().unwrap() = upstream.headers().clone();
@@ -57,7 +65,13 @@ pub(super) async fn upgrade(
             .await
             .map_err(|e| e.to_string())?
             .to_bytes();
+        if let Some(pending) = pending {
+            pending.response_body(&body);
+        }
         return response.body(full(body)).map_err(|e| e.to_string());
+    }
+    if let Some(pending) = pending {
+        pending.response_body(&Bytes::new());
     }
     let ext = upstream
         .headers()
@@ -70,12 +84,12 @@ pub(super) async fn upgrade(
             "request":{"url":url,"method":"GET","httpVersion":"HTTP/1.1","headers":header_list(req.headers()),"bodySize":0},
             "response":{"status":101,"statusText":"Switching Protocols","httpVersion":"HTTP/1.1","headers":header_list(upstream.headers()),"content":{"size":0}},
         });
-        if let Some((id, name)) = shared.transaction.lock().unwrap().clone() {
+        if let Some((id, name)) = transaction {
             entry["_breaktest"] = json!({"transactionId":id.to_string(),"transactionName":name});
         }
         let mut entries = shared.entries.lock().unwrap();
         let i = entries.len();
-        entries.push(entry);
+        entries.push(RecordedEntry { started, entry });
         Some(i)
     } else {
         None
@@ -126,13 +140,13 @@ struct Trail {
 }
 impl Trail {
     fn mark_incomplete(&self) {
-        self.shared.entries.lock().unwrap()[self.index]["_webSocketMessagesTruncated"] =
+        self.shared.entries.lock().unwrap()[self.index].entry["_webSocketMessagesTruncated"] =
             json!(true);
     }
     fn append(&self, sent: bool, frame: yawc::Frame) {
         let data = frame.payload();
         let mut entries = self.shared.entries.lock().unwrap();
-        let entry = &mut entries[self.index];
+        let entry = &mut entries[self.index].entry;
         if entry["_webSocketMessagesTruncated"] == true {
             return;
         }
