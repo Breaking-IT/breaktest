@@ -2087,7 +2087,10 @@ that name across flows and parents. For **All Individual**, omit the name and
 set `aggregation: "individual"`. Each observed name gets its own measurement
 and verdict, and any failed member fails the test. For example,
 `{ scope: "request", aggregation: "individual", metric: "errorPct", lt: 1 }`
-checks each named request independently. Percentiles use the merged histogram in the
+checks each named request independently. A threshold with an exact name
+replaces the All Individual limit for that name when it checks the same metric
+in the same direction, so a strict generic limit can sit beside looser limits for
+known slow names. Percentiles use the merged histogram in the
 test's configured precision. Response-time metrics (milliseconds) are `minMs`,
 `avgMs`, `p50Ms`, `p75Ms`, `p90Ms`, `p95Ms`, `p99Ms` and `maxMs`.
 A named request threshold can also specify its enclosing transaction. For example,

@@ -155,6 +155,9 @@ pub(crate) fn evaluate(
                         .push(evaluate_one(rule.clone(), None, incomplete));
                 }
                 for ((_, name), stats) in matches {
+                    if rules.iter().any(|other| overrides(other, rule, name)) {
+                        continue;
+                    }
                     let mut member = rule.clone();
                     member.name = Some(name.clone());
                     report
@@ -173,6 +176,27 @@ pub(crate) fn evaluate(
         }
     }
     report
+}
+
+/// Upper bounds, lower bounds and exact matches are separate kinds of limit.
+fn bound(condition: ThresholdCondition) -> u8 {
+    use ThresholdCondition::*;
+    match condition {
+        AtMost | Less => 0,
+        AtLeast | Greater => 1,
+        Equal | Unequal => 2,
+    }
+}
+
+/// A rule for one name replaces an individual rule's limit for that name, so a
+/// strict generic limit can coexist with looser limits for known slow names.
+fn overrides(specific: &Threshold, individual: &Threshold, name: &str) -> bool {
+    specific.name.as_deref() == Some(name)
+        && specific.transaction.is_none()
+        && specific.aggregation != Some(ThresholdAggregation::Individual)
+        && specific.scope == individual.scope
+        && specific.metric == individual.metric
+        && bound(specific.condition) == bound(individual.condition)
 }
 
 fn evaluate_one(
@@ -198,5 +222,71 @@ fn evaluate_one(
         observed,
         passed,
         reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(
+        name: Option<&str>,
+        aggregation: Option<ThresholdAggregation>,
+        limit: f64,
+    ) -> Threshold {
+        Threshold {
+            scope: ThresholdScope::Transaction,
+            aggregation,
+            name: name.map(str::to_owned),
+            transaction: None,
+            metric: ThresholdMetric::ErrorPct,
+            condition: ThresholdCondition::AtMost,
+            limit,
+        }
+    }
+
+    fn stats(errors: u64) -> Stats {
+        let mut stats = Stats::new(MetricsPrecision::Milliseconds);
+        stats.count = 100;
+        stats.errors = errors;
+        stats
+    }
+
+    #[test]
+    fn named_rule_overrides_individual_rule_for_that_name() {
+        let entries: IndexMap<_, _> = [
+            ((Kind::Transaction, "Fast".to_owned()), stats(5)),
+            ((Kind::Transaction, "Slow".to_owned()), stats(30)),
+        ]
+        .into_iter()
+        .collect();
+        let mut lower = rule(Some("Slow"), None, 50.0);
+        lower.condition = ThresholdCondition::AtLeast;
+        let rules = [
+            rule(None, Some(ThresholdAggregation::Individual), 10.0),
+            rule(Some("Slow"), None, 40.0),
+            lower,
+        ];
+        let report = evaluate(
+            &entries,
+            MetricsPrecision::Milliseconds,
+            &rules,
+            false,
+            None,
+        );
+        let rows: Vec<_> = report
+            .results
+            .iter()
+            .map(|r| (r.rule.name.as_deref().unwrap(), r.rule.limit, r.passed))
+            .collect();
+        // A lower bound on the same name does not replace the generic upper bound.
+        assert_eq!(
+            rows,
+            [
+                ("Fast", 10.0, true),
+                ("Slow", 40.0, true),
+                ("Slow", 50.0, false)
+            ]
+        );
     }
 }
