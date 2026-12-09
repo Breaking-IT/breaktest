@@ -25,11 +25,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 
+import org.apache.jmeter.control.LoopController;
+import org.apache.jmeter.control.ParallelController;
+import org.apache.jmeter.samplers.AbstractSampler;
+import org.apache.jmeter.samplers.Entry;
 import org.apache.jmeter.samplers.SampleResult;
+import org.apache.jmeter.threads.JMeterThread;
+import org.apache.jmeter.threads.ListenerNotifier;
+import org.apache.jmeter.threads.ThreadGroup;
+import org.apache.jorphan.collections.ListedHashTree;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -201,6 +216,71 @@ public class HTTPSamplerReadResponseBufferTest {
         result.sampleStart();
         new HTTPNullSampler().readResponse(result, input, -1, null);
         assertArrayEquals(original, result.getResponseData());
+    }
+
+    @Test
+    void parallelReadsReuseBuffersAfterFailureOnlyWithinTheSameVisitor() {
+        LoopController loop = new LoopController();
+        loop.setLoops(2);
+        loop.setContinueForever(false);
+        ListedHashTree tree = new ListedHashTree();
+        var flow = tree.add(loop);
+        List<Set<byte[]>> batches = List.of(ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet(),
+                ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet());
+        CyclicBarrier bothReading = new CyclicBarrier(2);
+        for (int batch = 0; batch < 2; batch++) {
+            var group = flow.add(new ParallelController());
+            int index = batch;
+            for (int branch = 0; branch < 2; branch++) {
+                group.add(new AbstractSampler() {
+                    private int iteration;
+
+                    @Override
+                    public SampleResult sample(Entry entry) {
+                        Set<byte[]> buffers = batches.get(2 * iteration++ + index);
+                        SampleResult result = new SampleResult();
+                        result.sampleStart();
+                        try (InputStream input = observeBuffer(buffers, bothReading, index == 0)) {
+                            new HTTPNullSampler().readResponse(result, input, -1, null);
+                        } catch (IOException e) {
+                            assertEquals(0, index);
+                        }
+                        result.sampleEnd();
+                        result.setSuccessful(true);
+                        return result;
+                    }
+                });
+            }
+        }
+        ThreadGroup group = new ThreadGroup();
+        JMeterThread user = new JMeterThread(tree, group, new ListenerNotifier(), false);
+        user.setThreadGroup(group);
+        user.setThreadName("buffer-owner");
+        user.run();
+        for (Set<byte[]> batch : batches) {
+            assertEquals(2, batch.size(), "Concurrent reads need exclusive buffers");
+        }
+        assertEquals(batches.get(0), batches.get(1));
+        assertEquals(batches.get(2), batches.get(3));
+        assertTrue(Collections.disjoint(batches.get(0), batches.get(2)));
+    }
+
+    private static InputStream observeBuffer(Set<byte[]> buffers, CyclicBarrier bothReading, boolean fail) {
+        return new FilterInputStream(InputStream.nullInputStream()) {
+            @Override
+            public int read(byte[] bytes, int offset, int length) throws IOException {
+                try {
+                    bothReading.await(5, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+                buffers.add(bytes);
+                if (fail) {
+                    throw new IOException("Interrupted body");
+                }
+                return -1;
+            }
+        };
     }
 
     @Test

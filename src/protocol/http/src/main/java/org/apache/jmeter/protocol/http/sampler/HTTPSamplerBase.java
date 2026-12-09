@@ -37,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.ParseException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -269,16 +270,36 @@ public abstract class HTTPSamplerBase extends AbstractSampler
     private static final int MAX_PREALLOCATE_SIZE =
             JMeterUtils.getPropDefault("httpsampler.max_preallocate_size", 16 * 1024 * 1024); // $NON-NLS-1$
 
-    /**
-     * Per-thread reusable scratch buffer for {@link #readResponse}. The read buffer is pure transient
-     * working memory (data is copied into the stored-body stream or fed to the digest before the next
-     * read), so it can be reused across samples on the same thread instead of allocating 8&nbsp;kB per
-     * response. readResponse is not re-entrant on a single thread (a sampler reads its main response,
-     * then any embedded resources, strictly sequentially), so one buffer per thread is safe.
-     */
     private static final int READ_BUFFER_SIZE = 8192;
     private static final ThreadLocal<byte[]> READ_BUFFER =
             ThreadLocal.withInitial(() -> new byte[READ_BUFFER_SIZE]);
+
+    // Parallel branches run on short-lived threads. Keep a bounded set of idle buffers
+    // per visitor. A busy pool never blocks a request or limits configured parallelism.
+    private static final Map<JMeterThread, ReadBuffers> USER_BUFFERS = new ConcurrentHashMap<>();
+
+    private static final class ReadBuffers {
+        private static final int MAX_IDLE = 6;
+        private final ArrayDeque<byte[]> idle = new ArrayDeque<>(MAX_IDLE);
+
+        synchronized byte[] acquire() {
+            byte[] buffer = idle.pollFirst();
+            return buffer == null ? new byte[READ_BUFFER_SIZE] : buffer;
+        }
+
+        synchronized void release(byte[] buffer) {
+            if (idle.size() < MAX_IDLE) {
+                idle.addFirst(buffer);
+            }
+        }
+    }
+
+    private static ReadBuffers createReadBuffers(JMeterThread owner) {
+        Runnable cleanup = () -> USER_BUFFERS.remove(owner);
+        owner.registerUserCleanup(ReadBuffers.class, cleanup);
+        owner.registerThreadCleanup(ReadBuffers.class, cleanup);
+        return new ReadBuffers();
+    }
 
     private static final boolean IGNORE_FAILED_EMBEDDED_RESOURCES =
             JMeterUtils.getPropDefault("httpsampler.ignore_failed_embedded_resources", false); // $NON-NLS-1$ // default value: false
@@ -2921,10 +2942,23 @@ public abstract class HTTPSamplerBase extends AbstractSampler
     private static void readResponse(SampleResult sampleResult, InputStream in, long length,
             @Nullable String contentEncoding, ResponseProcessingMode responseProcessingMode) throws IOException {
         // 8kB is the (max) size to have the latency ('the first packet').
-        // Per-thread reusable buffer: this is transient scratch, copied into the stored-body stream
-        // (or digest) each read, so it need not be reallocated per sample.
-        byte[] readBuffer = READ_BUFFER.get();
+        JMeterThread owner = JMeterContextService.getContext().getThread();
+        if (owner == null) {
+            readResponse(sampleResult, in, length, contentEncoding, responseProcessingMode, READ_BUFFER.get());
+            return;
+        }
+        ReadBuffers buffers = USER_BUFFERS.computeIfAbsent(owner, HTTPSamplerBase::createReadBuffers);
+        byte[] buffer = buffers.acquire();
+        try {
+            readResponse(sampleResult, in, length, contentEncoding, responseProcessingMode, buffer);
+        } finally {
+            buffers.release(buffer);
+        }
+    }
 
+    private static void readResponse(SampleResult sampleResult, InputStream in, long length,
+            @Nullable String contentEncoding, ResponseProcessingMode responseProcessingMode, byte[] readBuffer)
+            throws IOException {
         MessageDigest md = null;
         DirectAccessByteArrayOutputStream w = null;
         boolean storeBody = false;
