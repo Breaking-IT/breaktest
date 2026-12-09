@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RecorderRequests from "./RecorderRequests.svelte";
   import Dropdown from "./Dropdown.svelte";
   // Import a HAR recording: with a project open it becomes a new flow of that project (never a
   // new project); with none, a new project. Choose the file, the hosts, and how to shape it. Or
@@ -283,14 +284,37 @@
   }
 
   // Recording through the proxy: markers start transactions; stopping continues as a HAR import.
+  let listenAddress = $state("127.0.0.1");
+  let interfaces = $state<{ name: string; address: string }[]>([]);
+  let interfaceError = $state("");
+  $effect(() => {
+    if (source !== "record") return;
+    let active = true;
+    interfaceError = "";
+    api.recordInterfaces().then(rows => {
+      if (!active) return;
+      interfaces = rows;
+      if (listenAddress !== "0.0.0.0" && !rows.some(i => i.address === listenAddress)) {
+        listenAddress = "127.0.0.1";
+      }
+    }).catch(error => {
+      if (active) interfaceError = String(error);
+    });
+    return () => { active = false; };
+  });
+  const listenOptions = $derived([
+    { value: "127.0.0.1", label: "Localhost (127.0.0.1)" },
+    ...interfaces.filter(i => i.address !== "127.0.0.1" && i.address !== "0.0.0.0")
+      .map(i => ({ value: i.address, label: `${i.name} (${i.address})` })),
+    { value: "0.0.0.0", label: "All IPv4 interfaces (0.0.0.0)" },
+  ]);
+  let proxyExpanded = $state(false);
   let recordPort = $state(8888);
   let recordInclude = $state("");
   let recordExclude = $state("");
   let recordingAt = $state<{ address: string; caPath: string } | null>(null);
-  let recordedCount = $state(0);
   let transactionName = $state("");
   let transactions = $state<string[]>([]);
-  let poll: ReturnType<typeof setInterval> | null = null;
 
   const setup = isTauri() ? crypto.randomUUID() : undefined;
   let preparedPath = $state("");
@@ -318,11 +342,10 @@
     problem = "";
     try {
       const { caDir, caDays } = await loadRecorderSettings();
-      recordingAt = await api.recordStart(recordPort, recordInclude, recordExclude, caDir, caDays, preparedPath ? setup : undefined);
+      recordingAt = await api.recordStart(listenAddress, recordPort, recordInclude, recordExclude, caDir, caDays, preparedPath ? setup : undefined);
       preparedPath = "";
       transactions = [];
-      recordedCount = 0;
-      poll = setInterval(async () => (recordedCount = await api.recordStatus().catch(() => recordedCount)), 1000);
+
     } catch (error) {
       problem = String(error);
     }
@@ -336,13 +359,7 @@
     transactionName = "";
   }
 
-  function stopPolling() {
-    if (poll) clearInterval(poll);
-    poll = null;
-  }
-
   async function stopRecording() {
-    stopPolling();
     busy = true;
     try {
       const path = await api.recordStop();
@@ -359,7 +376,6 @@
 
   async function close() {
     if (busy) return;
-    stopPolling();
     if (recordingAt) await api.recordCancel();
     onClose();
   }
@@ -488,7 +504,7 @@
 {/snippet}
 
 <div class="backdrop">
-  <div class="wizard" role="dialog" aria-modal="true" aria-labelledby="import-title" tabindex="-1" onkeydown={(e) => e.key === "Escape" && close()}>
+  <div class="wizard" class:proxy={source === "record" && step === 1} class:expanded={proxyExpanded} role="dialog" aria-modal="true" aria-labelledby="import-title" tabindex="-1">
     <header>
       <h3 id="import-title">{source === "curl" ? "Import curl" : source === "record" ? "Proxy Record" : fromValidation ? "Save as HTTP flow" : "Import"}</h3>
       {#if source === "har"}
@@ -499,11 +515,14 @@
         <li class:on={step === 4}>Correlations</li>
       </ol>
       {/if}
+      {#if source === "record" && step === 1}
+        <button class="ghost" onclick={() => proxyExpanded = !proxyExpanded}>{proxyExpanded ? "Restore width" : "Expand width"}</button>
+      {/if}
       <button class="ghost" aria-label="Close import" title="Close import" onclick={close} disabled={busy}>×</button>
     </header>
 
-    <div class="body" class:sources={step === 1}>
-      {#if step === 1}
+    <div class="body" class:sources={step === 1 && !recordingAt}>
+      {#if step === 1 && !recordingAt}
         {#if newProject && source !== "k6" && source !== "playwright" && !recordingAt}<p>Import a recording or test plan, or start with a plain project.</p>{/if}
         <div class="source" role="tablist" aria-orientation="vertical">
           <button role="tab" disabled={busy} class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
@@ -522,14 +541,20 @@
           <p>Set your browser’s HTTP and HTTPS proxy to the recorder. To record HTTPS, trust the CA certificate for this recording.</p>
           {#if isTauri()}{@render certificateFolderLink()}{/if}
           {#if preparedPath}<p class="dim small mono">{preparedPath}</p>{/if}
-          <label class="row"><span>Port</span><input type="number" min="1" max="65535" bind:value={recordPort} /></label>
+          <div class="row listen-interface"><span>Listen on</span><Dropdown aria-label="Listen on" disabled={busy} bind:value={listenAddress} options={listenOptions} /></div>
+          {#if interfaceError}<p class="dim small">Couldn’t list network interfaces. {interfaceError}</p>{/if}
+          <label class="row"><span>Port</span><input type="number" min="1" max="65535" disabled={busy} bind:value={recordPort} /></label>
           <label class="row hostlist"><span>Record only these hosts</span><input class="mono" placeholder="all; or shop.example.com, .example.com" bind:value={recordInclude} /></label>
           <label class="row hostlist"><span>Never record (passed through)</span><input class="mono" placeholder="for example .google-analytics.com" bind:value={recordExclude} /></label>
         {:else}
-          <p class="ok">Recording on <span class="mono">{recordingAt.address}</span> · {recordedCount} request{recordedCount === 1 ? "" : "s"}</p>
-          {#if isTauri()}{@render certificateFolderLink()}{/if}
-          <p class="dim small">For Firefox, import <span class="mono">{recordingAt.caPath}</span> under Certificates → View Certificates → Authorities and enable trust for websites. For system trust, open the certificate and approve it in your certificate settings.</p>
-          <p class="dim small">A client using this proxy can also download the certificate at <code>http://bt.recorder/ca.cer</code>. On mobile, transfer the .cer file and install it as a CA in device settings. On iOS, enable full trust under Certificate Trust Settings.</p>
+          <RecorderRequests {api} address={recordingAt.address} />
+          {#if listenAddress === "0.0.0.0"}<p class="dim small">On your phone, use this computer’s Wi-Fi or Ethernet IP address and port {recordPort} as the proxy.</p>{/if}
+          <details class="certificate-help">
+            <summary>Certificate setup</summary>
+            {#if isTauri()}{@render certificateFolderLink()}{/if}
+            <p class="dim small">For Firefox, import <span class="mono">{recordingAt.caPath}</span> under Certificates → View Certificates → Authorities and enable trust for websites. For system trust, open the certificate and approve it in your certificate settings.</p>
+            <p class="dim small">A client using this proxy can also download the certificate at <code>http://bt.recorder/ca.cer</code>. On mobile, transfer the .cer file and install it as a CA in device settings. On iOS, enable full trust under Certificate Trust Settings.</p>
+          </details>
           <div class="file">
             <input class="mono" placeholder="Transaction name, for example Log in" bind:value={transactionName} onkeydown={(e) => e.key === "Enter" && markTransaction()} />
             <button onclick={markTransaction}>Start transaction</button>
@@ -779,6 +804,8 @@
 </div>
 
 <style>
+  .certificate-help { margin-top: 10px; }
+  .certificate-help summary { cursor: pointer; }
   .certificate-link { padding: 0; border: 0; background: transparent; color: var(--accent); text-decoration: underline; cursor: pointer; }
   .store-links { display: flex; flex-wrap: wrap; gap: 6px 16px; }
   .store-links a { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; color: inherit; text-decoration: none; background: var(--panel); }
@@ -805,6 +832,14 @@
     border: 1px solid var(--line);
     border-radius: 12px;
     box-shadow: 0 18px 50px rgb(0 0 0 / 0.4);
+  }
+
+  .wizard.proxy {
+    max-height: 94vh;
+  }
+
+  .wizard.proxy.expanded {
+    width: 96vw;
   }
 
   header {
@@ -1026,6 +1061,10 @@
     align-items: center;
     gap: 10px;
     margin: 8px 0;
+  }
+
+  .row.listen-interface {
+    grid-template-columns: minmax(max-content, 260px) minmax(0, 1fr);
   }
 
   .row.with-variable {

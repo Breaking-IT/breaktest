@@ -668,7 +668,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         ));
     }
     let mut plan = Value::Object(plan);
-    super::inputs::no_tokens(har, &mut plan, &mut notes);
+    super::inputs::no_tokens(har, &mut plan, &files, &mut notes);
     Converted {
         plan,
         files,

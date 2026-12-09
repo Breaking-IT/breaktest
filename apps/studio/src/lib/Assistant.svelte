@@ -90,7 +90,9 @@
       if(round!==generation)return;
       index=next;
       // A forgotten chat takes its remembered access level along.
-      if(!next.chats.some(c=>c.id===id))localStorage.removeItem(fullAccessKey(path,id));
+      if(!next.chats.some(c=>c.id===id)){
+        for(const {id:provider} of catalog)localStorage.removeItem(fullAccessKey(path,id,provider));
+      }
       delete reports[id];delete unread[id];delete seeds[id];
       if(!next.open.length)await addTab(startAgent());
       else if(next.active){await tick();tabs[next.active]?.focus();}

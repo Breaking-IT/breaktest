@@ -146,6 +146,7 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     drop(authority);
     let recording = proxy::start(options).unwrap();
     let address = recording.address;
+    assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
     assert_eq!(ca_path, recording.ca_path());
     assert_eq!(ca_path.parent(), Some(&*ca_dir));
 
@@ -267,8 +268,10 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     bt_codegen::emit(&bt_codegen::ir::decode(plan).unwrap()).unwrap();
 
     let mut next = proxy::ProxyOptions::new(0);
+    next.listen_address = std::net::Ipv4Addr::UNSPECIFIED;
     next.ca_dir = ca_dir.to_path_buf();
     let again = proxy::start(next).unwrap();
+    assert_eq!(again.address.ip(), std::net::Ipv4Addr::UNSPECIFIED);
     assert_eq!(again.ca_path(), ca_path);
     assert_eq!(std::fs::read(again.ca_path()).unwrap(), der);
     again.stop();
@@ -425,4 +428,156 @@ fn sse_proxy_forwards_and_records_events_while_the_origin_is_still_open() {
             .len(),
         2
     );
+}
+
+#[test]
+fn slow_request_keeps_its_start_order_and_transaction() {
+    let slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let slow_addr = slow.local_addr().unwrap();
+    let fast_addr = plain_server();
+    let ca = temp("start-order");
+    let mut options = proxy::ProxyOptions::new(0);
+    options.monitor_requests = true;
+    options.ca_dir = ca.to_path_buf();
+    let recording = proxy::start(options).unwrap();
+    let proxy_addr = recording.address;
+    recording.mark("First");
+    let first = std::thread::spawn(move || {
+        via_proxy(
+            proxy_addr,
+            &format!(
+                "POST http://{slow_addr}/slow HTTP/1.1\r\nHost: {slow_addr}\r\nX-Test: pending\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+            ),
+        )
+    });
+    let (mut pending, _) = slow.accept().unwrap();
+    assert!(matches!(recording.request_updates(0).as_slice(),
+        [proxy::RequestUpdate::Transaction { name }, proxy::RequestUpdate::Start { id: 0, method, url }] if name == "First" && method == "POST" && url == &format!("http://{slow_addr}/slow")));
+    let detail = recording.request_detail(0, None).unwrap().unwrap();
+    assert_eq!(detail["requestBody"]["text"], "hello");
+    assert!(
+        detail["requestHeaders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["name"] == "x-test" && h["value"] == "pending")
+    );
+    assert!(detail["responseHeaders"].is_null());
+    let revision = detail["revision"].as_u64().unwrap() as usize;
+    assert!(
+        recording
+            .request_detail(0, Some(revision))
+            .unwrap()
+            .is_none()
+    );
+    recording.mark("Second");
+    let fast = via_proxy(
+        proxy_addr,
+        &format!(
+            "GET http://{fast_addr}/fast HTTP/1.1\r\nHost: {fast_addr}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(fast.starts_with("HTTP/1.1 200"));
+    assert!(matches!(
+        recording.request_updates(2).as_slice(),
+        [
+            proxy::RequestUpdate::Transaction { name },
+            proxy::RequestUpdate::Start { id: 1, .. },
+            proxy::RequestUpdate::Finish {
+                id: 1,
+                status: Some(200),
+                body_bytes: Some(5)
+            }
+        ] if name == "Second"
+    ));
+    pending
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        .unwrap();
+    assert!(first.join().unwrap().starts_with("HTTP/1.1 200"));
+    assert!(matches!(
+        recording.request_updates(5).as_slice(),
+        [proxy::RequestUpdate::Finish {
+            id: 0,
+            status: Some(200),
+            body_bytes: Some(0)
+        }]
+    ));
+    let slow_detail = recording
+        .request_detail(0, Some(revision))
+        .unwrap()
+        .unwrap();
+    assert_eq!(slow_detail["responseBody"]["text"], "");
+    let fast_detail = recording.request_detail(1, None).unwrap().unwrap();
+    assert_eq!(fast_detail["responseBody"]["text"], "saved");
+    assert!(
+        fast_detail["responseHeaders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["name"] == "content-type" && h["value"] == "text/html")
+    );
+    let har: serde_json::Value = serde_json::from_str(&recording.stop()).unwrap();
+    let entries = har["log"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0]["request"]["url"],
+        format!("http://{slow_addr}/slow")
+    );
+    assert_eq!(entries[0]["_breaktest"]["transactionName"], "First");
+    assert_eq!(
+        entries[1]["request"]["url"],
+        format!("http://{fast_addr}/fast")
+    );
+    assert_eq!(entries[1]["_breaktest"]["transactionName"], "Second");
+}
+
+#[test]
+fn binary_and_gzip_posts_survive_recording_and_project_import() {
+    use bt_import::har_project::{Source, create};
+    let temp = tempfile::tempdir().unwrap();
+    let mut options = proxy::ProxyOptions::new(0);
+    options.ca_dir = temp.path().join("ca");
+    let recording = proxy::start(options).unwrap();
+    let upstream = plain_server();
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(b"action=save").unwrap();
+    let gzip = encoder.finish().unwrap();
+    let bodies: [(&str, &str, &[u8]); 2] = [
+        ("application/binary", "", &[0xff, 0x00, 0x42]),
+        (
+            "application/x-www-form-urlencoded",
+            "Content-Encoding: gzip\r\n",
+            &gzip,
+        ),
+    ];
+    for (i, (mime, encoding, bytes)) in bodies.iter().enumerate() {
+        let mut client = std::net::TcpStream::connect(recording.address).unwrap();
+        write!(client, "POST http://{upstream}/upload/{i} HTTP/1.1\r\nHost: {upstream}\r\nContent-Type: {mime}\r\n{encoding}Content-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
+        client.write_all(bytes).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.ends_with("saved"));
+    }
+    let capture = temp.path().join("capture.har");
+    std::fs::write(&capture, recording.stop()).unwrap();
+    let project = temp.path().join("project");
+    let imported = create(
+        Source::Har {
+            path: &capture,
+            options: har::Options::default(),
+        },
+        &project,
+        "upload",
+    )
+    .unwrap();
+    let module = std::fs::read_to_string(imported.path).unwrap();
+    assert!(
+        module.contains("content-encoding") && module.contains("gzip"),
+        "{module}"
+    );
+    for (i, (mime, _, bytes)) in bodies.iter().enumerate() {
+        let path = format!("files/upload/request-bodies/{i}.bin");
+        assert!(module.contains(&path) && module.contains(mime), "{module}");
+        assert_eq!(std::fs::read(project.join(path)).unwrap(), *bytes);
+    }
 }

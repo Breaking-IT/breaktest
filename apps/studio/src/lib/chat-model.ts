@@ -8,8 +8,8 @@ export type ModelStatus = "loaded" | "cache" | "configured" | "failed" | "none";
 export type ModelCatalog = { models: { id: string; label?: string }[]; default?: string; status: ModelStatus; efforts?: string[] };
 
 const KEY = "bt-chat-models";
-/** Where a chat's OpenCode tool access (Full access) is remembered on this machine. */
-export const fullAccessKey = (path: string, chat: string) => `bt-opencode-full-access:${JSON.stringify([path, chat])}`;
+/** Where a chat's tool access for each agent is remembered on this machine. */
+export const fullAccessKey = (path: string, chat: string, agent: string) => `bt-${agent}-full-access:${JSON.stringify([path, chat])}`;
 /** Dropdown values that are actions, not models (a model name has no spaces). */
 export const OTHER = " other";
 export const REFRESH = " refresh";

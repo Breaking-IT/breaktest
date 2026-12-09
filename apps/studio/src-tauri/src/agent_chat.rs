@@ -1070,8 +1070,13 @@ fn opencode_legacy_arguments(args: Vec<String>, root: &Path) -> Vec<String> {
         })
         .collect()
 }
+enum ToolAccess<'a> {
+    Standard(&'a permissions::Guard),
+    Full,
+}
+
 /// The command line of one turn. Every agent reads and edits the TypeScript project's files
-/// itself, gets no blanket approval flag (`--yolo`, `--force`, `--auto`, bypass modes) and
+/// itself. With Standard access it gets no blanket approval flag (`--yolo`, `--force`, `--auto`, bypass modes) and
 /// nothing that would stop to ask, except Claude Code: Codex gets a writable sandbox for the
 /// project folder with network (validation reaches the target host); Claude Code the file tools
 /// with edits confined to the project folder (`acceptEdits`), the engine's `check` and
@@ -1090,7 +1095,7 @@ fn arguments(
     plan: &Path,
     session: Option<&str>,
     choice: &Choice,
-    guard: &permissions::Guard,
+    access: ToolAccess,
 ) -> Result<Vec<String>, String> {
     let mcp = json!(["mcp", "--root", root, "--project", plan]);
     let server = format!(
@@ -1098,20 +1103,35 @@ fn arguments(
         json!(engine),
         mcp
     );
+    let full = matches!(access, ToolAccess::Full);
     let mut args: Vec<String> = match agent {
-        "codex" => vec![
-            "exec".into(),
-            "--json".into(),
-            "--skip-git-repo-check".into(),
-            "--sandbox".into(),
-            "workspace-write".into(),
-            "-c".into(),
-            "sandbox_workspace_write.network_access=true".into(),
-            "-c".into(),
-            choice.codex_effort(crate::chat_models::CODEX_DEFAULT_EFFORT),
-            "-c".into(),
-            server,
-        ],
+        "codex" => {
+            let mut args = vec![
+                "exec".into(),
+                "--json".into(),
+                "--skip-git-repo-check".into(),
+            ];
+            if full {
+                args.push("--dangerously-bypass-approvals-and-sandbox".into());
+            } else {
+                args.extend(
+                    [
+                        "--sandbox",
+                        "workspace-write",
+                        "-c",
+                        "sandbox_workspace_write.network_access=true",
+                    ]
+                    .map(String::from),
+                );
+            }
+            args.extend([
+                "-c".into(),
+                choice.codex_effort(crate::chat_models::CODEX_DEFAULT_EFFORT),
+                "-c".into(),
+                server,
+            ]);
+            args
+        }
         "claude" => vec![
             "-p".into(),
             "--input-format".into(),
@@ -1126,6 +1146,7 @@ fn arguments(
             json!({"mcpServers":{"breaktest":{"command":engine,"args":mcp}}}).to_string(),
         ],
         // Pi has no permission prompts or sandbox, so its shell would be unrestricted: file tools only.
+        "pi" if full => vec!["--print".into(), "--mode".into(), "json".into()],
         "pi" => [
             "--print",
             "--mode",
@@ -1147,45 +1168,67 @@ fn arguments(
             "--output-format".into(),
             "stream-json".into(),
             "--sandbox".into(),
-            "enabled".into(),
+            if full { "disabled" } else { "enabled" }.into(),
             "--workspace".into(),
             root.to_string_lossy().into(),
         ],
         // The terminal sandbox: writes to the workspace and temp folders, no network.
-        "antigravity" => ["--output-format", "stream-json", "--sandbox"]
-            .map(String::from)
-            .to_vec(),
-        "copilot" => vec![
-            "--silent".into(),
-            "--allow-tool=breaktest".into(),
-            "--allow-tool=write".into(),
-            format!(
+        "antigravity" => [
+            "--output-format",
+            "stream-json",
+            if full {
+                "--dangerously-skip-permissions"
+            } else {
+                "--sandbox"
+            },
+        ]
+        .map(String::from)
+        .to_vec(),
+        "copilot" => {
+            let mut args = vec!["--silent".into()];
+            if full {
+                args.push("--allow-all".into());
+            } else {
+                args.extend(["--allow-tool=breaktest", "--allow-tool=write"].map(String::from));
+            }
+            args.push(format!(
                 "--additional-mcp-config={}",
                 json!({"mcpServers":{"breaktest":{
                     "type":"local","command":engine,"args":mcp,"tools":["*"],"timeout":130000
                 }}})
-            ),
-        ],
+            ));
+            args
+        }
         _ => return Err("Unknown chat provider".into()),
     };
+    if agent == "cursor" && full {
+        args.push("--force".into());
+    }
     if agent == "claude" {
-        args.extend([
-            "--tools".into(),
-            "Read,Edit,Write,Glob,Grep,Bash".into(),
-            "--allowedTools".into(),
-        ]);
-        args.extend(guard.allowed());
-        args.push("--disallowedTools".into());
-        args.extend(guard.denied());
-        args.extend(
-            [
-                "--permission-mode",
-                "acceptEdits",
-                "--permission-prompt-tool",
-                "stdio",
-            ]
-            .map(String::from),
-        );
+        match access {
+            ToolAccess::Full => {
+                args.extend(["--permission-mode", "bypassPermissions"].map(String::from))
+            }
+            ToolAccess::Standard(guard) => {
+                args.extend([
+                    "--tools".into(),
+                    "Read,Edit,Write,Glob,Grep,Bash".into(),
+                    "--allowedTools".into(),
+                ]);
+                args.extend(guard.allowed());
+                args.push("--disallowedTools".into());
+                args.extend(guard.denied());
+                args.extend(
+                    [
+                        "--permission-mode",
+                        "acceptEdits",
+                        "--permission-prompt-tool",
+                        "stdio",
+                    ]
+                    .map(String::from),
+                );
+            }
+        }
     }
     args.extend(choice.arguments(agent));
     if let Some(session) = session {
@@ -1413,9 +1456,6 @@ pub fn agent_send(
         return Err("The open plan changed; send again from its chat".into());
     }
     let full_access = full_access.unwrap_or(false);
-    if full_access && agent != "opencode" {
-        return Err("Full access applies to OpenCode".into());
-    }
     let step_overrides =
         match max_steps {
             Some(steps) if agent == "opencode" => Some(
@@ -1476,7 +1516,7 @@ pub fn agent_send(
     }
     let engine = resolve_program(&super::super::engine())
         .ok_or("Build the bt engine or set BT_BIN before chatting")?;
-    let rules = if agent == "claude" {
+    let rules = if agent == "claude" && !full_access {
         permissions::load(&permissions::store_path()?, root)?
     } else {
         permissions::Rules::default()
@@ -1491,7 +1531,11 @@ pub fn agent_send(
         Path::new(&path),
         resume.as_deref(),
         &choice,
-        &guard,
+        if full_access {
+            ToolAccess::Full
+        } else {
+            ToolAccess::Standard(&guard)
+        },
     )?;
     if legacy_opencode {
         args = opencode_legacy_arguments(args, root);
@@ -1510,7 +1554,7 @@ pub fn agent_send(
             // The whole of it is the MCP server's (run_status reads Studio's validation).
             "lastValidationDetail": if matches!(agent.as_str(), "codex" | "claude" | "copilot" | "opencode") {
                 "call run_status with source studio for its errors, transaction screenshots, page context and log"
-            } else if agent == "pi" {
+            } else if agent == "pi" && !full_access {
                 "Studio shows its errors; this chat cannot read them"
             } else {
                 "run the validation again to see its errors"
@@ -1537,7 +1581,7 @@ pub fn agent_send(
     if let Some(file) = &screenshot {
         attach_screenshot(&agent, file.path(), &mut args, &mut instruction);
     }
-    if agent == "claude" {
+    if agent == "claude" && !full_access {
         instruction.push('\n');
         instruction.push_str(&guard.instructions());
     }
@@ -1591,7 +1635,7 @@ pub fn agent_send(
     chat.session = resume;
     chat.begin_turn();
     chat.overlapped = overlapped;
-    chat.guard = Some(guard);
+    chat.guard = (!full_access).then_some(guard);
     chat.child = Some(child.clone());
     if chat.turns.len() >= 100 {
         let old = chat.turns.remove(0);
@@ -1826,7 +1870,9 @@ fn instruction(
             .as_deref()
             .unwrap_or(path),
     );
-    let shell = if agent == "opencode" && full_access {
+    let shell = if agent != "opencode" && full_access {
+        " This chat has full tool access.".into()
+    } else if agent == "opencode" && full_access {
         " This chat has full access to the available OpenCode tools, including shell commands and files outside the project.".into()
     } else if agent == "opencode" {
         let commands = OPENCODE_PROJECT_COMMANDS.join(", ");
@@ -1844,12 +1890,12 @@ fn instruction(
     } else {
         String::new()
     };
-    let cli_check = if agent == "copilot" {
+    let cli_check = if agent == "copilot" && !full_access {
         String::new()
     } else {
         format!(" or `{bt} check {config} --format json`")
     };
-    let alternative = if agent == "copilot" {
+    let alternative = if agent == "copilot" && !full_access {
         " This chat runs no shell commands: check and validate with the breaktest tools.".into()
     } else {
         format!(" Alternatively use `{bt} validate {config} --format json [--test <test>]`.")
@@ -1860,13 +1906,14 @@ fn instruction(
         "antigravity" => Some("Antigravity's sandbox (allow the target's domain with a read_url permission)"),
         _ => None,
     }
+    .filter(|_| !full_access)
     .map(|sandbox| format!(" Your shell commands run in {sandbox}, which blocks network access by default. If a command is refused, or `{bt} validate` cannot reach the target (connection or DNS errors on every request), do not retry or work around it: say so, and ask the user to validate in Studio or to allow the target there."))
     .unwrap_or_default();
     let guide = if matches!(agent, "codex" | "claude" | "copilot" | "opencode") {
         format!(
             "Consult the guide tool{cli_guide} when you need an API detail: without a topic it gives how to work here and its sections, then ask for the sections you need; script_api gives API declarations by name. After you change a flow, a module it imports or the project's settings, check it (plan_check{cli_check}), validate what you changed (validate with wait=true; use flow from validationTarget for an individual flow, or parallel for all in parallel) and read the result before you reply; fix what you broke, and say what you ran and what you did not run. For a validation request call validate with wait=true as the first tool. Only poll run_status if it is still running. When the user asks about a validation they ran in Studio, call run_status with source \"studio\" for every error, the page a failed browser step left, failed requests and the engine log; drill down with run_event, run_events {{transaction}} and run_log. When visual evidence matters, call run_screenshot with the arguments listed on a transaction (passed or failed), or result_screenshot from a saved browser error. Inspect the image alongside the checks and page details before diagnosing or changing the flow. Never ask the user to paste log lines, errors or requests that these tools return. To show the user a flow, file line or result you talk about, call studio_open; to turn a browser flow into an HTTP flow, studio_validate it, then studio_save_http (preview first), as the guide's browser topic says. When the user asks about a load run or saved results (or view.section is run or results), call studio_view for what they see (the live run's numbers, the saved run or comparison open and its zoomed range), read saved load runs with results_list, result_show, result_chart, result_errors, result_log and result_notes, and show one with studio_open {{run}} or two with {{compare}}.{alternative}{shell}"
         )
-    } else if agent == "pi" {
+    } else if agent == "pi" && !full_access {
         "This chat gives you no shell, so you cannot run the engine's guide, check or validate. After changing behavior, ask the user to check and validate the project in Studio.".into()
     } else {
         format!(
@@ -1911,7 +1958,7 @@ mod tests {
                     &root.join("breaktest.config.ts"),
                     session,
                     &Choice::default(),
-                    &test_guard(),
+                    ToolAccess::Standard(&test_guard()),
                 )
                 .unwrap();
                 let mut prompt = "inspect".to_string();
@@ -2155,7 +2202,7 @@ mod tests {
                 &config,
                 Some("specific-session"),
                 &Choice::default(),
-                &test_guard(),
+                ToolAccess::Standard(&test_guard()),
             )
             .unwrap();
             let project = format!(r#""--project",{}"#, serde_json::to_string(&config).unwrap());
@@ -2182,12 +2229,67 @@ mod tests {
                 &config,
                 session,
                 &Choice::default(),
-                &test_guard(),
+                ToolAccess::Standard(&test_guard()),
             )
             .unwrap();
             assert!(args.iter().any(|s| s.starts_with("mcp_servers.breaktest=")
                 && s.contains("default_tools_approval_mode=\"approve\"")));
             assert!(!args.iter().any(|s| s.contains("dangerously-bypass")));
+        }
+    }
+    #[test]
+    fn claude_full_access_applies_to_new_and_resumed_turns() {
+        for session in [None, Some("session-id")] {
+            let args = arguments(
+                "claude",
+                Path::new("/opt/bt"),
+                Path::new("/p"),
+                Path::new("/p/shop.ts"),
+                session,
+                &Choice::default(),
+                ToolAccess::Full,
+            )
+            .unwrap();
+            assert!(pair(&args, "--permission-mode", "bypassPermissions"));
+            assert!(!args.iter().any(|arg| matches!(
+                arg.as_str(),
+                "--allowedTools" | "--disallowedTools" | "--tools" | "--permission-prompt-tool"
+            )));
+        }
+    }
+    #[test]
+    fn full_access_replaces_standard_restrictions_on_new_and_resumed_turns() {
+        for (agent, flag, restricted) in [
+            (
+                "codex",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--sandbox",
+            ),
+            ("cursor", "--force", "enabled"),
+            ("antigravity", "--dangerously-skip-permissions", "--sandbox"),
+            ("copilot", "--allow-all", "--allow-tool=breaktest"),
+            ("pi", "--print", "--tools"),
+        ] {
+            for session in [None, Some("6f1c1f6e-8f0a-4a8e-9f00-1c2d3e4f5a6b")] {
+                let args = arguments(
+                    agent,
+                    Path::new("/opt/bt"),
+                    Path::new("/p"),
+                    Path::new("/p/shop.ts"),
+                    session,
+                    &Choice::default(),
+                    ToolAccess::Full,
+                )
+                .unwrap();
+                assert!(args.iter().any(|arg| arg == flag), "{agent}: {args:?}");
+                assert!(
+                    !args.iter().any(|arg| arg == restricted),
+                    "{agent}: {args:?}"
+                );
+                if agent == "cursor" {
+                    assert!(pair(&args, "--sandbox", "disabled"));
+                }
+            }
         }
     }
     fn args(agent: &str, plan: &str) -> Vec<String> {
@@ -2198,7 +2300,7 @@ mod tests {
             Path::new(plan),
             None,
             &Choice::default(),
-            &test_guard(),
+            ToolAccess::Standard(&test_guard()),
         )
         .unwrap()
     }
@@ -2284,7 +2386,11 @@ mod tests {
             Path::new("/p/breaktest.config.ts"),
             None,
             &Choice::default(),
-            &permissions::Guard::new(Path::new("/p"), Path::new("/opt/bt"), rules),
+            ToolAccess::Standard(&permissions::Guard::new(
+                Path::new("/p"),
+                Path::new("/opt/bt"),
+                rules,
+            )),
         )
         .unwrap();
         assert!(pair(
@@ -2308,7 +2414,7 @@ mod tests {
             Path::new("/p/shop.ts"),
             Some("s"),
             &Choice::default(),
-            &test_guard(),
+            ToolAccess::Standard(&test_guard()),
         )
         .unwrap();
         assert!(
@@ -2354,7 +2460,7 @@ mod tests {
                 Path::new("/p/breaktest.config.ts"),
                 Some(resume[1]),
                 &Choice::default(),
-                &test_guard(),
+                ToolAccess::Standard(&test_guard()),
             )
             .unwrap();
             assert_eq!(
@@ -2461,7 +2567,7 @@ mod tests {
                 Path::new("/p/breaktest.config.ts"),
                 session,
                 choice,
-                &test_guard(),
+                ToolAccess::Standard(&test_guard()),
             )
             .unwrap()
         };
@@ -2630,7 +2736,7 @@ mod tests {
             Path::new("/p/breaktest.config.ts"),
             Some("s-1"),
             &Choice::default(),
-            &test_guard(),
+            ToolAccess::Standard(&test_guard()),
         )
         .unwrap();
         assert_eq!(

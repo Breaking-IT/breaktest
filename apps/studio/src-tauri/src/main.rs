@@ -1162,6 +1162,25 @@ fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<
     Ok(())
 }
 
+/// Start with an empty command line so the new Studio opens on its start screen.
+fn new_studio_window() {
+    std::thread::spawn(|| {
+        let launched = std::env::current_exe().and_then(|exe| Command::new(exe).spawn());
+        match launched {
+            Ok(mut child) => {
+                let _ = child.wait();
+            }
+            Err(error) => {
+                rfd::MessageDialog::new()
+                    .set_title("Cannot open a new Studio window")
+                    .set_description(error.to_string())
+                    .set_level(rfd::MessageLevel::Error)
+                    .show();
+            }
+        }
+    });
+}
+
 fn main() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Err(error) = file_limit::raise() {
@@ -1263,10 +1282,12 @@ fn main() {
             recorder_settings::recorder_settings_load,
             recorder_settings::recorder_settings_save,
             record::record_prepare_certificate,
+            record::record_interfaces,
             record::record_start,
             record::record_open_certificate,
             record::record_mark,
             record::record_status,
+            record::record_request_detail,
             record::record_stop,
             record::record_cancel,
             jmx_import,
@@ -1299,6 +1320,17 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
+            // Launch Services sends a reopen event when the running app is opened again.
+            #[cfg(target_os = "macos")]
+            if matches!(
+                event,
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: true,
+                    ..
+                }
+            ) {
+                new_studio_window();
+            }
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 validation_window::closing(app);
             }

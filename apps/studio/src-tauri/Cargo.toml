@@ -11,6 +11,7 @@ license-file.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+sysinfo = { version = "0.40", default-features = false, features = ["network"] }
 base64 = "0.22"
 tempfile.workspace = true
 chrono.workspace = true
