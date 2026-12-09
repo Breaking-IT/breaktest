@@ -1,5 +1,5 @@
-//! The application menu. Every item of Studio's own sends its id to the window as a `menu`
-//! event; the interface runs the same action as its button, shortcut or palette command. The
+//! The application menu. Editor actions send their ids to the window as `menu` events.
+//! The interface runs the same action as its button, shortcut or palette command. The
 //! interface keeps Open Recent and which items are available up to date.
 
 use std::collections::HashMap;
@@ -48,6 +48,7 @@ fn stays_in_validation_window(id: &str) -> bool {
 
 /// One item: id, label and shortcut (`CmdOrCtrl+…`), as the keyboard shortcuts of the window.
 const FILE: &[(&str, &str, Option<&str>)] = &[
+    ("new-window", "New Window", None),
     ("new-project", "New Project…", None),
     ("new-single-file", "New Single-File Plan…", None),
     ("open-project", "Open Project…", None),
@@ -245,6 +246,10 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| {
         let id = event.id().as_ref();
+        if id == "new-window" {
+            crate::new_studio_window();
+            return;
+        }
         // The menu is the application's, whichever window has the keys. Its actions are the
         // main window's: only that one hears them.
         let from_validation = app
