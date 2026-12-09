@@ -37,10 +37,14 @@
   let agent=$state(untrack(() => initialAgent));
   let appliedDefault=untrack(() => defaultAgent);
   let settingsDialog:HTMLDialogElement|undefined=$state();
-  let fullAccess=$state(false);
-  const supportsAccess=$derived(agent==='claude' || agent==='opencode');
+  const standardAccess: Record<string,string> = {
+    codex:'Codex can run commands with network access. The sandbox limits writes to the workspace and temporary folders.',
+    claude:'Uses project rules, including previous approvals. Claude asks when a tool needs approval.',
+    opencode:'Studio allows project tools, common shell commands and Python scripts in .bt/scratch. A script runs with your account’s access.',
+    copilot:'Copilot can write in the project and use BreakTest tools. Shell commands require Full access.',
+  };
   const accessKey=$derived(fullAccessKey(path,chatId,agent));
-  $effect(()=>{fullAccess=localStorage.getItem(accessKey)==='true';});
+  let fullAccess=$derived(localStorage.getItem(accessKey)==='true');
   function setFullAccess(enabled:boolean){
     fullAccess=enabled;
     if(enabled)localStorage.setItem(accessKey,'true');
@@ -209,7 +213,7 @@
       if(clearDraft){draft='';screenshot=null;}
       return true;
     }
-    const currentPath=path,currentAgent=agent,round=generation,chosen={...choiceArguments(choice),fullAccess:supportsAccess && fullAccess,maxSteps:agent==='opencode'?choice.maxSteps:null};
+    const currentPath=path,currentAgent=agent,round=generation,chosen={...choiceArguments(choice),fullAccess,maxSteps:agent==='opencode'?choice.maxSteps:null};
     sending=true;error='';follow=true;
     try{
       await sync();
@@ -261,20 +265,22 @@
 {/snippet}
 <div class="chat-tab" role="tabpanel" id="chat-panel-{chatId}" aria-labelledby="chat-tab-{chatId}" hidden={!visible}>
   <div class="chat-summary"><strong>{label(agent)}</strong>{#if choice.model}<span class="summary-model" title={choice.model}>{choice.model}</span>{/if}
-    {#if supportsAccess && fullAccess}<span class="summary-access" title="{label(agent)} runs every tool in this chat without asking, also outside the project. Change it in Chat settings.">Full access</span>{/if}
+    {#if fullAccess}<span class="summary-access" title="{label(agent)} runs every tool in this chat without asking, also outside the project. Change it in Chat settings.">Full access</span>{/if}
     <span class="connection-state">{discovering?'Looking for installed CLIs…':!agents.length?'No CLI detected':loading?'Restoring conversation…':chat.running?'Working…':chat.session?'Conversation connected':'Ready'}</span></div>
-  {#if access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
+  {#if !fullAccess && access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
   <dialog class="chat-settings" aria-label="Chat settings" bind:this={settingsDialog} onclose={()=>{otherOpen=false;modelError='';}}>
     <div class="settings-head"><h3>Chat settings</h3><button class="ghost" aria-label="Close chat settings" onclick={()=>settingsDialog?.close()}>×</button></div>
       <div class="connection"><label title={agentFixed && chat.turns.length ? 'This conversation stays with its agent: open a new tab (+) for another' : undefined}>Agent <Dropdown aria-label="Chat agent" value={agent} onchange={value=>void pickAgent(value)} placeholder="Select agent" disabled={agentFixed||!agents.length} options={agents.map(value=>({value,label:label(value)}))}/></label>
         {#if agent}<label>Model <Dropdown searchable onopen={() => void loadModels(agent,true)} class="model-pick" aria-label="Chat model" value={choice.model ?? ''} unset={!choice.model} onchange={pickModel} disabled={chat.running||sending||!agents.length||agent==='antigravity'} options={modelOptions(agent,offered,choice)}/></label>{/if}
         {#if agent==='codex'}<label>Effort <Dropdown aria-label="Reasoning effort" value={choice.effort ?? ''} unset={!choice.effort} onchange={value=>setChoice({...choice,effort:value||undefined})} disabled={chat.running||sending||!agents.length} options={effortOptions(offered,choice)}/></label>{/if}
-        {#if supportsAccess}
+        {#if agent}
           <label>Tool access
             <Dropdown aria-label="Tool access" value={fullAccess?'full':'standard'} disabled={busy || loading}
               options={[{value:'standard',label:'Standard'},{value:'full',label:'Full'}]} onchange={v=>setFullAccess(v==='full')}/>
           </label>
-          <p class="access-detail">{fullAccess?'All available tools can run automatically, including arbitrary shell commands and access to files outside the project.':agent==='claude'?'Uses project rules, including previous approvals. Claude asks when a tool needs approval.':'Studio allows project tools, common shell commands and Python scripts in .bt/scratch. A script runs with your account’s access.'}</p>
+          {#if fullAccess || standardAccess[agent]}
+            <p class="access-detail">{fullAccess?'Tools can run automatically, including shell commands and access to files outside the project.':standardAccess[agent]}</p>
+          {/if}
         {/if}
         {#if agent==='opencode'}
           <label title="Maximum model steps per turn. Leave blank to use the OpenCode profile setting.">Max steps
@@ -290,7 +296,7 @@
       {#if otherOpen}<form class="other-model" onsubmit={e=>{e.preventDefault();useOther();}}><input aria-label="Model name" placeholder="Model name, as the CLI takes it" bind:value={otherText} disabled={chat.running||sending} onkeydown={e=>{if(e.key==='Escape'){e.preventDefault();otherOpen=false;}e.stopPropagation();}}/><button type="submit" disabled={!otherText.trim()||chat.running||sending}>Use</button><button type="button" class="ghost" onclick={()=>otherOpen=false}>Cancel</button></form>{/if}
       {#if otherOpen && modelError}<p class="error" role="alert">{modelError}</p>{/if}
       {#if catalogHint(agent,offered)}<p class="hint notice">{catalogHint(agent,offered)}</p>{/if}
-      {#if access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
+      {#if !fullAccess && access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
   </dialog>
   <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" bind:this={transcript} onscroll={e=>{const t=e.currentTarget;follow=t.scrollHeight-t.scrollTop-t.clientHeight<70;}}>
     {#if !chat.turns.length}

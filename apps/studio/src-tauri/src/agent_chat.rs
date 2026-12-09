@@ -1103,20 +1103,35 @@ fn arguments(
         json!(engine),
         mcp
     );
+    let full = matches!(access, ToolAccess::Full);
     let mut args: Vec<String> = match agent {
-        "codex" => vec![
-            "exec".into(),
-            "--json".into(),
-            "--skip-git-repo-check".into(),
-            "--sandbox".into(),
-            "workspace-write".into(),
-            "-c".into(),
-            "sandbox_workspace_write.network_access=true".into(),
-            "-c".into(),
-            choice.codex_effort(crate::chat_models::CODEX_DEFAULT_EFFORT),
-            "-c".into(),
-            server,
-        ],
+        "codex" => {
+            let mut args = vec![
+                "exec".into(),
+                "--json".into(),
+                "--skip-git-repo-check".into(),
+            ];
+            if full {
+                args.push("--dangerously-bypass-approvals-and-sandbox".into());
+            } else {
+                args.extend(
+                    [
+                        "--sandbox",
+                        "workspace-write",
+                        "-c",
+                        "sandbox_workspace_write.network_access=true",
+                    ]
+                    .map(String::from),
+                );
+            }
+            args.extend([
+                "-c".into(),
+                choice.codex_effort(crate::chat_models::CODEX_DEFAULT_EFFORT),
+                "-c".into(),
+                server,
+            ]);
+            args
+        }
         "claude" => vec![
             "-p".into(),
             "--input-format".into(),
@@ -1131,6 +1146,7 @@ fn arguments(
             json!({"mcpServers":{"breaktest":{"command":engine,"args":mcp}}}).to_string(),
         ],
         // Pi has no permission prompts or sandbox, so its shell would be unrestricted: file tools only.
+        "pi" if full => vec!["--print".into(), "--mode".into(), "json".into()],
         "pi" => [
             "--print",
             "--mode",
@@ -1152,27 +1168,42 @@ fn arguments(
             "--output-format".into(),
             "stream-json".into(),
             "--sandbox".into(),
-            "enabled".into(),
+            if full { "disabled" } else { "enabled" }.into(),
             "--workspace".into(),
             root.to_string_lossy().into(),
         ],
         // The terminal sandbox: writes to the workspace and temp folders, no network.
-        "antigravity" => ["--output-format", "stream-json", "--sandbox"]
-            .map(String::from)
-            .to_vec(),
-        "copilot" => vec![
-            "--silent".into(),
-            "--allow-tool=breaktest".into(),
-            "--allow-tool=write".into(),
-            format!(
+        "antigravity" => [
+            "--output-format",
+            "stream-json",
+            if full {
+                "--dangerously-skip-permissions"
+            } else {
+                "--sandbox"
+            },
+        ]
+        .map(String::from)
+        .to_vec(),
+        "copilot" => {
+            let mut args = vec!["--silent".into()];
+            if full {
+                args.push("--allow-all".into());
+            } else {
+                args.extend(["--allow-tool=breaktest", "--allow-tool=write"].map(String::from));
+            }
+            args.push(format!(
                 "--additional-mcp-config={}",
                 json!({"mcpServers":{"breaktest":{
                     "type":"local","command":engine,"args":mcp,"tools":["*"],"timeout":130000
                 }}})
-            ),
-        ],
+            ));
+            args
+        }
         _ => return Err("Unknown chat provider".into()),
     };
+    if agent == "cursor" && full {
+        args.push("--force".into());
+    }
     if agent == "claude" {
         match access {
             ToolAccess::Full => {
@@ -1425,9 +1456,6 @@ pub fn agent_send(
         return Err("The open plan changed; send again from its chat".into());
     }
     let full_access = full_access.unwrap_or(false);
-    if full_access && !matches!(agent.as_str(), "opencode" | "claude") {
-        return Err("Full access applies to Claude Code and OpenCode".into());
-    }
     let step_overrides =
         match max_steps {
             Some(steps) if agent == "opencode" => Some(
@@ -1526,7 +1554,7 @@ pub fn agent_send(
             // The whole of it is the MCP server's (run_status reads Studio's validation).
             "lastValidationDetail": if matches!(agent.as_str(), "codex" | "claude" | "copilot" | "opencode") {
                 "call run_status with source studio for its errors, transaction screenshots, page context and log"
-            } else if agent == "pi" {
+            } else if agent == "pi" && !full_access {
                 "Studio shows its errors; this chat cannot read them"
             } else {
                 "run the validation again to see its errors"
@@ -1842,7 +1870,7 @@ fn instruction(
             .as_deref()
             .unwrap_or(path),
     );
-    let shell = if agent == "claude" && full_access {
+    let shell = if agent != "opencode" && full_access {
         " This chat has full tool access.".into()
     } else if agent == "opencode" && full_access {
         " This chat has full access to the available OpenCode tools, including shell commands and files outside the project.".into()
@@ -1862,12 +1890,12 @@ fn instruction(
     } else {
         String::new()
     };
-    let cli_check = if agent == "copilot" {
+    let cli_check = if agent == "copilot" && !full_access {
         String::new()
     } else {
         format!(" or `{bt} check {config} --format json`")
     };
-    let alternative = if agent == "copilot" {
+    let alternative = if agent == "copilot" && !full_access {
         " This chat runs no shell commands: check and validate with the breaktest tools.".into()
     } else {
         format!(" Alternatively use `{bt} validate {config} --format json [--test <test>]`.")
@@ -1878,13 +1906,14 @@ fn instruction(
         "antigravity" => Some("Antigravity's sandbox (allow the target's domain with a read_url permission)"),
         _ => None,
     }
+    .filter(|_| !full_access)
     .map(|sandbox| format!(" Your shell commands run in {sandbox}, which blocks network access by default. If a command is refused, or `{bt} validate` cannot reach the target (connection or DNS errors on every request), do not retry or work around it: say so, and ask the user to validate in Studio or to allow the target there."))
     .unwrap_or_default();
     let guide = if matches!(agent, "codex" | "claude" | "copilot" | "opencode") {
         format!(
             "Consult the guide tool{cli_guide} when you need an API detail: without a topic it gives how to work here and its sections, then ask for the sections you need; script_api gives API declarations by name. After you change a flow, a module it imports or the project's settings, check it (plan_check{cli_check}), validate what you changed (validate with wait=true; use flow from validationTarget for an individual flow, or parallel for all in parallel) and read the result before you reply; fix what you broke, and say what you ran and what you did not run. For a validation request call validate with wait=true as the first tool. Only poll run_status if it is still running. When the user asks about a validation they ran in Studio, call run_status with source \"studio\" for every error, the page a failed browser step left, failed requests and the engine log; drill down with run_event, run_events {{transaction}} and run_log. When visual evidence matters, call run_screenshot with the arguments listed on a transaction (passed or failed), or result_screenshot from a saved browser error. Inspect the image alongside the checks and page details before diagnosing or changing the flow. Never ask the user to paste log lines, errors or requests that these tools return. To show the user a flow, file line or result you talk about, call studio_open; to turn a browser flow into an HTTP flow, studio_validate it, then studio_save_http (preview first), as the guide's browser topic says. When the user asks about a load run or saved results (or view.section is run or results), call studio_view for what they see (the live run's numbers, the saved run or comparison open and its zoomed range), read saved load runs with results_list, result_show, result_chart, result_errors, result_log and result_notes, and show one with studio_open {{run}} or two with {{compare}}.{alternative}{shell}"
         )
-    } else if agent == "pi" {
+    } else if agent == "pi" && !full_access {
         "This chat gives you no shell, so you cannot run the engine's guide, check or validate. After changing behavior, ask the user to check and validate the project in Studio.".into()
     } else {
         format!(
@@ -2226,6 +2255,41 @@ mod tests {
                 arg.as_str(),
                 "--allowedTools" | "--disallowedTools" | "--tools" | "--permission-prompt-tool"
             )));
+        }
+    }
+    #[test]
+    fn full_access_replaces_standard_restrictions_on_new_and_resumed_turns() {
+        for (agent, flag, restricted) in [
+            (
+                "codex",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--sandbox",
+            ),
+            ("cursor", "--force", "enabled"),
+            ("antigravity", "--dangerously-skip-permissions", "--sandbox"),
+            ("copilot", "--allow-all", "--allow-tool=breaktest"),
+            ("pi", "--print", "--tools"),
+        ] {
+            for session in [None, Some("6f1c1f6e-8f0a-4a8e-9f00-1c2d3e4f5a6b")] {
+                let args = arguments(
+                    agent,
+                    Path::new("/opt/bt"),
+                    Path::new("/p"),
+                    Path::new("/p/shop.ts"),
+                    session,
+                    &Choice::default(),
+                    ToolAccess::Full,
+                )
+                .unwrap();
+                assert!(args.iter().any(|arg| arg == flag), "{agent}: {args:?}");
+                assert!(
+                    !args.iter().any(|arg| arg == restricted),
+                    "{agent}: {args:?}"
+                );
+                if agent == "cursor" {
+                    assert!(pair(&args, "--sandbox", "disabled"));
+                }
+            }
         }
     }
     fn args(agent: &str, plan: &str) -> Vec<String> {

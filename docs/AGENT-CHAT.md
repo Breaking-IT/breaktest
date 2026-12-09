@@ -50,7 +50,7 @@ why). Undo is unavailable while any chat of the project is working.
   (`claude`) and GitHub Copilot CLI (`copilot`) receive the BreakTest MCP server for each turn.
   OpenCode (`opencode`), Cursor CLI (`cursor-agent` or `agent`) and Antigravity CLI (headless
   `agy`) use the engine's `guide`, `check` and `validate` commands;
-  Pi (`pi`) gets no shell (see [Permissions](#permissions)).
+  Pi (`pi`) gets no shell in Standard (see [Permissions](#permissions)).
   Copilot returns reply text. Tool activity is displayed for providers that emit tool events.
 - Build the `bt` engine or set `BT_BIN` to its executable. The existing packaged /
   development engine selection also applies to chat.
@@ -190,7 +190,7 @@ why). Undo is unavailable while any chat of the project is working.
   version control to review and undo what the agent changed. In Standard, Claude Code asks in the chat
   before a command Studio's rules do not cover (see [Claude Code permissions](#claude-code-permissions)).
 
-Codex uses `exec --json` and an explicit session ID with `resume`, with a writable sandbox for
+Codex uses `exec --json` and an explicit session ID with `resume`, in Standard with a writable sandbox for
 the project folder and network access (validation reaches the target host). Claude Code uses
 print mode with `stream-json` in both directions (the message comes on stdin), partial messages
 and an explicit `--resume` ID. In Standard its tools are Read, Glob, Grep, Edit, Write and Bash, with edits
@@ -237,6 +237,15 @@ the JMeter fork, unverified (not installed here).
 
 ## Permissions
 
+Choose **Tool access** in Chat settings for any provider. New chats start in **Standard**.
+Studio remembers the choice locally for each chat and provider, applies it on the next turn
+(including resumed sessions), and shows **Full access** in the header when active.
+
+**Full** allows automatic shell commands and access outside the project. Codex bypasses
+approvals and sandboxing, Cursor disables its sandbox and uses `--force`, Antigravity uses
+`--dangerously-skip-permissions`, Copilot uses `--allow-all`, and Pi gets its default tools
+including Bash. Claude Code and OpenCode use the modes described below.
+
 With the default access level, every agent runs in the project folder (its working directory, and its workspace where the CLI
 has one), with no blanket approval flag (`--yolo`, `--force`, `--auto`, bypass or `dangerously`
 modes). Only Claude Code stops to ask, in the chat ([below](#claude-code-permissions)); the
@@ -253,29 +262,28 @@ under the chat's header line, and beside the agent picker in Chat settings.
 | OpenCode | project file tools and Python scripts in `.bt/scratch` | `pwd`, `ls`, `cat`, `head`, `tail`, `grep`, `wc`, `python3` or `python` for a script in `.bt/scratch`, and the engine’s guide, check, validate and import commands | through a scratch script or `bt validate` | Studio passes the shell command rules and denies `external_directory` |
 | Cursor CLI | workspace | Cursor's own allowlist, in its sandbox | as Cursor's sandbox settings allow | `--sandbox enabled --workspace <project>`, no `--force` |
 | Pi | **not confined** | none | none | `--tools read,grep,find,ls,edit,write` |
-| Antigravity CLI | **not confined by Studio** | its own settings | its own settings | none verified |
+| Antigravity CLI | its own settings | terminal sandbox | permitted domains | `--sandbox` |
 
 Reading is not confined for Codex (its sandbox reads the whole disk), Claude Code (`Read`,
 `Glob` and `Grep` without a path), Pi or Antigravity; OpenCode’s file tools and Copilot keep reads
 in the project. OpenCode checks shell commands with its own permission scanner. A Python script the agent writes into `.bt/scratch` runs with the Studio process’s filesystem and network access; `python3 -c` and scripts elsewhere are refused. Cursor’s reads follow its own permissions.
 
-What cannot be confined:
+Limits of Standard access
 
 - **Pi** has no permission prompts, path rules or sandbox. Its shell would be unrestricted, so
-  Studio leaves it out; Pi therefore cannot run `bt check` or `bt validate` (it asks you to
+  Studio leaves it out in Standard; Pi therefore cannot run `bt check` or `bt validate` (it asks you to
   validate in Studio). Its read, edit and write tools accept any path.
 - **Cursor CLI** without `--force` runs only the commands allowed in its own permissions
   (`~/.cursor/cli-config.json`); its sandbox confines them to the workspace and blocks network
   hosts not allowed in `~/.cursor/sandbox.json`, so validation reaches the target host only if
   that file allows it.
-- **Antigravity CLI** permission flags could not be verified, so Studio passes none; its own
-  settings decide what it may do.
+- **Antigravity CLI** uses the terminal sandbox in Standard. Its file permissions depend on the CLI settings.
 - **Copilot CLI** keeps its built-in GitHub MCP server.
 
 Flags were checked against `--help` of Pi 1.5.2, OpenCode 1.19.5 (`OPENCODE_PERMISSION` in its
-configuration loader) and Cursor CLI 2026.08.11. Copilot CLI and the
-Antigravity CLI were not installed (the `agy` found was the Antigravity editor), so their flags
-are the ones Studio already used, unverified.
+configuration loader) and Cursor CLI 2026.08.11. Full access flags for
+[Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/allowing-tools)
+and [Antigravity CLI](https://antigravity.google/docs/cli/headless/) follow their headless CLI documentation.
 
 Studio’s New Project command and `bt init` create a short `AGENTS.md` for shared project conventions. Studio chat follows the current request and applies project instructions ahead of conflicting Studio workflow and authoring defaults. Tool permissions still apply. The agent can record a new convention when the user establishes it for future work. Studio keeps its own defaults in the chat prompt.
 

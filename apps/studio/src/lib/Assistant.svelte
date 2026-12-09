@@ -91,7 +91,7 @@
       index=next;
       // A forgotten chat takes its remembered access level along.
       if(!next.chats.some(c=>c.id===id)){
-        for(const provider of ['claude','opencode'])localStorage.removeItem(fullAccessKey(path,id,provider));
+        for(const {id:provider} of catalog)localStorage.removeItem(fullAccessKey(path,id,provider));
       }
       delete reports[id];delete unread[id];delete seeds[id];
       if(!next.open.length)await addTab(startAgent());
