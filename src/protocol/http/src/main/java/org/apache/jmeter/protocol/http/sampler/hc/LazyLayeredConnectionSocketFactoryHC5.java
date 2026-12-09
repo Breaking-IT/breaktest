@@ -20,18 +20,23 @@ package org.apache.jmeter.protocol.http.sampler.hc;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.security.GeneralSecurityException;
+import java.util.Arrays;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
 
 import org.apache.hc.client5.http.socket.LayeredConnectionSocketFactory;
 import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.client5.http.ssl.SSLConnectionSocketFactory;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.protocol.HttpContext;
+import org.apache.hc.core5.http.ssl.TlsCiphers;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.jmeter.util.HttpSSLProtocolSocketFactory;
 import org.apache.jmeter.util.JMeterUtils;
 import org.apache.jmeter.util.JsseSSLManager;
+import org.apache.jmeter.util.SSLManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -63,6 +68,29 @@ public final class LazyLayeredConnectionSocketFactoryHC5 implements LayeredConne
 
     private final LayeredConnectionSocketFactory boundFactory;
 
+    // HC5 otherwise runs its weak-cipher regexes for every new socket. Cache only
+    // the policy for one ordered suite list, never a user's factory or TLS sessions.
+    private static final class CipherPolicy {
+        private final String[] defaults;
+        private final String[] filtered;
+
+        private CipherPolicy(String[] defaults) {
+            this.defaults = defaults;
+            filtered = TlsCiphers.excludeWeak(defaults);
+        }
+    }
+
+    private static volatile CipherPolicy lastPolicy;
+
+    private static String[] filteredCiphers(String[] defaults) {
+        CipherPolicy policy = lastPolicy;
+        if (policy == null || !Arrays.equals(policy.defaults, defaults)) {
+            policy = new CipherPolicy(defaults);
+            lastPolicy = policy;
+        }
+        return policy.filtered;
+    }
+
     public LazyLayeredConnectionSocketFactoryHC5() {
         boundFactory = null;
     }
@@ -90,6 +118,24 @@ public final class LazyLayeredConnectionSocketFactoryHC5 implements LayeredConne
 
     @Override
     public Socket createLayeredSocket(Socket socket, String target, int port, HttpContext context) throws IOException {
-        return factory().createLayeredSocket(socket, target, port, context);
+        if (boundFactory != null || CIPHER_SUITE_ARRAY != null || SOCKET_PROTOCOL_ARRAY != null) {
+            return factory().createLayeredSocket(socket, target, port, context);
+        }
+        SSLContext sslContext;
+        try {
+            sslContext = ((JsseSSLManager) SSLManager.getInstance()).getContext();
+        } catch (GeneralSecurityException ex) {
+            throw new IOException(ex);
+        }
+        // SunJSSE initializes new client sockets with the factory's default suites.
+        // Other providers may choose a different list for each socket.
+        if (!"SunJSSE".equals(sslContext.getProvider().getName())) {
+            return factory().createLayeredSocket(socket, target, port, context);
+        }
+        SSLSocketFactory sockets = sslContext.getSocketFactory();
+        return new SSLConnectionSocketFactory(
+                new HttpSSLProtocolSocketFactory(JsseSSLManager.CPS, sockets),
+                null, filteredCiphers(sockets.getDefaultCipherSuites()), NoopHostnameVerifier.INSTANCE)
+                .createLayeredSocket(socket, target, port, context);
     }
 }
