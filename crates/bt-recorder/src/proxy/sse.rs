@@ -12,6 +12,7 @@ pub(super) fn record_open(
     url: &str,
     host: &str,
     body: &[u8],
+    transaction: Option<(u32, String)>,
     started_wall: u128,
     started: Instant,
     version: &str,
@@ -27,10 +28,7 @@ pub(super) fn record_open(
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        request["postData"] = match std::str::from_utf8(body) {
-            Ok(text) => json!({"text":text, "mimeType":mime}),
-            Err(_) => json!({"text":base64(body), "_encoding":"base64", "mimeType":mime}),
-        };
+        request["postData"] = post_data(mime, body);
     }
     let mime = response_headers["content-type"]
         .to_str()
@@ -41,12 +39,12 @@ pub(super) fn record_open(
         "_resourceType":"eventsource", "_serverSentEvents":[], "serverIPAddress":host, "request":request,
         "response":{"status":200,"statusText":"OK","httpVersion":version,"headers":header_list(response_headers),"headersSize":-1,"bodySize":-1,"redirectURL":"","cookies":[],"content":{"mimeType":mime,"size":0}}
     });
-    if let Some((id, name)) = shared.transaction.lock().unwrap().as_ref() {
+    if let Some((id, name)) = transaction {
         entry["_breaktest"] = json!({"transactionId":id.to_string(),"transactionName":name});
     }
     let mut entries = shared.entries.lock().unwrap();
     let index = entries.len();
-    entries.push(entry);
+    entries.push(RecordedEntry { started, entry });
     index
 }
 
@@ -62,7 +60,8 @@ pub(super) fn observe(
     let mut decoder = Decoder::new(encoding, DEFAULT_EVENT_BYTES, move |e: Event| {
         if count >= QUEUE_EVENTS || e.data.len() + e.name.len() + e.id.len() > remaining {
             if count <= QUEUE_EVENTS {
-                archive.entries.lock().unwrap()[index]["_serverSentEventsTruncated"] = json!(true);
+                archive.entries.lock().unwrap()[index].entry["_serverSentEventsTruncated"] =
+                    json!(true);
             }
             count = QUEUE_EVENTS + 1;
             return;
@@ -77,14 +76,14 @@ pub(super) fn observe(
         if let Some((id, name)) = archive.transaction.lock().unwrap().as_ref() {
             event["_breaktest"] = json!({"transactionId":id.to_string(),"transactionName":name});
         }
-        archive.entries.lock().unwrap()[index]["_serverSentEvents"]
+        archive.entries.lock().unwrap()[index].entry["_serverSentEvents"]
             .as_array_mut()
             .unwrap()
             .push(event);
     })
     .ok();
     if decoder.is_none() {
-        shared.entries.lock().unwrap()[index]["_serverSentEventsTruncated"] = json!(true);
+        shared.entries.lock().unwrap()[index].entry["_serverSentEventsTruncated"] = json!(true);
     }
     let frames = stream::unfold(
         (body, decoder.take(), shared),
@@ -101,7 +100,8 @@ pub(super) fn observe(
             };
             if failed {
                 decoder = None;
-                shared.entries.lock().unwrap()[index]["_serverSentEventsTruncated"] = json!(true);
+                shared.entries.lock().unwrap()[index].entry["_serverSentEventsTruncated"] =
+                    json!(true);
             }
             frame.map(|f| (f, (body, decoder, shared)))
         },

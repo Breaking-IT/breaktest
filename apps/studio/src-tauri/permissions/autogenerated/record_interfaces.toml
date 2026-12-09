@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-record-interfaces"
+description = "Enables the record_interfaces command without any pre-configured scope."
+commands.allow = ["record_interfaces"]
+
+[[permission]]
+identifier = "deny-record-interfaces"
+description = "Denies the record_interfaces command without any pre-configured scope."
+commands.deny = ["record_interfaces"]

@@ -72,7 +72,7 @@ fn groupable(
     let structured = entry
         .post
         .as_ref()
-        .is_some_and(|p| is_multipart(&p.mime) || is_form(&p.mime));
+        .is_some_and(|p| !p.base64_encoded && (is_multipart(&p.mime) || is_form(&p.mime)));
     let mut seen: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (name, value) in entry
         .headers

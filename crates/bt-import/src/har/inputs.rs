@@ -474,7 +474,12 @@ fn list(bytes: &[u8]) -> String {
 /// string), a step's name names the secret. A request whose base64 text holds a token (a
 /// binary body) is marked with a TODO. Each such place is a note; the converter puts every
 /// token where it belongs itself, so none should be left.
-pub(super) fn no_tokens(har: &Har, plan: &mut Value, notes: &mut Vec<String>) {
+pub(super) fn no_tokens(
+    har: &Har,
+    plan: &mut Value,
+    files: &[(String, Vec<u8>)],
+    notes: &mut Vec<String>,
+) {
     let secrets: Vec<(&str, &str)> = har
         .validation
         .iter()
@@ -561,11 +566,26 @@ pub(super) fn no_tokens(har: &Har, plan: &mut Value, notes: &mut Vec<String>) {
         }
     }
     /// Requests holding an encoded token, each in a group whose name is a TODO comment.
-    fn mark(value: &mut Value, secrets: &[(&str, &str)], marked: &mut Vec<String>) {
+    fn mark(
+        value: &mut Value,
+        files: &[(String, Vec<u8>)],
+        secrets: &[(&str, &str)],
+        marked: &mut Vec<String>,
+    ) {
         match value {
             Value::Array(items) => {
                 for item in items.iter_mut() {
-                    if let Some(name) = item.get("request").and_then(|r| encoded(r, secrets)) {
+                    if let Some(name) = item.get("request").and_then(|r| {
+                        if let Some(path) = r.pointer("/body/file").and_then(Value::as_str)
+                            && let Some((_, bytes)) = files.iter().find(|(file, _)| file == path)
+                            && let Some((_, name)) = secrets.iter().find(|(base, _)| {
+                                bytes.windows(base.len()).any(|w| w == base.as_bytes())
+                            })
+                        {
+                            return Some((*name).to_owned());
+                        }
+                        encoded(r, secrets)
+                    }) {
                         let step = item.take();
                         *item = json!({ "group": {
                             "name": format!("TODO(bt import): this request's body holds the secret `{name}` in bytes it sends as recorded; it sends a placeholder there until the body is built with vu.secret(\"{name}\")"),
@@ -573,16 +593,18 @@ pub(super) fn no_tokens(har: &Har, plan: &mut Value, notes: &mut Vec<String>) {
                         }});
                         marked.push(name);
                     } else {
-                        mark(item, secrets, marked);
+                        mark(item, files, secrets, marked);
                     }
                 }
             }
-            Value::Object(map) => map.values_mut().for_each(|v| mark(v, secrets, marked)),
+            Value::Object(map) => map
+                .values_mut()
+                .for_each(|v| mark(v, files, secrets, marked)),
             _ => {}
         }
     }
     let mut marked = Vec::new();
-    mark(plan, &secrets, &mut marked);
+    mark(plan, files, &secrets, &mut marked);
     marked.sort();
     marked.dedup();
     if !marked.is_empty() {

@@ -13,12 +13,12 @@
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
+use hyper::body::{Body as HttpBody, Incoming};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -41,7 +41,11 @@ const LEAF_LIFETIME: time::Duration = time::Duration::days(365);
 /// What to record and how.
 #[derive(Debug, Clone)]
 pub struct ProxyOptions {
-    /// Port to listen on, on 127.0.0.1; 0 picks a free one.
+    /// Collect incremental request updates for a live monitor.
+    pub monitor_requests: bool,
+    /// Local IPv4 address to listen on.
+    pub listen_address: Ipv4Addr,
+    /// Port to listen on; 0 picks a free one.
     pub port: u16,
     /// Hosts to record (a name, or a suffix starting with a dot); all when empty.
     pub include: Vec<String>,
@@ -62,6 +66,8 @@ pub struct ProxyOptions {
 impl ProxyOptions {
     pub fn new(port: u16) -> ProxyOptions {
         ProxyOptions {
+            monitor_requests: false,
+            listen_address: Ipv4Addr::LOCALHOST,
             port,
             include: Vec::new(),
             exclude: Vec::new(),
@@ -331,14 +337,22 @@ impl Authority {
 // ---------------------------------------------------------------------------------------------
 // Recording state
 
+mod activity;
+pub use activity::RequestUpdate;
 mod sse;
 mod websocket;
+
+struct RecordedEntry {
+    started: Instant,
+    entry: Value,
+}
 
 struct Shared {
     options: ProxyOptions,
     authority: Arc<Authority>,
     client: Arc<rustls::ClientConfig>,
-    entries: Mutex<Vec<Value>>,
+    entries: Mutex<Vec<RecordedEntry>>,
+    activity: Option<Mutex<activity::Activity>>,
     /// Current transaction: id and name.
     transaction: Mutex<Option<(u32, String)>>,
     marks: std::sync::atomic::AtomicU32,
@@ -370,6 +384,28 @@ impl Recording {
         self.shared.entries.lock().map(|e| e.len()).unwrap_or(0)
     }
 
+    pub fn request_detail(
+        &self,
+        id: usize,
+        revision: Option<usize>,
+    ) -> Result<Option<Value>, String> {
+        let log = self
+            .shared
+            .activity
+            .as_ref()
+            .ok_or("Request monitor is unavailable")?;
+        let detail = log.lock().unwrap().detail(id, revision)?;
+        Ok(detail.map(|detail| detail.snapshot()))
+    }
+
+    pub fn request_updates(&self, cursor: usize) -> Vec<RequestUpdate> {
+        self.shared
+            .activity
+            .as_ref()
+            .map(|log| log.lock().unwrap().since(cursor))
+            .unwrap_or_default()
+    }
+
     pub fn ca_path(&self) -> &Path {
         &self.shared.authority.cert_path
     }
@@ -384,12 +420,15 @@ impl Recording {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        har(&self
+        // Stream observers use entry indices while recording, so order only the final HAR.
+        let mut entries = self
             .shared
             .entries
             .lock()
-            .map(|e| e.clone())
-            .unwrap_or_default())
+            .map(|mut e| std::mem::take(&mut *e))
+            .unwrap_or_default();
+        entries.sort_by_key(|e| e.started);
+        har(&entries.into_iter().map(|e| e.entry).collect::<Vec<_>>())
     }
 
     /// Blocks until a control request (`/__bt/stop`) stops the recording, then returns it.
@@ -428,6 +467,9 @@ fn mark(shared: &Shared, name: &str) {
         name.trim().to_owned()
     };
     if let Ok(mut current) = shared.transaction.lock() {
+        if let Some(activity) = &shared.activity {
+            activity.lock().unwrap().mark(&name);
+        }
         *current = Some((id, name));
     }
 }
@@ -511,9 +553,9 @@ pub fn start_with_authority(
     options: ProxyOptions,
     prepared: Option<Arc<Authority>>,
 ) -> Result<Recording, String> {
-    let port = options.port;
-    let std_listener = std::net::TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| format!("cannot listen on port {port}: {e}"))?;
+    let endpoint = SocketAddr::from((options.listen_address, options.port));
+    let std_listener = std::net::TcpListener::bind(endpoint)
+        .map_err(|e| format!("cannot listen on {endpoint}: {e}"))?;
     std_listener
         .set_nonblocking(true)
         .map_err(|e| e.to_string())?;
@@ -525,6 +567,7 @@ pub fn start_with_authority(
     };
     let client = client_config(options.verify_upstream)?;
     let shared = Arc::new(Shared {
+        activity: options.monitor_requests.then(Mutex::default),
         options,
         authority,
         client,
@@ -690,18 +733,74 @@ async fn handle(
         .headers()
         .get("upgrade")
         .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
-    let result = if upgrading {
-        websocket::upgrade(shared, request, scheme == "https", &host, port).await
-    } else {
-        forward(&shared, request, scheme, &host, port).await
+    let (transaction, pending) = {
+        // Keep the live divider and the transaction saved in the HAR on the same boundary.
+        let current = shared.transaction.lock().unwrap();
+        let pending = shared.activity.as_ref().map(|log| {
+            let authority = uri.authority().map(|a| a.to_string()).unwrap_or_else(|| {
+                if port == if scheme == "https" { 443 } else { 80 } {
+                    host.clone()
+                } else {
+                    format!("{host}:{port}")
+                }
+            });
+            let protocol = match (upgrading, scheme) {
+                (true, "https") => "wss",
+                (true, _) => "ws",
+                _ => scheme,
+            };
+            let path = uri.path_and_query().map_or("/", |p| p.as_str());
+            activity::Pending::start(
+                log,
+                request.method().as_str(),
+                format!("{protocol}://{authority}{path}"),
+                recorded(&shared.options, &host).then_some(request.headers()),
+            )
+        });
+        (current.clone(), pending)
     };
-    match result {
+    let result = if upgrading {
+        websocket::upgrade(
+            shared.clone(),
+            request,
+            scheme == "https",
+            &host,
+            port,
+            pending.as_ref(),
+            transaction,
+        )
+        .await
+    } else {
+        forward(
+            &shared,
+            request,
+            scheme,
+            &host,
+            port,
+            pending.as_ref(),
+            transaction,
+        )
+        .await
+    };
+    let response = match result {
         Ok(response) => response,
-        Err(error) => text_response(
-            StatusCode::BAD_GATEWAY,
-            format!("bt record could not reach {scheme}://{host}:{port}: {error}\n"),
-        ),
+        Err(error) => {
+            let message = format!("bt record could not reach {scheme}://{host}:{port}: {error}\n");
+            let response = text_response(StatusCode::BAD_GATEWAY, &message);
+            if let Some(pending) = &pending {
+                pending.response_headers(response.headers());
+                pending.response_body(&Bytes::from(message));
+            }
+            response
+        }
+    };
+    if let Some(pending) = pending {
+        pending.finish(
+            response.status().as_u16(),
+            response.body().size_hint().exact(),
+        );
     }
+    response
 }
 
 /// `CONNECT host:port`: open the TLS tunnel with our own certificate, or pass it through for an
@@ -726,7 +825,14 @@ fn connect(shared: Arc<Shared>, request: Request<Incoming>) -> Response<ProxyBod
         let mut client = TokioIo::new(upgraded);
         if !recorded(&shared.options, &host) {
             // Not recorded: a plain tunnel, so certificate pinning and other protocols still work.
+            let pending = shared
+                .activity
+                .as_ref()
+                .map(|log| activity::Pending::start(log, "CONNECT", authority, None));
             if let Ok(mut server) = TcpStream::connect((host.as_str(), port)).await {
+                if let Some(pending) = pending {
+                    pending.finish(200, None);
+                }
                 let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
             }
             return;
@@ -796,6 +902,13 @@ fn iso_time(ms: u128) -> String {
     )
 }
 
+fn post_data(mime: &str, body: &[u8]) -> Value {
+    match std::str::from_utf8(body) {
+        Ok(text) if !text.contains('\0') => json!({"mimeType": mime, "text": text}),
+        _ => json!({"mimeType": mime, "text": base64(body), "_encoding": "base64"}),
+    }
+}
+
 fn header_list(headers: &http::HeaderMap) -> Vec<Value> {
     headers
         .iter()
@@ -829,14 +942,19 @@ async fn forward(
     scheme: &str,
     host: &str,
     port: u16,
+    pending: Option<&activity::Pending<'_>>,
+    transaction: Option<(u32, String)>,
 ) -> Result<Response<ProxyBody>, String> {
+    let started = Instant::now();
     let started_wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let started = Instant::now();
     let (mut parts, body) = request.into_parts();
     let body = body.collect().await.map_err(|e| e.to_string())?.to_bytes();
+    if let Some(pending) = pending {
+        pending.request_body(&body);
+    }
     let path = parts
         .uri
         .path_and_query()
@@ -895,11 +1013,17 @@ async fn forward(
         "http/1.1"
     };
     let response_headers = upstream.headers;
+    if let Some(pending) = pending {
+        pending.response_headers(&response_headers);
+    }
     let content_type = response_headers
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if status == StatusCode::OK && bt_plan::sse::is_event_stream(content_type) {
+        if let Some(pending) = pending {
+            pending.streaming();
+        }
         let stream = if recorded(&shared.options, host) {
             let index = sse::record_open(
                 shared,
@@ -907,6 +1031,7 @@ async fn forward(
                 &url,
                 host,
                 &body,
+                transaction,
                 started_wall,
                 started,
                 version,
@@ -930,6 +1055,9 @@ async fn forward(
         .await
         .map_err(|e| e.to_string())?
         .to_bytes();
+    if let Some(pending) = pending {
+        pending.response_body(&response_body);
+    }
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
 
     if recorded(&shared.options, host) {
@@ -958,21 +1086,13 @@ async fn forward(
         };
         let mut request_json = json!({"method": parts.method.as_str(), "url": url, "httpVersion": format!("{:?}", parts.version), "headers": header_list(headers), "queryString": [], "cookies": [], "headersSize": -1, "bodySize": body.len()});
         if !body.is_empty() {
-            match std::str::from_utf8(&body) {
-                Ok(text) => {
-                    request_json["postData"] = json!({"mimeType": request_type, "text": text})
-                }
-                Err(_) => {
-                    request_json["postData"] = json!({"mimeType": request_type, "text": "", "comment": "binary body, not recorded"})
-                }
-            }
+            request_json["postData"] = post_data(&request_type, &body);
         }
         let location = response_headers
             .get("location")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_owned();
-        let transaction = shared.transaction.lock().ok().and_then(|t| t.clone());
         let mut entry = json!({
             "startedDateTime": iso_time(started_wall),
             "time": elapsed,
@@ -986,7 +1106,7 @@ async fn forward(
             entry["_breaktest"] = json!({"transactionId": id.to_string(), "transactionName": name});
         }
         if let Ok(mut entries) = shared.entries.lock() {
-            entries.push(entry);
+            entries.push(RecordedEntry { started, entry });
         }
     }
 

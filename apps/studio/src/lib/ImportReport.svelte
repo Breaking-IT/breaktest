@@ -59,7 +59,6 @@
   const tone: Record<ReportTabId, string> = { todo: "warn", review: "accent", unsupported: "bad", leftOut: "", scripts: "", correlations: "" };
 
   function keys(event: KeyboardEvent) {
-    if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
     if (!(event.target as Element).closest('[role="tablist"]') || !["ArrowLeft", "ArrowRight"].includes(event.key) || !tab) return;
     event.preventDefault();
     const at = shown.indexOf(tab);
