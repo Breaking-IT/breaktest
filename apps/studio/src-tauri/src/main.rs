@@ -1320,16 +1320,17 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
-            // Launch Services sends a reopen event when the running app is opened again.
+            // A Dock click also sends Reopen. Let macOS activate visible windows and
+            // restore the editor ourselves when all windows are hidden or minimized.
             #[cfg(target_os = "macos")]
             if matches!(
                 event,
                 tauri::RunEvent::Reopen {
-                    has_visible_windows: true,
+                    has_visible_windows: false,
                     ..
                 }
             ) {
-                new_studio_window();
+                validation_window::focus_main(app.clone());
             }
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 validation_window::closing(app);
