@@ -366,12 +366,31 @@ impl Progress {
             .user_samples
             .as_ref()
             .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()));
-        let active = self.users.fetch_add(active_delta, Ordering::Relaxed) + active_delta;
-        let started = self.users_started.fetch_add(starts, Ordering::Relaxed) + starts;
-        let finished = self.users_finished.fetch_add(finishes, Ordering::Relaxed) + finishes;
-        if active_delta > 0 {
-            self.max_users.fetch_max(active, Ordering::Relaxed);
-        }
+        let active = if active_delta != 0 {
+            let active = self.users.fetch_add(active_delta, Ordering::Relaxed) + active_delta;
+            if active_delta > 0 && active > self.max_users.load(Ordering::Relaxed) {
+                self.max_users.fetch_max(active, Ordering::Relaxed);
+            }
+            active
+        } else if timeline.is_some() {
+            self.users.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        let started = if starts != 0 {
+            self.users_started.fetch_add(starts, Ordering::Relaxed) + starts
+        } else if timeline.is_some() {
+            self.users_started.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        let finished = if finishes != 0 {
+            self.users_finished.fetch_add(finishes, Ordering::Relaxed) + finishes
+        } else if timeline.is_some() {
+            self.users_finished.load(Ordering::Relaxed)
+        } else {
+            0
+        };
         if let Some(timeline) = timeline.as_mut() {
             timeline.changed(
                 std::time::Instant::now(),

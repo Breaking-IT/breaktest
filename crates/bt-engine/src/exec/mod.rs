@@ -102,11 +102,107 @@ impl<'a> Sample<'a> {
     }
 }
 
+/// Single-threaded broadcast signal for tasks on one worker thread.
+///
+/// Polling a pending wait performs a single non-atomic `bool` load, and registering/dropping a
+/// waiter touches only a thread-local `RefCell` (no atomics, no cross-worker mutex).
+#[derive(Clone, Default)]
+pub(crate) struct LocalSignal(Rc<LocalSignalInner>);
+
+#[derive(Default)]
+struct LocalSignalInner {
+    fired: Cell<bool>,
+    waiters: RefCell<Vec<Option<std::task::Waker>>>,
+    free: RefCell<Vec<usize>>,
+}
+
+impl LocalSignal {
+    pub(crate) fn is_triggered(&self) -> bool {
+        self.0.fired.get()
+    }
+
+    pub(crate) fn trigger(&self) {
+        if self.0.fired.replace(true) {
+            return;
+        }
+        let waiters = std::mem::take(&mut *self.0.waiters.borrow_mut());
+        self.0.free.borrow_mut().clear();
+        for waker in waiters.into_iter().flatten() {
+            waker.wake();
+        }
+    }
+
+    pub(crate) fn wait(&self) -> LocalWait {
+        LocalWait {
+            signal: self.clone(),
+            slot: None,
+        }
+    }
+}
+
+pub(crate) struct LocalWait {
+    signal: LocalSignal,
+    slot: Option<usize>,
+}
+
+impl std::future::Future for LocalWait {
+    type Output = ();
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        let this = self.get_mut();
+        if this.signal.0.fired.get() {
+            return std::task::Poll::Ready(());
+        }
+        let mut waiters = this.signal.0.waiters.borrow_mut();
+        if let Some(slot) = this.slot {
+            if let Some(existing) = &mut waiters[slot] {
+                if !existing.will_wake(cx.waker()) {
+                    *existing = cx.waker().clone();
+                }
+            } else {
+                waiters[slot] = Some(cx.waker().clone());
+            }
+        } else {
+            let waker = cx.waker().clone();
+            let slot = match this.signal.0.free.borrow_mut().pop() {
+                Some(index) => {
+                    waiters[index] = Some(waker);
+                    index
+                }
+                None => {
+                    let index = waiters.len();
+                    waiters.push(Some(waker));
+                    index
+                }
+            };
+            this.slot = Some(slot);
+        }
+        std::task::Poll::Pending
+    }
+}
+
+impl Drop for LocalWait {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take()
+            && !self.signal.0.fired.get()
+        {
+            let mut waiters = self.signal.0.waiters.borrow_mut();
+            if slot < waiters.len() {
+                waiters[slot] = None;
+                self.signal.0.free.borrow_mut().push(slot);
+            }
+        }
+    }
+}
+
 /// A worker-wide stop signal for load-test users.
 pub struct RunStop {
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     script: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    signal: std::cell::OnceCell<tokio::sync::watch::Receiver<bool>>,
+    signal: std::cell::OnceCell<LocalSignal>,
 }
 
 impl RunStop {
@@ -132,28 +228,37 @@ impl RunStop {
 
     pub(crate) async fn wait(&self) {
         use std::sync::atomic::Ordering;
-        let mut signal = self
-            .signal
-            .get_or_init(|| {
-                let (sender, receiver) = tokio::sync::watch::channel(false);
-                let flag = self.flag.clone();
-                let script = self.script.clone();
-                let interval = Duration::from_millis(if script.is_some() { 100 } else { 10 });
-                tokio::task::spawn_local(async move {
-                    while !sender.is_closed() {
-                        if flag.load(Ordering::Relaxed)
-                            || script.as_ref().is_some_and(|s| s.load(Ordering::Relaxed))
-                        {
-                            sender.send_replace(true);
-                            break;
+        let signal = self.signal.get_or_init(|| {
+            let signal = LocalSignal::default();
+            if self.flag.load(Ordering::Relaxed)
+                || self
+                    .script
+                    .as_ref()
+                    .is_some_and(|s| s.load(Ordering::Relaxed))
+            {
+                signal.trigger();
+                return signal;
+            }
+            let weak = Rc::downgrade(&signal.0);
+            let flag = self.flag.clone();
+            let script = self.script.clone();
+            let interval = Duration::from_millis(if script.is_some() { 100 } else { 10 });
+            tokio::task::spawn_local(async move {
+                while weak.strong_count() > 0 {
+                    if flag.load(Ordering::Relaxed)
+                        || script.as_ref().is_some_and(|s| s.load(Ordering::Relaxed))
+                    {
+                        if let Some(inner) = weak.upgrade() {
+                            LocalSignal(inner).trigger();
                         }
-                        tokio::time::sleep(interval).await;
+                        break;
                     }
-                });
-                receiver
-            })
-            .clone();
-        let _ = signal.wait_for(|stopped| *stopped).await;
+                    tokio::time::sleep(interval).await;
+                }
+            });
+            signal
+        });
+        signal.wait().await;
     }
 }
 
