@@ -68,11 +68,12 @@ pub fn validation_window_close(app: AppHandle) {
     }
 }
 
-/// Brings the main window to the front: the detached window asked to show a request in the editor.
+/// Restores the editor for a Dock click or a request from the detached window.
 #[tauri::command]
 pub fn focus_main(app: AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.unminimize();
+        let _ = window.show();
         let _ = window.set_focus();
     }
 }
