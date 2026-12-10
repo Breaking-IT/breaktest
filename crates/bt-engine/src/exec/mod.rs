@@ -209,20 +209,27 @@ pub struct User<'p> {
     pub pause: Option<std::sync::Arc<crate::Pause>>,
 }
 
-/// A response as assertions and extractors see it. The body is parsed as JSON at most once.
+/// A response as assertions and extractors see it. The body is UTF-8 validated and parsed as
+/// JSON at most once, and only when an extractor or assertion actually reads it.
 pub(super) struct Seen<'r> {
     pub(super) response: &'r Response,
-    pub(super) text: std::borrow::Cow<'r, str>,
+    text: std::cell::OnceCell<std::borrow::Cow<'r, str>>,
     json: std::cell::OnceCell<Option<serde_json::Value>>,
     pub(super) elapsed: Duration,
     /// The request as it was last sent (after redirects), when it could be prepared.
     pub(super) prepared: Option<&'r Prepared>,
 }
 
-impl Seen<'_> {
+impl<'r> Seen<'r> {
+    pub(super) fn text(&self) -> &str {
+        self.text
+            .get_or_init(|| response_text(&self.response.body))
+            .as_ref()
+    }
+
     pub(super) fn json(&self) -> Option<&serde_json::Value> {
         self.json
-            .get_or_init(|| serde_json::from_str(&self.text).ok())
+            .get_or_init(|| serde_json::from_str(self.text()).ok())
             .as_ref()
     }
 }
@@ -416,7 +423,7 @@ impl<'p> User<'p> {
     ) -> Vec<String> {
         let seen = Seen {
             response,
-            text: response_text(&response.body),
+            text: std::cell::OnceCell::new(),
             json: std::cell::OnceCell::new(),
             elapsed,
             prepared,

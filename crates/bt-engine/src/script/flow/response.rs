@@ -155,8 +155,8 @@ pub(in crate::script) fn read_callback(
         };
         // Root the receiver during allocations in this callback. A weak finalizer must
         // never race a borrow of the native payload it owns.
-        let root = match &entry.handle {
-            Handle::Weak(handle) => match handle.to_global(scope) {
+        let _root = match &entry.handle {
+            Handle::Weak(handle) => match handle.to_local(scope) {
                 Some(root) => Some(root),
                 None => {
                     return response_error(scope, "ResponseExpiredError: response was collected");
@@ -167,7 +167,7 @@ pub(in crate::script) fn read_callback(
                 return response_error(scope, "ResponseExpiredError: response was collected");
             }
         };
-        (entry.payload.clone(), root)
+        (entry.payload.clone(), _root)
     };
     let mut payload = payload.borrow_mut();
     let Some(response) = payload.as_mut() else {
