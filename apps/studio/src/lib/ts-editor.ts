@@ -20,6 +20,9 @@ export type EditorProject = {
   mainLabel?: string;
   open?(file: string, pos: number): Promise<void>;
   read(file: string): Promise<string>;
+  /** The start of a file, at most `maxBytes` of it and ending after a whole line, for what
+   * needs only its first lines (a CSV file's columns); without it `read` is cut. */
+  head?(file: string, maxBytes: number): Promise<string>;
   /** What identifies a file's saved content (its path, size and time of change), when known:
    * a file whose stamp did not change is not read again. Files with unsaved text have none. */
   stamp?(file: string): string | undefined;
@@ -361,8 +364,9 @@ export function projectSync(client: TsClient, host: TsHost) {
       const stamp = project.stamp?.(relative);
       if (stamp !== undefined && client.stamps.get(name) === stamp && client.sent.has(name)) return;
       let text: string;
-      try { text = await project.read(relative); } catch { return; }
-      // Bound worker messages even for large datasets. Only complete records are examples.
+      // Bound worker messages even for large datasets: a data file's head only, read on its
+      // own where the project can. Only complete records are examples.
+      try { text = data && project.head ? await project.head(relative, 65536) : await project.read(relative); } catch { return; }
       if (data && text.length > 65536) text = text.slice(0, text.lastIndexOf("\n", 65535) + 1);
       // Targets use CodeMirror offsets, including for files first read from disk.
       if (text.includes("\r")) text = text.replace(/\r\n?/g, "\n");

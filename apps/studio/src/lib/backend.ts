@@ -8,6 +8,7 @@ import type { FilteredCount } from "./request-filter.ts";
 import type { TranslationJob, TranslationReply } from "./script-translate.ts";
 import type { ModelCatalog } from "./chat-model.ts";
 import { requestIds } from "./typescript-plan.ts";
+import { decodeRawSamples, NO_RAW_SAMPLES, type RawSamples } from "./raw-samples.ts";
 import { streamValidation } from "./mock-validation.ts";
 import { flowIdFor, projectFlowFile } from "./app-menu.ts";
 import { importedProject, newSingleFileProject, newTypeScriptProject, starterAgents, starterFlow } from "./new-project.ts";
@@ -22,7 +23,7 @@ import urlPatternCases from "../../../../crates/bt-plan/tests/url-patterns.json"
 export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
-export type OutlineNode = { /** The code around the native call a TypeScript step is: `→ request · .text()` (nativeCall). */ wrapper?: string; hasAssertions?: boolean; hasExtractors?: boolean; /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
+export type OutlineNode = { /** The explorer's steps view (outline-view.ts): the wrappers in the code a step was lifted out of, outermost first. */ via?: string[]; /** The explorer's steps view: a row of plain code, drawn quietly. */ quiet?: boolean; /** The code around the native call a TypeScript step is: `→ request · .text()` (nativeCall). */ wrapper?: string; hasAssertions?: boolean; hasExtractors?: boolean; /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
 /** `root` is the project folder: the folder of its `breaktest.config.ts`. */
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null; /** The flows and tests that drive a browser, as the engine's check found them (empty lists without any); absent when that is not known: without the engine, or a configuration that did not resolve. */ browser?: BrowserUse };
 /** `bt browser install`'s progress: each line it writes, then how it ended. */
@@ -39,6 +40,19 @@ export function fileNodes(entries: FileEntry[]): OutlineNode[] {
   return entries.map((entry) => ({ kind: entry.dir ? "folder" : "file", label: entry.name, detail: entry.dir ? "" : String(entry.size), path: ["@file"], file: entry.path, section: "files", line: 1, children: fileNodes(entry.children) }));
 }
 export type Opened = { path: string; text: string; checked: Checked };
+/** The first bytes of a file and its size. When the file goes on (`truncated`), `text` ends
+ *  after its last whole line, so a CSV file's head holds whole records only. */
+export type FileHead = { text: string; size: number; truncated: boolean };
+/** `text` as the head of a file `maxBytes` long at most (`FileHead`); `size` counts characters. */
+export function headOf(text: string, maxBytes: number): FileHead {
+  if (text.length <= maxBytes) return { text, size: text.length, truncated: false };
+  const end = text.lastIndexOf("\n", maxBytes - 1);
+  return { text: text.slice(0, end < 0 ? maxBytes : end + 1), size: text.length, truncated: true };
+}
+/** The start of a file: read on its own where the transport can, else cut from the whole file. */
+export function readHead(api: Pick<Backend, "readFile" | "readFileHead">, path: string, maxBytes: number): Promise<FileHead> {
+  return api.readFileHead ? api.readFileHead(path, maxBytes) : api.readFile(path, false).then((text) => headOf(text, maxBytes));
+}
 
 export type ResponseStats = {
   dnsMs: number | null; connectionMs: number | null; sslMs: number | null;
@@ -422,6 +436,8 @@ export interface Backend {
   preview?(plan:string,file:string,text:string): OutlineNode[] | null;
   check(plan: string, buffers: Record<string, string>): Promise<Checked>;
   readFile(path: string, trackRevision?: boolean): Promise<string>;
+  /** The start of a file, at most `maxBytes` of it (`FileHead`): only that is read. */
+  readFileHead?(path: string, maxBytes: number): Promise<FileHead>;
   /** Files and folders under a folder, folders first. */
   enableEditorSupport(dir: string): Promise<string>;
   listFiles(dir: string): Promise<FileEntry[]>;
@@ -458,7 +474,8 @@ export interface Backend {
   history(path:string, sizes?:boolean):Promise<RunRecord[]>;
   runLog(path:string,id:string,offset:number):Promise<{lines:string[]; next:number|null}>;
   runDetail(path:string,id:string):Promise<RunDetail>;
-  historicalScatter(path:string,id:string,series:ScatterSeries,range?:[number,number]):Promise<RawPoint[]>;
+  /** The samples of a series of a saved run in `range` (seconds from its start) or all of it: every one, or a subset spread over the period when there are millions. */
+  historicalScatter(path:string,id:string,series:ScatterSeries,range?:[number,number]):Promise<RawSamples>;
   historicalChart(path:string,id:string,range:[number,number],chartWidth:number):Promise<{ticks:Tick[];start:number;width:number;observed?:[string,string,[number,number][]][]}>;
   /** Asks the running engine for its latest errors in `range` (of `types` only, when given). */
   errorRange(range:[number,number]|null,types?:string[]|null):Promise<void>;
@@ -597,6 +614,7 @@ async function tauriBackend(): Promise<Transport> {
     updateOpenPage: (page) => invoke("update_open_page", { page }),
     updateReported: () => invoke("update_reported"),
     readFile,
+    readFileHead: (path, maxBytes) => invoke("read_file_head", { path, maxBytes }),
     enableEditorSupport: (dir) => invoke("enable_editor_support", { dir }),
     listFiles: (dir) => invoke("list_files", { dir }),
     deleteFile: async (path, entry) => {
@@ -651,7 +669,7 @@ async function tauriBackend(): Promise<Transport> {
     history: (path,sizes) => invoke("result_history", {path,sizes}),
     runLog: (path,id,logOffset) => invoke("result_history",{path,id,logOffset}),
     runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id}).then(decodeDashboard),
-    historicalScatter: (path,id,series,range) => invoke("result_history",{path,id,series,range}),
+    historicalScatter: (path,id,series,range) => invoke<ArrayBuffer>("result_history",{path,id,series,range}).then(decodeRawSamples),
     historicalChart: (path,id,range,chartWidth) => invoke("result_history",{path,id,range,chartWidth}),
     errorRange: (range,types) => invoke("error_range",{range,types:types ?? null}),
     historicalErrors: (path,id,range,types) => invoke("result_history",{path,id,range,errors:true,types:types ?? null}),
@@ -762,6 +780,19 @@ const STREAM = Number(new URLSearchParams(globalThis.location?.search ?? "").get
 // revalidation, late requests and page-load marks.
 const BROWSER_STREAM = new URLSearchParams(globalThis.location?.search ?? "").has("browser");
 const BIG_MB = Number(new URLSearchParams(globalThis.location?.search ?? "").get("big")) || 0;
+// `?csv=<MB>` adds a generated data file of about that size, `data/big.csv`, to the project.
+const CSV_MB = Number(new URLSearchParams(globalThis.location?.search ?? "").get("csv")) || 0;
+/** Generated rows (`id,email,token,amount`) up to about `mb` megabytes. */
+export function generatedCsv(mb: number): string {
+  const rows = ["id,email,token,amount"];
+  let size = rows[0].length + 1;
+  for (let i = 1; size < mb * 1_000_000; i++) {
+    const row = `${i},user${i}@example.com,${(i * 2654435761 % 4294967296).toString(16).padStart(8, "0")},${(i % 9973) / 100}`;
+    rows.push(row);
+    size += row.length + 1;
+  }
+  return rows.join("\n") + "\n";
+}
 
 let previewRules: unknown = null;
 
@@ -778,6 +809,7 @@ function previewThinkNotes(options: HarOptions): string[] {
 function previewBackend(): Transport {
   let recorderUpdates: RecorderUpdate[] = [];
   const files = previewFiles();
+  if (CSV_MB > 0) files.set(`${PREVIEW}/data/big.csv`, generatedCsv(CSV_MB));
   let onEvent: (event: EngineEvent) => void = () => {};
   let onExit: (code: number | null) => void = () => {};
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -832,7 +864,7 @@ function previewBackend(): Transport {
     history: async () => [],
     runLog: async () => ({lines:[],next:null}),
     runDetail: async () => { throw Error("No stored preview run"); },
-    historicalScatter: async () => [],
+    historicalScatter: async () => NO_RAW_SAMPLES,
     historicalChart: async () => ({ticks:[],start:0,width:1}),
     errorRange: async () => {},
     historicalErrors: async () => [],
@@ -956,6 +988,11 @@ function previewBackend(): Transport {
       const text = files.get(path);
       if (text === undefined) throw new Error(`${path} does not exist in the browser preview`);
       return text;
+    },
+    readFileHead: async (path, maxBytes) => {
+      const text = files.get(path);
+      if (text === undefined) throw new Error(`${path} does not exist in the browser preview`);
+      return headOf(text, maxBytes);
     },
     enableEditorSupport: async () => "Open a local project in Studio to enable editor support on disk.",
     listFiles: async (folder) => previewEntries(files, folder),
