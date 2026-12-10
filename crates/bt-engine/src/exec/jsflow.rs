@@ -41,7 +41,7 @@ enum SingleOp {
         resolver: Resolver,
         shape: Result<Rc<Shape>, String>,
         discard: bool,
-        extracted_only: bool,
+        response_mask: u8,
         after: Option<v8::Global<v8::Function>>,
         tx: Option<Rc<Tx>>,
         attempt: Option<Rc<Attempt>>,
@@ -86,7 +86,7 @@ impl<'p> User<'p> {
         flow: &'p JsFlow,
         shape: Result<Rc<Shape>, String>,
         discard: bool,
-        extracted_only: bool,
+        response_mask: u8,
         after: Option<v8::Global<v8::Function>>,
         tx: Option<Rc<Tx>>,
         outer: Option<&Tx>,
@@ -105,7 +105,17 @@ impl<'p> User<'p> {
         let mut handle = None;
         let mut responded = false;
         let mut sample_failed = false;
-        let keep = after.is_some() || (!discard && !extracted_only);
+        let mask = if after.is_some() {
+            15
+        } else if discard {
+            0
+        } else {
+            response_mask
+        };
+        let keep_body = mask & 1 != 0;
+        let keep_headers = mask & 2 != 0;
+        let keep_request = mask & 4 != 0;
+        let keep_extracted = mask & 8 != 0;
         let mut hook = |response: &crate::http::Response,
                         prepared: &crate::http::Prepared,
                         problems: &mut Vec<String>| {
@@ -152,8 +162,8 @@ impl<'p> User<'p> {
                     }
                 }
             }
-            // Without a handle the values go to `vu.vars` only: moved, not copied.
-            if discard {
+            // Move values directly into vu.vars when the response needs no snapshot.
+            if !keep_extracted {
                 ops.vars.borrow_mut().extend(std::mem::take(&mut values));
             } else if !values.is_empty() {
                 ops.vars.borrow_mut().extend(values.iter().cloned());
@@ -162,22 +172,35 @@ impl<'p> User<'p> {
                 sample_failed = !problems.is_empty();
                 return Default::default();
             }
+            if mask == 0 {
+                sample_failed = !problems.is_empty();
+                handle = Some(Settle::Metadata {
+                    ok: !sample_failed,
+                    status: response.status,
+                    latency: response.latency.as_secs_f64() * 1000.0,
+                    duration: response.elapsed.as_secs_f64() * 1000.0,
+                    size: response.received,
+                });
+                return Default::default();
+            }
             let extracted = values.into_iter().collect();
 
             let native = NativeResponse {
-                request: keep.then(|| Box::new(crate::script::HttpRequestSnapshot::new(prepared))),
+                request: keep_request
+                    .then(|| Box::new(crate::script::HttpRequestSnapshot::new(prepared))),
                 read_once: false,
                 ok: problems.is_empty(),
                 latency: response.latency.as_secs_f64() * 1000.0,
                 size: response.received,
                 status: response.status,
                 duration: response.elapsed.as_secs_f64() * 1000.0,
-                headers: if keep {
+                headers: if keep_headers {
                     crate::script::FlatHeaders::new(&response.headers)
                 } else {
                     Default::default()
                 },
-                body: (keep && response.body_unavailable.is_none()).then(|| response.body.clone()),
+                body: (keep_body && response.body_unavailable.is_none())
+                    .then(|| response.body.clone()),
                 body_unavailable: response.body_unavailable.clone(),
                 extracted,
             };
@@ -218,7 +241,7 @@ impl<'p> User<'p> {
                 base.as_deref().unwrap_or(&flow.base),
                 tx.as_deref().or(outer),
                 after.is_some(),
-                keep,
+                keep_body,
                 Some(&mut hook),
             ));
             match attempt.as_ref() {
@@ -473,7 +496,7 @@ impl<'p> User<'p> {
                                 resolver,
                                 shape,
                                 discard,
-                                extracted_only,
+                                response_mask,
                                 after,
                                 tx,
                                 attempt,
@@ -485,7 +508,7 @@ impl<'p> User<'p> {
                                         flow,
                                         shape,
                                         discard,
-                                        extracted_only,
+                                        response_mask,
                                         after,
                                         tx,
                                         outer,
@@ -1109,7 +1132,7 @@ impl<'p> User<'p> {
                         options,
                         binary_body,
                         json_body,
-                        extracted_only,
+                        response_mask,
                         after,
                         tx,
                         retry,
@@ -1150,7 +1173,7 @@ impl<'p> User<'p> {
                             resolver,
                             shape,
                             discard,
-                            extracted_only,
+                            response_mask,
                             after,
                             tx,
                             attempt,
@@ -1196,7 +1219,7 @@ impl<'p> User<'p> {
                             resolver,
                             shape,
                             discard,
-                            extracted_only,
+                            response_mask,
                             after,
                             tx,
                             attempt,
@@ -1208,7 +1231,7 @@ impl<'p> User<'p> {
                                     flow,
                                     shape,
                                     discard,
-                                    extracted_only,
+                                    response_mask,
                                     after,
                                     tx,
                                     outer,

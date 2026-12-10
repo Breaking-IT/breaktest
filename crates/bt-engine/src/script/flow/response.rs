@@ -261,23 +261,45 @@ pub(in crate::script) fn read_callback(
         _ => host::throw(scope, "unknown response field"),
     }
 }
+/// Constructs a lightweight JS response handle carrying only inline scalar fields (no native entry).
+pub(super) fn metadata_response_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    ok: bool,
+    status: u16,
+    latency: f64,
+    duration: f64,
+    size: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let factory = global_function(scope, "__flowResponse");
+    let undef = v8::undefined(scope).into();
+    let user = current_user(scope);
+    let args = [
+        v8::Integer::new(scope, 0).into(),
+        user,
+        v8::Boolean::new(scope, ok).into(),
+        v8::Integer::new(scope, status.into()).into(),
+        v8::Number::new(scope, latency).into(),
+        v8::Number::new(scope, duration).into(),
+        v8::Number::new(scope, size as f64).into(),
+    ];
+    factory
+        .call(scope, undef, &args)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+}
+
 /// The JavaScript object of a registered response. A response with a body, or past the
 /// scope's bound of untracked handles, is held weakly: an unreachable one releases its native
 /// data before the scope closes. Others are released when the scope closes.
+/// When `inline_scalars` is true (`after` is absent), scalar fields are stamped directly on the
+/// handle so JS reads (`res.ok`, `res.status`, etc.) need no FFI call.
 pub(super) fn response_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     ops: &FlowOps,
     id: u64,
+    inline_scalars: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let factory = global_function(scope, "__flowResponse");
-    let n = v8::Number::new(scope, id as f64);
-    let undef = v8::undefined(scope).into();
-    let user = current_user(scope);
-    let response = factory
-        .call(scope, undef, &[n.into(), user])
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?;
     let payload = ops.responses.borrow().get(&id)?.payload.clone();
-    let (weak, bytes) = match payload.borrow().as_ref() {
+    let (weak, bytes, scalars) = match payload.borrow().as_ref() {
         Some(native) => (
             // Track a handle weakly when it holds a body. The request's method, URL and
             // headers are small, like the response metadata of a scoped handle.
@@ -285,9 +307,41 @@ pub(super) fn response_object<'s>(
                 || native.request.as_ref().is_some_and(|r| r.holds_body())
                 || ops.untracked.get() >= UNTRACKED_HANDLES,
             native.retained_size(),
+            inline_scalars.then_some((
+                native.ok,
+                native.status,
+                native.latency,
+                native.duration,
+                native.size,
+            )),
         ),
-        None => return Some(response),
+        None => (false, 0, None),
     };
+    let factory = global_function(scope, "__flowResponse");
+    let n = v8::Number::new(scope, id as f64);
+    let undef = v8::undefined(scope).into();
+    let user = current_user(scope);
+    let response = if let Some((ok, status, latency, duration, size)) = scalars {
+        let args = [
+            n.into(),
+            user,
+            v8::Boolean::new(scope, ok).into(),
+            v8::Integer::new(scope, status.into()).into(),
+            v8::Number::new(scope, latency).into(),
+            v8::Number::new(scope, duration).into(),
+            v8::Number::new(scope, size as f64).into(),
+        ];
+        factory
+            .call(scope, undef, &args)
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?
+    } else {
+        factory
+            .call(scope, undef, &[n.into(), user])
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?
+    };
+    if payload.borrow().is_none() {
+        return Some(response);
+    }
     let handle = if weak {
         scope.adjust_amount_of_external_allocated_memory(bytes as i64);
         let retained = ops.retained_bytes.clone();

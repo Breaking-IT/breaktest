@@ -1,7 +1,7 @@
 //! Entering V8 for a flow: starting it, settling its operations, closing its scope.
 
 use super::control::settle_tracking;
-use super::response::{Handle, response_object};
+use super::response::{Handle, metadata_response_object, response_object};
 use super::*;
 
 /// A function the prelude defines for the engine. They are set once, so each is looked up
@@ -276,7 +276,7 @@ impl Engine {
             v8::tc_scope!(let tc,scope);
             let undef = v8::undefined(tc).into();
             let user = current_user(tc);
-            let Some(response) = response_object(tc, ops, id) else {
+            let Some(response) = response_object(tc, ops, id, false) else {
                 return (Err(exception_text(tc, 1, Some(this.prelude))), false);
             };
             let callback = v8::Local::new(tc, callback);
@@ -356,7 +356,16 @@ impl Engine {
             settle_tracking(scope, ops, resolver.get_promise(scope), &value);
             let value = match value {
                 Settle::Response(v) => Ok(v8::Local::new(scope, &v).into()),
-                Settle::Native(id) => response_object(scope, ops, id)
+                Settle::Native(id) => response_object(scope, ops, id, true)
+                    .map(Into::into)
+                    .ok_or_else(|| "cannot create the response handle".to_owned()),
+                Settle::Metadata {
+                    ok,
+                    status,
+                    latency,
+                    duration,
+                    size,
+                } => metadata_response_object(scope, ok, status, latency, duration, size)
                     .map(Into::into)
                     .ok_or_else(|| "cannot create the response handle".to_owned()),
                 Settle::Text(s) => Ok(v8::String::new(scope, &s).unwrap().into()),

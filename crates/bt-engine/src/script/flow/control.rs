@@ -3,6 +3,40 @@
 
 use super::*;
 
+/// `__txFinish(t, failed)`: combined fast path for `__txWait(t)` + `__txEnd(t, failed)`.
+/// When nothing started in transaction `t` (outside a retry attempt) is pending, ends the
+/// transaction immediately in one FFI call and returns `undefined`. Otherwise returns a promise
+/// resolved once pending work drains (caller must still call `__txEnd` afterwards).
+pub(in crate::script) fn tx_finish_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(ops) = ops(scope) else { return };
+    let tx = args.get(0).int32_value(scope).unwrap_or(-1);
+    if tx < 0
+        || ops
+            .tx_pending
+            .borrow()
+            .get(tx as usize)
+            .is_none_or(|n| *n == 0)
+    {
+        ops.ops.borrow_mut().push(Op::TxEnd {
+            index: tx,
+            failed: args.get(1).boolean_value(scope),
+        });
+        return;
+    }
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return;
+    };
+    resolver.get_promise(scope).mark_as_handled();
+    rv.set(resolver.get_promise(scope).into());
+    ops.tx_waiters
+        .borrow_mut()
+        .push((tx, v8::Global::new(scope, resolver)));
+}
+
 /// `__txWait(t)`: undefined when nothing started in transaction `t` (outside a retry attempt)
 /// is pending; otherwise a promise resolved once nothing is.
 pub(in crate::script) fn tx_wait_callback(
@@ -130,15 +164,21 @@ pub(in crate::script) fn drain_callback(
     }
 }
 
-fn decode_sleep(source: &str) -> Result<crate::program::Delay, String> {
+fn decode_sleep(source: &str, plain_string: bool) -> Result<crate::program::Delay, String> {
     use crate::program::Delay;
     use bt_plan::model::ShapedDelay;
-    let value: serde_json::Value =
-        serde_json::from_str(source).map_err(|e| format!("invalid sleep delay: {e}"))?;
-    let shape = match value.as_str() {
-        Some(text) => ShapedDelay::Fixed(bt_plan::duration::Dur(bt_plan::duration::parse(text)?)),
-        None => serde_json::from_value::<ShapedDelay>(value)
-            .map_err(|e| format!("invalid sleep delay: {e}"))?,
+    let shape = if plain_string {
+        ShapedDelay::Fixed(bt_plan::duration::Dur(bt_plan::duration::parse(source)?))
+    } else {
+        let value: serde_json::Value =
+            serde_json::from_str(source).map_err(|e| format!("invalid sleep delay: {e}"))?;
+        match value.as_str() {
+            Some(text) => {
+                ShapedDelay::Fixed(bt_plan::duration::Dur(bt_plan::duration::parse(text)?))
+            }
+            None => serde_json::from_value::<ShapedDelay>(value)
+                .map_err(|e| format!("invalid sleep delay: {e}"))?,
+        }
     };
     let delay = match shape {
         ShapedDelay::Fixed(duration) => Delay::Fixed(duration.0),
@@ -242,23 +282,31 @@ pub(in crate::script) fn sleep_callback(
         return host::throw(scope, "sleep requires an active flow");
     };
     // A flow pauses with the same few delays over and over: each is decoded once per worker.
-    thread_local! { static DELAYS: RefCell<HashMap<String, crate::program::Delay>> = RefCell::default(); }
+    thread_local! { static DELAYS: RefCell<HashMap<(bool, String), crate::program::Delay>> = RefCell::default(); }
     let source = host::arg(scope, &args, 0);
-    let delay = match DELAYS.with(|kept| kept.borrow().get(&source).cloned()) {
+    let plain_string = args.get(3).is_true();
+    let key = (plain_string, source);
+    let delay = match DELAYS.with(|kept| kept.borrow().get(&key).copied()) {
         Some(delay) => delay,
-        None => match decode_sleep(&source) {
+        None => match decode_sleep(&key.1, plain_string) {
             Ok(delay) => {
                 DELAYS.with(|kept| {
                     let mut kept = kept.borrow_mut();
                     if kept.len() < 1024 {
-                        kept.insert(source, delay);
+                        kept.insert(key, delay);
                     }
                 });
                 delay
             }
             Err(error) => {
                 // Not left to the flow: a `catch` or a `vu.retry` around it would hide it.
-                let message = format!("vu.sleep({source}): {error}");
+                let (_, source) = key;
+                let shown = if plain_string {
+                    serde_json::to_string(&source).unwrap_or(source)
+                } else {
+                    source
+                };
+                let message = format!("vu.sleep({shown}): {error}");
                 ops.invalid
                     .borrow_mut()
                     .get_or_insert_with(|| message.clone());
@@ -441,7 +489,7 @@ mod sleep_tests {
                 ),
             ),
         ] {
-            let decoded = decode_sleep(source).unwrap();
+            let decoded = decode_sleep(source, false).unwrap();
             let mut actual = fastrand::Rng::with_seed(8675309);
             let mut expected = fastrand::Rng::with_seed(8675309);
             for _ in 0..256 {
@@ -451,9 +499,14 @@ mod sleep_tests {
     }
     #[test]
     fn compound_sleep_strings_use_native_duration_parsing() {
-        let delay = decode_sleep(r#""1m30s""#).unwrap();
+        let delay = decode_sleep(r#""1m30s""#, false).unwrap();
         assert_eq!(
             delay.pick(&mut fastrand::Rng::with_seed(1)),
+            Duration::from_secs(90)
+        );
+        let plain = decode_sleep("1m30s", true).unwrap();
+        assert_eq!(
+            plain.pick(&mut fastrand::Rng::with_seed(1)),
             Duration::from_secs(90)
         );
     }
@@ -466,7 +519,7 @@ mod sleep_tests {
             r#""10000000000000000000s""#,
             "123",
         ] {
-            assert!(decode_sleep(source).is_err(), "accepted {source}");
+            assert!(decode_sleep(source, false).is_err(), "accepted {source}");
         }
     }
 }

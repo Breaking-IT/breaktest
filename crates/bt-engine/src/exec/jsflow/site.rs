@@ -305,6 +305,13 @@ impl<'p> User<'p> {
                 return Ok(false);
             };
             shape.request.body = Body::JsonBytes(bytes);
+        } else if kept.fixed_json.is_none() && kept.keys.iter().any(|key| key == "body") {
+            let (Some(Value::String(text)), Body::Text(template)) =
+                (get("body"), &mut shape.request.body)
+            else {
+                return Ok(false);
+            };
+            set_literal(template, text);
         }
         Ok(true)
     }

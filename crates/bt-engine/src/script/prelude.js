@@ -549,8 +549,8 @@ const FlowVu = freeze({
             }
         }
         const native = site !== undefined && typeof site.id === "number"
-            ? __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, site.id, binary ? 0 : site.mode, site, site.extractedOnly)
-            : __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, 0, 0, undefined);
+            ? __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, site.id, binary ? 0 : site.mode, site, site.responseMask)
+            : __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, 0, 0, undefined, 15);
         // Track the original promise; no forwarding promise is needed for native-only requests.
         return flowTrack(c,native);
     },
@@ -614,7 +614,11 @@ const FlowVu = freeze({
         return flowTrack(c, __udp(JSON.stringify({socketId, name, timeout, failOnTimeout, closeSocket, response, report}),
             undefined, match, c.tx, retryId(c), bodyUse === "readOnce"));
     },
-    sleep(duration) { const c=flowScope(this);return flowTrack(c,__sleep(JSON.stringify(duration),c.tx,retryId(c))); },
+    sleep(duration) {
+        const c = flowScope(this);
+        const plain = typeof duration === "string";
+        return flowTrack(c, __sleep(plain ? duration : JSON.stringify(duration), c.tx, retryId(c), plain));
+    },
     async transaction(name, body, options = {}, source) {
         const timing = options.timing ?? "elapsed";
         if (!["elapsed", "sumSamples", "excludeTimers"].includes(timing)) throw new TypeError("Unknown transaction timing: " + timing);
@@ -629,8 +633,23 @@ const FlowVu = freeze({
         finally { flowContextSet(c); }
         try { value = await pending; } catch(e) { failed=true; error = e; }
         owned.closed=true;
-        // `owned` holds what retry attempts inside started; the engine counts the rest.
-        let waiting = __txWait(t);
+        // Fast path: when no retry-tracked promises or browser frame are pending, combine
+        // `__txWait` + `__txEnd` into a single FFI call (`__txFinish`).
+        let waiting;
+        if (!owned.size && !frame) {
+            waiting = __txFinish(t, failed);
+            if (!waiting) {
+                if (failed) {
+                    if (error !== null && (typeof error === "object" || typeof error === "function") && !Object.prototype.hasOwnProperty.call(error, "__btTransaction")) {
+                        try { Object.defineProperty(error, "__btTransaction", {value: t, enumerable: false, configurable: true}); } catch(_) {}
+                    }
+                    throw error;
+                }
+                return value;
+            }
+        } else {
+            waiting = __txWait(t);
+        }
         if (owned.size || waiting) {
             if (!failed) {failed=true; error = new Error("transaction returned with unawaited operations");}
             __flowDrain(true);
@@ -750,9 +769,10 @@ const FlowVu = freeze({
         const read = () => {
             // The transaction: a validation shows the row as read in it.
             const row = __flowCsv(text(path), JSON.stringify(options), c.tx);
-            // Load runs get the plain row. Validation runs (marked with a leading "!") get a guard
-            // that names the file and columns when code reads a column the file does not have.
-            return row.charCodeAt(0) === 33 ? csvGuard(path, JSON.parse(row.slice(1))) : JSON.parse(row);
+            // Load runs return the plain JS object directly; validation runs return a "!"-prefixed JSON string.
+            return typeof row === "string"
+                ? (row.charCodeAt(0) === 33 ? csvGuard(path, JSON.parse(row.slice(1))) : JSON.parse(row))
+                : row;
         };
         if (!keep && options?.advance !== "user") return read();
         // `user(vu)` or `advance: "user"`: the user's first call takes a row, later calls (in
@@ -870,6 +890,13 @@ function consumeBody(receiver,field){
     data.hasText=data.hasJson=false;
     return result;
 }
+function responseScalar(receiver, key, field) {
+    const data = responseData(receiver);
+    if (!data.hasScalars) return __flowRead(data.id, field);
+    if (!data.root || data.root.closed || flowContextGet()?.root !== data.root)
+        throw __flowError("ResponseExpiredError: response scope ended");
+    return data[key];
+}
 const FlowResponse=freeze({
     get request(){
         const data=responseData(this);
@@ -887,11 +914,11 @@ const FlowResponse=freeze({
         }
         return data.request;
     },
-    get ok(){return __flowRead(responseData(this).id,1);},
-    get latency(){return __flowRead(responseData(this).id,2);},
-    get size(){return __flowRead(responseData(this).id,3);},
-    get status(){return __flowRead(responseData(this).id,4);},
-    get duration(){return __flowRead(responseData(this).id,5);},
+    get ok(){return responseScalar(this,"ok",1);},
+    get latency(){return responseScalar(this,"latency",2);},
+    get size(){return responseScalar(this,"size",3);},
+    get status(){return responseScalar(this,"status",4);},
+    get duration(){return responseScalar(this,"duration",5);},
     get extracted(){
         const data=responseData(this);
         if(!data.extracted){const target=Object.create(null);Object.defineProperty(target,"owner",{value:this,configurable:true});data.extracted=new Proxy(target,extractedHandler);}
@@ -904,7 +931,9 @@ const FlowResponse=freeze({
     releaseBody(){consumeBody(this,6);},
     takeBytes(){return consumeBody(this,11);},
 });
-globalThis.__flowResponse = (id,vu) => freeze(responseHandle(Object.create(FlowResponse),{id,root:vu.__scope}));
+globalThis.__flowResponse = (id,vu,ok,status,latency,duration,size) => freeze(responseHandle(Object.create(FlowResponse), ok === undefined
+    ? {id,root:vu.__scope,hasScalars:false}
+    : {id,root:vu.__scope,hasScalars:true,ok,status,latency,duration,size}));
 globalThis.__flowAfter = (callback, response, failures, vu) => {
     const previous = flowContextGet();
     flowContextSet({vu,root:vu.__scope,hook:true});

@@ -600,6 +600,9 @@ fn state_setup_teardown_and_expired_response_handles() {
             if(vu.state.count>0) {
                 let expired=false;try{vu.state.previous.text();}catch(e){expired=String(e).includes('ResponseExpired');}
                 if(!expired) throw new Error('previous response survived its iteration');
+                expired=false;
+                try { void vu.state.previous.status; } catch(e) { expired=String(e).includes('ResponseExpired'); }
+                if(!expired) throw new Error('previous scalar survived its iteration');
             }
             vu.state.previous=await vu.get('/json');
             vu.state.previous.json();
@@ -652,6 +655,21 @@ fn background_join_and_shared_user_state() {
     assert_clean(&run(&f));
     assert_eq!(paths(&f).len(), 3);
 }
+#[test]
+fn csv_columns_are_own_properties_even_when_they_shadow_the_prototype() {
+    let f = js(r#"
+        const row = vu.csv('customers.csv');
+        if (!Object.hasOwn(row, '__proto__') || row.__proto__ !== 'Alice' ||
+            row.constructor !== 'Bob' || row.toString !== 'Carol') throw Error('missing CSV field');
+    "#);
+    std::fs::write(
+        f.dir.join("customers.csv"),
+        "__proto__,constructor,toString\nAlice,Bob,Carol\n",
+    )
+    .unwrap();
+    assert_clean(&run(&f));
+}
+
 #[test]
 fn csv_rows_have_explicit_user_scope() {
     let f = js(r#"
@@ -1156,7 +1174,7 @@ fn call_sites_send_each_calls_own_values() {
     let project = bt_plan::typescript::prepare(&path).unwrap();
     let code: String = project.files[0].code.split_whitespace().collect();
     assert!(
-        code.contains(r#"2,["name","json","headers","query"])"#),
+        code.contains(r#"2,["name","json","headers","query"],1)"#),
         "{code}"
     );
     assert!(code.contains(r#"2,["headers"])"#), "{code}");
@@ -1645,7 +1663,54 @@ fn extraction_only_handles_keep_per_response_values_and_full_after_hooks() {
         if (read(escaped) !== 42) throw Error("escape");
     "#,
     );
-    assert!(code.contains(", true)"), "{code}");
+    assert!(code.contains(", 8)"), "{code}");
+    assert!(code.contains(", 9)"), "{code}");
+    assert_clean(&run(&f));
+}
+
+#[test]
+fn compiled_response_reads_match_escaped_handles_and_dynamic_bodies() {
+    let f = ts_flow(
+        "stop",
+        r#"
+        const full = await vu.get('/json');
+        const alias = full;
+        const {status} = alias;
+        const header = 'header';
+        const metadata = await vu.get('/json');
+        const headers = await vu.get('/json');
+        const request = await vu.get('/json');
+        if (metadata.status !== status || headers.header('x-trace') !== alias[header]('x-trace') ||
+            request.request.url !== alias.request.url || alias.json().order.id !== 42)
+            throw Error('inconsistent response');
+        for (const body of ['first', '', 'last']) {
+            const r = await vu.post('/echo', {body});
+            if (r.text() !== body) throw Error('stale text body');
+        }
+    "#,
+    );
+    assert_clean(&run(&f));
+}
+
+#[test]
+fn metadata_only_and_body_only_handles_skip_unused_capabilities() {
+    let (f, code) = ts_flow_code(
+        "stop",
+        r#"
+        const meta = await vu.get('/json');
+        if (!meta.ok || meta.status !== 200 || meta.size <= 0 || meta.duration < 0 || meta.latency < 0) {
+            throw new Error('metadata mismatch');
+        }
+        const directStatus = (await vu.get('/json')).status;
+        if (directStatus !== 200) throw new Error('direct status');
+        const bodyOnly = await vu.get('/json');
+        if (bodyOnly.json().order.id !== 42) throw new Error('body-only json');
+        const directJson = (await vu.get('/json')).json();
+        if (directJson.order.id !== 42) throw new Error('direct json');
+    "#,
+    );
+    assert_eq!(code.matches(", 0)").count(), 2, "{code}");
+    assert_eq!(code.matches(", 1)").count(), 2, "{code}");
     assert_clean(&run(&f));
 }
 

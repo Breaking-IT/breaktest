@@ -6,6 +6,8 @@ pub(in crate::script) struct CsvData {
     headers: Vec<String>,
     rows: Vec<Vec<String>>,
     cursors: HashMap<String, usize>,
+    sharing: bt_plan::model::CsvSharing,
+    on_end: bt_plan::model::CsvEnd,
 }
 pub(in crate::script) fn csv_callback(
     scope: &mut v8::PinScope,
@@ -20,19 +22,19 @@ pub(in crate::script) fn csv_callback(
         return host::throw(scope, "CSV requires an active flow");
     }
     let call = unsafe { &*call };
-    let mut value: serde_json::Value = match serde_json::from_str(&options) {
-        Ok(v) => v,
-        Err(e) => return host::throw(scope, &e.to_string()),
-    };
-    value["file"] = serde_json::Value::String(path.clone());
-    let spec: bt_plan::model::Csv = match serde_json::from_value(value) {
-        Ok(v) => v,
-        Err(e) => return host::throw(scope, &e.to_string()),
-    };
     let key = format!("{path}:{options}");
     let runtime = host.runtime.clone();
     let mut sources = runtime.flow_csv.lock().unwrap();
     if !sources.contains_key(&key) {
+        let mut value: serde_json::Value = match serde_json::from_str(&options) {
+            Ok(v) => v,
+            Err(e) => return host::throw(scope, &e.to_string()),
+        };
+        value["file"] = serde_json::Value::String(path.clone());
+        let spec: bt_plan::model::Csv = match serde_json::from_value(value) {
+            Ok(v) => v,
+            Err(e) => return host::throw(scope, &e.to_string()),
+        };
         let loaded = (|| -> Result<CsvData, String> {
             let bytes = bt_plan::archive::read(&runtime.path(&path)).map_err(|e| e.to_string())?;
             let delimiter = spec.delimiter.as_deref().unwrap_or(",");
@@ -93,6 +95,8 @@ pub(in crate::script) fn csv_callback(
                 headers,
                 rows,
                 cursors: HashMap::new(),
+                sharing: spec.sharing.unwrap_or(bt_plan::model::CsvSharing::Shared),
+                on_end: spec.on_end.unwrap_or(bt_plan::model::CsvEnd::Recycle),
             })
         })();
         match loaded {
@@ -103,7 +107,7 @@ pub(in crate::script) fn csv_callback(
         }
     }
     let data = sources.get_mut(&key).unwrap();
-    let cursor_key = match spec.sharing.unwrap_or(bt_plan::model::CsvSharing::Shared) {
+    let cursor_key = match data.sharing {
         bt_plan::model::CsvSharing::Shared => String::new(),
         bt_plan::model::CsvSharing::PerUser => format!("user:{}", call.user),
         bt_plan::model::CsvSharing::Workload => {
@@ -112,7 +116,7 @@ pub(in crate::script) fn csv_callback(
     };
     let cursor = data.cursors.entry(cursor_key).or_default();
     if *cursor >= data.rows.len() {
-        match spec.on_end.unwrap_or(bt_plan::model::CsvEnd::Recycle) {
+        match data.on_end {
             bt_plan::model::CsvEnd::Recycle => *cursor = 0,
             other => {
                 host.stop
@@ -127,6 +131,22 @@ pub(in crate::script) fn csv_callback(
     }
     let row = &data.rows[*cursor];
     *cursor += 1;
+    if !call.verbose {
+        // Fast path for load runs: build the JS object directly without JSON serialization/parsing.
+        let obj = v8::Object::new(scope);
+        for (k, v) in data.headers.iter().zip(row) {
+            let (Some(key), Some(value)) = (v8::String::new(scope, k), v8::String::new(scope, v))
+            else {
+                return host::throw(scope, "CSV field exceeds the JavaScript string limit");
+            };
+            // JSON.parse creates own properties even for names such as __proto__.
+            if obj.create_data_property(scope, key.into(), value.into()) != Some(true) {
+                return host::throw(scope, "cannot create CSV field");
+            }
+        }
+        rv.set(obj.into());
+        return;
+    }
     let object: serde_json::Map<String, serde_json::Value> = data
         .headers
         .iter()
@@ -135,21 +155,19 @@ pub(in crate::script) fn csv_callback(
         .collect();
     let values = serde_json::Value::Object(object);
     let mut text = values.to_string();
-    if call.verbose {
-        // Validation runs only: the leading `!` tells `vu.csv` to guard unknown columns.
-        text.insert(0, '!');
-        // The row, as an `inputs` event of the transaction the flow read it in.
-        let index = args.get(2).int32_value(scope).unwrap_or(-1);
-        let mut event = serde_json::Map::new();
-        event.insert("source".into(), "data".into());
-        event.insert("file".into(), path.into());
-        event.insert(
-            "options".into(),
-            serde_json::from_str(&options).unwrap_or_default(),
-        );
-        event.insert("values".into(), values);
-        show_inputs(scope, index, event);
-    }
+    // Validation runs only: the leading `!` tells `vu.csv` to guard unknown columns.
+    text.insert(0, '!');
+    // The row, as an `inputs` event of the transaction the flow read it in.
+    let index = args.get(2).int32_value(scope).unwrap_or(-1);
+    let mut event = serde_json::Map::new();
+    event.insert("source".into(), "data".into());
+    event.insert("file".into(), path.into());
+    event.insert(
+        "options".into(),
+        serde_json::from_str(&options).unwrap_or_default(),
+    );
+    event.insert("values".into(), values);
+    show_inputs(scope, index, event);
     if let Some(s) = v8::String::new(scope, &text) {
         rv.set(s.into())
     }

@@ -42,7 +42,7 @@ pub(super) fn transpile(
     let has_socket_calls = ["udpSend", "udpReceive", "wsSend", "wsReceive"]
         .iter()
         .any(|name| source.contains(name));
-    let analyze_results = has_socket_calls || source.contains("extracted");
+    let analyze_results = has_socket_calls || source.contains("await");
     let original_semantic = SemanticBuilder::new()
         .with_build_nodes(analyze_results)
         .build(&parsed.program);
@@ -221,24 +221,6 @@ fn changing_options(
     let Expression::ObjectExpression(object) = expression else {
         return None;
     };
-    // An object of plain `key: value` members; a spread only of a constant.
-    let plain = |value: &Expression| match value {
-        Expression::ObjectExpression(inner) => inner.properties.iter().all(|member| match member {
-            ObjectPropertyKind::SpreadProperty(spread) => {
-                invariant(&spread.argument, constants, false)
-            }
-            ObjectPropertyKind::ObjectProperty(member) => {
-                !member.computed
-                    && member.kind == PropertyKind::Init
-                    && !member.method
-                    && member
-                        .key
-                        .static_name()
-                        .is_some_and(|key| key != "__proto__")
-            }
-        }),
-        _ => false,
-    };
     let mut changing = Vec::new();
     for property in &object.properties {
         match property {
@@ -260,12 +242,9 @@ fn changing_options(
                 if invariant(&property.value, constants, false) {
                     continue;
                 }
-                let key = ["name", "id", "json", "headers", "query"]
+                let key = ["name", "id", "json", "body", "headers", "query"]
                     .into_iter()
-                    .find(|known| key == *known)
-                    .filter(|known| {
-                        !matches!(*known, "headers" | "query") || plain(&property.value)
-                    })?;
+                    .find(|known| key == *known)?;
                 if !changing.contains(&key) {
                     changing.push(key);
                 }
@@ -316,19 +295,27 @@ pub(super) const REQUEST_METHODS: [&str; 8] = [
     "get", "post", "put", "patch", "delete", "head", "options", "request",
 ];
 
+const HTTP_NEEDS_BODY: u8 = 1 << 0;
+const HTTP_NEEDS_HEADERS: u8 = 1 << 1;
+const HTTP_NEEDS_REQUEST: u8 = 1 << 2;
+const HTTP_NEEDS_EXTRACTED: u8 = 1 << 3;
+const HTTP_NEEDS_ALL: u8 =
+    HTTP_NEEDS_BODY | HTTP_NEEDS_HEADERS | HTTP_NEEDS_REQUEST | HTTP_NEEDS_EXTRACTED;
+
 fn socket_metadata_field(name: &str) -> bool {
     matches!(name, "ok" | "status" | "size" | "duration" | "latency")
 }
 
 #[derive(Clone, Copy)]
 enum ResponseUse {
-    ExtractedOnly,
+    HttpMask(u8),
     Metadata,
     ReadOnce,
 }
 
 /// Classify local HTTP and socket results by following their references. Metadata needs no
-/// body, and a single same-block byte read may consume it. Keep normal reads
+/// body, HTTP responses track which capabilities (body, headers, request, extracted) are
+/// accessed, and a single same-block byte read may consume a socket body. Keep full reads
 /// when the response escapes or a use might execute more than once.
 fn response_uses(
     semantic: &oxc_semantic::Semantic<'_>,
@@ -376,17 +363,38 @@ fn response_uses(
         }
         let declaration_block = nodes.parent_id(nodes.parent_id(node.id()));
         let mut reads_bytes = false;
+        let mut http_mask = 0u8;
         let accounted_for = semantic.symbol_references(symbol).all(|reference| {
             let member = nodes.parent_node(reference.node_id());
             let AstKind::StaticMemberExpression(field) = member.kind() else {
                 return false;
             };
             if http {
-                // Keep the full response when either the response or its extracted
-                // view escapes. The latter can retain its owner.
-                return field.property.name == "extracted"
-                    && matches!(nodes.parent_kind(member.id()), AstKind::StaticMemberExpression(value)
-                        if value.object.span() == field.span);
+                match field.property.name.as_str() {
+                    "ok" | "status" | "size" | "duration" | "latency" => return true,
+                    // Keep the full response when the extracted view itself escapes: it retains its owner.
+                    "extracted" => {
+                        let safe = matches!(nodes.parent_kind(member.id()), AstKind::StaticMemberExpression(value)
+                            if value.object.span() == field.span);
+                        if safe {
+                            http_mask |= HTTP_NEEDS_EXTRACTED;
+                        }
+                        return safe;
+                    }
+                    "header" => {
+                        http_mask |= HTTP_NEEDS_HEADERS;
+                        return true;
+                    }
+                    "request" => {
+                        http_mask |= HTTP_NEEDS_REQUEST;
+                        return true;
+                    }
+                    "text" | "json" | "bytes" | "takeBytes" | "releaseBody" => {
+                        http_mask |= HTTP_NEEDS_BODY;
+                        return true;
+                    }
+                    _ => return false,
+                }
             }
             if socket_metadata_field(field.property.name.as_str()) {
                 return true;
@@ -425,7 +433,10 @@ fn response_uses(
         });
         if accounted_for {
             let usage = if http {
-                ResponseUse::ExtractedOnly
+                if http_mask == HTTP_NEEDS_ALL {
+                    continue;
+                }
+                ResponseUse::HttpMask(http_mask)
             } else if reads_bytes {
                 ResponseUse::ReadOnce
             } else {
@@ -584,8 +595,36 @@ impl<'a> Visit<'a> for Scan<'_> {
                     && let Expression::StaticMemberExpression(method) = &call.callee
                     && REQUEST_METHODS.contains(&method.property.name.as_str()) =>
             {
-                self.response_uses
-                    .insert((call.span.start, call.span.end), ResponseUse::ExtractedOnly);
+                self.response_uses.insert(
+                    (call.span.start, call.span.end),
+                    ResponseUse::HttpMask(HTTP_NEEDS_EXTRACTED),
+                );
+            }
+            // Direct single-capability reads on an unnamed temporary HTTP response:
+            // e.g. `(await vu.get(...)).json()` or `(await vu.get(...)).header("x")`.
+            AstKind::CallExpression(outer)
+                if let Expression::StaticMemberExpression(member) =
+                    outer.callee.get_inner_expression()
+                    && let Expression::AwaitExpression(awaited) =
+                        member.object.get_inner_expression()
+                    && let Expression::CallExpression(call) =
+                        awaited.argument.get_inner_expression()
+                    && let Expression::StaticMemberExpression(method) = &call.callee
+                    && REQUEST_METHODS.contains(&method.property.name.as_str()) =>
+            {
+                let mask = match member.property.name.as_str() {
+                    "text" | "json" | "bytes" | "takeBytes" | "releaseBody" => {
+                        Some(HTTP_NEEDS_BODY)
+                    }
+                    "header" => Some(HTTP_NEEDS_HEADERS),
+                    _ => None,
+                };
+                if let Some(mask) = mask {
+                    self.response_uses.insert(
+                        (call.span.start, call.span.end),
+                        ResponseUse::HttpMask(mask),
+                    );
+                }
             }
             // A direct metadata read cannot expose the UDP body. Keep the regular
             // response object for its status/size, but skip retaining the datagram.
@@ -758,7 +797,7 @@ impl<'a> Visit<'a> for Scan<'_> {
                             let hint = match usage {
                                 ResponseUse::Metadata => "metadata",
                                 ResponseUse::ReadOnce => "readOnce",
-                                ResponseUse::ExtractedOnly => {
+                                ResponseUse::HttpMask(_) => {
                                     unreachable!("HTTP result at a socket site")
                                 }
                             };
@@ -772,13 +811,12 @@ impl<'a> Visit<'a> for Scan<'_> {
                         // The call gets its site: where it is in the source, and whether its
                         // options are the same on every call, so the engine prepares them once.
                         // mode 1: the options never change. mode 2: only the listed options do.
-                        let extraction_hint = if matches!(
-                            self.response_uses.get(&(span.start, span.end)),
-                            Some(ResponseUse::ExtractedOnly)
-                        ) {
-                            ", true"
-                        } else {
-                            ""
+                        let mask_hint = match self.response_uses.get(&(span.start, span.end)) {
+                            Some(&ResponseUse::HttpMask(mask)) if mask != HTTP_NEEDS_ALL => {
+                                format!(", {mask}")
+                            }
+                            Some(ResponseUse::Metadata) => ", 0".into(),
+                            _ => String::new(),
                         };
                         let site = |changing: &Option<Vec<&'static str>>, discard: bool| {
                             let (mode, keys) = match changing {
@@ -786,9 +824,7 @@ impl<'a> Visit<'a> for Scan<'_> {
                                 Some(keys) => (2, serde_json::to_string(keys).unwrap()),
                                 None => (0, "null".into()),
                             };
-                            format!(
-                                "__btSite({origin}, {discard}, {mode}, {keys}{extraction_hint})"
-                            )
+                            format!("__btSite({origin}, {discard}, {mode}, {keys}{mask_hint})")
                         };
                         let table = site_table(&self.source_hash);
                         let mut cache_fixed_object = None;
