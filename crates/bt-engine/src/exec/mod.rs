@@ -158,13 +158,8 @@ impl std::future::Future for LocalWait {
         }
         let mut waiters = this.signal.0.waiters.borrow_mut();
         if let Some(slot) = this.slot {
-            if let Some(existing) = &mut waiters[slot] {
-                if !existing.will_wake(cx.waker()) {
-                    *existing = cx.waker().clone();
-                }
-            } else {
-                waiters[slot] = Some(cx.waker().clone());
-            }
+            // Only dropping this wait or firing the signal can remove its waker.
+            waiters[slot].as_mut().unwrap().clone_from(cx.waker());
         } else {
             let waker = cx.waker().clone();
             let slot = match this.signal.0.free.borrow_mut().pop() {
@@ -190,11 +185,56 @@ impl Drop for LocalWait {
             && !self.signal.0.fired.get()
         {
             let mut waiters = self.signal.0.waiters.borrow_mut();
-            if slot < waiters.len() {
-                waiters[slot] = None;
-                self.signal.0.free.borrow_mut().push(slot);
-            }
+            waiters[slot] = None;
+            self.signal.0.free.borrow_mut().push(slot);
         }
+    }
+}
+
+#[cfg(test)]
+mod local_signal_tests {
+    use super::LocalSignal;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Wake, Waker};
+
+    #[derive(Default)]
+    struct WakeCount(AtomicUsize);
+
+    impl Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn cancellation_and_repolling_only_wake_current_waiters_once() {
+        let signal = LocalSignal::default();
+        let stale = Arc::new(WakeCount::default());
+        let live = Arc::new(WakeCount::default());
+        let stale_waker = Waker::from(stale.clone());
+        let live_waker = Waker::from(live.clone());
+        let mut old = Context::from_waker(&stale_waker);
+        let mut current = Context::from_waker(&live_waker);
+        let mut waits: Vec<_> = (0..3000).map(|_| Box::pin(signal.wait())).collect();
+        for wait in &mut waits {
+            assert!(wait.as_mut().poll(&mut old).is_pending());
+        }
+        waits.truncate(1500);
+        waits.extend((0..1500).map(|_| Box::pin(signal.wait())));
+        for wait in &mut waits {
+            assert!(wait.as_mut().poll(&mut current).is_pending());
+            assert!(wait.as_mut().poll(&mut current).is_pending());
+        }
+        assert_eq!(signal.0.waiters.borrow().len(), waits.len());
+        signal.trigger();
+        signal.trigger();
+        assert_eq!(stale.0.load(Ordering::Relaxed), 0);
+        assert_eq!(live.0.load(Ordering::Relaxed), waits.len());
+        for wait in &mut waits {
+            assert!(wait.as_mut().poll(&mut current).is_ready());
+        }
+        assert!(std::pin::pin!(signal.wait()).poll(&mut current).is_ready());
     }
 }
 
