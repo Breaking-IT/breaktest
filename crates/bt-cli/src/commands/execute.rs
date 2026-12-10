@@ -334,6 +334,7 @@ fn writer(
     project: &Path,
     test: Option<&str>,
     events: bool,
+    announce: bool,
 ) -> Result<(Option<bt_writer_db::Config>, Option<bt_results::Run>), String> {
     if store.url.is_none() && (store.run_id.is_some() || store.token.is_some()) {
         return Err("a DB run ID or producer token requires --db-url or BT_DB_URL".into());
@@ -393,7 +394,9 @@ fn writer(
             &mut config,
         ) {
             Ok(run) => {
-                eprintln!("BreakTest DB run: {}", run.directory().display());
+                if announce {
+                    eprintln!("BreakTest DB run: {}", run.directory().display());
+                }
                 Ok((Some(config), Some(run)))
             }
             Err(error) if !required => {
@@ -424,7 +427,9 @@ fn writer(
                     }
                 };
                 bt_writer_db::create_run(&url, &admin, &run_id, &token)?;
-                eprintln!("BreakTest DB run: {run_id}");
+                if announce {
+                    eprintln!("BreakTest DB run: {run_id}");
+                }
                 (run_id, token)
             }
             _ => return Err(
@@ -665,8 +670,21 @@ fn execute(
             eprintln!("warning: --filmstrip has no effect: no flow of this run drives a browser");
         }
     }
+    // `bt run` for people: the logo and what is about to run, where the location of the
+    // results is said too.
+    let banner = (!validate && !quiet && !target.events && !csv_stdout)
+        .then_some(target.test.as_deref())
+        .flatten();
     let (writer, local_run) = match store
-        .map(|store| writer(store, plan, target.test.as_deref(), target.events))
+        .map(|store| {
+            writer(
+                store,
+                plan,
+                target.test.as_deref(),
+                target.events,
+                banner.is_none(),
+            )
+        })
         .transpose()
     {
         Ok(writer) => writer.unwrap_or_default(),
@@ -675,6 +693,28 @@ fn execute(
             return ExitCode::FAILURE;
         }
     };
+    if let Some(test) = banner {
+        let mut output: Vec<String> = Vec::new();
+        if let Some(run) = &local_run {
+            output.push(format!("BreakTest DB ({})", run.directory().display()));
+        } else if let Some(config) = writer.as_ref().filter(|c| !c.url.is_empty()) {
+            output.push(format!("BreakTest DB {} (run {})", config.url, config.run_id));
+        }
+        if let Some(path) = &target.csv {
+            output.push(format!("CSV ({})", path.display()));
+        }
+        super::banner::Banner {
+            program: &program,
+            test,
+            project: plan,
+            output: if output.is_empty() {
+                "none".into()
+            } else {
+                output.join(", ")
+            },
+        }
+        .print();
+    }
     if target.events
         && let Some(run) = &local_run
     {
