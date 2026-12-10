@@ -25,8 +25,9 @@ fn read_with_capacity(reader: impl Read, capacity: usize) -> Result<Bytes, Strin
 
 // One context per decoding thread. Each returned response owns its output.
 thread_local! {
-    static ZSTD: RefCell<Option<zstd::bulk::Decompressor<'static>>> =
-        RefCell::new(zstd::bulk::Decompressor::new().ok());
+    static ZSTD: RefCell<Option<(zstd::bulk::Decompressor<'static>, Vec<u8>)>> =
+        RefCell::new(zstd::bulk::Decompressor::new().ok().map(|d| (d, Vec::new())));
+    static GZIP: RefCell<flate2::Decompress> = RefCell::new(flate2::Decompress::new_gzip(15));
 }
 
 fn decode_zstd(body: &[u8]) -> Result<Bytes, String> {
@@ -38,24 +39,83 @@ fn decode_zstd(body: &[u8]) -> Result<Bytes, String> {
         && body.get(4).is_some_and(|flags| {
             flags & 0x20 != 0 || body.get(5).is_some_and(|window| *window <= 0x58)
         });
-    if ordinary_window {
-        let hint = body.len().clamp(128 * 1024, MAX_BULK);
-        if let Ok(size) = zstd::zstd_safe::get_frame_content_size(body)
-            && size.unwrap_or(0) <= MAX_BULK as u64
-            && zstd::zstd_safe::find_frame_compressed_size(body) == Ok(body.len())
-        {
-            let capacity = size.map_or(hint, |n| n as usize);
-            if let Some(out) =
-                ZSTD.with(|ctx| ctx.borrow_mut().as_mut()?.decompress(body, capacity).ok())
-            {
-                // Release spare capacity before a VU retains a small response.
-                return Ok(Bytes::from(out.into_boxed_slice()));
+    if ordinary_window
+        && let Ok(size) = zstd::zstd_safe::get_frame_content_size(body)
+        && size.unwrap_or(0) <= MAX_BULK as u64
+        && zstd::zstd_safe::find_frame_compressed_size(body) == Ok(body.len())
+    {
+        let needed = size.map_or(MAX_BULK, |n| n as usize);
+        let decoded = ZSTD.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let (decompressor, scratch) = slot.as_mut()?;
+            if scratch.len() < needed {
+                scratch.resize(needed, 0);
             }
+            let n = decompressor
+                .decompress_to_buffer(body, &mut scratch[..needed])
+                .ok()?;
+            Some(Bytes::copy_from_slice(&scratch[..n]))
+        });
+        if let Some(out) = decoded {
+            return Ok(out);
         }
     }
     let reader = zstd::stream::read::Decoder::with_buffer(body)
         .map_err(|e| format!("invalid zstd response: {e}"))?;
     read_limited(reader)
+}
+
+fn decode_gzip(body: &[u8]) -> Result<Bytes, String> {
+    use flate2::{FlushDecompress, Status};
+    if body.is_empty() {
+        return Ok(Bytes::new());
+    }
+    // ISIZE describes the last member only and is untrusted until validated.
+    let hint = body
+        .last_chunk::<4>()
+        .map_or(0, |n| u32::from_le_bytes(*n) as usize)
+        .clamp(256, 64 * 1024);
+    let mut out = Vec::with_capacity(hint);
+    GZIP.with(|cell| -> Result<(), String> {
+        let mut decoder = cell.borrow_mut();
+        let mut rest = body;
+        while !rest.is_empty() {
+            decoder.reset(true);
+            loop {
+                let before_in = decoder.total_in();
+                let before_out = decoder.total_out();
+                if out.len() == out.capacity() {
+                    if out.len() > BODY_LIMIT {
+                        return Err("decoded response exceeds the body limit".into());
+                    }
+                    let grow = out.capacity().clamp(4096, 256 * 1024);
+                    let target = (out.len() + grow).min(BODY_LIMIT + 1);
+                    out.reserve(target - out.len());
+                }
+                let status = decoder
+                    .decompress_vec(rest, &mut out, FlushDecompress::Sync)
+                    .map_err(|e| format!("compressed response is damaged: {e}"))?;
+                let consumed = (decoder.total_in() - before_in) as usize;
+                let produced = (decoder.total_out() - before_out) as usize;
+                rest = &rest[consumed..];
+                if out.len() > BODY_LIMIT {
+                    return Err("decoded response exceeds the body limit".into());
+                }
+                match status {
+                    Status::StreamEnd => break,
+                    Status::Ok | Status::BufError => {
+                        if consumed == 0 && produced == 0 && out.len() < out.capacity() {
+                            return Err(
+                                "compressed response is damaged: unexpected end of file".into()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(Bytes::from(out))
 }
 
 /// Up to `limit` decoded bytes of a possibly cut-off body, for diagnostics. What decoded
@@ -92,24 +152,33 @@ fn decode_prefix(encoding: &str, body: &[u8], limit: usize) -> Bytes {
 }
 
 fn decode_one(encoding: &str, body: Bytes) -> Result<Bytes, String> {
-    match encoding {
-        "" | "identity" => Ok(body),
-        "gzip" | "x-gzip" => {
-            // ISIZE describes the last member only and is untrusted until validated.
-            let capacity = body
-                .last_chunk::<4>()
-                .map_or(0, |n| u32::from_le_bytes(*n) as usize)
-                .min(64 * 1024);
+    if encoding.is_empty() || encoding.eq_ignore_ascii_case("identity") {
+        Ok(body)
+    } else if encoding.eq_ignore_ascii_case("gzip") || encoding.eq_ignore_ascii_case("x-gzip") {
+        decode_gzip(body.as_ref())
+    } else if encoding.eq_ignore_ascii_case("deflate") {
+        read_with_capacity(
+            flate2::read::ZlibDecoder::new(&body[..]),
+            (body.len() * 4).clamp(1024, 64 * 1024),
+        )
+        .or_else(|_| {
             read_with_capacity(
-                flate2::bufread::MultiGzDecoder::new(body.as_ref()),
-                capacity,
+                flate2::read::DeflateDecoder::new(&body[..]),
+                (body.len() * 4).clamp(1024, 64 * 1024),
             )
-        }
-        "deflate" => read_limited(flate2::read::ZlibDecoder::new(&body[..]))
-            .or_else(|_| read_limited(flate2::read::DeflateDecoder::new(&body[..]))),
-        "br" => read_limited(brotli::Decompressor::new(&body[..], 4096)),
-        "zstd" => decode_zstd(&body),
-        other => Err(format!("unsupported response Content-Encoding: {other}")),
+        })
+    } else if encoding.eq_ignore_ascii_case("br") {
+        read_with_capacity(
+            brotli::Decompressor::new(&body[..], 4096),
+            (body.len() * 4).clamp(1024, 64 * 1024),
+        )
+    } else if encoding.eq_ignore_ascii_case("zstd") {
+        decode_zstd(&body)
+    } else {
+        Err(format!(
+            "unsupported response Content-Encoding: {}",
+            encoding.to_ascii_lowercase()
+        ))
     }
 }
 
@@ -142,18 +211,30 @@ pub fn diagnostic_text(headers: &HeaderMap, raw: &[u8], limit: usize) -> Bytes {
 }
 
 pub(super) fn decode(headers: &HeaderMap, mut body: Bytes) -> Result<Bytes, String> {
-    let encodings: Vec<_> = headers
-        .get_all(CONTENT_ENCODING)
-        .iter()
-        .map(|v| {
-            v.to_str()
-                .map_err(|_| "invalid Content-Encoding".to_owned())
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .iter()
-        .flat_map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()))
-        .collect();
-    for encoding in encodings.iter().rev() {
+    let mut all = headers.get_all(CONTENT_ENCODING).iter();
+    let Some(first) = all.next() else {
+        return Ok(body);
+    };
+    let first_str = first
+        .to_str()
+        .map_err(|_| "invalid Content-Encoding".to_owned())?;
+    let second = all.next();
+    if second.is_none() && !first_str.contains(',') {
+        return decode_one(first_str.trim(), body);
+    }
+    let mut encodings = Vec::new();
+    for part in first_str.split(',') {
+        encodings.push(part.trim());
+    }
+    for header in second.into_iter().chain(all) {
+        let s = header
+            .to_str()
+            .map_err(|_| "invalid Content-Encoding".to_owned())?;
+        for part in s.split(',') {
+            encodings.push(part.trim());
+        }
+    }
+    for encoding in encodings.into_iter().rev() {
         body = decode_one(encoding, body)?;
     }
     Ok(body)
