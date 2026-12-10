@@ -27,7 +27,8 @@
 
   // `project` (optional) lets the language service see the other files of a project.
   // `file` names the document: each file keeps its own editor state and undo history.
-  let { text, diagnostics, onChange, onPointerEdit, project, file = "" }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; onPointerEdit?:()=>void; project?: EditorProject; file?: string } = $props();
+  // `readonly`: the text is shown, not edited (the preview of a file too large to edit).
+  let { text, diagnostics, onChange, onPointerEdit, project, file = "", readonly = false }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; onPointerEdit?:()=>void; project?: EditorProject; file?: string; readonly?: boolean } = $props();
 
   let host: HTMLDivElement;
   let view: EditorView | undefined;
@@ -101,7 +102,7 @@
           Prec.high(keymap.of([newlineIndent])),
           theme,
           syntaxHighlighting(colours),
-          readOnly.of(EditorState.readOnly.of(false)),
+          readOnly.of(EditorState.readOnly.of(readonly)),
           // The app's own shortcuts win over the editor's for these keys.
           keymap.of([{ key: "Mod-Enter", run: () => true }]),
           Prec.highest(EditorView.domEventHandlers({ mousedown(event, editor) {

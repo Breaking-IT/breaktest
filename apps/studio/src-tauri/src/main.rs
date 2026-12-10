@@ -17,6 +17,7 @@ mod chat_models;
 mod check;
 mod engine;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_head;
 mod file_limit;
 mod har_project;
 mod k6;
@@ -1249,6 +1250,7 @@ fn main() {
             updater::update_open_page,
             updater::update_reported,
             read_file,
+            file_head::read_file_head,
             create_project,
             list_files,
             enable_editor_support,
