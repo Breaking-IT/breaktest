@@ -281,6 +281,21 @@ impl<'p> User<'p> {
             }
             shape.request.body = Body::Json(json.clone());
         }
+        if kept.keys.iter().any(|key| key == "body") {
+            let Some(Value::String(text)) = get("body") else {
+                return Ok(false);
+            };
+            if !matches!(shape.request.body, Body::Text(_)) {
+                return Ok(false);
+            }
+            set_literal(
+                match &mut shape.request.body {
+                    Body::Text(tpl) => tpl,
+                    _ => unreachable!(),
+                },
+                text,
+            );
+        }
         Ok(true)
     }
 }

@@ -822,7 +822,7 @@ impl<'p> User<'p> {
                         path,
                         options,
                         binary_body,
-                        extracted_only,
+                        response_mask,
                         after,
                         tx,
                         retry,
@@ -865,7 +865,11 @@ impl<'p> User<'p> {
                             let mut handle=None;
                             let mut responded=false;
                             let mut sample_failed=false;
-                            let keep = after.is_some() || (!discard && !extracted_only);
+                            let mask = if after.is_some() { 0x0f } else if discard { 0 } else { response_mask };
+                            let keep_body = (mask & 1) != 0;
+                            let keep_headers = (mask & 2) != 0;
+                            let keep_request = (mask & 4) != 0;
+                            let keep_extracted = (mask & 8) != 0;
                             let mut hook=|response:&crate::http::Response,prepared:&crate::http::Prepared,problems:&mut Vec<String>|{
                                 // Timed only when an `after` runs: the value is reported as its duration.
                                 let hook_started=(after.is_some()&&!prepared.is_preflight).then(Instant::now);
@@ -898,29 +902,40 @@ impl<'p> User<'p> {
                                         }
                                     }
                                 }
-                                // Without a handle the values go to `vu.vars` only: moved, not copied.
-                                if discard {ops.vars.borrow_mut().extend(std::mem::take(&mut values));}
+                                // Without a handle or when JS never reads `res.extracted`, move values to `vu.vars` only.
+                                if discard || !keep_extracted {ops.vars.borrow_mut().extend(std::mem::take(&mut values));}
                                 else if !values.is_empty(){ops.vars.borrow_mut().extend(values.iter().cloned());}
                                 if discard {
                                     sample_failed = !problems.is_empty();
                                     return Default::default();
                                 }
-                                let extracted=values.into_iter().collect();
+                                let after = after.as_ref().filter(|_| !prepared.is_preflight);
+                                if mask == 0 && after.is_none() {
+                                    handle = Some(Settle::Metadata {
+                                        ok: problems.is_empty(),
+                                        status: response.status,
+                                        latency: response.latency.as_secs_f64() * 1000.0,
+                                        duration: response.elapsed.as_secs_f64() * 1000.0,
+                                        size: response.received,
+                                    });
+                                    sample_failed = !problems.is_empty();
+                                    return Default::default();
+                                }
+                                let extracted=if keep_extracted { values.into_iter().collect() } else { Default::default() };
 
                                 let native = NativeResponse {
-                                    request: keep.then(|| Box::new(crate::script::HttpRequestSnapshot::new(prepared))),
+                                    request: keep_request.then(|| Box::new(crate::script::HttpRequestSnapshot::new(prepared))),
                                     read_once: false,
                                     ok: problems.is_empty(),
                                     latency: response.latency.as_secs_f64()*1000.0,
                                     size: response.received,
                                     status: response.status,
                                     duration: response.elapsed.as_secs_f64()*1000.0,
-                                    headers: if keep { crate::script::FlatHeaders::new(&response.headers) } else { Default::default() },
-                                    body: (keep && response.body_unavailable.is_none()).then(|| response.body.clone()),
+                                    headers: if keep_headers { crate::script::FlatHeaders::new(&response.headers) } else { Default::default() },
+                                    body: (keep_body && response.body_unavailable.is_none()).then(|| response.body.clone()),
                                     body_unavailable: response.body_unavailable.clone(),
                                     extracted,
                                 };
-                                let after = after.as_ref().filter(|_| !prepared.is_preflight);
                                 let mut set=crate::http::SampleOverride::default();
                                 match engine.borrow_mut().flow_response(native,after,&self.script_call(),ops,problems,&mut set){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
                                 sample_failed = !problems.is_empty();
@@ -933,7 +948,7 @@ impl<'p> User<'p> {
                             }
                             let base=flow.base_tpl.as_ref().map(|base|self.render(base));
                             // Pinned where it is built: awaiting it by value would copy it.
-                            let result={let request=std::pin::pin!(self.request_with_hook(&shape.request,base.as_deref().unwrap_or(&flow.base),tx.as_deref().or(outer),after.is_some(),!discard,Some(&mut hook)));
+                            let result={let request=std::pin::pin!(self.request_with_hook(&shape.request,base.as_deref().unwrap_or(&flow.base),tx.as_deref().or(outer),after.is_some(),keep_body,Some(&mut hook)));
                             match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await}};
                             let failed=sample_failed||!responded||result.is_err();
                             let abort=if attempt.is_some(){None}else if failed {

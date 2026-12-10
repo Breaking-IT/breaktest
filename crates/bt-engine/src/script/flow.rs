@@ -24,7 +24,7 @@ pub(super) use browser::{
 pub(super) use control::{
     background_callback, background_control_callback, custom_metric_callback, drain_callback,
     policy_callback, retry_begin_callback, retry_end_callback, sleep_callback, stop_callback,
-    track_callback, tx_begin_callback, tx_end_callback, tx_wait_callback,
+    track_callback, tx_begin_callback, tx_end_callback, tx_finish_callback, tx_wait_callback,
 };
 pub(super) use csv_data::{CsvData, csv_callback};
 pub(super) use engine::{current_user, global_function};
@@ -87,7 +87,8 @@ pub enum Op {
         /// None for a call site the worker has already prepared.
         options: Option<serde_json::Value>,
         binary_body: Option<Bytes>,
-        extracted_only: bool,
+        /// Bitmask of response capabilities read by JS (1=body, 2=headers, 4=request, 8=extracted).
+        response_mask: u8,
         after: Option<v8::Global<v8::Function>>,
         tx: i32,
         retry: i32,
@@ -306,6 +307,15 @@ pub enum Settle {
     Response(v8::Global<v8::Object>),
     /// A registered response whose JavaScript object is made when the promise is settled.
     Native(u64),
+    /// A metadata-only HTTP response whose scalars live directly on the JS handle without
+    /// registering a `NativeResponse` entry in `FlowOps::responses`.
+    Metadata {
+        ok: bool,
+        status: u16,
+        latency: f64,
+        duration: f64,
+        size: u64,
+    },
     Undefined,
     Text(String),
     Reject(String),

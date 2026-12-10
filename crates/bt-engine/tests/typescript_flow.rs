@@ -1125,7 +1125,7 @@ fn call_sites_send_each_calls_own_values() {
     let project = bt_plan::typescript::prepare(&path).unwrap();
     let code: String = project.files[0].code.split_whitespace().collect();
     assert!(
-        code.contains(r#"2,["name","json","headers","query"])"#),
+        code.contains(r#"2,["name","json","headers","query"],1)"#),
         "{code}"
     );
     assert!(code.contains(r#"2,["headers"])"#), "{code}");
@@ -1614,7 +1614,30 @@ fn extraction_only_handles_keep_per_response_values_and_full_after_hooks() {
         if (read(escaped) !== 42) throw Error("escape");
     "#,
     );
-    assert!(code.contains(", true)"), "{code}");
+    assert!(code.contains(", 8)"), "{code}");
+    assert!(code.contains(", 9)"), "{code}");
+    assert_clean(&run(&f));
+}
+
+#[test]
+fn metadata_only_and_body_only_handles_skip_unused_capabilities() {
+    let (f, code) = ts_flow_code(
+        "stop",
+        r#"
+        const meta = await vu.get('/json');
+        if (!meta.ok || meta.status !== 200 || meta.size <= 0 || meta.duration < 0 || meta.latency < 0) {
+            throw new Error('metadata mismatch');
+        }
+        const directStatus = (await vu.get('/json')).status;
+        if (directStatus !== 200) throw new Error('direct status');
+        const bodyOnly = await vu.get('/json');
+        if (bodyOnly.json().order.id !== 42) throw new Error('body-only json');
+        const directJson = (await vu.get('/json')).json();
+        if (directJson.order.id !== 42) throw new Error('direct json');
+    "#,
+    );
+    assert_eq!(code.matches(", 0)").count(), 2, "{code}");
+    assert_eq!(code.matches(", 1)").count(), 2, "{code}");
     assert_clean(&run(&f));
 }
 
