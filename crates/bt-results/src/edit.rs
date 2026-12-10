@@ -468,7 +468,13 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
         )?;
         let db = bt_local_db::Embedded::open(stage, run::key()?, true)?;
         let from = result["start_us"].as_i64().ok_or("Missing trimmed start")?;
-        let to = result["end_us"].as_i64().ok_or("Missing trimmed end")?;
+        // The store ends its copy at its last whole second of data, which can
+        // come before the run's recorded end. The copy lasts the window asked
+        // for, as the original lasts its recorded time.
+        let to = result["end_us"]
+            .as_i64()
+            .ok_or("Missing trimmed end")?
+            .max(at(end));
         let info = inspect(stage, &target)?;
         let bounds = db.admin(
             &format!("/runs/{target}/query"),
@@ -932,6 +938,32 @@ mod tests {
         assert_eq!(notes(fresh.path(), &id)[0]["text"], "during the run");
         let index = fs::read_to_string(fresh.path().join("index.json")).unwrap();
         assert!(!index.contains("graphAnnotations"));
+    }
+
+    #[test]
+    fn a_trimmed_copy_lasts_the_selected_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let live = start(root);
+        let id = live.0.id().to_owned();
+        finish(live);
+        // The run records one second, but its data ends milliseconds in, so
+        // the store's last whole second can fall before the selected end.
+        act(
+            root,
+            json!({"action":"trim","id":id,"start":0,"end":1.0,"copy":true}),
+        )
+        .unwrap();
+        let copy = super::super::list(root)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id().to_owned())
+            .find(|other| *other != id)
+            .unwrap();
+        let row = record(root, &copy).unwrap();
+        assert_eq!(row["seconds"], 1.0);
+        let started = row["startedMs"].as_i64().unwrap();
+        assert_eq!(row["endedMs"].as_i64().unwrap() - started, 1000);
     }
 
     fn two_runs(root: &Path) -> Vec<String> {
