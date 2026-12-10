@@ -253,8 +253,10 @@ impl Client {
             match attempt {
                 Ok(tcp) => {
                     info.connection_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+                    // The peer is the address just connected to, so it needs no system call.
+                    // The source does: a later request on this connection may capture it.
                     info.source = tcp.local_addr().ok();
-                    info.destination = tcp.peer_addr().ok();
+                    info.destination = Some(address);
                     let _ = tcp.set_nodelay(true);
                     self.dns(settings).names.borrow_mut().insert(key, address);
                     let mapped = settings.hosts.get(origin.host.as_ref());

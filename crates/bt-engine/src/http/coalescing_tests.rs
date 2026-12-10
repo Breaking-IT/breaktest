@@ -207,6 +207,34 @@ fn h2_preflight_sends_cors_headers_without_content_length() {
 }
 
 #[test]
+fn a_connection_opened_without_capture_reports_its_addresses_once_captured() {
+    run(async {
+        let server = server(&["a.test"], false, false).await;
+        let client = client(&server, false);
+        client.capture.set(false);
+        client
+            .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+            .await
+            .unwrap();
+        // A check on request headers turns capture on for one request only.
+        client.capture.set(true);
+        let response = client
+            .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+            .await
+            .unwrap();
+        let stats = response.stats.unwrap();
+        assert!(stats.reused);
+        let source = stats.connection.source.expect("source address");
+        assert!(source.ip().is_loopback() && source.port() != 0);
+        assert_eq!(
+            stats.connection.destination,
+            Some(std::net::SocketAddr::from(([127, 0, 0, 1], server.port)))
+        );
+        assert_eq!(server.connections.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
 fn coalesces_verified_names_with_and_without_capture() {
     run(async {
         for capture in [false, true] {
