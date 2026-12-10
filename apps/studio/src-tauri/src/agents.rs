@@ -159,8 +159,12 @@ pub fn command(executable: &Path) -> Command {
 
 impl Agent {
     pub fn executable(&self) -> Option<PathBuf> {
+        self.executable_in(&AGENT_PATH)
+    }
+
+    fn executable_in(&self, path: &std::ffi::OsStr) -> Option<PathBuf> {
         for name in &self.commands {
-            for dir in std::env::split_paths(&*AGENT_PATH).filter(|p| p.is_absolute()) {
+            for dir in std::env::split_paths(path).filter(|p| p.is_absolute()) {
                 let candidate = dir.join(name);
                 if !runnable(&candidate) {
                     continue;
@@ -173,7 +177,9 @@ impl Agent {
                     _ => return Some(candidate),
                 };
                 if command(&candidate).arg("--help").output().is_ok_and(|out| {
-                    out.status.success() && String::from_utf8_lossy(&out.stdout).contains(marker)
+                    out.status.success()
+                        && (String::from_utf8_lossy(&out.stdout).contains(marker)
+                            || String::from_utf8_lossy(&out.stderr).contains(marker))
                 }) {
                     return Some(candidate);
                 }
@@ -229,6 +235,36 @@ mod node_tests {
             node_for_engine(Some(std::ffi::OsStr::new(""))),
             node_for_engine(None)
         );
+    }
+
+    #[test]
+    fn agy_help_on_stderr_is_discovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let editor = dir.path().join("editor");
+        let failing = dir.path().join("failing");
+        let cli = dir.path().join("cli");
+        for folder in [&editor, &failing, &cli] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        bt_test_support::write_script(
+            &editor.join("agy"),
+            "#!/bin/sh\necho 'Antigravity Editor'\n",
+        );
+        bt_test_support::write_script(
+            &failing.join("agy"),
+            "#!/bin/sh\necho '--output-format' >&2\nexit 1\n",
+        );
+        bt_test_support::write_script(
+            &cli.join("agy"),
+            "#!/bin/sh\necho 'Usage of agy:\n  --output-format' >&2\n",
+        );
+
+        let antigravity = find("antigravity").unwrap();
+        let path = std::env::join_paths([&editor, &failing, &cli]).unwrap();
+        assert_eq!(antigravity.executable_in(&path), Some(cli.join("agy")));
+
+        let no_cli = std::env::join_paths([&editor, &failing]).unwrap();
+        assert_eq!(antigravity.executable_in(&no_cli), None);
     }
 }
 
