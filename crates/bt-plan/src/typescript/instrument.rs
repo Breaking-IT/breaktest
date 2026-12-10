@@ -299,7 +299,8 @@ const HTTP_NEEDS_BODY: u8 = 1 << 0;
 const HTTP_NEEDS_HEADERS: u8 = 1 << 1;
 const HTTP_NEEDS_REQUEST: u8 = 1 << 2;
 const HTTP_NEEDS_EXTRACTED: u8 = 1 << 3;
-const HTTP_NEEDS_ALL: u8 = HTTP_NEEDS_BODY | HTTP_NEEDS_HEADERS | HTTP_NEEDS_REQUEST | HTTP_NEEDS_EXTRACTED;
+const HTTP_NEEDS_ALL: u8 =
+    HTTP_NEEDS_BODY | HTTP_NEEDS_HEADERS | HTTP_NEEDS_REQUEST | HTTP_NEEDS_EXTRACTED;
 
 fn socket_metadata_field(name: &str) -> bool {
     matches!(name, "ok" | "status" | "size" | "duration" | "latency")
@@ -619,8 +620,10 @@ impl<'a> Visit<'a> for Scan<'_> {
                     _ => None,
                 };
                 if let Some(mask) = mask {
-                    self.response_uses
-                        .insert((call.span.start, call.span.end), ResponseUse::HttpMask(mask));
+                    self.response_uses.insert(
+                        (call.span.start, call.span.end),
+                        ResponseUse::HttpMask(mask),
+                    );
                 }
             }
             // A direct metadata read cannot expose the UDP body. Keep the regular

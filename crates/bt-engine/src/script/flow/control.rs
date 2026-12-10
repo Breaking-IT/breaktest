@@ -173,7 +173,9 @@ fn decode_sleep(source: &str, plain_string: bool) -> Result<crate::program::Dela
         let value: serde_json::Value =
             serde_json::from_str(source).map_err(|e| format!("invalid sleep delay: {e}"))?;
         match value.as_str() {
-            Some(text) => ShapedDelay::Fixed(bt_plan::duration::Dur(bt_plan::duration::parse(text)?)),
+            Some(text) => {
+                ShapedDelay::Fixed(bt_plan::duration::Dur(bt_plan::duration::parse(text)?))
+            }
             None => serde_json::from_value::<ShapedDelay>(value)
                 .map_err(|e| format!("invalid sleep delay: {e}"))?,
         }

@@ -135,7 +135,10 @@ pub(in crate::script) fn send_callback(
         path,
         options,
         binary_body,
-        response_mask: args.get(9).int32_value(scope).map_or(15, |v| (v & 15) as u8),
+        response_mask: args
+            .get(9)
+            .int32_value(scope)
+            .map_or(15, |v| (v & 15) as u8),
         after,
         tx,
         retry,
