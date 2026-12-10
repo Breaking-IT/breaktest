@@ -152,7 +152,7 @@ pub(super) fn scatter(
     let scan: Box<dyn Fn(&mut dyn FnMut(i64, bool, Option<i64>)) -> Result<()>> =
         match kind.as_str() {
             "transaction" => {
-                Box::new(|visit| Ok(db.visit_transaction_timings(id, start, end, name, visit)?))
+                Box::new(|visit| db.visit_transaction_timings(id, start, end, name, visit))
             }
             "request" | "custom" => {
                 // A request and a custom sample may share a name: the store marks a custom
@@ -164,7 +164,7 @@ pub(super) fn scatter(
                             && transaction == parent.as_deref()
                             && (code == Some("CUSTOM")) == custom
                     };
-                    Ok(db.visit_series_timings(id, start, end, wanted, visit)?)
+                    db.visit_series_timings(id, start, end, wanted, visit)
                 })
             }
             _ => return Err("Unknown scatter series kind".into()),
