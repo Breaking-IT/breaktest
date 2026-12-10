@@ -112,6 +112,9 @@ impl<'p> User<'p> {
                     discard,
                 ));
             }
+            if remember && next.request.static_headers.is_none() {
+                next.request.refresh_static_headers();
+            }
             let next = Rc::new(next);
             // Values too large to be worth comparing on every call are not kept.
             if remember {
@@ -271,6 +274,7 @@ impl<'p> User<'p> {
                     None => return Ok(false),
                 }
             }
+            shape.request.static_headers = None;
         }
         if kept.keys.iter().any(|key| key == "json") {
             let Some(json) = get("json") else {

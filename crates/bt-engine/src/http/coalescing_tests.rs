@@ -155,7 +155,7 @@ fn request(server: &Server, host: &str) -> Prepared {
         is_preflight: false,
         method: Method::GET,
         url: format!("https://{host}:{}/", server.port).parse().unwrap(),
-        headers: vec![],
+        headers: Default::default(),
         body: Bytes::new(),
         keep_alive: true,
         connect_timeout: None,

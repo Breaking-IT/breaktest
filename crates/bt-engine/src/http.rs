@@ -359,6 +359,164 @@ fn attempted_peer(address: SocketAddr) {
     let _ = ATTEMPTED_PEER.try_with(|peer| peer.set(Some(address)));
 }
 
+/// Request headers, either shared from a compiled static template or owned when dynamic/mutated.
+#[derive(Clone, Debug)]
+pub enum PreparedHeaders {
+    Shared(Arc<[(HeaderName, HeaderValue)]>),
+    Owned(Vec<(HeaderName, HeaderValue)>),
+}
+
+impl Default for PreparedHeaders {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
+}
+
+impl From<Vec<(HeaderName, HeaderValue)>> for PreparedHeaders {
+    fn from(headers: Vec<(HeaderName, HeaderValue)>) -> Self {
+        Self::Owned(headers)
+    }
+}
+
+impl std::ops::Deref for PreparedHeaders {
+    type Target = [(HeaderName, HeaderValue)];
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(slice) => slice,
+            Self::Owned(vec) => vec,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a PreparedHeaders {
+    type Item = &'a (HeaderName, HeaderValue);
+    type IntoIter = std::slice::Iter<'a, (HeaderName, HeaderValue)>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl FromIterator<(HeaderName, HeaderValue)> for PreparedHeaders {
+    fn from_iter<T: IntoIterator<Item = (HeaderName, HeaderValue)>>(iter: T) -> Self {
+        Self::Owned(iter.into_iter().collect())
+    }
+}
+
+impl PreparedHeaders {
+    pub fn clear(&mut self) {
+        match self {
+            Self::Owned(vec) => vec.clear(),
+            Self::Shared(_) => *self = Self::Owned(Vec::new()),
+        }
+    }
+
+    pub fn to_mut(&mut self) -> &mut Vec<(HeaderName, HeaderValue)> {
+        if let Self::Shared(slice) = self {
+            let owned = slice.to_vec();
+            *self = Self::Owned(owned);
+        }
+        match self {
+            Self::Owned(vec) => vec,
+            Self::Shared(_) => unreachable!(),
+        }
+    }
+
+    pub fn push(&mut self, item: (HeaderName, HeaderValue)) {
+        self.to_mut().push(item);
+    }
+
+    pub fn retain<F>(&mut self, mut f: F)
+    where
+        F: FnMut(&(HeaderName, HeaderValue)) -> bool,
+    {
+        if self.iter().all(&mut f) {
+            return;
+        }
+        self.to_mut().retain(f);
+    }
+
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, (HeaderName, HeaderValue)> {
+        self.to_mut().iter_mut()
+    }
+}
+
+/// Request URL, either shared from a cached `KeptUrl` (with lazily cached `http::Uri`) or owned.
+#[derive(Clone, Debug)]
+pub struct PreparedUrl(PreparedUrlInner);
+
+#[derive(Clone, Debug)]
+enum PreparedUrlInner {
+    Shared(Arc<crate::program::KeptUrl>),
+    Owned(Url),
+}
+
+impl From<Url> for PreparedUrl {
+    fn from(url: Url) -> Self {
+        Self(PreparedUrlInner::Owned(url))
+    }
+}
+
+impl std::str::FromStr for PreparedUrl {
+    type Err = url::ParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Url::parse(s).map(|url| Self(PreparedUrlInner::Owned(url)))
+    }
+}
+
+impl std::fmt::Display for PreparedUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&**self, f)
+    }
+}
+
+impl std::ops::Deref for PreparedUrl {
+    type Target = Url;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match &self.0 {
+            PreparedUrlInner::Shared(kept) => &kept.url,
+            PreparedUrlInner::Owned(url) => url,
+        }
+    }
+}
+
+impl std::ops::DerefMut for PreparedUrl {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.to_mut()
+    }
+}
+
+impl PreparedUrl {
+    pub(crate) fn shared(kept: Arc<crate::program::KeptUrl>) -> Self {
+        Self(PreparedUrlInner::Shared(kept))
+    }
+
+    pub(crate) fn owned(url: Url) -> Self {
+        Self(PreparedUrlInner::Owned(url))
+    }
+
+    #[inline]
+    pub(crate) fn cached_uri(&self) -> Option<&http::Uri> {
+        match &self.0 {
+            PreparedUrlInner::Shared(kept) => kept.uri(),
+            PreparedUrlInner::Owned(_) => None,
+        }
+    }
+
+    pub(crate) fn to_mut(&mut self) -> &mut Url {
+        if let PreparedUrlInner::Shared(kept) = &self.0 {
+            let owned = kept.url.clone();
+            self.0 = PreparedUrlInner::Owned(owned);
+        }
+        match &mut self.0 {
+            PreparedUrlInner::Owned(url) => url,
+            PreparedUrlInner::Shared(_) => unreachable!(),
+        }
+    }
+}
+
 pub struct Prepared {
     pub is_preflight: bool,
     pub header_names: Option<Arc<HashMap<HeaderName, String>>>,
@@ -367,8 +525,8 @@ pub struct Prepared {
     /// Accumulated queue time, including redirects, excluded from sample timing.
     pub queued: std::cell::Cell<Duration>,
     pub method: Method,
-    pub url: Url,
-    pub headers: Vec<(HeaderName, HeaderValue)>,
+    pub url: PreparedUrl,
+    pub headers: PreparedHeaders,
     pub body: Bytes,
     /// Keep the connection open afterwards.
     pub keep_alive: bool,
@@ -386,7 +544,7 @@ impl Prepared {
             is_preflight: true,
             method: Method::OPTIONS,
             url: self.url.clone(),
-            headers: preflight::headers(self, flow_base, cors),
+            headers: PreparedHeaders::Owned(preflight::headers(self, flow_base, cors)),
             body: Bytes::new(),
             credentials: None,
             header_names: None,

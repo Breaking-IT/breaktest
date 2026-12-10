@@ -64,17 +64,11 @@ pub struct Backgrounds<'p> {
     waker: RefCell<Option<Waker>>,
     /// A branch ended the iteration: 1 before the main flow's next step, 2 at once.
     end_iteration: Cell<u8>,
-    cut: Notify,
-    /// `keep` branches survive the iteration; not when the next iteration is a new user.
-    pub keep: Cell<bool>,
 }
 
 impl<'p> Backgrounds<'p> {
     pub fn new() -> Self {
-        Backgrounds {
-            keep: Cell::new(true),
-            ..Default::default()
-        }
+        Self::default()
     }
 
     fn wake(&self) {
@@ -94,6 +88,9 @@ impl<'p> Backgrounds<'p> {
 
     /// Polls every branch once; branches started meanwhile are polled too.
     fn poll(&self, cx: &mut Context<'_>) {
+        if self.futures.borrow().is_empty() && self.branches.borrow().is_empty() {
+            return;
+        }
         {
             let mut waker = self.waker.borrow_mut();
             if !waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
@@ -134,18 +131,6 @@ impl<'p> Backgrounds<'p> {
         }
     }
 
-    async fn cut(&self) {
-        loop {
-            let notified = self.cut.notified();
-            let mut notified = std::pin::pin!(notified);
-            notified.as_mut().enable();
-            if self.end_iteration.get() == 2 {
-                return;
-            }
-            notified.await;
-        }
-    }
-
     /// Drops every branch without waiting; the last resort when a user goes away.
     pub fn clear(&self) {
         let futures = std::mem::take(&mut *self.futures.borrow_mut());
@@ -180,7 +165,7 @@ impl<'p> std::ops::Deref for Held<'p> {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        if let Some(background) = &self.0.background {
+        if let Some(background) = self.0.background.get() {
             background.clear();
         }
     }
@@ -190,9 +175,12 @@ impl<'p> User<'p> {
     /// Runs `main` while this user's background branches run beside it.
     /// The caller owns the pinned flow, so this driver only stores a reference across polls.
     pub async fn drive<F: std::future::Future>(&self, mut main: Pin<&mut F>) -> F::Output {
-        let Some(background) = &self.background else {
+        let Some(background) = self.background.get() else {
             return main.await;
         };
+        if background.futures.borrow().is_empty() && background.branches.borrow().is_empty() {
+            return main.await;
+        }
         std::future::poll_fn(|cx| {
             if let Poll::Ready(value) = main.as_mut().poll(cx) {
                 return Poll::Ready(value);
@@ -207,7 +195,7 @@ impl<'p> User<'p> {
     /// ended.
     #[inline]
     pub(super) fn interrupted(&self) -> Option<Abort> {
-        let background = self.background.as_ref()?;
+        let background = self.background.get()?;
         match BRANCH.try_with(|branch| branch.stop.get()) {
             Ok(true) => Some(Abort::StopUser),
             Ok(false) => None,
@@ -221,7 +209,7 @@ impl<'p> User<'p> {
         if let Some(abort) = self.attempt_failed() {
             return Err(abort);
         }
-        if self.background.is_some()
+        if self.background.get().is_some()
             && let Ok(branch) = BRANCH.try_with(Rc::clone)
         {
             if branch.on_error == BackgroundError::Continue {
@@ -235,7 +223,7 @@ impl<'p> User<'p> {
 
     /// Sleeps, or in a branch until the branch is told to stop.
     pub(super) async fn sleep(&self, duration: Duration) {
-        if self.background.is_some()
+        if self.background.get().is_some()
             && let Ok(branch) = BRANCH.try_with(Rc::clone)
         {
             let notified = branch.interrupt.notified();
@@ -320,57 +308,82 @@ impl<'p> User<'p> {
         &self,
         main: impl std::future::Future<Output = Result<(), Abort>>,
     ) -> Result<(), Abort> {
-        let Some(background) = &self.background else {
-            return main.await;
-        };
-        self.drive(std::pin::pin!(async {
+        if let Some(background) = self.background.get() {
             background.end_iteration.set(0);
-            let result = tokio::select! {
-                biased;
-                _ = background.cut() => Err(Abort::NextIteration),
-                result = main => result,
-            };
-            let keep = background.keep.get();
-            let branches: Vec<Rc<Branch>> = background
-                .branches
-                .borrow()
-                .iter()
-                .filter(|b| !b.done.get())
-                .cloned()
-                .collect();
-            let mut waits = Vec::new();
-            for branch in branches {
-                let end = if self.run_stopped() {
-                    BackgroundEnd::Wait
-                } else {
-                    match branch.on_iteration_end {
-                        BackgroundEnd::Keep if keep => continue,
-                        BackgroundEnd::Keep if branch.on_test_end == BackgroundFinal::Cancel => {
-                            BackgroundEnd::Cancel
-                        }
-                        BackgroundEnd::Keep => BackgroundEnd::Stop,
-                        end => end,
-                    }
-                };
-                match end {
-                    BackgroundEnd::Stop => background.stop(&branch, false),
-                    BackgroundEnd::Cancel => background.stop(&branch, true),
-                    BackgroundEnd::Wait | BackgroundEnd::Keep => {}
+        }
+        let result = {
+            let mut main = std::pin::pin!(main);
+            std::future::poll_fn(|cx| {
+                if let Some(background) = self.background.get()
+                    && background.end_iteration.get() == 2
+                {
+                    return Poll::Ready(Err(Abort::NextIteration));
                 }
-                waits.push(branch);
-            }
-            background.wait(&waits).await;
+                if let Poll::Ready(value) = main.as_mut().poll(cx) {
+                    return Poll::Ready(value);
+                }
+                if let Some(background) = self.background.get() {
+                    background.poll(cx);
+                    if background.end_iteration.get() == 2 {
+                        return Poll::Ready(Err(Abort::NextIteration));
+                    }
+                }
+                Poll::Pending
+            })
+            .await
+        };
+        let Some(background) = self.background.get() else {
+            return result;
+        };
+        if background.branches.borrow().is_empty() {
             background.end_iteration.set(0);
-            result
-        }))
-        .await
+            return result;
+        }
+        let keep = self.keep_background.get();
+        let branches: Vec<Rc<Branch>> = background
+            .branches
+            .borrow()
+            .iter()
+            .filter(|b| !b.done.get())
+            .cloned()
+            .collect();
+        let mut waits = Vec::new();
+        for branch in branches {
+            let end = if self.run_stopped() {
+                BackgroundEnd::Wait
+            } else {
+                match branch.on_iteration_end {
+                    BackgroundEnd::Keep if keep => continue,
+                    BackgroundEnd::Keep if branch.on_test_end == BackgroundFinal::Cancel => {
+                        BackgroundEnd::Cancel
+                    }
+                    BackgroundEnd::Keep => BackgroundEnd::Stop,
+                    end => end,
+                }
+            };
+            match end {
+                BackgroundEnd::Stop => background.stop(&branch, false),
+                BackgroundEnd::Cancel => background.stop(&branch, true),
+                BackgroundEnd::Wait | BackgroundEnd::Keep => {}
+            }
+            waits.push(branch);
+        }
+        if !waits.is_empty() {
+            self.drive(std::pin::pin!(background.wait(&waits))).await;
+        }
+        background.end_iteration.set(0);
+        result
     }
 
     /// Ends every branch as its `onTestEnd` says, or at once.
     pub async fn end_background(&self, at_once: bool) {
-        let Some(background) = &self.background else {
+        let Some(background) = self.background.get() else {
             return;
         };
+        if background.branches.borrow().is_empty() {
+            background.clear();
+            return;
+        }
         let branches: Vec<Rc<Branch>> = background
             .branches
             .borrow()
@@ -384,7 +397,9 @@ impl<'p> User<'p> {
                 at_once || (!self.run_stopped() && branch.on_test_end == BackgroundFinal::Cancel),
             );
         }
-        self.drive(std::pin::pin!(background.wait(&branches))).await;
+        if !branches.is_empty() {
+            self.drive(std::pin::pin!(background.wait(&branches))).await;
+        }
         background.clear();
     }
 }
@@ -399,8 +414,7 @@ impl<'p> User<'p> {
     ) -> Result<String, String> {
         let background = self
             .background
-            .as_ref()
-            .ok_or("background engine unavailable")?;
+            .get_or_init(|| Box::new(Backgrounds::new()));
         let me = self.me.upgrade().ok_or("background user unavailable")?;
         let key_text = options.get("key").and_then(serde_json::Value::as_str);
         let key = key_text.map(|name| {
@@ -447,7 +461,7 @@ impl<'p> User<'p> {
             }
             if own.failed.get()
                 && !own.stop.get()
-                && let Some(background) = &me.background
+                && let Some(background) = me.background.get()
             {
                 match own.on_error {
                     BackgroundError::EndIteration => background
@@ -455,7 +469,7 @@ impl<'p> User<'p> {
                         .set(background.end_iteration.get().max(1)),
                     BackgroundError::EndIterationNow => {
                         background.end_iteration.set(2);
-                        background.cut.notify_waiters();
+                        background.wake();
                     }
                     _ => {}
                 }
@@ -476,8 +490,8 @@ impl<'p> User<'p> {
     ) -> Result<(), String> {
         let background = self
             .background
-            .as_ref()
-            .ok_or("background engine unavailable")?;
+            .get()
+            .ok_or("unknown background key")?;
         let key = self
             .js_background_keys
             .borrow()

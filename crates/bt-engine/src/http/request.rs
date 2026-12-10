@@ -35,9 +35,14 @@ impl Client {
                 .entry(http::header::CONTENT_LENGTH)
                 .or_insert_with(|| request.body.len().into());
         }
+        let uri = match request.url.cached_uri() {
+            Some(uri) => uri.clone(),
+            None => http::Uri::try_from(request.url.as_str())
+                .map_err(|e| format!("invalid request: {e}"))?,
+        };
         let mut built = Request::builder()
             .method(request.method.clone())
-            .uri(request.url.as_str())
+            .uri(uri)
             .version(http::Version::HTTP_2)
             .body(request.body.clone())
             .map_err(|e| format!("invalid request: {e}"))?;

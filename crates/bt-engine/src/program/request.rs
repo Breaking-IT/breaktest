@@ -19,6 +19,9 @@ pub struct Request {
     pub(crate) parsed_url: ParsedUrl,
     pub query: Vec<(String, Tpl)>,
     pub headers: Vec<(HeaderName, HeaderTemplate)>,
+    /// Pre-resolved headers when every entry in `headers` is a `HeaderTemplate::Literal`.
+    /// Shared via `Arc` into `PreparedHeaders::Shared` to skip per-request Vec alloc and header clones.
+    pub(crate) static_headers: Option<Arc<[(HeaderName, http::HeaderValue)]>>,
     pub body: Body,
     pub extract: Arc<[Extractor]>,
     pub checks: Arc<[Check]>,
@@ -41,20 +44,44 @@ pub struct Request {
     pub version: Option<m::HttpVersion>,
 }
 
+/// Cached parsed URL and lazily-parsed `http::Uri` (computed only for HTTP/2 and HTTP/3).
+#[derive(Debug)]
+pub(crate) struct KeptUrl {
+    text: Box<str>,
+    pub(crate) url: url::Url,
+    uri: std::sync::OnceLock<Option<http::Uri>>,
+}
+
+impl KeptUrl {
+    pub(crate) fn new(text: Box<str>, url: url::Url) -> Self {
+        Self {
+            text,
+            url,
+            uri: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn uri(&self) -> Option<&http::Uri> {
+        self.uri
+            .get_or_init(|| http::Uri::try_from(self.url.as_str()).ok())
+            .as_ref()
+    }
+}
+
 /// What a template without variable parts parses to, with the text it was parsed from. A
 /// request's address is parsed again for every send otherwise, host processing included; this
 /// keeps the result from the second send on (an address used once is not worth keeping).
 #[derive(Default)]
 pub(crate) struct ParsedUrl {
     seen: std::sync::atomic::AtomicBool,
-    url: std::sync::OnceLock<(Box<str>, url::Url)>,
+    url: std::sync::OnceLock<Arc<KeptUrl>>,
 }
 
 #[cfg(test)]
 impl ParsedUrl {
     /// The text of the kept URL.
     pub(crate) fn kept_text(&self) -> Option<&str> {
-        self.url.get().map(|(text, _)| &**text)
+        self.url.get().map(|kept| &*kept.text)
     }
 }
 
@@ -69,7 +96,24 @@ impl Clone for ParsedUrl {
     }
 }
 
+pub(crate) fn build_static_headers(
+    headers: &[(HeaderName, HeaderTemplate)],
+) -> Option<Arc<[(HeaderName, http::HeaderValue)]>> {
+    let mut out = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let HeaderTemplate::Literal(value) = value else {
+            return None;
+        };
+        out.push((name.clone(), value.clone()));
+    }
+    Some(out.into())
+}
+
 impl Request {
+    pub(crate) fn refresh_static_headers(&mut self) {
+        self.static_headers = build_static_headers(&self.headers);
+    }
+
     /// Rebinding already resolved the path and query. Keep that parse for the send.
     pub(crate) fn set_resolved_url(&mut self, url: url::Url) {
         let text = url.as_str();
@@ -77,7 +121,7 @@ impl Request {
             .parsed_url
             .url
             .get()
-            .is_some_and(|(key, _)| &**key == text)
+            .is_some_and(|kept| &*kept.text == text)
             && matches!(self.url.0.as_slice(), [Seg::Text(current)] if &**current == text)
         {
             return;
@@ -85,33 +129,47 @@ impl Request {
         self.url = Tpl::literal(text);
         self.parsed_url = ParsedUrl {
             seen: true.into(),
-            url: (Box::from(text), url).into(),
+            url: Arc::new(KeptUrl::new(Box::from(text), url)).into(),
         };
     }
 
     /// The parsed address when the template has no variable parts; None when it has some.
+    #[cfg(test)]
     pub(crate) fn literal_url(&self) -> Option<Result<url::Url, String>> {
+        self.literal_prepared_url()
+            .map(|res| res.map(|u| (*u).clone()))
+    }
+
+    /// Like `literal_url`, returning a shared `PreparedUrl::Shared` without cloning `Url`
+    /// once cached.
+    pub(crate) fn literal_prepared_url(&self) -> Option<Result<crate::http::PreparedUrl, String>> {
         let [Seg::Text(text)] = self.url.0.as_slice() else {
             return None;
         };
         let kept = self.parsed_url.url.get();
-        if let Some((kept, url)) = kept
-            && **kept == **text
+        if let Some(kept) = kept
+            && *kept.text == **text
         {
-            return Some(Ok(url.clone()));
+            return Some(Ok(crate::http::PreparedUrl::shared(kept.clone())));
         }
         let parsed = url::Url::parse(text).map_err(|e| format!("`{text}` is not a valid URL: {e}"));
         // A kept URL of other text cannot be replaced from here: it stays until a reset.
-        if let Ok(url) = &parsed
-            && kept.is_none()
-            && self
-                .parsed_url
-                .seen
-                .swap(true, std::sync::atomic::Ordering::Relaxed)
-        {
-            let _ = self.parsed_url.url.set((text.clone(), url.clone()));
+        match parsed {
+            Ok(url) => {
+                if kept.is_none()
+                    && self
+                        .parsed_url
+                        .seen
+                        .swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    let arc = Arc::new(KeptUrl::new(text.clone(), url));
+                    let stored = self.parsed_url.url.get_or_init(|| arc);
+                    return Some(Ok(crate::http::PreparedUrl::shared(stored.clone())));
+                }
+                Some(Ok(crate::http::PreparedUrl::owned(url)))
+            }
+            Err(e) => Some(Err(e)),
         }
-        Some(parsed)
     }
 }
 
@@ -251,6 +309,7 @@ impl Compiler<'_> {
             url: self.tpl(&target),
             parsed_url: ParsedUrl::default(),
             query: Vec::new(),
+            static_headers: build_static_headers(&headers),
             headers,
             body: Body::None,
             extract: Vec::new().into(),

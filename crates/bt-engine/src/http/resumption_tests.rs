@@ -131,7 +131,7 @@ async fn try_get(client: &Client, server: &Server) -> Result<u16, String> {
         is_preflight: false,
         method: Method::GET,
         url: format!("https://a.test:{}/", server.port).parse().unwrap(),
-        headers: vec![],
+        headers: Default::default(),
         body: Bytes::new(),
         keep_alive: true,
         connect_timeout: None,

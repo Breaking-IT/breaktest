@@ -3,6 +3,12 @@
 
 use super::*;
 
+enum ExchangeOutcome {
+    Done(Response),
+    Retry(Duration),
+    Misdirected(Duration),
+}
+
 impl Client {
     /// Sends a request and reads the whole response, following redirects when asked.
     /// `request` is left as it was last sent, so after a redirect it holds the final URL.
@@ -23,6 +29,18 @@ impl Client {
         follow: bool,
         started: Instant,
     ) -> Result<Response, String> {
+        self.send_from_with_peer(request, mode, follow, started, true)
+            .await
+    }
+
+    pub(crate) async fn send_from_with_peer(
+        &self,
+        request: &mut Prepared,
+        mode: BodyMode,
+        follow: bool,
+        started: Instant,
+        capture_peer: bool,
+    ) -> Result<Response, String> {
         let mut connect = None;
         let mut sent = 0;
         let mut received = 0;
@@ -30,8 +48,11 @@ impl Client {
         let mut first_started = None;
         let mut challenged = false;
         for _ in 0..10 {
-            let _ = ATTEMPTED_PEER.try_with(|peer| peer.set(None));
-            let mut response = std::pin::pin!(self.once(request, mode, started)).await?;
+            if capture_peer {
+                let _ = ATTEMPTED_PEER.try_with(|peer| peer.set(None));
+            }
+            let mut response =
+                std::pin::pin!(self.once(request, mode, started, capture_peer)).await?;
             elapsed += response.elapsed;
             first_started =
                 first_started.or(response.stats.as_ref().and_then(|stats| stats.started));
@@ -92,7 +113,7 @@ impl Client {
                             .headers
                             .retain(|(name, _)| name != http::header::AUTHORIZATION);
                     }
-                    request.url = next;
+                    request.url = PreparedUrl::owned(next);
                 }
                 _ => {
                     response.elapsed = elapsed;
@@ -116,6 +137,7 @@ impl Client {
         request: &Prepared,
         mode: BodyMode,
         started: Instant,
+        capture_peer: bool,
     ) -> Result<Response, String> {
         let settings = request.route.as_deref().unwrap_or(&self.settings);
         let ntlm = request.credentials.as_ref().filter(|c| {
@@ -231,13 +253,14 @@ impl Client {
                     }
                 };
                 connecting.set(false);
-                if let Some(peer) = conn.info.destination {
+                if capture_peer
+                    && let Some(peer) = conn.info.destination
+                {
                     attempted_peer(peer);
                 }
                 // A reused connection's `begin` is read where sending starts, except for
                 // HTTP/3, which retries from it before that.
-                let mut begin = if connect.is_none() && matches!(&conn.transport, Transport::H3(_))
-                {
+                let begin = if connect.is_none() && matches!(&conn.transport, Transport::H3(_)) {
                     Instant::now()
                 } else {
                     conn.started
@@ -311,292 +334,56 @@ impl Client {
                         Err(message) => return Err(message),
                     }
                 }
-                if let Transport::Lean(lean) = &mut conn.transport {
-                    let mut headers = self.headers(request, &origin, true, true)?;
-                    let close_after_reply =
-                        headers
-                            .get_all(http::header::CONNECTION)
-                            .iter()
-                            .any(|value| {
-                                value
-                                    .as_bytes()
-                                    .split(|b| *b == b',')
-                                    .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"close"))
-                            });
-                    if ntlm.is_some() {
-                        headers.remove(http::header::CONNECTION);
-                    }
-                    let mut head =
-                        Self::http11_head(request, &origin, settings, &headers, request.body.len());
-                    let capture = self.capture.get();
-                    if connect.is_none() {
-                        begin = Instant::now();
-                    }
-                    stats.started = Some(begin);
-                    // The gap is only reported with a capture.
-                    if capture {
-                        stats.sending(begin.elapsed());
-                    }
-                    match lean
-                        .exchange(
-                            &self.net.buffers,
-                            &head,
-                            &request.body,
-                            request.method == Method::HEAD,
+                if matches!(&conn.transport, Transport::Lean(_)) {
+                    match self
+                        .exchange_h11(
+                            &mut conn,
+                            &origin,
+                            settings,
+                            request,
+                            ntlm,
                             mode,
-                            capture,
+                            connect,
+                            connect_timeout,
+                            begin,
+                            stats,
+                            &connecting,
+                            prior,
                         )
-                        .await
+                        .await?
                     {
-                        Ok(mut reply) => {
-                            if let Some(credentials) = ntlm
-                                && reply.status == 401
-                                && ntlm_auth::offered(&reply.headers)
-                            {
-                                // The bare 401 may close its socket. Only Types 1, 2 and 3
-                                // are tied to the same physical connection.
-                                if lean.closed {
-                                    connecting.set(true);
-                                    let fresh = tokio::time::timeout(
-                                        connect_timeout,
-                                        Box::pin(self.connect(&origin, settings)),
-                                    )
-                                    .await
-                                    .map_err(|_| "NTLM reconnect timed out")??;
-                                    connecting.set(false);
-                                    let Transport::Lean(socket) = fresh.transport else {
-                                        unreachable!("NTLM requires HTTP/1.1")
-                                    };
-                                    *lean = socket;
-                                    conn.info = fresh.info;
-                                }
-                                (reply, head) = Box::pin(self.ntlm_handshake(
-                                    request,
-                                    &origin,
-                                    settings,
-                                    lean,
-                                    mode,
-                                    credentials,
-                                    reply,
-                                ))
-                                .await?;
-                            }
-                            let received_in = reply.last_byte.saturating_duration_since(begin);
-                            if !request.is_preflight && self.use_cookies {
-                                self.store_cookies(&origin, request.url.path(), &reply.headers);
-                            }
-                            let latency = reply.first_byte.saturating_duration_since(begin);
-                            let want_body = mode.keeps(reply.status);
-                            let encoded = reply.body_bytes;
-                            let complete = want_body && encoded == reply.body.len() as u64;
-                            let KeptBody {
-                                body,
-                                diagnostic,
-                                unavailable: body_unavailable,
-                            } = mode.body(
-                                reply.status,
-                                &reply.headers,
-                                Bytes::from(reply.body),
-                                encoded,
-                            )?;
-                            if self.capture.get() {
-                                stats.finish(
-                                    received_in,
-                                    latency,
-                                    &reply.headers,
-                                    encoded,
-                                    mode.decoded_bytes(
-                                        &reply.headers,
-                                        encoded,
-                                        &body,
-                                        complete && body_unavailable.is_none(),
-                                    ),
-                                );
-                            }
-                            self.note_alt_svc(&origin, &reply.headers);
-                            if close_after_reply || (ntlm.is_some() && reply.status == 401) {
-                                lean.closed = true;
-                            }
-                            let (status, headers, sent, received) =
-                                (reply.status, reply.headers, reply.sent, reply.received);
+                        ExchangeOutcome::Done(response) => {
                             self.checkin(origin, conn, reused);
-                            let wire = reply.head.map(|response| Wire {
-                                protocol: "HTTP/1.1",
-                                request: String::from_utf8_lossy(&head).into_owned(),
-                                response,
-                            });
-                            return Ok(Response {
-                                elapsed: prior + received_in,
-                                stats: self.capture.get().then_some(stats),
-                                status,
-                                headers,
-                                body,
-                                diagnostic,
-                                body_unavailable,
-                                latency,
-                                connect,
-                                sent,
-                                received,
-                                http2: false,
-                                http3: false,
-                                wire,
-                            });
+                            return Ok(response);
                         }
-                        // The server may already have processed the request, even with no body.
-                        Err(Failure::ReusedConnection(_)) if request.method.is_idempotent() => {
-                            prior += begin.elapsed();
+                        ExchangeOutcome::Retry(elapsed) => {
+                            prior += elapsed;
                             continue;
                         }
-                        Err(Failure::ReusedConnection(message) | Failure::Error(message)) => {
-                            return Err(message);
-                        }
+                        ExchangeOutcome::Misdirected(_) => unreachable!(),
                     }
                 }
-                let (built, sent) = self.build_h2(request, &origin)?;
-                let sent_headers = if self.capture.get() {
-                    built.headers().clone()
-                } else {
-                    HeaderMap::new()
-                };
-                if connect.is_none() {
-                    begin = Instant::now();
-                }
-                stats.started = Some(begin);
-                if self.capture.get() {
-                    stats.sending(begin.elapsed());
-                }
-                let result = match &mut conn.transport {
-                    Transport::Lean(_) | Transport::H3(_) => {
-                        unreachable!("handled above")
+                match self
+                    .exchange_h2(
+                        &mut conn, &origin, request, mode, connect, begin, reused, attempt, stats,
+                        prior,
+                    )
+                    .await?
+                {
+                    ExchangeOutcome::Done(response) => {
+                        self.checkin(origin, conn, reused);
+                        return Ok(response);
                     }
-                    Transport::H2(sender) => sender.send(built).await,
-                };
-                let response = match result {
-                    Ok(response) => response,
-                    Err(_) if reused && attempt == 1 => {
-                        prior += begin.elapsed();
+                    ExchangeOutcome::Retry(elapsed) => {
+                        prior += elapsed;
                         continue;
                     }
-                    Err(e) => return Err(e),
-                };
-                if response.status() == http::StatusCode::MISDIRECTED_REQUEST
-                    && conn
-                        .h2_authority
-                        .as_ref()
-                        .is_some_and(|authority| authority.host != origin.host)
-                {
-                    // Dropping the body cancels this stream without closing the shared connection.
-                    // 421 explicitly permits retrying even a non-idempotent request (RFC 9110).
-                    self.dedicated.borrow_mut().insert(origin.clone());
-                    if let Some(pool) = self.idle.borrow_mut().get_mut(&origin) {
-                        pool.connections.retain(|c| {
-                            !c.h2_authority
-                                .as_ref()
-                                .is_some_and(|a| a.host != origin.host)
-                        });
-                    }
-                    prior += begin.elapsed();
-                    drop(response);
-                    force_dedicated = true;
-                    continue;
-                }
-                let mut last_received = Instant::now();
-                let latency = last_received.saturating_duration_since(begin);
-                let (parts, mut body) = response.into_parts();
-                let mut received: u64 = 20 + header_bytes(&parts.headers);
-                let want_body = mode.keeps(parts.status.as_u16());
-                let limit = mode.limit(&parts.headers);
-                let mut kept = BytesMut::new();
-                let mut encoded = 0u64;
-                // A successful CONNECT hands the connection to the caller. The HTTP
-                // sampler records the head and closes the tunnel without consuming it.
-                if request.method != Method::CONNECT || parts.status != http::StatusCode::OK {
-                    while let Some(data) = body.data().await {
-                        let data = match data {
-                            Ok(data) => data,
-                            Err(error) if error.reason() == Some(h2::Reason::NO_ERROR) => break,
-                            Err(error) => return Err(error.to_string()),
-                        };
-                        last_received = Instant::now();
-                        received += data.len() as u64;
-                        encoded += data.len() as u64;
-                        if want_body && kept.len() < limit {
-                            kept.extend_from_slice(&data[..data.len().min(limit - kept.len())]);
-                        }
-                        body.flow_control()
-                            .release_capacity(data.len())
-                            .map_err(|e| e.to_string())?;
-                    }
-                    match body.trailers().await {
-                        Ok(Some(_)) => last_received = Instant::now(),
-                        Ok(None) => {}
-                        Err(error) if error.reason() == Some(h2::Reason::NO_ERROR) => {}
-                        Err(error) => return Err(error.to_string()),
+                    ExchangeOutcome::Misdirected(elapsed) => {
+                        prior += elapsed;
+                        force_dedicated = true;
+                        continue;
                     }
                 }
-                if !request.is_preflight && self.use_cookies {
-                    self.store_cookies(&origin, request.url.path(), &parts.headers);
-                }
-                self.note_alt_svc(&origin, &parts.headers);
-                self.checkin(origin, conn, reused);
-                let received_in = last_received.saturating_duration_since(begin);
-                let complete = want_body && encoded == kept.len() as u64;
-                let KeptBody {
-                    body,
-                    diagnostic,
-                    unavailable: body_unavailable,
-                } = mode.body(
-                    parts.status.as_u16(),
-                    &parts.headers,
-                    kept.freeze(),
-                    encoded,
-                )?;
-                if self.capture.get() {
-                    stats.finish(
-                        received_in,
-                        latency,
-                        &parts.headers,
-                        encoded,
-                        mode.decoded_bytes(
-                            &parts.headers,
-                            encoded,
-                            &body,
-                            complete && body_unavailable.is_none(),
-                        ),
-                    );
-                }
-                let wire = self.capture.get().then(|| {
-                    let status = parts.status.as_u16().to_string();
-                    Wire {
-                        protocol: "HTTP/2",
-                        request: fields(
-                            &[
-                                (":method", request.method.as_str()),
-                                (":scheme", request.url.scheme()),
-                                (":authority", request.url.authority()),
-                                (":path", &request.url[url::Position::BeforePath..]),
-                            ],
-                            &sent_headers,
-                        ),
-                        response: fields(&[(":status", &status)], &parts.headers),
-                    }
-                });
-                return Ok(Response {
-                    elapsed: prior + received_in,
-                    stats: self.capture.get().then_some(stats),
-                    status: parts.status.as_u16(),
-                    headers: parts.headers,
-                    body,
-                    diagnostic,
-                    body_unavailable,
-                    latency,
-                    connect,
-                    sent,
-                    received,
-                    http2: true,
-                    http3: false,
-                    wire,
-                });
             }
         });
         let result = tokio::time::timeout(remaining, exchange).await;
@@ -612,6 +399,316 @@ impl Client {
                 crate::metrics::human(request.response_timeout)
             ))
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exchange_h11(
+        &self,
+        conn: &mut Conn,
+        origin: &Origin,
+        settings: &HttpSettings,
+        request: &Prepared,
+        ntlm: Option<&Credentials>,
+        mode: BodyMode,
+        connect: Option<Duration>,
+        connect_timeout: Duration,
+        mut begin: Instant,
+        mut stats: ResponseStats,
+        connecting: &std::cell::Cell<bool>,
+        prior: Duration,
+    ) -> Result<ExchangeOutcome, String> {
+        let Transport::Lean(lean) = &mut conn.transport else {
+            unreachable!("handled above")
+        };
+        let mut headers = self.headers(request, origin, true, true)?;
+        let close_after_reply = headers
+            .get_all(http::header::CONNECTION)
+            .iter()
+            .any(|value| {
+                value
+                    .as_bytes()
+                    .split(|b| *b == b',')
+                    .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"close"))
+            });
+        if ntlm.is_some() {
+            headers.remove(http::header::CONNECTION);
+        }
+        let mut head = Self::http11_head(request, origin, settings, &headers, request.body.len());
+        let capture = self.capture.get();
+        if connect.is_none() {
+            begin = Instant::now();
+        }
+        stats.started = Some(begin);
+        // The gap is only reported with a capture.
+        if capture {
+            stats.sending(begin.elapsed());
+        }
+        match lean
+            .exchange(
+                &self.net.buffers,
+                &head,
+                &request.body,
+                request.method == Method::HEAD,
+                mode,
+                capture,
+            )
+            .await
+        {
+            Ok(mut reply) => {
+                if let Some(credentials) = ntlm
+                    && reply.status == 401
+                    && ntlm_auth::offered(&reply.headers)
+                {
+                    // The bare 401 may close its socket. Only Types 1, 2 and 3
+                    // are tied to the same physical connection.
+                    if lean.closed {
+                        connecting.set(true);
+                        let fresh = tokio::time::timeout(
+                            connect_timeout,
+                            Box::pin(self.connect(origin, settings)),
+                        )
+                        .await
+                        .map_err(|_| "NTLM reconnect timed out")??;
+                        connecting.set(false);
+                        let Transport::Lean(socket) = fresh.transport else {
+                            unreachable!("NTLM requires HTTP/1.1")
+                        };
+                        *lean = socket;
+                        conn.info = fresh.info;
+                    }
+                    (reply, head) = Box::pin(self.ntlm_handshake(
+                        request,
+                        origin,
+                        settings,
+                        lean,
+                        mode,
+                        credentials,
+                        reply,
+                    ))
+                    .await?;
+                }
+                let received_in = reply.last_byte.saturating_duration_since(begin);
+                if !request.is_preflight && self.use_cookies {
+                    self.store_cookies(origin, request.url.path(), &reply.headers);
+                }
+                let latency = reply.first_byte.saturating_duration_since(begin);
+                let want_body = mode.keeps(reply.status);
+                let encoded = reply.body_bytes;
+                let complete = want_body && encoded == reply.body.len() as u64;
+                let KeptBody {
+                    body,
+                    diagnostic,
+                    unavailable: body_unavailable,
+                } = mode.body(
+                    reply.status,
+                    &reply.headers,
+                    Bytes::from(reply.body),
+                    encoded,
+                )?;
+                if capture {
+                    stats.finish(
+                        received_in,
+                        latency,
+                        &reply.headers,
+                        encoded,
+                        mode.decoded_bytes(
+                            &reply.headers,
+                            encoded,
+                            &body,
+                            complete && body_unavailable.is_none(),
+                        ),
+                    );
+                }
+                self.note_alt_svc(origin, &reply.headers);
+                if close_after_reply || (ntlm.is_some() && reply.status == 401) {
+                    lean.closed = true;
+                }
+                let (status, headers, sent, received) =
+                    (reply.status, reply.headers, reply.sent, reply.received);
+                let wire = reply.head.map(|response| Wire {
+                    protocol: "HTTP/1.1",
+                    request: String::from_utf8_lossy(&head).into_owned(),
+                    response,
+                });
+                Ok(ExchangeOutcome::Done(Response {
+                    elapsed: prior + received_in,
+                    stats: capture.then_some(stats),
+                    status,
+                    headers,
+                    body,
+                    diagnostic,
+                    body_unavailable,
+                    latency,
+                    connect,
+                    sent,
+                    received,
+                    http2: false,
+                    http3: false,
+                    wire,
+                }))
+            }
+            // The server may already have processed the request, even with no body.
+            Err(Failure::ReusedConnection(_)) if request.method.is_idempotent() => {
+                Ok(ExchangeOutcome::Retry(begin.elapsed()))
+            }
+            Err(Failure::ReusedConnection(message) | Failure::Error(message)) => Err(message),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exchange_h2(
+        &self,
+        conn: &mut Conn,
+        origin: &Origin,
+        request: &Prepared,
+        mode: BodyMode,
+        connect: Option<Duration>,
+        mut begin: Instant,
+        reused: bool,
+        attempt: usize,
+        mut stats: ResponseStats,
+        prior: Duration,
+    ) -> Result<ExchangeOutcome, String> {
+        let capture = self.capture.get();
+        let (built, sent) = self.build_h2(request, origin)?;
+        let sent_headers = if capture {
+            built.headers().clone()
+        } else {
+            HeaderMap::new()
+        };
+        if connect.is_none() {
+            begin = Instant::now();
+        }
+        stats.started = Some(begin);
+        if capture {
+            stats.sending(begin.elapsed());
+        }
+        let result = match &mut conn.transport {
+            Transport::Lean(_) | Transport::H3(_) => unreachable!("handled above"),
+            Transport::H2(sender) => sender.send(built).await,
+        };
+        let response = match result {
+            Ok(response) => response,
+            Err(_) if reused && attempt == 1 => {
+                return Ok(ExchangeOutcome::Retry(begin.elapsed()));
+            }
+            Err(e) => return Err(e),
+        };
+        if response.status() == http::StatusCode::MISDIRECTED_REQUEST
+            && conn
+                .h2_authority
+                .as_ref()
+                .is_some_and(|authority| authority.host != origin.host)
+        {
+            // Dropping the body cancels this stream without closing the shared connection.
+            // 421 explicitly permits retrying even a non-idempotent request (RFC 9110).
+            self.dedicated.borrow_mut().insert(origin.clone());
+            if let Some(pool) = self.idle.borrow_mut().get_mut(origin) {
+                pool.connections.retain(|c| {
+                    !c.h2_authority
+                        .as_ref()
+                        .is_some_and(|a| a.host != origin.host)
+                });
+            }
+            drop(response);
+            return Ok(ExchangeOutcome::Misdirected(begin.elapsed()));
+        }
+        let mut last_received = Instant::now();
+        let latency = last_received.saturating_duration_since(begin);
+        let (parts, mut body) = response.into_parts();
+        let mut received: u64 = 20 + header_bytes(&parts.headers);
+        let want_body = mode.keeps(parts.status.as_u16());
+        let limit = mode.limit(&parts.headers);
+        let mut kept = BytesMut::new();
+        let mut encoded = 0u64;
+        // A successful CONNECT hands the connection to the caller. The HTTP
+        // sampler records the head and closes the tunnel without consuming it.
+        if request.method != Method::CONNECT || parts.status != http::StatusCode::OK {
+            while let Some(data) = body.data().await {
+                let data = match data {
+                    Ok(data) => data,
+                    Err(error) if error.reason() == Some(h2::Reason::NO_ERROR) => break,
+                    Err(error) => return Err(error.to_string()),
+                };
+                last_received = Instant::now();
+                received += data.len() as u64;
+                encoded += data.len() as u64;
+                if want_body && kept.len() < limit {
+                    kept.extend_from_slice(&data[..data.len().min(limit - kept.len())]);
+                }
+                body.flow_control()
+                    .release_capacity(data.len())
+                    .map_err(|e| e.to_string())?;
+            }
+            match body.trailers().await {
+                Ok(Some(_)) => last_received = Instant::now(),
+                Ok(None) => {}
+                Err(error) if error.reason() == Some(h2::Reason::NO_ERROR) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        if !request.is_preflight && self.use_cookies {
+            self.store_cookies(origin, request.url.path(), &parts.headers);
+        }
+        self.note_alt_svc(origin, &parts.headers);
+        let received_in = last_received.saturating_duration_since(begin);
+        let complete = want_body && encoded == kept.len() as u64;
+        let KeptBody {
+            body,
+            diagnostic,
+            unavailable: body_unavailable,
+        } = mode.body(
+            parts.status.as_u16(),
+            &parts.headers,
+            kept.freeze(),
+            encoded,
+        )?;
+        if capture {
+            stats.finish(
+                received_in,
+                latency,
+                &parts.headers,
+                encoded,
+                mode.decoded_bytes(
+                    &parts.headers,
+                    encoded,
+                    &body,
+                    complete && body_unavailable.is_none(),
+                ),
+            );
+        }
+        let wire = capture.then(|| {
+            let status = parts.status.as_u16().to_string();
+            Wire {
+                protocol: "HTTP/2",
+                request: fields(
+                    &[
+                        (":method", request.method.as_str()),
+                        (":scheme", request.url.scheme()),
+                        (":authority", request.url.authority()),
+                        (":path", &request.url[url::Position::BeforePath..]),
+                    ],
+                    &sent_headers,
+                ),
+                response: fields(&[(":status", &status)], &parts.headers),
+            }
+        });
+        Ok(ExchangeOutcome::Done(Response {
+            elapsed: prior + received_in,
+            stats: capture.then_some(stats),
+            status: parts.status.as_u16(),
+            headers: parts.headers,
+            body,
+            diagnostic,
+            body_unavailable,
+            latency,
+            connect,
+            sent,
+            received,
+            http2: true,
+            http3: false,
+            wire,
+        }))
     }
 
     async fn exchange_h3(
@@ -639,9 +736,12 @@ impl Client {
             (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len())
                 as u64
                 + header_bytes(&headers);
-        let mut built = Request::builder()
-            .method(request.method.clone())
-            .uri(request.url.as_str());
+        let uri = match request.url.cached_uri() {
+            Some(uri) => uri.clone(),
+            None => http::Uri::try_from(request.url.as_str())
+                .map_err(|e| format!("invalid request: {e}"))?,
+        };
+        let mut built = Request::builder().method(request.method.clone()).uri(uri);
         let sent_headers = if self.capture.get() {
             headers.clone()
         } else {

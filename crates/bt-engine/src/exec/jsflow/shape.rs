@@ -142,6 +142,7 @@ impl<'p> User<'p> {
                         *value = HeaderTemplate::literal("");
                     }
                 }
+                shape.request.refresh_static_headers();
             }
             FLOW_SHAPES.with(|c| {
                 let mut c = c.borrow_mut();
@@ -158,6 +159,7 @@ impl<'p> User<'p> {
         shape.request.name = Tpl::literal(o.get("name").and_then(Value::as_str).unwrap_or(path));
         shape.request.source_path = source_path(o.get("__source"));
         shape.request.id = request_id(o);
+        let mut headers_changed = false;
         if let Some(h) = o.get("headers").and_then(Value::as_object) {
             for (k, v) in h {
                 if let Some((_, value)) = shape
@@ -167,10 +169,15 @@ impl<'p> User<'p> {
                     .find(|(n, _)| n.as_str().eq_ignore_ascii_case(k))
                 {
                     *value = HeaderTemplate::literal(&scalar(v));
+                    headers_changed = true;
                 }
             }
         }
+        let headers_before = shape.request.headers.len();
         shape.request.body = flow_body(o, &mut shape.request.headers, &self.program.script_dir)?;
+        if headers_changed || shape.request.headers.len() != headers_before {
+            shape.request.refresh_static_headers();
+        }
         Ok(shape)
     }
     fn compile_flow_shape(
@@ -327,6 +334,7 @@ impl<'p> User<'p> {
             url,
             parsed_url: Default::default(),
             query: Vec::new(),
+            static_headers: crate::program::build_static_headers(&headers),
             headers,
             body,
             extract: extract.clone().into(),

@@ -224,7 +224,8 @@ fn warm_http2_upgrades_parallel_requests_to_one_http3_session() {
             headers: vec![(
                 http::header::CONNECTION,
                 http::HeaderValue::from_static("close"),
-            )],
+            )]
+            .into(),
             body: Bytes::new(),
             keep_alive: true,
             connect_timeout: None,
@@ -354,7 +355,7 @@ fn validation_stats_keep_tls_and_endpoints_on_reused_connections() {
                 is_preflight: false,
                 method: http::Method::GET,
                 url: format!("https://127.0.0.1:{port}/").parse().unwrap(),
-                headers: Vec::new(),
+                headers: Default::default(),
                 body: Bytes::new(),
                 keep_alive: true,
                 connect_timeout: None,

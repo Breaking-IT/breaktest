@@ -143,33 +143,40 @@ struct Exchange {
 
 impl<'p> User<'p> {
     pub(super) fn prepare(&self, request: &Request) -> Result<Prepared, String> {
-        let mut url = match request.literal_url() {
+        let mut url = match request.literal_prepared_url() {
             Some(url) => url?,
             None => {
                 let target = self.render(&request.url);
-                url::Url::parse(&target)
-                    .map_err(|e| format!("`{target}` is not a valid URL: {e}"))?
+                crate::http::PreparedUrl::owned(
+                    url::Url::parse(&target)
+                        .map_err(|e| format!("`{target}` is not a valid URL: {e}"))?,
+                )
             }
         };
         if !request.query.is_empty() {
-            let mut pairs = url.query_pairs_mut();
+            let mut pairs = url.to_mut().query_pairs_mut();
             for (key, value) in &request.query {
-                pairs.append_pair(key, &self.render(value));
+                pairs.append_pair(key, &self.render_cow(value));
             }
         }
-        let mut headers = Vec::with_capacity(request.headers.len());
-        for (name, value) in &request.headers {
-            let header = match value {
-                HeaderTemplate::Literal(value) => value.clone(),
-                HeaderTemplate::Template(tpl) => {
-                    let text = self.render(tpl);
-                    HeaderValue::from_str(&text).map_err(|_| {
-                        format!("header `{name}` has a value that cannot be sent: {text:?}")
-                    })?
-                }
-            };
-            headers.push((name.clone(), header));
-        }
+        let mut headers = if let Some(shared) = &request.static_headers {
+            crate::http::PreparedHeaders::Shared(shared.clone())
+        } else {
+            let mut headers = Vec::with_capacity(request.headers.len());
+            for (name, value) in &request.headers {
+                let header = match value {
+                    HeaderTemplate::Literal(value) => value.clone(),
+                    HeaderTemplate::Template(tpl) => {
+                        let text = self.render_cow(tpl);
+                        HeaderValue::from_str(&text).map_err(|_| {
+                            format!("header `{name}` has a value that cannot be sent: {text:?}")
+                        })?
+                    }
+                };
+                headers.push((name.clone(), header));
+            }
+            crate::http::PreparedHeaders::Owned(headers)
+        };
         // Text is sent in the request's character set: UTF-8 unless the plan names another.
         let encode = |text: String| -> Vec<u8> {
             match request.encoding {
@@ -242,7 +249,15 @@ impl<'p> User<'p> {
             }
         };
         // Tell the server which character set the body is in, as a browser form does.
-        if let (Some(charset), Body::Form(_) | Body::Text(_)) = (&request.charset, &request.body) {
+        if let (Some(charset), Body::Form(_) | Body::Text(_)) = (&request.charset, &request.body)
+            && headers.iter().any(|(name, value)| {
+                *name == http::header::CONTENT_TYPE
+                    && !value
+                        .as_bytes()
+                        .windows(8)
+                        .any(|w| w.eq_ignore_ascii_case(b"charset="))
+            })
+        {
             for (name, value) in headers.iter_mut() {
                 if *name == http::header::CONTENT_TYPE
                     && !value
@@ -321,11 +336,11 @@ impl<'p> User<'p> {
         mut hook: Option<&mut dyn FnMut(&Response, &Prepared, &mut Vec<String>) -> Hooked>,
     ) -> Result<(), Abort> {
         let flow_request = hook.is_some();
-        let main_name = self.render(&request.name);
+        let main_name = self.render_cow(&request.name);
         let suffix = request.preflight_suffix.as_deref().unwrap_or("_preflight");
         let preflight_name =
             (request.preflight && !suffix.is_empty()).then(|| format!("{main_name}{suffix}"));
-        let mut name = preflight_name.as_deref().unwrap_or(&main_name);
+        let mut name: &str = preflight_name.as_deref().unwrap_or(main_name.as_ref());
         let mut cancellation = CanceledFlowRequest {
             user: self,
             request,
@@ -399,7 +414,7 @@ impl<'p> User<'p> {
                         stats.finish_sample(started.elapsed().saturating_sub(probe.excluded));
                     }
                     self.record_http(request, name, tx, flow_request, &probe, None, (0, 0));
-                    name = &main_name;
+                    name = main_name.as_ref();
                     self.start_http_sample(request, name);
                     started = Instant::now();
                     main_from = started;
@@ -514,14 +529,31 @@ impl<'p> User<'p> {
         if wire {
             self.client.capture.set(true);
         }
-        let (outcome, attempted_ip, resolver_setup) = {
-            let send = std::pin::pin!(self.client.send_from(
+        let needs_dns_setup = prepared
+            .route
+            .as_deref()
+            .unwrap_or(&self.client.settings)
+            .dns_server
+            .is_some();
+        let (outcome, attempted_ip, resolver_setup) = if capture_peer || needs_dns_setup {
+            let send = std::pin::pin!(self.client.send_from_with_peer(
                 &mut prepared,
                 mode,
                 follow_redirects,
-                started
+                started,
+                capture_peer,
             ));
             crate::http::measure_network_operation(capture_peer, send).await
+        } else {
+            let outcome = std::pin::pin!(self.client.send_from_with_peer(
+                &mut prepared,
+                mode,
+                follow_redirects,
+                started,
+                false,
+            ))
+            .await;
+            (outcome, None, Duration::ZERO)
         };
         if wire {
             self.client.capture.set(false);

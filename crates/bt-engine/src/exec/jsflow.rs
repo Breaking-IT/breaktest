@@ -287,7 +287,8 @@ impl<'p> User<'p> {
                             intervals: collect.then(Default::default),
                             started: Instant::now(),
                             ended: Cell::new(None),
-                            id: format!("{:016x}", fastrand::u64(..)),
+                            id: std::cell::OnceCell::new(),
+                            needs_id: self.recorder.borrow().json,
                             name,
                             failed: Cell::new(false),
                             sent: Cell::new(0),
@@ -350,7 +351,8 @@ impl<'p> User<'p> {
                         if let Some(inner) = txs.get(index as usize).and_then(|t| t.as_ref()) {
                             inner.failed.set(inner.failed.get() || failed);
                             if inner.failed.get() {
-                                failed_txs.insert(index, (inner.id.clone(), inner.name.clone()));
+                                failed_txs
+                                    .insert(index, (inner.id().to_owned(), inner.name.clone()));
                             }
                         }
                         let finished = self.finish_js_tx(
@@ -396,7 +398,7 @@ impl<'p> User<'p> {
                             let recorder = self.recorder.borrow();
                             recorder.show_event(serde_json::json!({
                                 "type": "browserMark",
-                                "transactionId": tx.id,
+                                "transactionId": tx.id(),
                                 "name": name,
                                 "startMs": recorder.origin_ms(at),
                             }));
@@ -1189,7 +1191,7 @@ impl<'p> User<'p> {
         event.insert("type".into(), "browserConsole".into());
         event.insert("startMs".into(), recorder.origin_ms(at).into());
         if let Some(tx) = tx {
-            event.insert("transactionId".into(), tx.id.as_str().into());
+            event.insert("transactionId".into(), tx.id().into());
             event.insert("transaction".into(), tx.name.as_str().into());
         }
         if let Some((id, flow)) = self.validation_flow {
@@ -1215,7 +1217,7 @@ impl<'p> User<'p> {
             event.insert("startMs".into(), recorder.origin_ms(at).into());
         }
         if let Some(tx) = tx {
-            event.insert("transactionId".into(), tx.id.as_str().into());
+            event.insert("transactionId".into(), tx.id().into());
             event.insert("transaction".into(), tx.name.as_str().into());
         }
         if let Some((id, flow)) = self.validation_flow {
@@ -1296,7 +1298,7 @@ impl<'p> User<'p> {
         event.insert("type".into(), kind.into());
         event.insert("startMs".into(), recorder.origin_ms(at).into());
         if let Some(tx) = tx {
-            event.insert("transactionId".into(), tx.id.as_str().into());
+            event.insert("transactionId".into(), tx.id().into());
         }
         if let Some((id, flow)) = self.validation_flow {
             event.insert("flowId".into(), id.into());
@@ -1430,7 +1432,7 @@ impl<'p> User<'p> {
         let record = || {
             self.recorder.borrow_mut().record(&Sample {
                 flow: self.validation_flow,
-                transaction_id: Some(&inner.id),
+                transaction_id: inner.id_if_needed(),
                 transaction_started: Some(inner.started),
                 parent: up.map(|p| p.name.as_str()),
                 ok: !inner.failed.get(),

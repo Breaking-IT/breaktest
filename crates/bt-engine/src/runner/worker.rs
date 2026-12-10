@@ -545,9 +545,7 @@ impl Worker {
         let mut first = true;
         loop {
             let user = crate::exec::Held::new(self.user(workload, index, &slot, done));
-            if let Some(background) = &user.background {
-                background.keep.set(!workload.new_user_each_iteration);
-            }
+            user.keep_background.set(!workload.new_user_each_iteration);
             if !std::mem::take(&mut first) {
                 progress.change_users(0, 1, 0);
             }

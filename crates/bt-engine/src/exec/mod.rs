@@ -52,7 +52,8 @@ struct Tx {
     /// When it ended, when that was before it was recorded: it waited for the response bodies
     /// of its browser requests.
     ended: Cell<Option<Instant>>,
-    id: String,
+    id: std::cell::OnceCell<String>,
+    needs_id: bool,
     name: String,
     failed: Cell<bool>,
     sent: Cell<u64>,
@@ -78,6 +79,16 @@ fn merge_span(spans: &mut Vec<(Instant, Instant)>, start: Instant, end: Instant)
 }
 
 impl Tx {
+    fn id(&self) -> &str {
+        self.id
+            .get_or_init(|| format!("{:016x}", fastrand::u64(..)))
+            .as_str()
+    }
+
+    fn id_if_needed(&self) -> Option<&str> {
+        self.needs_id.then(|| self.id())
+    }
+
     fn add_interval(&self, start: Instant, end: Instant) {
         if let Some(intervals) = &self.intervals {
             merge_span(&mut intervals.borrow_mut(), start, end);
@@ -95,7 +106,7 @@ impl<'a> Sample<'a> {
     fn in_transaction(self, tx: Option<&'a Tx>) -> Self {
         Sample {
             parent: tx.map(|t| t.name.as_str()),
-            transaction_id: tx.map(|t| t.id.as_str()),
+            transaction_id: tx.and_then(|t| t.id_if_needed()),
             transaction_started: tx.map(|t| t.started),
             ..self
         }
@@ -193,8 +204,10 @@ pub struct User<'p> {
     pub script: Option<Box<crate::script::UserState>>,
     /// The user itself, for background branches to hold; set by [`Held`].
     pub me: std::rc::Weak<User<'p>>,
-    /// Background branches; `None` when the plan has no flow.
-    pub background: Option<Box<Backgrounds<'p>>>,
+    /// Background branches; initialized lazily only if a user actually starts one.
+    pub background: std::cell::OnceCell<Box<Backgrounds<'p>>>,
+    /// `keep` branches survive the iteration; false when the next iteration is a new user.
+    pub keep_background: Cell<bool>,
     /// The user's object in its flow (`vu`), kept across iterations.
     pub js_vu: RefCell<Option<v8::Global<v8::Object>>>,
     pub js_names: RefCell<std::collections::HashMap<usize, String>>,
@@ -289,7 +302,8 @@ impl<'p> User<'p> {
             script: (!program.scripts.is_empty()).then(Box::default),
             scripts,
             me: std::rc::Weak::new(),
-            background: program.has_flows().then(|| Box::new(Backgrounds::new())),
+            background: std::cell::OnceCell::new(),
+            keep_background: Cell::new(true),
             js_vu: RefCell::new(None),
             js_names: RefCell::new(Default::default()),
             js_background_keys: RefCell::new(Default::default()),
@@ -367,6 +381,14 @@ impl<'p> User<'p> {
 
     pub fn set(&self, slot: usize, value: String) {
         self.vars.borrow_mut()[slot] = Some(value);
+    }
+
+    /// Fills in a template for this user, borrowing directly when it is a single literal segment.
+    pub(crate) fn render_cow<'a>(&self, tpl: &'a Tpl) -> std::borrow::Cow<'a, str> {
+        if let [Seg::Text(text)] = tpl.0.as_slice() {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        std::borrow::Cow::Owned(self.render(tpl))
     }
 
     /// Fills in a template for this user: variables and function calls.
