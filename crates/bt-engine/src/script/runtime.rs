@@ -4,11 +4,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 pub struct Runtime {
+    /// Monotonic origin used to encode lock-free watchdog deadlines as nanoseconds.
+    origin: Instant,
     /// Where `files.*` paths start: the plan's folder.
     pub dir: PathBuf,
     /// Longest one script call may run.
@@ -53,6 +56,7 @@ impl Runtime {
         browser: Option<Arc<crate::browser::Config>>,
     ) -> Arc<Runtime> {
         Arc::new(Runtime {
+            origin: Instant::now(),
             dir: dir.into(),
             timeout,
             stop,
@@ -96,12 +100,10 @@ impl Runtime {
     /// Puts an isolate under the time limit; one thread for the run checks every watch.
     pub(super) fn watch(&self, handle: v8::IsolateHandle) -> Arc<Watch> {
         let watch = Arc::new(Watch {
+            origin: self.origin,
             handle,
-            state: Mutex::new(WatchState {
-                deadline: None,
-                active: false,
-                fired: false,
-            }),
+            deadline_ns: AtomicU64::new(0),
+            fired: AtomicBool::new(false),
         });
         self.watched.lock().unwrap().push(Arc::downgrade(&watch));
         self.watchdog.get_or_init(|| {
@@ -139,43 +141,79 @@ impl Runtime {
     }
 }
 
-/// One isolate under the time limit.
+/// One isolate under the time limit, updated lock-free on every V8 entry/exit.
+///
+/// `deadline_ns` state machine:
+/// - `0`: inactive
+/// - `1`: watchdog won the race and is calling `terminate_execution()`
+/// - `2..u64::MAX`: active with deadline at `origin + deadline_ns`
+/// - `u64::MAX`: active, triggered only by run cancellation
 pub(super) struct Watch {
+    origin: Instant,
     handle: v8::IsolateHandle,
-    state: Mutex<WatchState>,
-}
-
-struct WatchState {
-    deadline: Option<Instant>,
-    active: bool,
-    fired: bool,
+    deadline_ns: AtomicU64,
+    fired: AtomicBool,
 }
 
 impl Watch {
+    const INACTIVE: u64 = 0;
+    const FIRING: u64 = 1;
+    const CANCEL_ONLY: u64 = u64::MAX;
+
     fn check(&self, now: Instant, cancelled: bool) {
-        let mut state = self.state.lock().unwrap();
-        if state.active && state.deadline.map_or(cancelled, |deadline| now >= deadline) {
-            state.active = false;
-            state.deadline = None;
-            state.fired = true;
+        let val = self.deadline_ns.load(Ordering::Acquire);
+        if val <= Self::FIRING {
+            return;
+        }
+        let expired = if val == Self::CANCEL_ONLY {
+            cancelled
+        } else {
+            let now_ns = now
+                .saturating_duration_since(self.origin)
+                .as_nanos()
+                .min((Self::CANCEL_ONLY - 1) as u128) as u64;
+            now_ns >= val
+        };
+        if expired
+            && self
+                .deadline_ns
+                .compare_exchange(val, Self::FIRING, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
             self.handle.terminate_execution();
+            self.fired.store(true, Ordering::Release);
+            self.deadline_ns.store(Self::INACTIVE, Ordering::Release);
         }
     }
 
     pub(super) fn start(&self, deadline: impl Into<Option<Instant>>) {
-        let mut state = self.state.lock().unwrap();
-        state.deadline = deadline.into();
-        state.active = true;
-        state.fired = false;
+        self.fired.store(false, Ordering::Relaxed);
+        let val = match deadline.into() {
+            None => Self::CANCEL_ONLY,
+            Some(deadline) => deadline
+                .saturating_duration_since(self.origin)
+                .as_nanos()
+                .clamp(2, (Self::CANCEL_ONLY - 1) as u128) as u64,
+        };
+        self.deadline_ns.store(val, Ordering::Release);
     }
 
     /// Ends the watch of a call; true when the time limit stopped it. The caller cancels the
     /// termination either way, so a late watchdog cannot stop the next call.
     pub(super) fn end(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
-        state.deadline = None;
-        state.active = false;
-        std::mem::take(&mut state.fired)
+        let prev = self.deadline_ns.swap(Self::INACTIVE, Ordering::AcqRel);
+        if prev >= 2 {
+            // Fast path: watchdog had not started firing before we deactivated.
+            return false;
+        }
+        if prev == Self::FIRING {
+            // Watchdog is currently invoking `terminate_execution()`; wait for it to finish
+            // so `cancel_terminate_execution()` in the caller cannot run before it.
+            while !self.fired.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+        }
+        self.fired.swap(false, Ordering::AcqRel)
     }
 }
 
