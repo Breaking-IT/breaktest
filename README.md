@@ -446,7 +446,16 @@ with self-signed or private-CA certificates work without a setting. To check the
 profile's `http.verifyCertificates: true` or pass `--verify-tls` to `bt run` / `bt validate`;
 a certificate the public certificate authorities do not vouch for then fails the request (HTTP,
 WebSocket, SSE and browser flows alike; a browser context's own `ignoreHTTPSErrors` wins for
-that context). `--insecure` is still accepted and changes nothing.
+that context). `--insecure` is still accepted and changes nothing. Without checks bt also skips
+verifying the server's handshake signature, which saves a public-key operation per connection;
+the server still signs, and the handshake on the wire is the same.
+
+Like a browser, a virtual user resumes its own TLS sessions: its first connection to a server
+is a full handshake, and a later one resumes once the server has sent a session ticket
+(connections opened at the same moment as the first are full handshakes too). Sessions are kept
+per host and port, and users never share them, so with `newUserEachIteration` every iteration
+starts with a full handshake. This holds for HTTP/1.1,
+HTTP/2 and HTTP/3 (QUIC); bt does not send early data (0-RTT).
 
 The engine coalesces direct HTTPS HTTP/2 connections across hostnames within a virtual user
 when their resolved destination IP and port match and the server certificate is valid for the
