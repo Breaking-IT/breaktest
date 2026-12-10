@@ -12,7 +12,7 @@ const TS_CONTAINERS = ["flow", "fragment", "transaction", "parallel", "group", "
 /** Whether steps can be added inside a node. */
 export const tsContainer = (node: TreeNode) => (TS_CONTAINERS.includes(node.kind) || isMatchKind(node.kind)) && node.canDropInside !== false && !node.disabled;
 /** Kinds that are no step of a flow: they stay where they are written. */
-const FIXED = ["flow", "fragment", "profile", "test", "file"];
+const FIXED = ["flow", "fragment", "profile", "sharedProfile", "test", "file"];
 
 /** What a function, or a call of one, shows as in the explorer: the one transaction or the one
  *  request it consists of, and otherwise code. Anything else shows as its own kind. */

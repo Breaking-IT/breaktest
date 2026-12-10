@@ -137,6 +137,30 @@ Set `http.dnsPerUser: true` to give each VU a separate DNS cache. Each VU resolv
 a hostname on first use and can reuse the result for later requests. With the system resolver, the OS can answer from its own cache. A literal
 IP in `http.hosts` bypasses DNS, while a hostname mapping resolves the mapped name.
 
+Settings several profiles have in common go in `sharedProfile`, next to `profiles`: every profile
+starts from it. In `http`, `browser`, `headers` and `variables` a profile's own setting wins over
+the shared one of the same name (header names in any case); anything else it sets, such as `files`,
+`assets` or `cookies`, replaces the shared value whole. The shared profile has no `default` and a
+test cannot pick it; an error in one of its settings is reported at the line in `sharedProfile`.
+
+```ts
+sharedProfile: {
+  http: { baseUrl: "https://shop.acc.example", followRedirects: false },
+  variables: { campaignId: "spring-sale", thinkMin: "5s" },
+  files: [{ file: "data/users.csv", order: "random" }],
+},
+profiles: {
+  acc: { default: true },
+  "checkout": { variables: { campaignId: "summer-sale" } },        // other campaign, same users
+  partners: { files: [{ file: "data/partners.csv", order: "random" }] }, // other users
+},
+```
+
+In Studio the shared profile is the first entry under Profiles. A profile's screen shows its own
+settings with what it takes from the shared profile below them (**Override** gives it its own
+value). **Create shared profile** in the Profiles menu adds one and moves into it what all
+profiles set alike; deleting it writes its settings back into every profile.
+
 One profile is `default: true`; a test names another with `profile`, and a flow's options can too
 (for its validation runs). A flow entry of a test can name its own `profile`, for example
 `{flow: caller, profile: 'sip', stages: [...]}`: that entry runs with it (base URL, headers,

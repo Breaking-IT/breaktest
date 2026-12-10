@@ -85,6 +85,7 @@ impl Project {
         object.entry("name").or_insert(json!(self.entry));
         object.entry("profiles").or_insert(json!({}));
         object.entry("tests").or_insert(json!({}));
+        share_profile(object)?;
         let mut definitions: BTreeMap<String, Value> = BTreeMap::new();
         if let Some(flows) = object.remove("flows") {
             for (id, flow) in flows.as_object().ok_or("flows must be an object")? {
@@ -210,6 +211,56 @@ impl Project {
     }
 }
 
+/// The sections of a profile that merge setting by setting with the shared profile's.
+const SECTIONS: [&str; 4] = ["http", "browser", "headers", "variables"];
+
+/// Puts `sharedProfile` under every profile: in `http`, `browser`, `headers` and `variables` a
+/// profile's own setting wins over the shared one of that name (header names in any case);
+/// anything else it sets (`files`, `assets`, `cookies`) replaces the shared value whole.
+fn share_profile(object: &mut serde_json::Map<String, Value>) -> Result<(), String> {
+    let Some(shared) = object.remove("sharedProfile") else {
+        return Ok(());
+    };
+    let Value::Object(shared) = shared else {
+        return Err("sharedProfile :: sharedProfile must be an object".into());
+    };
+    if shared.contains_key("default") {
+        return Err("sharedProfile.default :: the shared profile is part of every profile; mark one of the profiles `default: true` instead".into());
+    }
+    let profiles = object
+        .get_mut("profiles")
+        .and_then(Value::as_object_mut)
+        .ok_or("profiles :: profiles must be an object")?;
+    if profiles.is_empty() {
+        return Err("sharedProfile :: the shared profile is part of every profile, and there are none: add one under `profiles`, for example `local: { default: true }`".into());
+    }
+    for (name, profile) in profiles.iter_mut() {
+        let Value::Object(own) = profile else {
+            return Err(format!("profiles.{name} :: a profile must be an object"));
+        };
+        let mut merged = shared.clone();
+        for (key, value) in std::mem::take(own) {
+            match (merged.get_mut(&key), value) {
+                (Some(Value::Object(base)), Value::Object(settings))
+                    if SECTIONS.contains(&key.as_str()) =>
+                {
+                    for (setting, value) in settings {
+                        if key == "headers" {
+                            base.retain(|header, _| !header.eq_ignore_ascii_case(&setting));
+                        }
+                        base.insert(setting, value);
+                    }
+                }
+                (_, value) => {
+                    merged.insert(key, value);
+                }
+            }
+        }
+        *own = merged;
+    }
+    Ok(())
+}
+
 fn lower_ref(value: &mut Value, definitions: &mut BTreeMap<String, Value>) -> Result<(), String> {
     if value.is_string() {
         return Ok(());
@@ -231,4 +282,86 @@ fn lower_ref(value: &mut Value, definitions: &mut BTreeMap<String, Value>) -> Re
         .or_insert_with(|| value.clone());
     *value = json!(id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share_profile;
+    use serde_json::{Value, json};
+
+    fn shared(config: Value) -> Result<Value, String> {
+        let Value::Object(mut object) = config else {
+            unreachable!()
+        };
+        share_profile(&mut object)?;
+        Ok(object["profiles"].clone())
+    }
+
+    #[test]
+    fn profiles_take_the_shared_settings_and_win_with_their_own() {
+        let profiles = shared(json!({
+            "sharedProfile": {
+                "http": { "baseUrl": "https://acc", "responseTimeout": "30s" },
+                "headers": { "Accept": "*/*", "X-Env": "acc" },
+                "variables": { "campaignId": "A", "env": "acc" },
+                "files": ["data/users.csv"],
+                "cookies": false,
+            },
+            "profiles": {
+                "plain": { "default": true },
+                "own": {
+                    "http": { "baseUrl": "https://prod" },
+                    "headers": { "accept": "text/html" },
+                    "variables": { "campaignId": "B" },
+                    "files": [{ "file": "data/players.csv" }],
+                },
+            },
+        }))
+        .unwrap();
+        assert_eq!(
+            profiles["plain"],
+            json!({
+                "http": { "baseUrl": "https://acc", "responseTimeout": "30s" },
+                "headers": { "Accept": "*/*", "X-Env": "acc" },
+                "variables": { "campaignId": "A", "env": "acc" },
+                "files": ["data/users.csv"],
+                "cookies": false,
+                "default": true,
+            })
+        );
+        assert_eq!(
+            profiles["own"]["http"],
+            json!({ "baseUrl": "https://prod", "responseTimeout": "30s" })
+        );
+        assert_eq!(
+            profiles["own"]["headers"],
+            json!({ "X-Env": "acc", "accept": "text/html" })
+        );
+        assert_eq!(
+            profiles["own"]["variables"],
+            json!({ "campaignId": "B", "env": "acc" })
+        );
+        assert_eq!(
+            profiles["own"]["files"],
+            json!([{ "file": "data/players.csv" }])
+        );
+    }
+
+    #[test]
+    fn the_shared_profile_needs_profiles_and_no_default() {
+        assert!(
+            shared(json!({ "profiles": {}, "sharedProfile": {} }))
+                .unwrap_err()
+                .starts_with("sharedProfile :: ")
+        );
+        assert!(
+            shared(json!({ "profiles": { "a": {} }, "sharedProfile": { "default": true } }))
+                .unwrap_err()
+                .starts_with("sharedProfile.default :: ")
+        );
+        assert_eq!(
+            shared(json!({ "profiles": { "a": { "default": true } } })).unwrap(),
+            json!({ "a": { "default": true } })
+        );
+    }
 }

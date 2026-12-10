@@ -802,6 +802,13 @@ declare module "breaktest" {
         seed?: number;
         /** Ordered regex substitutions in request sample names during load runs. */
         samplerNameRewrites?: readonly Native.SamplerNameRewrite[];
+        /** Settings every profile starts from. In `http`, `browser`, `headers` and `variables` a
+         *  profile's own setting wins over the shared one of the same name; anything else a profile
+         *  sets (`files`, `assets`, `cookies`) replaces the shared value whole.
+         * @example sharedProfile: { http: { baseUrl: "https://acc.example" }, variables: { campaignId: "A" } },
+         * profiles: { acc: { default: true }, other: { variables: { campaignId: "B" } } }
+         */
+        sharedProfile?: Omit<Profile, "default">;
         /** Named environments supplying HTTP settings, headers, variables and data files. */
         profiles?: Readonly<Record<string, Profile>>;
         /** Named tests available to bt run --test. */

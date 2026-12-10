@@ -50,7 +50,7 @@
   import RunHistory from "./lib/RunHistory.svelte";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
-  import { applyForm, formModel } from "./lib/typescript-forms";
+  import { applyForm, formModel, shareProfiles, unshareProfiles } from "./lib/typescript-forms";
   import { addBrowserBlock, blockPattern, flowBlockSettings, validationProfile } from "./lib/browser-block";
   import { addProfileFile, freeName } from "./lib/profile-edit";
   import ExtractorReview from "./lib/ExtractorReview.svelte";
@@ -1405,7 +1405,7 @@
     if (selected) {
       const was = selected;
       selected = findNode(tree, nodeKey(was))
-        ?? (["test", "profile", "flow"].includes(was.kind) ? tree.find((n) => n.kind === was.kind && n.label === was.label && (n.file ?? "") === (was.file ?? "")) ?? null : null);
+        ?? (["test", "profile", "sharedProfile", "flow"].includes(was.kind) ? tree.find((n) => n.kind === was.kind && n.label === was.label && (n.file ?? "") === (was.file ?? "")) ?? null : null);
     }
     await tick();
     measure("render-check", start);
@@ -2307,7 +2307,7 @@
         if (!/\.csv$/i.test(chosen.name)) throw new Error("Choose a CSV file.");
         await editIn(node.file ?? "", node);
         const model = formModel(text, node);
-        if (model?.kind !== "profile") throw new Error("This profile must be edited in Code view.");
+        if (model?.kind !== "profile" && model?.kind !== "sharedProfile") throw new Error("This profile must be edited in Code view.");
         await refreshFiles();
         const file = freeName(projectFileList, "data", chosen.name.split(/[\\/]/).at(-1)!);
         const after = applyForm(text, text, node, addProfileFile(model.data, model.path, file));
@@ -2496,6 +2496,7 @@
   }
   async function removeNow(node: OutlineNode) {
     if (!api) return;
+    if (node.kind === "sharedProfile") return removeSharedProfile(node);
     try {
       if(["test","profile","flow","headerProfile"].includes(node.kind)){
         const sources = await projectSources();
@@ -2541,6 +2542,32 @@
     });
   }
 
+  /** Adds `sharedProfile` to the config, with what every profile sets alike, and shows it. */
+  async function shareProfilesNow() {
+    const profile = tree.find((n) => n.kind === "profile");
+    if (!profile) { message = "Add a profile first: the shared profile is part of every profile."; return; }
+    try {
+      await editIn(profile.file ?? "", profile);
+      await queued(async () => {
+        await showEdit(shareProfiles(text, outlineText!), null, undefined, nodeKey(profile));
+        clearTimeout(checkTimer); await recheck();
+      });
+      const shared = tree.find((n) => n.kind === "sharedProfile");
+      if (shared) await select(shared, "scroll");
+      message = "Added the shared profile";
+    } catch (error) { message = String(error); }
+  }
+  /** Takes the shared profile out after writing its settings into every profile. Runs in the
+   *  explorer's edit queue (removeItem). */
+  async function removeSharedProfile(node: OutlineNode) {
+    if (!api || !(await api.confirm({ title: "Delete the shared profile?", details: ["Its settings are written into every profile first, so the profiles run as before."], confirm: "Delete", danger: true }))) return;
+    try {
+      await editIn(node.file ?? "", node);
+      await showEdit(unshareProfiles(text, outlineText!), null, undefined, nodeKey(node));
+      clearTimeout(checkTimer); await recheck();
+      offerUndo("Removed the shared profile", "");
+    } catch (error) { message = String(error); }
+  }
   async function makeDefaultProfile(node: OutlineNode) {
     try {
       await editIn(node.file ?? "", node);
@@ -2826,7 +2853,8 @@
         for(const p of (n.kind==="flow" ? planFlowDeletion(after,{...current,file}).patches : deleteEntity(after,{...current,file}))) {
           if(p.after===null) delete after[p.file]; else after[p.file]=p.after;
         }
-      } else after[file]=removeTypeScriptStep(source, source, current).text;
+      } else if (n.kind==="sharedProfile") after[file]=unshareProfiles(source, source);
+      else after[file]=removeTypeScriptStep(source, source, current).text;
     }
     const patches = Object.keys(before).filter(f=>before[f]!==after[f]).map(file=>({file,before:before[file],after:after[file]??null}));
     if(!patches.length) throw new Error("No removable plan elements matched.");
@@ -3278,7 +3306,7 @@
     <ChatDock bind:this={chatDock} open={assistantOpen} left={outlineRight}>
     <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight onReset={()=>chatDock?.reset()} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} onShareProfiles={() => void shareProfilesNow()} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}

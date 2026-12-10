@@ -325,7 +325,7 @@
     </div>
   {:else if formNode && shown}
     {#if wrapped}<div class="pad wrapped-pad">{@render wrapperNote()}</div>{/if}
-    <div class="form"><Inspector {browserUse} computed={shown.model.computed} onShowCode={revealCode} {onRenameTest} {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
+    <div class="form"><Inspector {browserUse} computed={shown.model.computed} shared={shown.model.shared} onShowCode={revealCode} {onRenameTest} {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode} bind:this={codeBox}>

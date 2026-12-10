@@ -88,3 +88,30 @@ export function freeName(taken: string[], folder: string, name: string): string 
 }
 
 export { previewRows } from "./csv-preview.ts";
+
+/** The sections of a profile that merge setting by setting with the shared profile's. */
+export const PROFILE_SECTIONS = ["http", "browser", "headers", "variables"] as const;
+type Settings = Record<string, unknown>;
+const isSettings = (value: unknown): value is Settings => !!value && typeof value === "object" && !Array.isArray(value);
+/** A profile as the engine runs it: `sharedProfile` with the profile's own settings on top. In
+ *  `http`, `browser`, `headers` and `variables` the profile's setting of a name wins (header names
+ *  in any case); anything else it sets (`files`, `assets`, `cookies`) replaces the shared value. */
+export function withShared(shared: unknown, own: unknown): Settings {
+  const merged: Settings = isSettings(shared) ? { ...shared } : {};
+  for (const [key, value] of Object.entries(isSettings(own) ? own : {})) {
+    const base = merged[key];
+    if ((PROFILE_SECTIONS as readonly string[]).includes(key) && isSettings(base) && isSettings(value)) {
+      const section = key === "headers" ? Object.fromEntries(Object.entries(base).filter(([name]) => !Object.keys(value).some((other) => other.toLowerCase() === name.toLowerCase()))) : { ...base };
+      merged[key] = { ...section, ...value };
+    } else merged[key] = value;
+  }
+  return merged;
+}
+/** The settings of a section the shared profile gives a profile: each with its shared value, and
+ *  whether the profile sets its own (`overridden`). */
+export function inheritedSettings(shared: unknown, own: unknown, section: string): { name: string; value: unknown; overridden: boolean }[] {
+  const from = isSettings(shared) ? shared[section] : undefined, mine = isSettings(own) && isSettings(own[section]) ? own[section] : {};
+  if (!isSettings(from)) return [];
+  const same = (a: string, b: string) => section === "headers" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  return Object.entries(from).map(([name, value]) => ({ name, value, overridden: Object.keys(mine).some((other) => same(other, name)) }));
+}

@@ -58,10 +58,12 @@ export function scanVars(file: ts.SourceFile, relative: string, csvRows?: (file:
     }
     return "a request";
   };
+  /** The label of the profile an object is: `Profile acc`, or `Shared profile` for `sharedProfile`. */
   function profileOwner(object: ts.Node) {
     const owner = object.parent;
+    if (owner && ts.isPropertyAssignment(owner) && nameOf(owner.name) === "sharedProfile" && ts.isCallExpression(owner.parent.parent) && nameOf(owner.parent.parent.expression as ts.Identifier) === "defineProject") return "Shared profile";
     return owner && ts.isPropertyAssignment(owner) && owner.parent.parent && ts.isPropertyAssignment(owner.parent.parent)
-      && nameOf(owner.parent.parent.name) === "profiles" ? nameOf(owner.name) : undefined;
+      && nameOf(owner.parent.parent.name) === "profiles" ? `Profile ${nameOf(owner.name)}` : undefined;
   }
   const visit = (node: ts.Node, call: ts.CallExpression | undefined): void => {
     if (ts.isCallExpression(node)) call = node;
@@ -104,7 +106,7 @@ export function scanVars(file: ts.SourceFile, relative: string, csvRows?: (file:
             : v.kind === ts.SyntaxKind.TrueKeyword ? "true" : v.kind === ts.SyntaxKind.FalseKeyword ? "false" : undefined;
           const owner = node.parent.parent;
           const profile = profileOwner(node.parent);
-          const label = profile ? `Profile ${profile}` : ts.isPropertyAssignment(owner) && nameOf(owner.name) === "overrides" ? "Flow override" : undefined;
+          const label = profile ? profile : ts.isPropertyAssignment(owner) && nameOf(owner.name) === "overrides" ? "Flow override" : undefined;
           if (!label) continue;
           add(name, false, `profile variable ${name}${shown !== undefined && [...shown].length <= SHOWN_VALUE ? ` = ${shown}` : ""}`, field.name.getStart(file), `${label}: ${v.getText(file)}`);
         }

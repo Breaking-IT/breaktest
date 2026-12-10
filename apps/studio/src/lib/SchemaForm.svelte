@@ -3,7 +3,7 @@
   import SchemaForm from './SchemaForm.svelte';
   import Dropdown from './Dropdown.svelte';
   import {arrayItemSeed, schemaAt, schemaVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, propertyLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
-  let {data, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, bare = false, inDetails = false, inherited}: {inherited?:any; data:Json; path:FormPath; onEdit:(data:Json)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; bare?:boolean; inDetails?:boolean} = $props();
+  let {data, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, bare = false, inDetails = false, inherited, inheritedFrom = 'default'}: {inherited?:any; /** Where an inherited value comes from, shown after it: `(default)`, `(shared profile)`. */ inheritedFrom?:string; data:Json; path:FormPath; onEdit:(data:Json)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; bare?:boolean; inDetails?:boolean} = $props();
   const spec = $derived(definition ?? schemaAt(path));
   // The value at `path`; an extractor's old spellings (`match`, `source`) show as the new ones.
   const plain: any = $derived.by(()=>{
@@ -20,7 +20,7 @@
   // engine's default.
   const inheritedScalar = $derived(inherited !== undefined && inherited !== null && typeof inherited !== 'object');
   const fallback = $derived(inheritedScalar ? inherited : formDefault(path, active));
-  const defaultLabel = $derived(fallback == null ? '' : `${fallback} (default)`);
+  const defaultLabel = $derived(fallback == null ? '' : `${fallback} (${inheritedScalar ? inheritedFrom : 'default'})`);
   const suffixField = $derived(path.at(-2) === "request" && path.at(-1) === "preflightSuffix");
   const types = $derived([active.type].flat());
   const object = $derived(types.includes('object') || !!active.properties);
@@ -106,7 +106,7 @@
           {/if}
         </details>
       {:else}
-        <SchemaForm {data} path={[...path,key]} {onEdit} definition={child} label={propertyLabel(key, child)} required={(active.required ?? []).includes(key)} depth={depth+1} inherited={inherited && typeof inherited === 'object' ? inherited[key] : undefined}/>
+        <SchemaForm {data} path={[...path,key]} {onEdit} definition={child} label={propertyLabel(key, child)} required={(active.required ?? []).includes(key)} depth={depth+1} inherited={inherited && typeof inherited === 'object' ? inherited[key] : undefined} {inheritedFrom}/>
       {/if}
     {/each}
     {#each keys as key (key)}

@@ -119,6 +119,22 @@ impl Project {
             offset: 0,
         };
         scan.visit_program(&parsed.program);
+        // A setting a profile takes from `sharedProfile` is written there.
+        if let ["profiles", _, rest @ ..] = scan.path.as_slice()
+            && !rest.is_empty()
+            && scan.best < scan.path.len()
+        {
+            let mut shared = Location {
+                path: [&["sharedProfile"], rest].concat(),
+                message: &diagnostic.message,
+                best: 0,
+                offset: 0,
+            };
+            shared.visit_program(&parsed.program);
+            if shared.best.saturating_sub(1) > scan.best.saturating_sub(2) {
+                scan.offset = shared.offset;
+            }
+        }
         if scan.best == 0 && scan.path.is_empty() {
             for other in self.files.iter().filter(|m| m.path != self.entry) {
                 let arena = Allocator::default();

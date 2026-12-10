@@ -232,11 +232,13 @@ export function projectVariables(text: string, file = "flow.ts", profile?: strin
   for (const node of root.statements) {
     const expr = ts.isExportAssignment(node) ? node.expression : ts.isVariableStatement(node) ? node.declarationList.declarations[0]?.initializer : undefined;
     if (!expr || !ts.isCallExpression(expr) || name(expr.expression) !== "defineProject") continue;
+    // The shared profile's variables, under those of the profile.
+    const shared = staticVariables(value(value(expr.arguments[0], "sharedProfile"), "variables"));
     const profiles = value(expr.arguments[0], "profiles");
-    if (!profiles || !ts.isObjectLiteralExpression(profiles)) continue;
+    if (!profiles || !ts.isObjectLiteralExpression(profiles)) return shared;
     const items = profiles.properties.filter(ts.isPropertyAssignment);
     const chosen = profile ? items.find(item => name(item.name) === profile) : items.find(defaultMark) ?? (items.length === 1 ? items[0] : undefined);
-    return staticVariables(chosen && value(chosen.initializer, "variables"));
+    return { ...shared, ...staticVariables(chosen && value(chosen.initializer, "variables")) };
   }
   return {};
 }
@@ -402,6 +404,9 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
       const sleepVariables = staticVariables(value(value(expr.arguments[0], "overrides"), "variables"));
       outline.push({ ...(sleepProfile ? {sleepProfile} : {}), ...(Object.keys(sleepVariables).length ? {sleepVariables} : {}), ...make(node, "flow", name(value(expr.arguments[0], "name")) || "Flow", body(callback(expr.arguments[1])), exported), section: "flows" });
     } else if (expr && ts.isCallExpression(expr) && name(expr.expression) === "defineProject") {
+      // The settings every profile starts from, first among the profiles.
+      const shared = property(expr.arguments[0], "sharedProfile");
+      if (shared) outline.push({ ...make(shared, "sharedProfile", "Shared profile"), section: "profiles" });
       for (const [key, kind] of [["profiles", "profile"], ["tests", "test"]]) {
         const collection = value(expr.arguments[0], key);
         if (collection && ts.isObjectLiteralExpression(collection)) for (const item of collection.properties) {
@@ -700,7 +705,7 @@ export function dropRequestId(text: string, id: string, keepFirst: boolean): str
   if (next !== text && typescriptOutline(next).diagnostics.some((d) => d.severity === "error")) throw new Error("Taking the id off would produce invalid TypeScript; edit it in the code.");
   return next;
 }
-const NOT_STEPS = ["flow", "fragment", "profile", "test", "file", "headerProfile"];
+const NOT_STEPS = ["flow", "fragment", "profile", "sharedProfile", "test", "file", "headerProfile"];
 function assertStep(node: OutlineNode, what: string) {
   if(node.disabled==="child")throw new Error("Enable the enclosing step first.");
   if (node.path[0] !== "@ts" || node.path.length < 3 || NOT_STEPS.includes(node.kind)) throw new Error(`Only steps of a flow can be ${what}.`);

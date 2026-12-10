@@ -517,7 +517,7 @@
       ]
     },
     "Profile": {
-      "description": "An environment: where requests go and with what. Profiles stand alone; one does not\ninherit from another.",
+      "description": "An environment: where requests go and with what. One profile does not inherit from another;\na TypeScript project's `sharedProfile` is merged into each before the plan is made.",
       "type": "object",
       "properties": {
         "default": {

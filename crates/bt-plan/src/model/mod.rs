@@ -100,8 +100,8 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// An environment: where requests go and with what. Profiles stand alone; one does not
-/// inherit from another.
+/// An environment: where requests go and with what. One profile does not inherit from another;
+/// a TypeScript project's `sharedProfile` is merged into each before the plan is made.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {

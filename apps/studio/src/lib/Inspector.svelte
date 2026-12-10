@@ -24,7 +24,7 @@
   import type { LiteralAccess } from "./literal-use";
   import type { PickedPart } from "./rule-builder";
 
-  let { browserUse, computed, onShowCode, onRenameTest, onRenameProfile, node, data, inherited = {}, textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
+  let { browserUse, computed, shared, onShowCode, onRenameTest, onRenameProfile, node, data, inherited = {}, textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
     /** The results of the last validation run: a request's last response is tested against too. */
     validationSamples?: readonly unknown[];
     /** The request's last validation response, when the caller found it. */
@@ -59,6 +59,8 @@
     browserUse?: import("./browser-support").BrowserUse;
     /** Settings of the item the form could not read, by key, with their source. */
     computed?: Record<string, string>;
+    /** For a profile: the settings of the shared profile it starts from. */
+    shared?: Json;
     /** Shows the code of the item. */
     onShowCode?: () => void;
   } = $props();
@@ -330,7 +332,7 @@
     <p class="dim">Select an item in the outline to edit it.</p>
   {:else}
     <header>
-      <span class="kind">{node.kind}</span>
+      <span class="kind">{node.kind === "sharedProfile" ? "profile" : node.kind}</span>
       {#if nameEditable && titleEditing}
         <input class="title title-input" bind:this={titleInput} bind:value={titleDraft} aria-label="Name" placeholder={node.kind === "request" ? `${show(get("method")) || "GET"} ${defaultName}` : "Name"} onkeydown={titleKeys} onblur={saveTitle} />
       {:else if nameEditable}
@@ -442,8 +444,8 @@
     {:else if node.kind === "headerProfile"}
       <p class="dim note">A shared header set. Requests add it with <code>headers: {"{"} ...{node.label} {"}"}</code>, before their own headers.</p>
       <HeaderTable {data} path={base} title={node.label} onEdit={onEdit}/>
-    {:else if node.kind === "profile"}
-      <ProfileEditor {data} path={base} {onEdit} {api} {folder} {files} {onOpenFile} {onFilesChanged} browserProject={!!browserUse?.flows.length} {computed} {onShowCode}/>
+    {:else if node.kind === "profile" || node.kind === "sharedProfile"}
+      <ProfileEditor {data} path={base} {onEdit} {api} {folder} {files} {onOpenFile} {onFilesChanged} browserProject={!!browserUse?.flows.length} {computed} {onShowCode} {shared} isShared={node.kind === "sharedProfile"}/>
     {:else if node.kind === "flow"}
       <FlowEditor {data} path={base} {onEdit} id={node.detail} {profiles} browserFlows={browserUse?.flows} check={api.browserPatternCheck} {computed} {onShowCode}/>
     {:else if node.kind === "test"}

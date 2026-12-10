@@ -7,11 +7,15 @@
   import Dropdown from './Dropdown.svelte';
   import { placeKey } from './key-order';
   import BrowserSettings from './BrowserSettings.svelte';
-  import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, fileOf, isValueFile, freeName, previewRows, dataFiles, newDataFile, type CsvKey } from './profile-edit';
+  import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, fileOf, isValueFile, freeName, previewRows, dataFiles, newDataFile, inheritedSettings, type CsvKey } from './profile-edit';
   import type { Backend } from './backend';
 
-  let { data, path, onEdit, api, folder, files = [], onOpenFile, onFilesChanged, browserProject = false, computed, onShowCode }: {
+  let { data, path, onEdit, api, folder, files = [], onOpenFile, onFilesChanged, browserProject = false, computed, onShowCode, shared, isShared = false }: {
     data: Json; path: (string | number)[]; onEdit: (data: Json) => void; api: Backend;
+    /** The settings of the config's `sharedProfile`, which this profile starts from. */
+    shared?: Json;
+    /** The form is the shared profile's own. */
+    isShared?: boolean;
     /** The project has a browser flow (the engine's check): the Browser tab is offered. */
     browserProject?: boolean;
     /** Settings of the profile the form could not read, by key: their source (typescript-forms.ts). */
@@ -29,6 +33,10 @@
 
   const httpFields = { DNS: 'hosts', Proxy: 'proxy', Auth: 'auth', Certificates: 'clientCertificate' } as const;
   const profile: any = $derived(getIn(data, path) ?? {});
+  // What the shared profile gives this one: its settings show where the profile sets none.
+  const base: any = $derived(!isShared && shared && typeof shared === 'object' && !Array.isArray(shared) ? shared : null);
+  const baseFiles: unknown[] = $derived(Array.isArray(base?.files) ? base.files : []);
+  const inheritedHttp = (key: string) => profile.http?.[key] === undefined ? base?.http?.[key] : undefined;
   // Browser settings: for a project with a browser flow, and a profile that has them anyway.
   let tab = $state<string>('Variables');
   const tabs = $derived(['Variables', 'Test Data', 'Files', 'HTTP Settings', ...(browserProject || profile.browser !== undefined || computed?.browser !== undefined || tab === 'Browser' ? ['Browser'] : []), 'DNS', 'Proxy', 'Auth', 'Certificates']);
@@ -76,8 +84,11 @@
 
 <div class="profile-editor">
   <div class="actions">
+    {#if isShared}<span class="chip" title="Every profile starts from these settings">Shared by every profile</span>{/if}
     {#if profile.default === true}<span class="chip" title="Validation and tests that name no profile use it">Default profile</span>{/if}
   </div>
+  {#if isShared}<p class="hint">Every profile starts from these settings. A profile's own variable, header or HTTP setting of the same name wins; its own test data and files replace these.</p>
+  {:else if base}<p class="hint">Starts from the shared profile. Shown here: what this profile sets itself, and below it what it takes from the shared profile.</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
   <nav aria-label="Profile settings">
@@ -85,18 +96,20 @@
   </nav>
   {#if tab === 'HTTP Settings'}
   <section>
-    <SchemaForm {data} path={[...path, 'http']} {onEdit} exclude={[...Object.values(httpFields), "dnsPerUser", "dnsServer", "dnsFamily", "verifyCertificates"]} definition={{ $ref: '#/$defs/HttpSettings' }} />
+    <SchemaForm {data} path={[...path, 'http']} {onEdit} inherited={base?.http} inheritedFrom="shared profile" exclude={[...Object.values(httpFields), "dnsPerUser", "dnsServer", "dnsFamily", "verifyCertificates"]} definition={{ $ref: '#/$defs/HttpSettings' }} />
     <div class="row">
       <span>Cookies</span>
-      <Dropdown aria-label="Cookies per virtual user" unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => !v ? deleteIn(data, [...path, 'cookies']) : placeKey(data, path, 'cookies', v === 'true'))} options={[{ value: '', label: 'Enabled (default)' }, { value: 'true', label: 'Enabled' }, { value: 'false', label: 'Disabled' }]} />
+      <Dropdown aria-label="Cookies per virtual user" unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => !v ? deleteIn(data, [...path, 'cookies']) : placeKey(data, path, 'cookies', v === 'true'))} options={[{ value: '', label: base?.cookies != null ? `${base.cookies ? 'Enabled' : 'Disabled'} (shared profile)` : 'Enabled (default)' }, { value: 'true', label: 'Enabled' }, { value: 'false', label: 'Disabled' }]} />
     </div>
     <HeaderTable {data} path={[...path, 'headers']} title="Headers" {onEdit} />
+    {@render inherited('headers', 'header')}
     <p class="hint">Sent with every request. A flow's overrides, the request's header sets and its own headers come on top.</p>
   </section>
 
   {:else if tab === 'Variables'}
   <section>
     <SchemaForm {data} path={[...path, 'variables']} {onEdit} label="variable" definition={{type:"object", additionalProperties:{type:"string"}}} />
+    {@render inherited('variables', 'variable')}
   </section>
 
   {:else if tab === 'Files'}
@@ -106,6 +119,9 @@
       <Dropdown aria-label="Add project file" value="" placeholder="Add a project file…" options={availableAssets.map(f => ({value:f,label:f}))} onchange={f => { if (f) act(() => placeKey(data, path, 'assets', [...(profile.assets ?? []), f])); }}/>
     {/if}
     <SchemaForm {data} path={[...path, 'assets']} {onEdit} label="File" definition={{type:'array', items:{type:'string'}}}/>
+    {#if Array.isArray(base?.assets) && base.assets.length}
+      <p class="hint">{profile.assets === undefined ? `From the shared profile: ${base.assets.join(', ')}. Adding a file here replaces them for this profile.` : `Replaces the shared profile's files (${base.assets.join(', ')}).`}</p>
+    {/if}
   </section>
   {:else if tab === 'Test Data'}
   <section>
@@ -152,7 +168,16 @@
         {/if}
       </div>
     {/each}
-    {#if !profileFiles.length}<p class="dim">No files.</p>{/if}
+    {#if baseFiles.length && profile.files === undefined}
+      <div class="inherited">
+        <p class="hint">From the shared profile. Adding a file here replaces them for this profile; copy them here to add to them.</p>
+        {#each baseFiles as entry, i (i)}<div class="row-inherited"><span class="mono">{fileOf(entry)}</span></div>{/each}
+        <button class="ghost" onclick={() => act(() => placeKey(data, path, 'files', baseFiles))}>Copy them here</button>
+      </div>
+    {:else if baseFiles.length}
+      <p class="hint">These replace the shared profile's test data ({baseFiles.map(fileOf).join(', ')}).</p>
+    {/if}
+    {#if !profileFiles.length && !(baseFiles.length && profile.files === undefined)}<p class="dim">No files.</p>{/if}
     <div class="file-actions">
       <button onclick={importFile} title="Copy a file into the project's data folder and add it">Import file…</button>
       {#if creating === null}<button onclick={() => creating = freeName(files, 'data', 'users.csv')} title="An empty CSV file with a header row in the project's data folder">Create file…</button>
@@ -168,31 +193,54 @@
     <section>
       <div class="row">
         <span>Address family</span>
-        <Dropdown aria-label="DNS address family" value={profile.http?.dnsFamily ?? 'auto'}
+        <Dropdown aria-label="DNS address family" value={profile.http?.dnsFamily ?? inheritedHttp('dnsFamily') ?? 'auto'}
           options={[{value: 'auto', label: 'Auto'}, {value: 'ipv4', label: 'IPv4 only'}, {value: 'ipv6', label: 'IPv6 only'}]}
           onchange={value => act(() => placeKey(data, [...path, 'http'], 'dnsFamily', value))}/>
       </div>
-      {#if (profile.http?.dnsFamily ?? 'auto') !== 'auto'}<p class="hint">Browser flows: not applied. Chromium has no switch for the address family; it connects over IPv6 or IPv4 as the system offers and falls back between them by itself.</p>{/if}
-      <label class="row" title="Browser flows: not applied, their users share a browser's resolver"><input type="checkbox" checked={profile.http?.dnsPerUser === true} onchange={e => act(() => placeKey(data, [...path, 'http'], 'dnsPerUser', e.currentTarget.checked))}/> Resolve DNS separately for each virtual user</label>
-      <label class="row">DNS server <input class="mono" placeholder="System default" value={profile.http?.dnsServer ?? ''} onchange={e => {
+      {#if (profile.http?.dnsFamily ?? inheritedHttp('dnsFamily') ?? 'auto') !== 'auto'}<p class="hint">Browser flows: not applied. Chromium has no switch for the address family; it connects over IPv6 or IPv4 as the system offers and falls back between them by itself.</p>{/if}
+      <label class="row" title="Browser flows: not applied, their users share a browser's resolver"><input type="checkbox" checked={(profile.http?.dnsPerUser ?? inheritedHttp('dnsPerUser')) === true} onchange={e => act(() => placeKey(data, [...path, 'http'], 'dnsPerUser', e.currentTarget.checked))}/> Resolve DNS separately for each virtual user</label>
+      <label class="row">DNS server <input class="mono" placeholder={inheritedHttp('dnsServer') ? `${inheritedHttp('dnsServer')} (shared profile)` : 'System default'} value={profile.http?.dnsServer ?? ''} onchange={e => {
         const value = e.currentTarget.value.trim();
         act(() => value ? placeKey(data, [...path, 'http'], 'dnsServer', value) : deleteIn(data, [...path, 'http', 'dnsServer']));
       }}/></label>
       {#if profile.http?.dnsServer}<p class="hint">Browser flows: not applied. The browser resolves with the system's DNS servers.</p>{/if}
       <p class="hint">Map a request hostname to an IP address or another hostname. Browser flows use it too, in the browser bt starts (not in one given with <code>--browser-endpoint</code>).</p>
       <SchemaForm {data} path={[...path,'http','hosts']} {onEdit} label="DNS" definition={{type:"object",additionalProperties:{type:"string"}}}/>
+      {@render inheritedWhole('hosts')}
     </section>
   {:else if tab === 'Certificates'}
     <section>
-      <label class="row" title="Browser flows too, unless a browser context sets its own ignoreHTTPSErrors"><input type="checkbox" checked={profile.http?.verifyCertificates === true} onchange={e => act(() => e.currentTarget.checked ? placeKey(data, [...path, 'http'], 'verifyCertificates', true) : deleteIn(data, [...path, 'http', 'verifyCertificates']))}/> Verify server certificates</label>
+      <label class="row" title="Browser flows too, unless a browser context sets its own ignoreHTTPSErrors"><input type="checkbox" checked={(profile.http?.verifyCertificates ?? inheritedHttp('verifyCertificates')) === true} onchange={e => act(() => e.currentTarget.checked ? placeKey(data, [...path, 'http'], 'verifyCertificates', true) : base?.http?.verifyCertificates === true ? placeKey(data, [...path, 'http'], 'verifyCertificates', false) : deleteIn(data, [...path, 'http', 'verifyCertificates']))}/> Verify server certificates</label>
       <p class="hint">Off by default, as in JMeter and NeoLoad: self-signed and private-CA certificates of test environments are accepted. On, a certificate the public authorities do not vouch for fails the request. <code>bt run --verify-tls</code> turns checks on for one run.</p>
       <p class="hint">Client certificate (mutual TLS): presented to servers that ask for one.</p>
       <SchemaForm {data} path={[...path,'http','clientCertificate']} {onEdit} label="Certificates"/>
+      {@render inheritedWhole('clientCertificate')}
     </section>
   {:else if tab in httpFields}
-    <section>{#if tab === 'Proxy'}<p class="hint">Browser flows send through it too, per browser context.</p>{/if}<SchemaForm {data} path={[...path,'http',httpFields[tab as keyof typeof httpFields]]} {onEdit} label={tab}/></section>
+    <section>{#if tab === 'Proxy'}<p class="hint">Browser flows send through it too, per browser context.</p>{/if}<SchemaForm {data} path={[...path,'http',httpFields[tab as keyof typeof httpFields]]} {onEdit} label={tab}/>{@render inheritedWhole(httpFields[tab as keyof typeof httpFields])}</section>
   {/if}
 </div>
+
+{#snippet inherited(section: string, label: string)}
+  {@const rows = base ? inheritedSettings(base, profile, section) : []}
+  {#if rows.length}
+    <div class="inherited">
+      <p class="hint">From the shared profile{rows.some(r => r.overridden) ? '; struck through: set here instead' : ''}.</p>
+      {#each rows as row (row.name)}
+        <div class="row-inherited" class:overridden={row.overridden}>
+          <span class="mono name">{row.name}</span>
+          <span class="mono value">{typeof row.value === 'string' ? row.value : JSON.stringify(row.value)}</span>
+          {#if !row.overridden}<button class="ghost" title="Give this profile its own value of this {label}" onclick={() => act(() => placeKey(data, [...path, section], row.name, row.value))}>Override</button>{/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+{#snippet inheritedWhole(key: string)}
+  {#if base?.http?.[key] !== undefined}
+    <p class="hint">{profile.http?.[key] === undefined ? 'From the shared profile' : 'Replaces the shared profile\'s'}: <code>{JSON.stringify(base.http[key])}</code>{profile.http?.[key] === undefined ? '. Setting it here replaces it whole.' : '.'}</p>
+  {/if}
+{/snippet}
 
 <style>
   nav { display:flex; flex-wrap:wrap; gap:3px; border-bottom:1px solid var(--line); }
@@ -220,4 +268,8 @@
   .error { color: var(--bad); font-size: 12px; }
   .dim { color: var(--dim); font-size: 12px; }
   .hint code { font-size: 11px; }
+  .inherited { margin-top: 10px; padding: 6px 10px; border: 1px dashed var(--line); border-radius: 6px; }
+  .row-inherited { display: grid; grid-template-columns: minmax(110px, 190px) minmax(0, 1fr) auto; align-items: center; gap: 12px; font-size: 12px; color: var(--dim); min-height: 24px; }
+  .row-inherited .value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-inherited.overridden .value { text-decoration: line-through; }
 </style>

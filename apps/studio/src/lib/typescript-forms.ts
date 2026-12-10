@@ -2,13 +2,14 @@
  *  is shown to the form inspector as its options; a form edit is written back into the source,
  *  changing only the options that changed. Code is never evaluated. */
 import ts from "typescript";
-import { getIn, isObject, plain, type Json } from "./form-value.ts";
+import { getIn, isObject, plain, setIn, type Json } from "./form-value.ts";
 import type { OutlineNode } from "./backend.ts";
 import { HTTP_METHODS, RESERVED, camelCase, headerSet, nativeCall, spanOf, typescriptOutline } from "./typescript-plan.ts";
+import { PROFILE_SECTIONS, withShared } from "./profile-edit.ts";
 
 /** A step as the form inspector reads it. */
 export type FormModel = {
-  kind: "request" | "think" | "transaction" | "parallel" | "headerProfile" | "flow" | "test" | "profile";
+  kind: "request" | "think" | "transaction" | "parallel" | "headerProfile" | "flow" | "test" | "profile" | "sharedProfile";
   /** The item as plain data, and its path in it: a step as `{ [kind]: value }` (the options of
    *  a request, the pause, `{ name }` of a transaction, `{ maxConcurrency? }` of a parallel), a
    *  test, profile or header set in a plan. */
@@ -23,6 +24,8 @@ export type FormModel = {
   /** Settings of a flow, test or profile the form cannot read (a spread, a computed object):
    *  their source text, by key. The form shows them and leaves them to the code. */
   computed?: Record<string, string>;
+  /** For a profile: the settings of the config's `sharedProfile`, which it starts from. */
+  shared?: Json;
 };
 type Value = string | number | boolean | null | Value[] | { [key: string]: Value };
 type Fields = Record<string, Value>;
@@ -353,24 +356,26 @@ function headerOrderEdits(root: ts.SourceFile, object: ts.Expression, before: Fi
   });
 }
 
-/** A flow, test or profile written as data: the object of `flow({ … }, body)`, or of a test or
- *  profile of `defineProject({ tests: { id: { … } } })`. */
-type Named = { kind: "flow" | "test" | "profile"; id: string; collection: string; object: ts.ObjectLiteralExpression; root: ts.SourceFile };
+/** A flow, test or profile written as data: the object of `flow({ … }, body)`, of a test or
+ *  profile of `defineProject({ tests: { id: { … } } })`, or its `sharedProfile`. `path` is where
+ *  the form model holds it: `["tests", id]`, `["sharedProfile"]`. */
+type Named = { kind: "flow" | "test" | "profile"; shared?: boolean; path: string[]; object: ts.ObjectLiteralExpression; root: ts.SourceFile };
 function namedAt(text: string, node: OutlineNode): Named | null {
-  if (node.path[0] !== "@ts" || !["flow", "test", "profile"].includes(node.kind)) return null;
+  if (node.path[0] !== "@ts" || !["flow", "test", "profile", "sharedProfile"].includes(node.kind)) return null;
   const root = source(text), { start, end } = spanOf(node);
   let found: ts.Node | undefined;
   const visit = (n: ts.Node) => { if (!found && n.getStart(root) === start && n.end === end) found = n; if (!found) ts.forEachChild(n, visit); };
   visit(root);
   if (!found) return null;
-  const kind = node.kind as Named["kind"];
-  if (kind === "flow") {
+  if (node.kind === "flow") {
     const expression = ts.isExportAssignment(found) ? found.expression : ts.isVariableStatement(found) ? found.declarationList.declarations[0]?.initializer : undefined;
     const options = expression && ts.isCallExpression(expression) ? expression.arguments[0] : undefined;
-    return options && ts.isObjectLiteralExpression(options) ? { kind, id: node.detail || "default", collection: "flows", object: options, root } : null;
+    return options && ts.isObjectLiteralExpression(options) ? { kind: "flow", path: ["flows", node.detail || "default"], object: options, root } : null;
   }
   const key = ts.isPropertyAssignment(found) ? keyOf(found.name) : null;
-  return key != null && ts.isPropertyAssignment(found) && ts.isObjectLiteralExpression(found.initializer) ? { kind, id: key, collection: kind === "test" ? "tests" : "profiles", object: found.initializer, root } : null;
+  if (key == null || !ts.isPropertyAssignment(found) || !ts.isObjectLiteralExpression(found.initializer)) return null;
+  if (node.kind === "sharedProfile") return { kind: "profile", shared: true, path: ["sharedProfile"], object: found.initializer, root };
+  return { kind: node.kind as "test" | "profile", path: [node.kind === "test" ? "tests" : "profiles", key], object: found.initializer, root };
 }
 /** What the code of a flow keeps for itself: the form shows and writes the rest. */
 const FLOW_CODE = ["state", "setup", "teardown"];
@@ -516,19 +521,30 @@ function withFlowReferences(flows: Value, codes: Map<string, string>, resolve: (
 }
 /** The profiles a config defines, as the forms that choose one expect them in a plan: which is
  *  the default, and the settings written as data (shown grey where a flow can override them). */
+/** The settings of a profile object the form can read, as data. */
+function profileData(root: ts.SourceFile, object: ts.Expression): Fields {
+  const data: Fields = {};
+  if (ts.isObjectLiteralExpression(object)) for (const q of object.properties) {
+    const name = q.name && keyOf(q.name);
+    if (name == null || !ts.isPropertyAssignment(q)) continue;
+    try { data[name] = name === "browser" ? looseValue(root, q.initializer, new Map()) : toValue(root, q.initializer, new Map()); } catch (error) { if (!(error instanceof Code)) throw error; }
+  }
+  return data;
+}
+/** The `sharedProfile` of a config as data, when it has one. */
+function sharedProfileOf(root: ts.SourceFile): Fields | undefined {
+  const shared = definition(root)?.properties.find((p) => p.name && keyOf(p.name) === "sharedProfile");
+  return shared && ts.isPropertyAssignment(shared) ? profileData(root, shared.initializer) : undefined;
+}
+/** The profiles of a config as the engine runs them: each with the shared profile under it. */
 function profilesPlan(root: ts.SourceFile): Json | undefined {
-  const profiles: Record<string, Fields> = {};
+  const profiles: Record<string, Fields> = {}, shared = sharedProfileOf(root);
   const list = definition(root)?.properties.find((p) => p.name && keyOf(p.name) === "profiles");
   if (list && ts.isPropertyAssignment(list) && ts.isObjectLiteralExpression(list.initializer)) for (const p of list.initializer.properties) {
     const key = p.name && keyOf(p.name);
     if (key == null) continue;
-    const data: Fields = {};
-    if (ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer)) for (const q of p.initializer.properties) {
-      const name = q.name && keyOf(q.name);
-      if (name == null || !ts.isPropertyAssignment(q)) continue;
-      try { data[name] = name === "browser" ? looseValue(root, q.initializer, new Map()) : toValue(root, q.initializer, new Map()); } catch (error) { if (!(error instanceof Code)) throw error; }
-    }
-    profiles[key] = data;
+    const own = ts.isPropertyAssignment(p) ? profileData(root, p.initializer) : {};
+    profiles[key] = shared ? withShared(shared, own) as Fields : own;
   }
   return Object.keys(profiles).length ? { profiles } : undefined;
 }
@@ -627,7 +643,7 @@ function requestDefaults(call: ts.CallExpression, root: ts.SourceFile, config: s
     if (!ts.isCallExpression(parent) || parent.expression.getText(root) !== "flow") continue;
     const options = parent.arguments[0];
     if (options && ts.isObjectLiteralExpression(options)) {
-      const { shown } = namedFields({ kind: "flow", collection: "flows", id: "", object: options, root });
+      const { shown } = namedFields({ kind: "flow", path: ["flows", ""], object: options, root });
       if (typeof shown.profile === "string" && isObject(profiles)) profile = profiles[shown.profile] ?? profile;
       overrides = getIn(shown, ["overrides", "http"]);
     }
@@ -647,7 +663,9 @@ export function formModel(text: string, node: OutlineNode, project: FormProject 
   if (named) {
     const read = namedFields(named);
     // The profiles are the config's, whichever file the flow is in.
-    return { kind: named.kind, data: model({ [named.collection]: { [named.id]: read.shown } }), path: [named.collection, named.id], notes: read.notes, plan: profilesPlan(project.config !== undefined ? source(project.config) : named.root), ...(Object.keys(read.computed).length ? { computed: read.computed } : {}) };
+    const config = project.config !== undefined ? source(project.config) : named.root;
+    const shared = named.kind === "profile" && !named.shared ? sharedProfileOf(config) : undefined;
+    return { kind: named.shared ? "sharedProfile" : named.kind, data: model(setIn({}, named.path, read.shown)), path: named.path, notes: read.notes, plan: profilesPlan(config), ...(Object.keys(read.computed).length ? { computed: read.computed } : {}), ...(shared ? { shared: model(shared) } : {}) };
   }
   const set = headerSetAt(text, node);
   if (set) return { kind: "headerProfile", data: model({ shared: { headers: { [set.name]: set.own } } }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
@@ -719,7 +737,7 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
   const named = namedAt(current, node);
   if (named) {
     const read = namedFields(named);
-    const item = (form as Record<string, Record<string, unknown>> | null)?.[named.collection]?.[named.id];
+    const item = getIn(form, named.path);
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error(`The form produced no ${named.kind}.`);
     const next = { ...item } as Fields;
     if (named.kind === "flow" && (next.name === undefined || next.name === "")) throw new Error("A flow needs a name in TypeScript: `flow({ name: … }, …)`.");
@@ -857,4 +875,117 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
   for (const edit of edits.sort((a, b) => b.start - a.start || +(a.start === a.end) - +(b.start === b.end))) result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
   if (typescriptOutline(result).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
   return result;
+}
+
+/** The `defineProject` options of a config, its `sharedProfile` and `profiles` properties, and
+ *  every profile read as data. A profile the form cannot read whole (a spread, a computed setting)
+ *  is refused: its settings cannot be moved. */
+function profileSettings(current: string) {
+  const root = source(current), project = definition(root);
+  if (!project) throw new Error("This file has no `defineProject({ … })`.");
+  const member = (key: string) => project.properties.find((p) => p.name && keyOf(p.name) === key);
+  const whole = (name: string, read: NamedRead) => { if (read.notes.length) throw new Error(`${name} is partly code (${read.notes[0].replace(/\.$/, "")}). Move its settings in the code view.`); return read; };
+  const list = member("profiles");
+  const profiles = list && ts.isPropertyAssignment(list) && ts.isObjectLiteralExpression(list.initializer) ? list.initializer.properties.map((p) => {
+    const key = p.name && keyOf(p.name);
+    if (key == null || !ts.isPropertyAssignment(p) || !ts.isObjectLiteralExpression(p.initializer)) throw new Error(`Profile ${key ?? p.getText(root).slice(0, 30)} is written as code. Write it as an object to share its settings.`);
+    return { key, object: p.initializer, read: whole(`Profile ${key}`, namedFields({ kind: "profile", path: ["profiles", key], object: p.initializer, root })) };
+  }) : [];
+  if (!profiles.length) throw new Error("The shared profile is part of every profile: add a profile first.");
+  const sharedMember = member("sharedProfile");
+  const shared = sharedMember && ts.isPropertyAssignment(sharedMember) && ts.isObjectLiteralExpression(sharedMember.initializer)
+    ? { object: sharedMember.initializer, read: whole("The shared profile", namedFields({ kind: "profile", shared: true, path: ["sharedProfile"], object: sharedMember.initializer, root })) } : undefined;
+  if (sharedMember && !shared) throw new Error("The shared profile is written as code. Edit it in the code view.");
+  return { root, project, list: list!, sharedMember, shared, profiles };
+}
+/** The order a profile's settings are written in. */
+const PROFILE_ORDER = ["default", "http", "browser", "headers", "cookies", "variables", "files", "assets"];
+const isSection = (key: string) => (PROFILE_SECTIONS as readonly string[]).includes(key);
+/** One setting to write: `key` of the object at `at` (from the `defineProject` options), set to
+ *  `value` or, without one, removed. */
+type SetOp = { at: string[]; key: string; value?: Value };
+/** Writes the settings one at a time, reading the source again after each: several keys taken out
+ *  of one object each find their commas as they then stand. */
+function writeSettings(current: string, ops: SetOp[], codes: Map<string, string>): string {
+  let text = current;
+  for (const op of ops) {
+    const root = source(text);
+    let object: ts.ObjectLiteralExpression | undefined = definition(root);
+    for (const segment of op.at) {
+      const p = object?.properties.find((q) => q.name && keyOf(q.name) === segment);
+      object = p && ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer) ? p.initializer : undefined;
+    }
+    if (!object) throw new Error(`\`${[...op.at, op.key].join(".")}\` is written as code. Edit it in the code view.`);
+    const edits: Edit[] = [], headers = op.at.at(-1) === "headers";
+    const write = (key: string, value: Value, inner: string) => key === "headers" && !headers && isObject(value) ? headersText([], value, inner, codes) : expression(value, inner, codes);
+    // A setting new to a profile goes where it is written by hand: `http` before `variables`.
+    const rank = (key: string) => PROFILE_ORDER.indexOf(key) < 0 ? PROFILE_ORDER.length : PROFILE_ORDER.indexOf(key);
+    const next = op.at.length === 2 && op.value !== undefined && object.getText(root).includes("\n") && !object.properties.some((p) => p.name && keyOf(p.name) === op.key)
+      ? object.properties.find((p) => p.name && keyOf(p.name) !== null && rank(keyOf(p.name)!) > rank(op.key)) : undefined;
+    if (next) {
+      const indent = lineIndent(text, next.getStart(root));
+      text = text.slice(0, next.getStart(root)) + `${identifier(op.key) ? op.key : JSON.stringify(op.key)}: ${write(op.key, op.value!, indent)},\n${indent}` + text.slice(next.getStart(root));
+      continue;
+    }
+    putOption({ current: text, root, edits, codes, indent: lineIndent(text, object.getStart(root)) }, object, op.key, op.value, write, false, headers);
+    for (const edit of edits.sort((a, b) => b.start - a.start)) text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  }
+  if (typescriptOutline(text).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
+  return text;
+}
+
+/** Adds `sharedProfile` to the config, before `profiles`, and moves into it what every profile
+ *  sets alike: a setting of `http`, `browser`, `headers` or `variables` with the same value in each,
+ *  and `files`, `assets` and `cookies` when they are the same everywhere. With one profile it
+ *  starts empty. */
+export function shareProfiles(current: string, expected: string): string {
+  if (current !== expected) throw new Error(STALE);
+  const { root, list, sharedMember, profiles } = profileSettings(current);
+  if (sharedMember) throw new Error("The project has a shared profile already.");
+  const codes = new Map(profiles.flatMap((p) => [...p.read.codes]));
+  const common: Fields = {};
+  if (profiles.length > 1) {
+    const [first, ...rest] = profiles.map((p) => p.read.raw);
+    for (const [key, value] of Object.entries(first)) {
+      if (key === "default") continue;
+      if (isSection(key) && isObject(value)) {
+        const settings = Object.entries(value).filter(([name, v]) => rest.every((o) => isObject(o[key]) && Object.hasOwn(o[key], name) && same((o[key] as Fields)[name], v)));
+        if (settings.length) common[key] = Object.fromEntries(settings);
+      } else if (rest.every((o) => Object.hasOwn(o, key) && same(o[key], value))) common[key] = value;
+    }
+  }
+  const ops: SetOp[] = [];
+  for (const p of profiles) for (const [key, value] of Object.entries(p.read.raw)) {
+    const moved = common[key], at = ["profiles", p.key];
+    if (moved === undefined) continue;
+    const left = isSection(key) && isObject(moved) && isObject(value) ? Object.keys(value).filter((name) => !Object.hasOwn(moved, name)) : [];
+    if (!left.length) ops.push({ at, key });
+    else for (const name of Object.keys(moved as Fields)) ops.push({ at: [...at, key], key: name });
+  }
+  // The shared profile goes in first, before `profiles`: the removals after it find their places anew.
+  const indent = lineIndent(current, list.getStart(root)), inner = indent + "    ";
+  const members = Object.entries(common).map(([key, value]) => `${inner}${identifier(key) ? key : JSON.stringify(key)}: ${key === "headers" && isObject(value) ? headersText([], value, inner, codes) : expression(value, inner, codes)},`);
+  const at = list.getStart(root);
+  const added = current.slice(0, at) + `sharedProfile: ${members.length ? `{\n${members.join("\n")}\n${indent}}` : "{}"},\n${indent}` + current.slice(at);
+  return writeSettings(added, ops, codes);
+}
+
+/** Takes `sharedProfile` out of the config, writing its settings into every profile first (the
+ *  profile's own stay as they are): the profiles run as before. */
+export function unshareProfiles(current: string, expected: string): string {
+  if (current !== expected) throw new Error(STALE);
+  const { shared, profiles } = profileSettings(current);
+  if (!shared) throw new Error("The project has no shared profile.");
+  const codes = new Map([...shared.read.codes, ...profiles.flatMap((p) => [...p.read.codes])]);
+  const ops: SetOp[] = [];
+  for (const p of profiles) for (const [key, value] of Object.entries(shared.read.raw)) {
+    const own = p.read.raw[key], at = ["profiles", p.key];
+    if (own === undefined) ops.push({ at, key, value });
+    else if (isSection(key) && isObject(value) && isObject(own)) {
+      const taken = (name: string) => Object.keys(own).some((other) => key === "headers" ? other.toLowerCase() === name.toLowerCase() : other === name);
+      for (const [name, setting] of Object.entries(value)) if (!taken(name)) ops.push({ at: [...at, key], key: name, value: setting });
+    }
+  }
+  ops.push({ at: [], key: "sharedProfile" });
+  return writeSettings(current, ops, codes);
 }
