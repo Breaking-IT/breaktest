@@ -412,9 +412,7 @@ impl<'p> User<'p> {
         callback: v8::Global<v8::Function>,
         child: v8::Global<v8::Object>,
     ) -> Result<String, String> {
-        let background = self
-            .background
-            .get_or_init(|| Box::new(Backgrounds::new()));
+        let background = self.background.get_or_init(|| Box::new(Backgrounds::new()));
         let me = self.me.upgrade().ok_or("background user unavailable")?;
         let key_text = options.get("key").and_then(serde_json::Value::as_str);
         let key = key_text.map(|name| {
@@ -488,10 +486,7 @@ impl<'p> User<'p> {
         key: &str,
         action: &str,
     ) -> Result<(), String> {
-        let background = self
-            .background
-            .get()
-            .ok_or("unknown background key")?;
+        let background = self.background.get().ok_or("unknown background key")?;
         let key = self
             .js_background_keys
             .borrow()

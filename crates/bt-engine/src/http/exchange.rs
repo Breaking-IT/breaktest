@@ -253,9 +253,7 @@ impl Client {
                     }
                 };
                 connecting.set(false);
-                if capture_peer
-                    && let Some(peer) = conn.info.destination
-                {
+                if capture_peer && let Some(peer) = conn.info.destination {
                     attempted_peer(peer);
                 }
                 // A reused connection's `begin` is read where sending starts, except for
