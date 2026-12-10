@@ -559,8 +559,8 @@ impl Client {
         }
     }
 
-    pub(crate) fn websocket_tls(&self) -> tokio_rustls::TlsConnector {
-        self.sessions.config(&self.tls, Offer::Http11).into()
+    pub(crate) fn websocket_tls(&self, port: u16) -> tokio_rustls::TlsConnector {
+        self.sessions.config(&self.tls, Offer::Http11, port).into()
     }
     pub fn new(
         tls: Arc<Tls>,

@@ -29,6 +29,12 @@ impl rustls::server::ResolvesServerCert for Identity {
 /// With `forged`, the server signs the handshake with a key that does not belong to its
 /// certificate, which a client that checks signatures rejects.
 async fn server(alpn: &[&[u8]], forged: bool) -> Server {
+    servers(alpn, forged, 1).await.remove(0)
+}
+
+/// `count` servers on their own ports with one TLS configuration, so each accepts the
+/// others' sessions, as one server behind several ports would.
+async fn servers(alpn: &[&[u8]], forged: bool, count: usize) -> Vec<Server> {
     let made = rcgen::generate_simple_self_signed(vec!["a.test".to_owned()]).unwrap();
     let certificates: Vec<CertificateDer<'static>> = vec![made.cert.der().clone()];
     let signer = if forged {
@@ -53,6 +59,17 @@ async fn server(alpn: &[&[u8]], forged: bool) -> Server {
         )))));
     config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let mut servers = Vec::new();
+    for _ in 0..count {
+        servers.push(listen(acceptor.clone(), certificates[0].clone()).await);
+    }
+    servers
+}
+
+async fn listen(
+    acceptor: tokio_rustls::TlsAcceptor,
+    certificate: CertificateDer<'static>,
+) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let handshakes = Arc::new(Mutex::new(Vec::new()));
@@ -88,7 +105,7 @@ async fn server(alpn: &[&[u8]], forged: bool) -> Server {
     });
     Server {
         port,
-        certificate: certificates[0].clone(),
+        certificate,
         handshakes,
     }
 }
@@ -173,6 +190,22 @@ fn a_user_resumes_its_own_sessions_on_http11_and_auto() {
             );
         });
     }
+}
+
+#[test]
+fn sessions_are_kept_per_port() {
+    run(async {
+        let servers = servers(&[b"http/1.1"], false, 2).await;
+        let tls = Arc::new(Tls::new(Versions::Http11, true, None).unwrap());
+        let user = client(&tls);
+        get(&user, &servers[0]).await;
+        // The second port would accept the first port's session, but a browser does not offer it.
+        get(&user, &servers[1]).await;
+        get(&user, &servers[1]).await;
+        get(&user, &servers[0]).await;
+        assert_eq!(kinds(&servers[0]), [FULL, RESUMED]);
+        assert_eq!(kinds(&servers[1]), [FULL, RESUMED]);
+    });
 }
 
 #[test]

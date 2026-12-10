@@ -4,8 +4,9 @@
 use super::Net;
 use rustls::client::{ClientSessionStore, Tls12ClientSessionValue, Tls13ClientSessionValue};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 /// TLS settings shared by all users. These never resume a session; a user connects with
@@ -137,9 +138,17 @@ pub(super) enum Offer {
 
 /// The TLS settings of one user. A browser resumes a session on its later connections to a
 /// server, so a user's first connection to a server is a full handshake and the next ones
-/// resume. Users never share sessions. Built on the user's first TLS connection.
+/// resume. Users never share sessions, and like a browser's cache, sessions are kept per
+/// host and port: rustls names a session by host only, so each port gets its own stores.
 #[derive(Default)]
 pub(super) struct UserSessions {
+    ports: RefCell<Vec<(u16, Rc<PortSessions>)>>,
+}
+
+/// One user's settings and sessions for the servers on one port. Built on the first TLS
+/// connection to that port.
+#[derive(Default)]
+struct PortSessions {
     any: OnceCell<Arc<rustls::ClientConfig>>,
     http11: OnceCell<Arc<rustls::ClientConfig>>,
     http2: OnceCell<Arc<rustls::ClientConfig>>,
@@ -150,27 +159,39 @@ pub(super) struct UserSessions {
 }
 
 impl UserSessions {
-    pub(super) fn config(&self, tls: &Tls, offer: Offer) -> Arc<rustls::ClientConfig> {
+    fn port(&self, port: u16) -> Rc<PortSessions> {
+        let mut ports = self.ports.borrow_mut();
+        if let Some((_, sessions)) = ports.iter().find(|(p, _)| *p == port) {
+            return sessions.clone();
+        }
+        let sessions = Rc::<PortSessions>::default();
+        ports.push((port, sessions.clone()));
+        sessions
+    }
+
+    pub(super) fn config(&self, tls: &Tls, offer: Offer, port: u16) -> Arc<rustls::ClientConfig> {
+        let sessions = self.port(port);
         // Every TLS 1.3 ticket holds its own copy of the server's certificate chain, so keep
         // only as many as the next connections can use. HTTP/1.1 opens parallel connections;
         // HTTP/2 usually needs a second one only after the first was closed.
         let http11_sessions = || {
-            self.http11_sessions
+            sessions
+                .http11_sessions
                 .get_or_init(|| Arc::new(SessionStore::new(2)))
                 .clone()
         };
         let (cell, shared) = match offer {
-            Offer::Any => (&self.any, &tls.config),
-            Offer::Http11 => (&self.http11, &tls.http11),
-            Offer::Http2 => (&self.http2, &tls.http2),
+            Offer::Any => (&sessions.any, &tls.config),
+            Offer::Http11 => (&sessions.http11, &tls.http11),
+            Offer::Http2 => (&sessions.http2, &tls.http2),
         };
         cell.get_or_init(|| {
-            let sessions = match offer {
+            let store = match offer {
                 Offer::Any | Offer::Http11 => http11_sessions(),
                 Offer::Http2 => Arc::new(SessionStore::new(1)),
             };
             let mut config = (**shared).clone();
-            config.resumption = rustls::client::Resumption::store(sessions);
+            config.resumption = rustls::client::Resumption::store(store);
             Arc::new(config)
         })
         .clone()
@@ -178,8 +199,9 @@ impl UserSessions {
 
     /// QUIC settings offering HTTP/3. Like HTTP/2, a user usually has one connection to a
     /// server and needs a second only after the first was closed.
-    pub(super) fn quic(&self, tls: &Tls) -> quinn::ClientConfig {
-        self.quic
+    pub(super) fn quic(&self, tls: &Tls, port: u16) -> quinn::ClientConfig {
+        self.port(port)
+            .quic
             .get_or_init(|| {
                 let mut config = (*tls.http3).clone();
                 config.resumption =

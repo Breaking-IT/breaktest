@@ -452,9 +452,9 @@ the server still signs, and the handshake on the wire is the same.
 
 Like a browser, a virtual user resumes its own TLS sessions: its first connection to a server
 is a full handshake, and a later one resumes once the server has sent a session ticket
-(connections opened at the same moment as the first are full handshakes too). Users never share
-sessions, so with
-`newUserEachIteration` every iteration starts with a full handshake. This holds for HTTP/1.1,
+(connections opened at the same moment as the first are full handshakes too). Sessions are kept
+per host and port, and users never share them, so with `newUserEachIteration` every iteration
+starts with a full handshake. This holds for HTTP/1.1,
 HTTP/2 and HTTP/3 (QUIC); bt does not send early data (0-RTT).
 
 The engine coalesces direct HTTPS HTTP/2 connections across hostnames within a virtual user

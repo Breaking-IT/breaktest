@@ -546,7 +546,7 @@ impl Sessions {
                 let domain = rustls::pki_types::ServerName::try_from(host.to_owned())
                     .map_err(io::Error::other)?;
                 Box::new(
-                    timeout_at(deadline, client.websocket_tls().connect(domain, tcp))
+                    timeout_at(deadline, client.websocket_tls(port).connect(domain, tcp))
                         .await
                         .map_err(timeout)??,
                 )
