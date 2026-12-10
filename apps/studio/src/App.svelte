@@ -10,7 +10,7 @@
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { compactLiveTicks, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
-  import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { nameError, renamedPath } from "./lib/file-actions";
@@ -80,7 +80,7 @@
   import ExportSingleFile from "./lib/ExportSingleFile.svelte";
   import OpenPack from "./lib/OpenPack.svelte";
   import SaveAs from "./lib/SaveAs.svelte";
-  import { carryProjectSettings, isProjectPlan, savedAsNotes, unsavedBuffers, type ProjectSavedAs } from "./lib/save-as";
+  import { carryProjectSettings, isProjectPlan, savedAsNotes, sizeLabel, unsavedBuffers, type ProjectSavedAs } from "./lib/save-as";
   import { droppedPack, isPack, unpackNotes } from "./lib/pack-open.ts";
   import { menuDispatcher, recentTarget } from "./lib/app-menu";
   import Backdrop from "./lib/Backdrop.svelte";
@@ -154,6 +154,17 @@
   let flagsOpen = $state(false);
   let flagResults = $state<Record<number, { keys: string[]; error?: string }>>({});
   let selected = $state.raw<OutlineNode | null>(null);
+  /** A file too large to edit at once, picked in the file tree: its first lines, read-only,
+   *  until "Open whole file" puts all of it in the editor. */
+  let filePreview = $state.raw<(FileHead & { file: string }) | null>(null);
+  let openingWhole = $state(false);
+  /** Files up to this size (bytes) open in the editor as before; larger ones show a preview. */
+  const EDIT_AT_ONCE = 2_000_000;
+  /** How much of a large file the preview reads: some thousands of CSV rows. */
+  const PREVIEW_BYTES = 256 * 1024;
+  /** The largest file "Open whole file" puts in the editor. */
+  const OPEN_WHOLE_LIMIT = 64 * 1024 * 1024;
+  const lineCount = (text: string) => { let lines = 0; for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines++; return lines; };
   let message = $state("");
 
   // The run the engine is on, or was on last: a validation shows in the validation window,
@@ -1285,6 +1296,7 @@
     file: activeFile, mainLabel: plan.split(/[\\/]/).pop(),
     files: (function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [absOf(f.path) === plan ? "" : f.path]); })(files),
     read: (file) => file === activeFile ? Promise.resolve(text) : others[absOf(file)] ? Promise.resolve(others[absOf(file)].text) : api!.readFile(absOf(file)),
+    head: (file, maxBytes) => file === activeFile ? Promise.resolve(headOf(text, maxBytes).text) : others[absOf(file)] ? Promise.resolve(headOf(others[absOf(file)].text, maxBytes).text) : readHead(api!, absOf(file), maxBytes).then((head) => head.text),
     // A saved file is read again only when the listing says it changed on disk.
     stamp: (file) => {
       if (file === activeFile || others[absOf(file)]) return undefined;
@@ -1318,6 +1330,8 @@
   }
   // A file picked in the file tree shows as text in either mode.
   const textView = $derived(view === "code" || selected?.kind === "file");
+  /** Whether the editor's place shows the preview of the picked file instead. */
+  const previewShown = $derived(!!filePreview && selected?.kind === "file" && filePreview.file === (absOf(selected.file!) === plan ? "" : selected.file));
   let problemsOpen = $state(false);
   let lastProblem = $state<string | null>(null);
   let ignoredKeys = $state<string[]>([]);
@@ -2581,18 +2595,52 @@
     pendingLine = null;
     // A file opens as text, like in an IDE; the plan file itself is the plan.
     if (node.kind === "file") {
-      if (Number(node.detail) > 2_000_000) { message = `${node.file} is too large to edit here`; return; }
-      try { await switchFile(absOf(node.file!) === plan ? "" : node.file!, seq); } catch (error) { message = String(error); return; }
+      const file = absOf(node.file!) === plan ? "" : node.file!;
+      // A large file shows its first lines at once; reading, sending and laying out all of it
+      // waits until it is asked for. One already in the editor, or changed there, stays there.
+      const kept = others[absOf(file)];
+      if (Number(node.detail) > EDIT_AT_ONCE && file !== activeFile && !(kept && kept.text !== kept.saved)) {
+        try {
+          const start = performance.now();
+          const head = await readHead(api!, absOf(file), PREVIEW_BYTES);
+          measure("file-preview", start);
+          if (seq !== selectSeq) return;
+          filePreview = { ...head, file };
+        } catch (error) { message = String(error); return; }
+        selected = node;
+        return;
+      }
+      try { await switchFile(file, seq); } catch (error) { message = String(error); return; }
       if (seq !== selectSeq) return;
+      filePreview = null;
       selected = node;
       return;
     }
+    filePreview = null;
     if ((node.file ?? "") !== activeFile) {
       try { await switchFile(node.file ?? "", seq); } catch (error) { message = String(error); return; }
       if (seq !== selectSeq || (node.file ?? "") !== activeFile) return;
     }
     selected = node;
     if (view === "code" && reveal !== "none") revealNode(node, reveal === "focus");
+  }
+
+  /** Puts all of the previewed file in the editor. */
+  async function openWholeFile() {
+    const preview = filePreview, node = selected;
+    if (!preview || node?.kind !== "file" || preview.size > OPEN_WHOLE_LIMIT) return;
+    const seq = ++selectSeq;
+    openingWhole = true;
+    try {
+      const start = performance.now();
+      await switchFile(preview.file, seq);
+      await tick();
+      measure("file-open-whole", start);
+    } catch (error) { message = String(error); return; }
+    finally { openingWhole = false; }
+    if (seq !== selectSeq || preview.file !== activeFile) return;
+    filePreview = null;
+    selected = node;
   }
 
   let allowanceSteps = $state.raw<Command[] | null>(null);
@@ -3282,7 +3330,17 @@
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
-        <div class="pane" class:hidden={!textView}>
+        {#if previewShown && filePreview}
+          <div class="pane file-preview">
+            <p class="preview-bar" role="status">
+              <span>{#if filePreview.truncated}Read-only preview: the first {lineCount(filePreview.text).toLocaleString("en-US")} lines ({sizeLabel(filePreview.text.length)}) of {sizeLabel(filePreview.size)}.{:else}{sizeLabel(filePreview.size)}, read-only.{/if}</span>
+              {#if filePreview.size <= OPEN_WHOLE_LIMIT}<button disabled={openingWhole} onclick={openWholeFile}>{openingWhole ? "Opening…" : "Open whole file"}</button>
+              {:else}<span class="dim">Too large to open in the editor; edit it in another program.</span>{/if}
+            </p>
+            {#key filePreview}<Editor text={filePreview.text} file={filePreview.file} readonly diagnostics={[]} onChange={() => {}} />{/key}
+          </div>
+        {/if}
+        <div class="pane" class:hidden={!textView || previewShown}>
           <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
         </div>
         {#if !textView}<div class="pane"><TypeScriptInspector browserUse={checked.browser} onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
@@ -3863,6 +3921,10 @@
   .pane.hidden {
     visibility: hidden;
   }
+  .file-preview { display: flex; flex-direction: column; }
+  .file-preview > :global(.code-editor) { flex: 1; min-height: 0; height: auto; }
+  .preview-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); }
+  .preview-bar button { font-size: 12px; padding: 3px 8px; }
 
   .status {
     grid-column: 1 / -1;
