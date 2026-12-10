@@ -53,8 +53,9 @@
     const {at,us,ok}=samples;
     const best = nearestSample(samples, from, to, bottom, top, scaleX, scaleY, px, py);
     if (best < 0) return null;
+    // A sample ends at an exact moment: to the millisecond, at any zoom.
     const seconds = (at[best] - startMs) / 1000;
-    return {seconds, us:us[best], time:timeLabel(seconds,startMs,absolute), ms:score ? (us[best]/1e6).toFixed(3) : formatChartMetric(us[best]/1000,"ms",timingDecimals)+" ms", ok:ok[best] !== 0};
+    return {seconds, us:us[best], time:timeLabel(seconds,startMs,absolute,true), ms:score ? (us[best]/1e6).toFixed(3) : formatChartMetric(us[best]/1000,"ms",timingDecimals)+" ms", ok:ok[best] !== 0};
   });
   // The dots are drawn on a canvas over the plot's clip area (63-707 by 30-254 of the
   // chart's 770 by 296), with the 2 units of margin around the plot (65-705 by 32-252).
@@ -107,10 +108,11 @@
       {#if nearest}
         {@const sampleX = x(nearest.seconds)}
         {@const sampleY = y(nearest.us)}
+        {@const width = Math.max(167, 16 + 7.3 * (nearest.time.length + 3 + nearest.ms.length))}
         <g class="sample-tip" pointer-events="none">
           <circle cx={sampleX} cy={sampleY} r="5" fill="none" stroke={nearest.ok ? "#41ae86" : "#e35f61"} stroke-width="2"/>
-          <g transform={`translate(${sampleX > 525 ? sampleX - 175 : sampleX + 8},${sampleY > 200 ? sampleY - 46 : sampleY + 7})`}>
-            <rect width="167" height="40" rx="4"/>
+          <g transform={`translate(${sampleX > 705 - width - 13 ? sampleX - width - 8 : sampleX + 8},${sampleY > 200 ? sampleY - 46 : sampleY + 7})`}>
+            <rect {width} height="40" rx="4"/>
             <text x="8" y="16">{nearest.time} · {nearest.ms}</text>
             <text x="8" y="32">{nearest.ok ? "Success" : "Error"}</text>
           </g>
