@@ -36,11 +36,13 @@ impl Activity {
     }
 }
 
-#[cfg(target_os = "macos")]
 impl Drop for Activity {
     fn drop(&mut self) {
         // SAFETY: the token came from beginActivityWithOptions and is ended once.
-        unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.token) };
+        #[cfg(target_os = "macos")]
+        unsafe {
+            objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.token)
+        };
     }
 }
 
