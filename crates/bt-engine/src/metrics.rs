@@ -145,12 +145,83 @@ struct KeptDetail {
     screenshot: Option<(String, String)>,
 }
 
+/// Fast non-cryptographic hasher for worker-local series maps (keys are static plan names).
+#[derive(Default, Clone, Copy)]
+pub(crate) struct FxBuildHasher;
+
+pub(crate) struct FxHasher(u64);
+
+impl std::hash::BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+    #[inline]
+    fn build_hasher(&self) -> FxHasher {
+        FxHasher(0)
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        const K: u64 = 0x517cc1b727220a95;
+        let mut h = self.0;
+        while bytes.len() >= 8 {
+            let chunk = u64::from_ne_bytes(bytes[..8].try_into().unwrap());
+            h = (h.rotate_left(5) ^ chunk).wrapping_mul(K);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let chunk = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64;
+            h = (h.rotate_left(5) ^ chunk).wrapping_mul(K);
+            bytes = &bytes[4..];
+        }
+        for &b in bytes {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// Borrowed lookup key matching `SeriesKey`'s `Hash` and `Eq` without allocating `String`s.
+#[derive(Hash)]
+struct SeriesKeyRef<'a>(Kind, &'a str, Option<&'a str>);
+
+impl indexmap::Equivalent<SeriesKey> for SeriesKeyRef<'_> {
+    #[inline]
+    fn equivalent(&self, key: &SeriesKey) -> bool {
+        self.0 == key.0 && self.1 == key.1 && self.2 == key.2.as_deref()
+    }
+}
+
+/// Upper bound (exclusive) for direct-indexed millisecond latency counts in [`Stats`].
+const FAST_MS_CAP: usize = 4096;
+
 pub struct Stats {
     successful_by_second: BTreeMap<u64, u64>,
-    /// Exact successful timings at the resolution stored in BreakTest DB.
-    successful_ms: BTreeMap<i32, u64>,
-    /// The histogram's values are in the selected load-run precision.
-    pub times: Histogram<u64>,
+    last_rpm_second: u64,
+    last_rpm_count: u64,
+    /// Exact successful timings at the resolution stored in BreakTest DB: direct-indexed
+    /// counts for `0..FAST_MS_CAP` ms (grown lazily) plus overflow map for larger values.
+    fast_ms: Vec<u64>,
+    overflow_ms: BTreeMap<i32, u64>,
+    /// Optional high-dynamic-range histogram for percentile thresholds / baselines.
+    pub times: Option<Histogram<u64>>,
+    min_ticks: u64,
+    max_ticks: u64,
     /// Sum of sample durations in the histogram's unit, independent of bucket rounding.
     total_ticks: u128,
     micros_per_tick: u64,
@@ -172,49 +243,141 @@ impl Stats {
         self.mean_us() / 1000.0
     }
     pub fn min_ms(&self) -> f64 {
-        self.ms(self.times.min() as f64)
+        if self.count == 0 {
+            0.0
+        } else {
+            self.ms(self.min_ticks as f64)
+        }
     }
     pub fn max_ms(&self) -> f64 {
-        self.ms(self.times.max() as f64)
+        self.ms(self.max_ticks as f64)
     }
     pub(crate) fn percentile_ms(&self, q: f64) -> f64 {
-        self.ms(self.times.value_at_quantile(q) as f64)
+        self.ms(
+            self.times
+                .as_ref()
+                .expect("histogram required for percentile thresholds")
+                .value_at_quantile(q) as f64,
+        )
     }
+
+    #[inline]
+    fn record_ms(&mut self, ms: i32, delta: u64) {
+        if let Ok(idx) = usize::try_from(ms)
+            && idx < FAST_MS_CAP
+        {
+            if idx >= self.fast_ms.len() {
+                let new_len = (idx + 1).next_power_of_two().clamp(64, FAST_MS_CAP);
+                self.fast_ms.resize(new_len, 0);
+            }
+            self.fast_ms[idx] += delta;
+        } else {
+            *self.overflow_ms.entry(ms).or_default() += delta;
+        }
+    }
+
+    #[inline]
+    fn record_rpm_second(&mut self, second: u64) {
+        if self.last_rpm_count > 0 {
+            if self.last_rpm_second == second {
+                self.last_rpm_count += 1;
+                return;
+            }
+            *self
+                .successful_by_second
+                .entry(self.last_rpm_second)
+                .or_default() += self.last_rpm_count;
+        }
+        self.last_rpm_second = second;
+        self.last_rpm_count = 1;
+    }
+
     pub(crate) fn reported_percentiles(&self) -> [Option<f64>; 3] {
         let n = self.count - self.errors;
         if n == 0 {
             return [None; 3];
         }
-        // percentile_cont over the ordered successful samples, including ties.
-        let at = |rank: u64| {
-            let mut end = 0;
-            for (&ms, &count) in &self.successful_ms {
-                end += count;
-                if end > rank {
-                    return f64::from(ms);
+        // Single sorted pass over exact successful millisecond counts for p50, p95, p99.
+        let targets = [0.50, 0.95, 0.99].map(|q| {
+            let position = q * (n - 1) as f64;
+            (
+                position.floor() as u64,
+                position.ceil() as u64,
+                position.fract(),
+            )
+        });
+        let mut lows = [0.0f64; 3];
+        let mut highs = [0.0f64; 3];
+        let mut have_low = [false; 3];
+        let mut have_high = [false; 3];
+        let mut remaining = 6usize;
+        let mut end = 0u64;
+        let mut visit = |ms: i32, count: u64| -> bool {
+            if count == 0 || remaining == 0 {
+                return remaining == 0;
+            }
+            end += count;
+            let value = f64::from(ms);
+            for i in 0..3 {
+                if !have_low[i] && end > targets[i].0 {
+                    lows[i] = value;
+                    have_low[i] = true;
+                    remaining -= 1;
+                }
+                if !have_high[i] && end > targets[i].1 {
+                    highs[i] = value;
+                    have_high[i] = true;
+                    remaining -= 1;
                 }
             }
-            unreachable!("rank exceeds successful sample count")
+            remaining == 0
         };
-        [0.50, 0.95, 0.99].map(|q| {
-            let position = q * (n - 1) as f64;
-            let low = at(position.floor() as u64);
-            Some((at(position.ceil() as u64) - low).mul_add(position.fract(), low))
-        })
+        let mut done = false;
+        for (ms, &count) in self.fast_ms.iter().enumerate() {
+            if count > 0 && visit(ms as i32, count) {
+                done = true;
+                break;
+            }
+        }
+        if !done {
+            for (&ms, &count) in &self.overflow_ms {
+                if visit(ms, count) {
+                    break;
+                }
+            }
+        }
+        drop(visit);
+        debug_assert_eq!(remaining, 0, "rank exceeds successful sample count");
+        [0, 1, 2].map(|i| Some((highs[i] - lows[i]).mul_add(targets[i].2, lows[i])))
     }
 
     pub(crate) fn latency_bins(&self) -> Vec<(f64, u64)> {
-        self.successful_ms
-            .iter()
-            .map(|(&ms, &n)| (f64::from(ms), n))
-            .collect()
+        let mut bins = Vec::with_capacity(self.overflow_ms.len());
+        for (ms, &count) in self.fast_ms.iter().enumerate() {
+            if count > 0 {
+                bins.push((f64::from(ms as i32), count));
+            }
+        }
+        for (&ms, &count) in &self.overflow_ms {
+            bins.push((f64::from(ms), count));
+        }
+        bins
     }
 
     pub(crate) fn new(precision: MetricsPrecision) -> Stats {
+        Self::new_with_histogram(precision, true)
+    }
+
+    pub(crate) fn new_with_histogram(precision: MetricsPrecision, histogram: bool) -> Stats {
         Stats {
             successful_by_second: BTreeMap::new(),
-            successful_ms: BTreeMap::new(),
-            times: Histogram::new(3).expect("histogram"),
+            last_rpm_second: 0,
+            last_rpm_count: 0,
+            fast_ms: Vec::new(),
+            overflow_ms: BTreeMap::new(),
+            times: histogram.then(|| Histogram::new(3).expect("histogram")),
+            min_ticks: u64::MAX,
+            max_ticks: 0,
             total_ticks: 0,
             micros_per_tick: micros_per_tick(precision),
             count: 0,
@@ -226,24 +389,64 @@ impl Stats {
     }
 
     pub(crate) fn merge_timings(&mut self, other: &Stats) {
+        if self.last_rpm_count > 0 {
+            *self
+                .successful_by_second
+                .entry(self.last_rpm_second)
+                .or_default() += self.last_rpm_count;
+            self.last_rpm_count = 0;
+        }
         for (&second, &count) in &other.successful_by_second {
             *self.successful_by_second.entry(second).or_default() += count;
         }
-        for (&ms, &count) in &other.successful_ms {
-            *self.successful_ms.entry(ms).or_default() += count;
+        if other.last_rpm_count > 0 {
+            *self
+                .successful_by_second
+                .entry(other.last_rpm_second)
+                .or_default() += other.last_rpm_count;
+        }
+        if !other.fast_ms.is_empty() {
+            if self.fast_ms.len() < other.fast_ms.len() {
+                self.fast_ms.resize(other.fast_ms.len(), 0);
+            }
+            for (dst, &src) in self.fast_ms.iter_mut().zip(&other.fast_ms) {
+                *dst += src;
+            }
+        }
+        for (&ms, &count) in &other.overflow_ms {
+            *self.overflow_ms.entry(ms).or_default() += count;
         }
         self.total_ticks += other.total_ticks;
         self.count += other.count;
         self.errors += other.errors;
-        self.times
-            .add(&other.times)
-            .expect("compatible run histograms");
+        if other.count > 0 {
+            self.min_ticks = self.min_ticks.min(other.min_ticks);
+            self.max_ticks = self.max_ticks.max(other.max_ticks);
+        }
+        match (&mut self.times, &other.times) {
+            (Some(target), Some(source)) => {
+                target.add(source).expect("compatible run histograms");
+            }
+            (None, Some(source)) => {
+                self.times = Some(source.clone());
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn peak_rpm(&self) -> u64 {
-        let mut oldest = self.successful_by_second.iter().peekable();
+        let merged;
+        let by_second = if self.last_rpm_count == 0 {
+            &self.successful_by_second
+        } else {
+            let mut map = self.successful_by_second.clone();
+            *map.entry(self.last_rpm_second).or_default() += self.last_rpm_count;
+            merged = map;
+            &merged
+        };
+        let mut oldest = by_second.iter().peekable();
         let (mut window, mut peak) = (0, 0);
-        for (&second, count) in &self.successful_by_second {
+        for (&second, count) in by_second {
             while oldest
                 .peek()
                 .is_some_and(|(start, _)| second - **start >= 60)
@@ -290,7 +493,8 @@ impl Stats {
 }
 
 pub(crate) type SeriesKey = (Kind, String, Option<String>);
-pub(crate) type SeriesEntries = IndexMap<SeriesKey, Stats>;
+pub(crate) type SeriesEntries = IndexMap<SeriesKey, Stats, FxBuildHasher>;
+pub(crate) type WindowEntries = IndexMap<SeriesKey, Window, FxBuildHasher>;
 type Entries = IndexMap<(Kind, String), Stats>;
 
 pub(crate) fn merge_series(target: &mut SeriesEntries, source: SeriesEntries) {
@@ -304,8 +508,8 @@ pub(crate) fn merge_series(target: &mut SeriesEntries, source: SeriesEntries) {
     }
 }
 
-/// Completed requests for the CLI progress table. Each recorder owns one counter
-/// so workers never contend with each other when publishing a request.
+/// Completed requests for the CLI progress table. Each recorder owns one cache-line-aligned
+/// counter block so workers write with plain relaxed stores and never lock or contend.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct RequestTotals {
     pub count: u64,
@@ -313,7 +517,18 @@ pub(crate) struct RequestTotals {
     pub elapsed: Duration,
 }
 
-type WorkerTotals = std::sync::Arc<std::sync::Mutex<RequestTotals>>;
+#[repr(align(64))]
+#[derive(Default)]
+pub(crate) struct WorkerCounters {
+    pub requests: AtomicU64,
+    pub errors: AtomicU64,
+    pub browser_errors: AtomicU64,
+    pub text_count: AtomicU64,
+    pub text_errors: AtomicU64,
+    pub text_elapsed_ns: AtomicU64,
+}
+
+type WorkerTotals = std::sync::Arc<WorkerCounters>;
 
 mod user_samples;
 pub(crate) use user_samples::UserSamples;
@@ -322,6 +537,8 @@ pub(crate) use user_samples::UserSamples;
 #[derive(Default)]
 pub struct Progress {
     pub(crate) text_workers: Option<std::sync::Mutex<Vec<WorkerTotals>>>,
+    pub(crate) worker_counters: std::sync::Mutex<Vec<WorkerTotals>>,
+    pub(crate) first_request_claimed: std::sync::atomic::AtomicBool,
     pub requests: AtomicU64,
     pub errors: AtomicU64,
     /// Of `errors`, the failed requests of browsers ([`Sample::browser`]).
@@ -338,6 +555,38 @@ pub struct Progress {
 }
 
 impl Progress {
+    pub(crate) fn total_requests(&self) -> u64 {
+        let workers: u64 = self
+            .worker_counters
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|w| w.requests.load(Ordering::Relaxed))
+            .sum();
+        self.requests.load(Ordering::Relaxed) + workers
+    }
+
+    pub(crate) fn total_errors(&self) -> u64 {
+        let workers: u64 = self
+            .worker_counters
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|w| w.errors.load(Ordering::Relaxed))
+            .sum();
+        self.errors.load(Ordering::Relaxed) + workers
+    }
+
+    pub(crate) fn total_browser_errors(&self) -> u64 {
+        let workers: u64 = self
+            .worker_counters
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|w| w.browser_errors.load(Ordering::Relaxed))
+            .sum();
+        self.browser_errors.load(Ordering::Relaxed) + workers
+    }
     pub(crate) fn start_user(&self) {
         if self.first_user.get().is_none() {
             let mut first = false;
@@ -385,12 +634,21 @@ impl Progress {
 
 /// One worker thread's results.
 pub struct Recorder {
-    text_totals: Option<WorkerTotals>,
+    worker_counters: WorkerTotals,
+    track_text_totals: bool,
+    local_requests: u64,
+    local_errors: u64,
+    local_browser_errors: u64,
+    local_text_count: u64,
+    local_text_errors: u64,
+    local_text_elapsed_ns: u64,
+    saw_first_request: bool,
     origin: std::time::Instant,
     wall_origin: std::time::SystemTime,
     precision: MetricsPrecision,
     pub(crate) retain_summary: bool,
     pub(crate) track_rpm: bool,
+    pub(crate) track_histogram: bool,
     pub(crate) entries: SeriesEntries,
     pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
@@ -415,7 +673,7 @@ pub struct Recorder {
     pub(crate) all_scatter: bool,
     pub(crate) scatter: Option<crate::runner::ScatterSeries>,
     pub recent_errors: std::collections::VecDeque<serde_json::Value>,
-    pub window: Option<std::collections::HashMap<(Kind, String, Option<String>), Window>>,
+    pub window: Option<WindowEntries>,
     pub(crate) on_first_request: Option<Box<dyn FnOnce(&mut Recorder) + Send>>,
     /// The plan has a `retry`: results carry their attempt, and `report: last` holds them.
     pub retry: bool,
@@ -493,20 +751,36 @@ impl Recorder {
         trace: bool,
         precision: MetricsPrecision,
     ) -> Recorder {
-        let text_totals = progress.text_workers.as_ref().map(|workers| {
-            let totals = WorkerTotals::default();
-            workers.lock().unwrap().push(totals.clone());
-            totals
-        });
+        let worker_counters = WorkerTotals::default();
+        progress
+            .worker_counters
+            .lock()
+            .unwrap()
+            .push(worker_counters.clone());
+        let track_text_totals = if let Some(workers) = &progress.text_workers {
+            workers.lock().unwrap().push(worker_counters.clone());
+            true
+        } else {
+            false
+        };
         Recorder {
             sampler_name_rewrites: Default::default(),
-            text_totals,
+            worker_counters,
+            track_text_totals,
+            local_requests: 0,
+            local_errors: 0,
+            local_browser_errors: 0,
+            local_text_count: 0,
+            local_text_errors: 0,
+            local_text_elapsed_ns: 0,
+            saw_first_request: false,
             origin: std::time::Instant::now(),
             wall_origin: std::time::SystemTime::now(),
             precision,
             retain_summary: true,
             track_rpm: false,
-            entries: IndexMap::new(),
+            track_histogram: true,
+            entries: SeriesEntries::default(),
             request_bytes: (0, 0),
             script_errors: 0,
             interrupted: 0,
@@ -925,29 +1199,59 @@ impl Recorder {
             });
         }
         if sample.kind != Kind::Transaction && !sample.ok {
-            self.progress.errors.fetch_add(1, Ordering::Relaxed);
+            self.local_errors += 1;
+            self.worker_counters
+                .errors
+                .store(self.local_errors, Ordering::Relaxed);
             if sample.browser {
-                self.progress.browser_errors.fetch_add(1, Ordering::Relaxed);
+                self.local_browser_errors += 1;
+                self.worker_counters
+                    .browser_errors
+                    .store(self.local_browser_errors, Ordering::Relaxed);
             }
         }
         let first_request = if sample.kind == Kind::Request {
-            if let Some(totals) = &self.text_totals {
-                let mut totals = totals.lock().unwrap();
-                totals.count += 1;
-                totals.errors += u64::from(!sample.ok);
-                totals.elapsed += sample.elapsed;
+            if self.track_text_totals {
+                self.local_text_count += 1;
+                self.local_text_errors += u64::from(!sample.ok);
+                self.local_text_elapsed_ns = self
+                    .local_text_elapsed_ns
+                    .saturating_add(sample.elapsed.as_nanos().min(u64::MAX as u128) as u64);
+                self.worker_counters
+                    .text_count
+                    .store(self.local_text_count, Ordering::Relaxed);
+                self.worker_counters
+                    .text_errors
+                    .store(self.local_text_errors, Ordering::Relaxed);
+                self.worker_counters
+                    .text_elapsed_ns
+                    .store(self.local_text_elapsed_ns, Ordering::Relaxed);
             }
-            let previous = self.progress.requests.fetch_add(1, Ordering::Relaxed);
+            self.local_requests += 1;
+            self.worker_counters
+                .requests
+                .store(self.local_requests, Ordering::Relaxed);
             self.request_bytes.0 += sample.sent;
             self.request_bytes.1 += sample.received;
-            previous == 0
+            if !self.saw_first_request {
+                self.saw_first_request = true;
+                !self
+                    .progress
+                    .first_request_claimed
+                    .swap(true, Ordering::Relaxed)
+            } else {
+                false
+            }
         } else {
             false
         };
-        let end_ms = || {
-            end.duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64
+        let mut cached_end_ms = None;
+        let mut end_ms = || {
+            *cached_end_ms.get_or_insert_with(|| {
+                end.duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            })
         };
         if self.studio_details && sample.kind != Kind::Transaction && !sample.ok {
             let mut error = self.event(sample, attempt, end);
@@ -966,13 +1270,17 @@ impl Recorder {
             self.recent_errors.push_back(error);
         }
         if let Some(window) = &mut self.window {
-            let entry = window
-                .entry((
+            let lookup = SeriesKeyRef(sample.kind, sample.name, sample.parent);
+            let entry = if let Some(existing) = window.get_mut(&lookup) {
+                existing
+            } else {
+                let key = (
                     sample.kind,
                     sample.name.to_owned(),
                     sample.parent.map(str::to_owned),
-                ))
-                .or_default();
+                );
+                window.entry(key).or_default()
+            };
             // The live event format carries microseconds for both precisions.
             let us = ticks * micros_per_tick(self.precision);
             if self.studio_details
@@ -1042,23 +1350,33 @@ impl Recorder {
         }
         if self.retain_summary {
             // Thresholds and Studio both identify requests by their enclosing transaction.
-            let parent = sample.parent.map(str::to_owned);
-            let key = (sample.kind, sample.name.to_owned(), parent);
-            let stats = self
-                .entries
-                .entry(key)
-                .or_insert_with(|| Stats::new(self.precision));
+            let lookup = SeriesKeyRef(sample.kind, sample.name, sample.parent);
+            let stats = if let Some(existing) = self.entries.get_mut(&lookup) {
+                existing
+            } else {
+                let key = (
+                    sample.kind,
+                    sample.name.to_owned(),
+                    sample.parent.map(str::to_owned),
+                );
+                let precision = self.precision;
+                let track_histogram = self.track_histogram;
+                self.entries
+                    .entry(key)
+                    .or_insert_with(|| Stats::new_with_histogram(precision, track_histogram))
+            };
             if self.track_rpm && sample.ok && sample.kind != Kind::Custom {
-                *stats
-                    .successful_by_second
-                    .entry(end_ms() / 1000)
-                    .or_default() += 1;
+                stats.record_rpm_second(end_ms() / 1000);
             }
             stats.count += 1;
             stats.sent += sample.sent;
             stats.received += sample.received;
             stats.total_ticks += u128::from(ticks);
-            let _ = stats.times.record(ticks);
+            stats.min_ticks = stats.min_ticks.min(ticks);
+            stats.max_ticks = stats.max_ticks.max(ticks);
+            if let Some(times) = &mut stats.times {
+                let _ = times.record(ticks);
+            }
             if sample.ok {
                 // Match the whole-millisecond response time written to BreakTest DB.
                 let ms = match self.precision {
@@ -1066,12 +1384,16 @@ impl Recorder {
                     MetricsPrecision::Microseconds => ticks / 1000,
                 }
                 .min(i32::MAX as u64) as i32;
-                *stats.successful_ms.entry(ms).or_default() += 1;
+                stats.record_ms(ms, 1);
             } else {
                 stats.errors += 1;
                 let reason = sample.error.unwrap_or("failed");
                 let reason = reason.split('\n').next().unwrap_or(reason);
-                *stats.reasons.entry(reason.to_owned()).or_insert(0) += 1;
+                if let Some(count) = stats.reasons.get_mut(reason) {
+                    *count += 1;
+                } else {
+                    stats.reasons.insert(reason.to_owned(), 1);
+                }
             }
         }
         if first_request && let Some(publish) = self.on_first_request.take() {
@@ -1334,7 +1656,7 @@ impl Summary {
                     p95,
                     p99,
                     human(Duration::from_micros(
-                        stats.times.max() * stats.micros_per_tick
+                        stats.max_ticks * stats.micros_per_tick
                     )),
                     stats.count as f64 / seconds
                 )?;
@@ -1544,8 +1866,8 @@ mod timing_tests {
         let (entries, event_rows) = first.finish_entries(elapsed, true);
         let stats = &entries[&key];
         assert_eq!(stats.mean_ms(), live_sum as f64 / 4.0 / 1000.0);
-        assert_eq!(stats.times.min(), 0); // no network operation must remain zero
-        assert!(stats.times.value_at_quantile(0.99) * scale < 188_000); // never includes the 1s overhead
+        assert_eq!(stats.times.as_ref().unwrap().min(), 0); // no network operation must remain zero
+        assert!(stats.times.as_ref().unwrap().value_at_quantile(0.99) * scale < 188_000); // never includes the 1s overhead
         let summary = Summary {
             validation: false,
             max_users: 0,
@@ -1626,5 +1948,38 @@ mod attempt_tests {
                 .get("attempt")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn series_key_ref_matches_owned_hash_and_percentiles_span_fast_and_overflow_buckets() {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        for parent in [None, Some("tx")] {
+            let owned: SeriesKey = (Kind::Request, "home".to_owned(), parent.map(str::to_owned));
+            let borrowed = SeriesKeyRef(Kind::Request, "home", parent);
+            let mut h1 = FxBuildHasher.build_hasher();
+            let mut h2 = FxBuildHasher.build_hasher();
+            owned.hash(&mut h1);
+            borrowed.hash(&mut h2);
+            assert_eq!(h1.finish(), h2.finish());
+            assert!(indexmap::Equivalent::equivalent(&borrowed, &owned));
+        }
+
+        let mut stats = Stats::new_with_histogram(MetricsPrecision::Microseconds, false);
+        for ms in [0, 5, 10, 50, 100, 500, 4095, 4096, 8000, 12000] {
+            stats.count += 1;
+            stats.min_ticks = stats.min_ticks.min(ms as u64 * 1000);
+            stats.max_ticks = stats.max_ticks.max(ms as u64 * 1000);
+            stats.record_ms(ms, 1);
+            stats.record_rpm_second(100);
+        }
+        stats.record_rpm_second(101);
+        assert_eq!(stats.min_ms(), 0.0);
+        assert_eq!(stats.max_ms(), 12000.0);
+        assert_eq!(stats.peak_rpm(), 11);
+        let [p50, p95, p99] = stats.reported_percentiles();
+        assert_eq!(p50, Some(300.0));
+        assert!((p95.unwrap() - 10200.0).abs() < 1e-9, "p95={p95:?}");
+        assert!((p99.unwrap() - 11640.0).abs() < 1e-9, "p99={p99:?}");
+        assert_eq!(stats.latency_bins().len(), 10);
     }
 }

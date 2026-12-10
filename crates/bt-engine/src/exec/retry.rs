@@ -13,6 +13,10 @@ tokio::task_local! {
     static ATTEMPT: Rc<Attempt>;
 }
 
+thread_local! {
+    static ACTIVE_ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+}
+
 /// One attempt of a running `vu.retry`.
 pub struct Attempt {
     /// 1-based.
@@ -25,8 +29,15 @@ pub struct Attempt {
     parent: Option<Rc<Attempt>>,
 }
 
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        ACTIVE_ATTEMPTS.with(|count| count.set(count.get().saturating_sub(1)));
+    }
+}
+
 impl Attempt {
     pub(super) fn flow(number: u32, hold: bool, parent: Option<Rc<Attempt>>) -> Rc<Self> {
+        ACTIVE_ATTEMPTS.with(|count| count.set(count.get() + 1));
         Rc::new(Self {
             number,
             hold,
@@ -42,7 +53,11 @@ impl Attempt {
         ATTEMPT.sync_scope(self, body)
     }
     /// The innermost attempt the running step is in.
+    #[inline]
     pub fn current() -> Option<Rc<Attempt>> {
+        if ACTIVE_ATTEMPTS.with(Cell::get) == 0 {
+            return None;
+        }
         ATTEMPT.try_with(Rc::clone).ok()
     }
 
@@ -84,7 +99,7 @@ impl<'p> User<'p> {
     /// Inside an attempt, a failure ends the attempt (`None` outside one).
     #[inline]
     pub(super) fn attempt_failed(&self) -> Option<Abort> {
-        if !self.program.has_flows() {
+        if ACTIVE_ATTEMPTS.with(Cell::get) == 0 {
             return None;
         }
         ATTEMPT.try_with(|_| Abort::FailedAttempt).ok()

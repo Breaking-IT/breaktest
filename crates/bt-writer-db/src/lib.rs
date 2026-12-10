@@ -167,6 +167,7 @@ pub struct Rows {
     error_details: bool,
     response_bodies: bool,
     requests: Vec<u8>,
+    request_rows: u64,
     transactions: Vec<u8>,
     errors: Vec<u8>,
     screenshots: Vec<u8>,
@@ -184,6 +185,7 @@ pub struct Rows {
 /// One hand-over from a worker.
 pub struct Chunk {
     requests: Vec<u8>,
+    request_rows: u64,
     transactions: Vec<u8>,
     errors: Vec<u8>,
     screenshots: Vec<u8>,
@@ -204,6 +206,7 @@ impl Rows {
             error_details: config.error_details,
             response_bodies: config.error_details && config.response_bodies,
             requests: Vec::new(),
+            request_rows: 0,
             transactions: Vec::new(),
             errors: Vec::new(),
             screenshots: Vec::new(),
@@ -252,6 +255,7 @@ impl Rows {
     }
 
     fn request_at(&mut self, time: i64, row: &RequestRow, error: Option<&ErrorDetail>) {
+        self.request_rows += 1;
         let out = &mut self.requests;
         out.extend_from_slice(&12i16.to_be_bytes());
         int64(out, time);
@@ -362,9 +366,11 @@ impl Rows {
             .filter(|s| !s.data.is_empty() && s.data.len() <= MAX_SCREENSHOT_BYTES);
         let hash = screenshot.map(|s| {
             use sha2::{Digest, Sha256};
+            const HEX: &[u8; 16] = b"0123456789abcdef";
             let mut hex = String::with_capacity(64);
             for byte in Sha256::digest(s.data.as_bytes()) {
-                hex.push_str(&format!("{byte:02x}"));
+                hex.push(HEX[(byte >> 4) as usize] as char);
+                hex.push(HEX[(byte & 0x0f) as usize] as char);
             }
             hex
         });
@@ -480,6 +486,7 @@ impl Rows {
     pub fn take_pending(&mut self) -> Chunk {
         Chunk {
             requests: std::mem::take(&mut self.requests),
+            request_rows: std::mem::take(&mut self.request_rows),
             transactions: std::mem::take(&mut self.transactions),
             errors: std::mem::take(&mut self.errors),
             screenshots: std::mem::take(&mut self.screenshots),
@@ -853,17 +860,41 @@ impl Lane {
 const ZSTD_FRAME: usize = 256 * 1024;
 
 fn compress(raw: &[u8]) -> Result<Vec<u8>, String> {
+    use std::cell::RefCell;
+    thread_local! {
+        static ZSTD_CTX: RefCell<Option<(zstd::bulk::Compressor<'static>, Vec<u8>)>> =
+            const { RefCell::new(None) };
+    }
     let mut out = Vec::with_capacity(raw.len() / 4 + 64);
     let mut frames = raw.chunks(ZSTD_FRAME).peekable();
-    if frames.peek().is_none() {
-        // An empty body still needs one (empty) frame to be valid zstd.
-        return zstd::bulk::compress(&[], 1).map_err(|e| format!("cannot compress a batch: {e}"));
-    }
-    for frame in frames {
-        out.extend_from_slice(
-            &zstd::bulk::compress(frame, 1).map_err(|e| format!("cannot compress a batch: {e}"))?,
-        );
-    }
+    ZSTD_CTX.with(|cell| -> Result<(), String> {
+        let mut slot = cell.borrow_mut();
+        let (compressor, scratch) = match slot.as_mut() {
+            Some(pair) => pair,
+            None => {
+                let c = zstd::bulk::Compressor::new(1)
+                    .map_err(|e| format!("cannot compress a batch: {e}"))?;
+                let bound = zstd::zstd_safe::compress_bound(ZSTD_FRAME);
+                *slot = Some((c, vec![0u8; bound]));
+                slot.as_mut().unwrap()
+            }
+        };
+        if frames.peek().is_none() {
+            // An empty body still needs one (empty) frame to be valid zstd.
+            let n = compressor
+                .compress_to_buffer(&[], scratch)
+                .map_err(|e| format!("cannot compress a batch: {e}"))?;
+            out.extend_from_slice(&scratch[..n]);
+            return Ok(());
+        }
+        for frame in frames {
+            let n = compressor
+                .compress_to_buffer(frame, scratch)
+                .map_err(|e| format!("cannot compress a batch: {e}"))?;
+            out.extend_from_slice(&scratch[..n]);
+        }
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -1296,7 +1327,7 @@ fn pump(
                 chunk,
                 last,
             }) => {
-                request_rows += count_rows(&chunk.requests);
+                request_rows += chunk.request_rows;
                 requests.extend_from_slice(&chunk.requests);
                 transactions.extend_from_slice(&chunk.transactions);
                 errors.extend_from_slice(&chunk.errors);
@@ -1463,6 +1494,7 @@ fn runtime_row(rows: &mut Vec<u8>, config: &Config, time: i64, name: &str, value
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn runtime_metrics(_: &mut Vec<u8>, _: &Config, _: i64) {}
 
+#[cfg(test)]
 fn count_rows(rows: &[u8]) -> u64 {
     let mut at = 0;
     let mut count = 0;

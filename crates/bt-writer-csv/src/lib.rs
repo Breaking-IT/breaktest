@@ -1,6 +1,5 @@
 //! Streaming CSV results for standalone runs. Disk IO stays on one writer thread.
 use bt_sink::{Batch, Handover, Kind, Role, Row, RunInfo, RunSink, Wants, WorkerSink, Written};
-use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -34,9 +33,12 @@ type Chunk = (Vec<u8>, u64);
 #[derive(Clone)]
 pub struct Sender {
     queue: Queue<Chunk>,
+    /// Reusable chunk buffers returned by the writer thread.
+    pool: Arc<Mutex<Vec<Vec<u8>>>>,
     /// Bytes sent and not yet written.
     queued: Arc<AtomicUsize>,
     limit: usize,
+    failed: Arc<AtomicBool>,
     failure: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
     /// Whether rows end with an `attempt` column (the plan has a `retry`).
@@ -49,24 +51,34 @@ impl Sender {
         if failure.is_none() {
             *failure = Some(error);
         }
+        self.failed.store(true, Ordering::Release);
         self.stop.store(true, Ordering::Relaxed);
     }
     /// Never block a load worker on slow disk. Saturation stops the run explicitly.
     pub fn record_batch(&self, batch: &Batch) {
-        if batch.is_empty() || self.failure.lock().unwrap().is_some() {
+        if batch.is_empty() || self.failed.load(Ordering::Acquire) {
             return;
         }
-        let mut text = String::with_capacity(batch.len() * 128);
+        let target_cap = batch.len() * 128;
+        let mut bytes = self
+            .pool
+            .lock()
+            .ok()
+            .and_then(|mut pool| pool.pop())
+            .unwrap_or_default();
+        bytes.clear();
+        if bytes.capacity() < target_cap {
+            bytes.reserve(target_cap - bytes.len());
+        }
         let mut rows = 0;
         let error = batch
             .try_for_each(|row| {
-                encode_into(&mut text, row, self.attempt, self.precision)?;
+                encode_into(&mut bytes, row, self.attempt, self.precision)?;
                 rows += 1;
                 Ok(())
             })
             .err();
         if rows > 0 {
-            let bytes = text.into_bytes();
             let charge = bytes.len();
             let reserved = self
                 .queued
@@ -135,12 +147,16 @@ impl Writer {
             .and_then(|_| output.flush())
             .map_err(|e| format!("cannot write CSV header: {e}"))?;
         let (queue, receiver) = mpsc::channel::<Chunk>();
+        let pool = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let failed = Arc::new(AtomicBool::new(false));
         let failure = Arc::new(Mutex::new(None));
         let queued = Arc::new(AtomicUsize::new(0));
         let sender = Sender {
             queue,
+            pool: pool.clone(),
             queued: queued.clone(),
             limit: MAX_QUEUED_BYTES,
+            failed: failed.clone(),
             failure: failure.clone(),
             stop: stop.clone(),
             attempt,
@@ -153,12 +169,18 @@ impl Writer {
                     let mut rows = 0;
                     let mut deadline = Instant::now() + Duration::from_secs(1);
                     loop {
-                        match receiver
-                            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                        {
-                            Ok((bytes, count)) => {
+                        let now = Instant::now();
+                        match receiver.recv_timeout(deadline.saturating_duration_since(now)) {
+                            Ok((mut bytes, count)) => {
                                 output.write_all(&bytes)?;
                                 queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+                                if bytes.capacity() <= 2 * 1024 * 1024
+                                    && let Ok(mut free) = pool.lock()
+                                    && free.len() < 16
+                                {
+                                    bytes.clear();
+                                    free.push(bytes);
+                                }
                                 if stdout || rows == 0 {
                                     output.flush()?;
                                 }
@@ -167,9 +189,10 @@ impl Writer {
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                         }
-                        if Instant::now() >= deadline {
+                        let now = Instant::now();
+                        if now >= deadline {
                             output.flush()?;
-                            deadline = Instant::now() + Duration::from_secs(1);
+                            deadline = now + Duration::from_secs(1);
                         }
                     }
                     output.flush()?;
@@ -178,6 +201,7 @@ impl Writer {
                 let result = write().map_err(|e| format!("CSV write failed: {e}"));
                 if let Err(error) = &result {
                     *failure.lock().unwrap() = Some(error.clone());
+                    failed.store(true, Ordering::Release);
                     stop.store(true, Ordering::Relaxed);
                 }
                 result
@@ -203,25 +227,66 @@ impl Writer {
     }
 }
 
-/// A text field, quoted when it holds a separator, a quote or a line break.
-fn field(out: &mut String, value: &str) {
-    if value.contains([',', '"', '\r', '\n']) {
-        out.push('"');
-        for (i, part) in value.split('"').enumerate() {
-            if i > 0 {
-                out.push_str("\"\"");
-            }
-            out.push_str(part);
+/// Appends an unsigned 64-bit integer in base 10 without invoking `core::fmt`.
+#[inline]
+fn push_u64(out: &mut Vec<u8>, mut value: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
         }
-        out.push('"');
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
+#[inline]
+fn push_u128(out: &mut Vec<u8>, mut value: u128) {
+    if value <= u64::MAX as u128 {
+        push_u64(out, value as u64);
+        return;
+    }
+    let mut buf = [0u8; 39];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
+/// A text field, quoted when it holds a separator, a quote or a line break.
+#[inline]
+fn field(out: &mut Vec<u8>, value: &str) {
+    let bytes = value.as_bytes();
+    if bytes
+        .iter()
+        .any(|&b| matches!(b, b',' | b'"' | b'\r' | b'\n'))
+    {
+        out.push(b'"');
+        for &b in bytes {
+            if b == b'"' {
+                out.extend_from_slice(b"\"\"");
+            } else {
+                out.push(b);
+            }
+        }
+        out.push(b'"');
     } else {
-        out.push_str(value);
+        out.extend_from_slice(bytes);
     }
 }
 
 /// Appends one row, or nothing when it would exceed 64 KiB.
 fn encode_into(
-    out: &mut String,
+    out: &mut Vec<u8>,
     row: &Row<'_>,
     attempt: bool,
     precision: Precision,
@@ -237,36 +302,53 @@ fn encode_into(
     }
     let start = out.len();
     let us = |value: Duration| duration(precision, value);
-    // Writing to a String cannot fail.
-    let _ = write!(
+    push_u128(
         out,
-        "{},{kind},",
-        us(row.end.duration_since(UNIX_EPOCH).unwrap_or_default())
+        us(row.end.duration_since(UNIX_EPOCH).unwrap_or_default()),
     );
+    out.push(b',');
+    out.extend_from_slice(kind.as_bytes());
+    out.push(b',');
     field(out, row.name);
-    out.push(',');
-    field(out, row.transaction.unwrap_or(""));
-    let _ = write!(out, ",{},", row.ok);
+    out.push(b',');
+    if let Some(transaction) = row.transaction
+        && !transaction.is_empty()
+    {
+        field(out, transaction);
+    }
+    out.extend_from_slice(if row.ok { b",true," } else { b",false," });
     if row.kind == Kind::Request || (row.kind == Kind::Custom && row.status != 0) {
-        let _ = write!(out, "{}", row.status);
+        push_u64(out, u64::from(row.status));
     }
     let elapsed = match precision {
         Precision::Milliseconds => bt_sink::rounded_millis(row.elapsed),
         Precision::Microseconds => row.elapsed.as_micros(),
     };
-    let _ = write!(out, ",{elapsed},{},", us(row.latency));
+    out.push(b',');
+    push_u128(out, elapsed);
+    out.push(b',');
+    push_u128(out, us(row.latency));
+    out.push(b',');
     if let Some(connect) = row.connect {
-        let _ = write!(out, "{}", us(connect));
+        push_u128(out, us(connect));
     }
-    let _ = write!(out, ",{},{},", row.sent, row.received);
-    field(out, row.error.unwrap_or(""));
+    out.push(b',');
+    push_u64(out, row.sent);
+    out.push(b',');
+    push_u64(out, row.received);
+    out.push(b',');
+    if let Some(error) = row.error
+        && !error.is_empty()
+    {
+        field(out, error);
+    }
     if attempt {
-        out.push(',');
+        out.push(b',');
         if let Some(n) = row.attempt {
-            let _ = write!(out, "{n}");
+            push_u64(out, u64::from(n));
         }
     }
-    out.push_str("\r\n");
+    out.extend_from_slice(b"\r\n");
     if out.len() - start > MAX_ROW_BYTES {
         out.truncate(start);
         return Err(too_large());
@@ -346,8 +428,9 @@ mod tests {
         }
     }
     fn encode(row: &Row<'_>, attempt: bool, precision: Precision) -> Result<String, String> {
-        let mut out = String::new();
-        encode_into(&mut out, row, attempt, precision).map(|()| out)
+        let mut out = Vec::new();
+        encode_into(&mut out, row, attempt, precision)
+            .map(|()| String::from_utf8(out).expect("utf-8 csv"))
     }
     fn batch(rows: &[Row<'_>]) -> Batch {
         let mut batch = Batch::default();
@@ -404,7 +487,7 @@ mod tests {
                 .starts_with("0,custom,Buy,,true,,")
         );
         let long = "x".repeat(MAX_ROW_BYTES);
-        let mut out = String::from("kept");
+        let mut out = b"kept".to_vec();
         assert!(
             encode_into(
                 &mut out,
@@ -417,7 +500,7 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(out, "kept");
+        assert_eq!(out, b"kept");
     }
     #[test]
     fn drains_all_producers_and_refuses_overwrite() {
@@ -453,10 +536,12 @@ mod tests {
         let failure = Arc::new(Mutex::new(None));
         let sender = Sender {
             queue,
+            pool: Arc::new(Mutex::new(Vec::new())),
             // Room for one more row.
             queued: Arc::new(AtomicUsize::new(1024 * 1024 - 100)),
             limit: 1024 * 1024,
             stop: stop.clone(),
+            failed: Arc::new(AtomicBool::new(false)),
             failure: failure.clone(),
             attempt: false,
             precision: Precision::Microseconds,

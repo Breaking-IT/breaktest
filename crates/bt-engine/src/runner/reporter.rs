@@ -151,7 +151,7 @@ impl Reporter {
                 }
             };
             // The same accumulated histograms serve live percentiles and the final summary.
-            let mut cumulative = SeriesEntries::new();
+            let mut cumulative = SeriesEntries::default();
             let mut sampler = (users_to.is_some() || final_tick)
                 .then(|| ProcessSampler::new(&browsers))
                 .flatten();
@@ -174,8 +174,8 @@ impl Reporter {
             };
             let mut report_tick = |finished: bool, first_request: bool| {
                 // Join what every worker saw in the last second.
-                let mut joined: std::collections::HashMap<SeriesKey, Window> = Default::default();
-                let mut interval = SeriesEntries::new();
+                let mut joined: crate::metrics::WindowEntries = Default::default();
+                let mut interval = SeriesEntries::default();
                 let mut errors = Vec::new();
                 let mut error_types = BTreeMap::<String, u64>::new();
                 let (mut sent, mut received) = (0u64, 0u64);
@@ -267,8 +267,8 @@ impl Reporter {
                         "seconds": run_started.elapsed().as_secs_f64(),
                         "users": users,
                         "droppedArrivals": progress.dropped_arrivals.load(Ordering::Relaxed),
-                        "requests": progress.requests.load(Ordering::Relaxed),
-                        "errors": progress.errors.load(Ordering::Relaxed),
+                        "requests": progress.total_requests(),
+                        "errors": progress.total_errors(),
                         "rows": rows,
                 });
                 if let Some(state) = browser_state {
@@ -330,12 +330,14 @@ impl Reporter {
                     && let Some(workers) = &progress.text_workers
                 {
                     let mut total = crate::metrics::RequestTotals::default();
+                    let mut elapsed_ns = 0u64;
                     for worker in workers.lock().unwrap().iter() {
-                        let worker = worker.lock().unwrap();
-                        total.count += worker.count;
-                        total.elapsed += worker.elapsed;
-                        total.errors += worker.errors;
+                        total.count += worker.text_count.load(Ordering::Relaxed);
+                        elapsed_ns = elapsed_ns
+                            .saturating_add(worker.text_elapsed_ns.load(Ordering::Relaxed));
+                        total.errors += worker.text_errors.load(Ordering::Relaxed);
                     }
+                    total.elapsed = Duration::from_nanos(elapsed_ns);
                     let count = total.count - last.count;
                     let rps = count as f64 / (now - last_report).as_secs_f64();
                     let avg = if count == 0 {

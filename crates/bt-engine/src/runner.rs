@@ -4,7 +4,7 @@
 use crate::error::EngineError;
 use crate::exec::{Abort, User};
 use crate::http::{Client, Dns, Tls, Versions};
-use crate::metrics::{Progress, Recorder, SeriesEntries, SeriesKey, Summary, Window, merge_series};
+use crate::metrics::{Progress, Recorder, SeriesEntries, Summary, merge_series};
 use crate::program::{LoadTest, OnError, Program, Shape, Workload};
 use bt_plan::model::{HttpVersion, MetricsPrecision};
 use bt_sink::{Handover, Role, RunInfo, RunSink, Sink, Wants, WorkerSink};
@@ -275,7 +275,7 @@ enum Task {
 }
 
 type LiveWindow = (
-    std::collections::HashMap<SeriesKey, Window>,
+    crate::metrics::WindowEntries,
     std::collections::VecDeque<serde_json::Value>,
     SeriesEntries,
 );
@@ -731,6 +731,17 @@ pub fn run_controlled(
         || rules
             .iter()
             .any(|r| r.metric == bt_plan::model::ThresholdMetric::PeakRpm);
+    let track_histogram = capture_baseline
+        || rules.iter().any(|r| {
+            matches!(
+                r.metric,
+                bt_plan::model::ThresholdMetric::P50Ms
+                    | bt_plan::model::ThresholdMetric::P75Ms
+                    | bt_plan::model::ThresholdMetric::P90Ms
+                    | bt_plan::model::ThresholdMetric::P95Ms
+                    | bt_plan::model::ThresholdMetric::P99Ms
+            )
+        });
     let range_details = final_tick && options.run_details;
     let users_to = counts_users.then(|| sinks.clone());
     let report = Arc::new(report);
@@ -791,6 +802,7 @@ pub fn run_controlled(
         )));
         recorder.borrow_mut().retain_summary = retain_summary;
         recorder.borrow_mut().track_rpm = track_rpm;
+        recorder.borrow_mut().track_histogram = track_histogram;
         recorder.borrow_mut().retry = program.has_flows();
         recorder.borrow_mut().json = options.events;
         recorder
@@ -905,6 +917,7 @@ pub fn run_controlled(
                         program.sampler_name_rewrites.clone();
                 }
                 recorder.borrow_mut().track_rpm = track_rpm;
+                recorder.borrow_mut().track_histogram = track_histogram;
                 recorder.borrow_mut().set_sinks(sinks, wants);
                 recorder.borrow_mut().retry = program.has_flows();
                 // A worker that cannot start ends the run; what the others measured is kept.
@@ -1168,9 +1181,9 @@ pub fn run_controlled(
         failure,
         entries,
         event_rows,
-        requests: progress.requests.load(Ordering::Relaxed),
-        errors: progress.errors.load(Ordering::Relaxed),
-        browser_errors: progress.browser_errors.load(Ordering::Relaxed),
+        requests: progress.total_requests(),
+        errors: progress.total_errors(),
+        browser_errors: progress.total_browser_errors(),
         request_bytes: merged.request_bytes,
         script_errors: merged.script_errors,
         interrupted: merged.interrupted,
