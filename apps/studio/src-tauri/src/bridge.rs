@@ -18,8 +18,9 @@ use std::{
 use tauri::{AppHandle, Emitter, State};
 
 const MAX: u64 = 8 * 1024 * 1024;
-/// A snapshot holds the unsaved text of every changed file.
-const MAX_REPLY: u64 = 16 * 1024 * 1024;
+/// A snapshot holds the editor's text and every unsaved file's: the editor opens files up to
+/// 64 MB.
+const MAX_REPLY: u64 = 256 * 1024 * 1024;
 #[derive(Default)]
 struct Inner {
     snapshot: Value,
@@ -101,6 +102,7 @@ fn request(inner: &mut Inner, value: &Value) -> Result<Value, String> {
     authorize(inner, value)?;
     let params = &value["params"];
     match value["method"].as_str().unwrap_or("") {
+        "snapshot" if params["texts"] == false => Ok(without_texts(&inner.snapshot)),
         "snapshot" => Ok(inner.snapshot.clone()),
         "validation" => {
             if params["path"] != inner.snapshot["path"] {
@@ -110,6 +112,21 @@ fn request(inner: &mut Inner, value: &Value) -> Result<Value, String> {
             Ok(json!({"status":"validation","path":params["path"],"result":params["result"]}))
         }
         _ => Err("Unknown bridge method".into()),
+    }
+}
+/// The snapshot without the editor's text and the unsaved files (`texts: false`): what a
+/// question about the run or the validation needs, without copying a large file each time.
+#[cfg(any(unix, test))]
+fn without_texts(snapshot: &Value) -> Value {
+    match snapshot {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "text" | "dirtyFiles"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 /// An action awaiting the main window's answer: the event that asks for it, how long it may
@@ -413,18 +430,29 @@ fn splice(base: &str, edit: &Value) -> Option<String> {
 #[cfg(any(unix, test))]
 fn byte_offset(text: &str, units: u64) -> Option<usize> {
     let units = usize::try_from(units).ok()?;
-    // Up to there one byte is one unit: most of a large data file.
-    if text.as_bytes().get(..units).is_some_and(<[u8]>::is_ascii) {
-        return Some(units);
-    }
-    let mut counted = 0;
-    for (at, char) in text.char_indices() {
-        if counted >= units {
-            return (counted == units).then_some(at);
+    let bytes = text.as_bytes();
+    let (mut at, mut counted) = (0, 0);
+    while counted < units {
+        // A run of ASCII, most of a large data file, is a unit a byte: checked a block at a
+        // time, so one accent early in 50 MB does not mean a walk over every character.
+        let span = (units - counted).min(64 * 1024).min(bytes.len() - at);
+        let ascii = if bytes[at..at + span].is_ascii() {
+            span
+        } else {
+            bytes[at..at + span]
+                .iter()
+                .position(|byte| !byte.is_ascii())
+                .unwrap_or(span)
+        };
+        at += ascii;
+        counted += ascii;
+        if counted < units {
+            let char = text[at..].chars().next()?;
+            at += char.len_utf8();
+            counted += char.len_utf16();
         }
-        counted += char.len_utf16();
     }
-    (counted == units).then_some(text.len())
+    (counted == units).then_some(at)
 }
 #[tauri::command]
 pub fn bridge_publish(state: State<Bridge>, mut snapshot: Value) -> Result<(), String> {
@@ -760,6 +788,14 @@ mod tests {
         assert_eq!(next["text"], "a\nb\n");
         assert_eq!(next["dirtyFiles"]["/p/other.csv"], "id,name\n1,é😀y,z\n");
         assert_eq!(next["dirtyFiles"]["/p/data.csv"], "new");
+        // Past blocks of ASCII on either side of a character of two units.
+        let long = format!("{}😀{}é", "a".repeat(70_000), "b".repeat(140_000));
+        assert_eq!(byte_offset(&long, 70_000), Some(70_000));
+        assert_eq!(byte_offset(&long, 70_001), None);
+        assert_eq!(byte_offset(&long, 70_002), Some(70_004));
+        assert_eq!(byte_offset(&long, 210_002), Some(210_004));
+        assert_eq!(byte_offset(&long, 210_003), Some(long.len()));
+        assert_eq!(byte_offset(&long, 210_004), None);
         assert!(next.get("textEdits").is_none());
         // A text the bridge does not hold, of another page, or a range inside a character.
         for next in [
@@ -783,6 +819,12 @@ mod tests {
             request(&mut inner, &json!({"token":"secret","method":"snapshot"})).unwrap()["text"],
             "old"
         );
+        let brief = request(
+            &mut inner,
+            &json!({"token":"secret","method":"snapshot","params":{"texts":false}}),
+        )
+        .unwrap();
+        assert_eq!(brief, json!({"path":"/p/breaktest.config.ts"}));
         assert!(request(&mut inner, &json!({"token":"secret","method":"validation","params":{"path":"/q/breaktest.config.ts","result":{}}})).is_err());
         let relayed = request(&mut inner, &json!({"token":"secret","method":"validation","params":{"path":"/p/breaktest.config.ts","result":{"state":"finished"}}})).unwrap();
         assert_eq!(relayed["status"], "validation");
