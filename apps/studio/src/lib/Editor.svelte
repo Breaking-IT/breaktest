@@ -3,7 +3,7 @@
   // hover, type errors); every file shows the engine's own checks in place.
   import { onMount } from "svelte";
   import { EditorView, basicSetup } from "codemirror";
-  import { EditorState, Compartment, Prec, Annotation } from "@codemirror/state";
+  import { EditorState, EditorSelection, Compartment, Prec, Annotation } from "@codemirror/state";
   import { textChange } from "./text-change";
   import { timed } from "./perf";
   import { keymap, runScopeHandlers } from "@codemirror/view";
@@ -24,6 +24,8 @@
   import { showRequestIds } from "./id-display";
   import { newlineIndent, tabIndent } from "./tab-indent";
   import { switchFile } from "./editor-files";
+  import { beautify, unbeautify } from "./beautify";
+  import EditorMenu from "./EditorMenu.svelte";
 
   // `project` (optional) lets the language service see the other files of a project.
   // `file` names the document: each file keeps its own editor state and undo history.
@@ -104,9 +106,10 @@
           syntaxHighlighting(colours),
           readOnly.of(EditorState.readOnly.of(readonly)),
           // The app's own shortcuts win over the editor's for these keys.
-          keymap.of([{ key: "Mod-Enter", run: () => true }]),
+          keymap.of([{ key: "Mod-Enter", run: () => true }, { key: "Shift-Alt-f", run: () => { beautifyNow(); return true; } }]),
           Prec.highest(EditorView.domEventHandlers({ mousedown(event, editor) {
             onPointerEdit?.();
+            if (event.button === 2) { rightClick(event, editor); return true; }
             if (event.button === 0 && !editor.hasFocus) {
               // WebKit can scroll back to the old caret on focus. Finish the focus
               // transfer before CodeMirror resolves the click and starts its drag.
@@ -117,7 +120,8 @@
               scroller.scrollLeft = scrollLeft;
             }
             return false;
-          }, keydown: (event, editor) => { escapeStaysInEditor(event, editor); return false; } })),
+          }, keydown: (event, editor) => { escapeStaysInEditor(event, editor); return false; },
+          contextmenu: (event) => { openMenu(event); return true; } })),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged) return;
             // The marks kept for the next combined list move with the text, as the shown ones do.
@@ -243,6 +247,86 @@
     return view ? view.state.selection.main.head : null;
   }
 
+  // The right-click menu. A right click outside the selection puts the cursor there first, as a
+  // left click would; inside it the selection stays, for Cut, Copy or Beautify.
+  let menu = $state<{ x: number; y: number; selected: boolean; beautify: ReturnType<typeof beautifyHere>; unbeautify: ReturnType<typeof beautifyHere> } | null>(null);
+  /** A short message in the tool bar (why Beautify did nothing, how to paste); goes away. */
+  let notice = $state("");
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  function say(message: string) {
+    notice = message;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => notice = "", 5000);
+  }
+  function rightClick(event: MouseEvent, editor: EditorView) {
+    // Without this, WebKit selects the word under the pointer.
+    event.preventDefault();
+    const pos = editor.posAtCoords({ x: event.clientX, y: event.clientY });
+    if (!editor.hasFocus) {
+      const { scrollTop, scrollLeft } = editor.scrollDOM;
+      editor.focus();
+      editor.scrollDOM.scrollTop = scrollTop;
+      editor.scrollDOM.scrollLeft = scrollLeft;
+    }
+    if (pos !== null && !editor.state.selection.ranges.some((r) => !r.empty && r.from <= pos && pos <= r.to)) editor.dispatch({ selection: { anchor: pos } });
+  }
+  /** What Beautify (or Unbeautify, `oneLine`) would do with the selection, or why it would not. */
+  function beautifyHere(oneLine = false) {
+    if (!view) return { reason: "No file" };
+    if (view.state.doc.length > 5_000_000) return { reason: "The file is too large" };
+    const { from, to } = view.state.selection.main;
+    return (oneLine ? unbeautify : beautify)(view.state.doc.toString(), from, to, isTypeScript(file));
+  }
+  function openMenu(event: MouseEvent) {
+    event.preventDefault();
+    if (!view) return;
+    menu = { x: event.clientX, y: event.clientY, selected: !view.state.selection.main.empty, beautify: beautifyHere(), unbeautify: beautifyHere(true) };
+  }
+  function closeMenu() {
+    if (!menu) return;
+    menu = null;
+    view?.focus();
+  }
+  /** Beautify (or Unbeautify, `oneLine`) as one undo step of its own; the result is selected. */
+  function beautifyNow(oneLine = false) {
+    if (!view) return;
+    if (readonly) { say("This file is read-only."); return; }
+    const result = beautifyHere(oneLine);
+    if ("reason" in result) { say(`${oneLine ? "Unbeautify" : "Beautify"}: ${result.reason}.`); return; }
+    view.dispatch({
+      changes: { from: result.from, to: result.to, insert: result.insert },
+      selection: EditorSelection.range(result.from, result.from + result.insert.length),
+      userEvent: "input.format", annotations: isolateHistory.of("full"), scrollIntoView: true,
+    });
+    view.focus();
+  }
+  /** Copy and Cut go through the editor's own clipboard handling, as ⌘C and ⌘X do. */
+  function clipboard(kind: "copy" | "cut") {
+    if (!view) return;
+    view.focus();
+    if (document.execCommand(kind)) return;
+    const { state } = view;
+    const text = state.selection.ranges.filter((r) => !r.empty).map((r) => state.sliceDoc(r.from, r.to)).join(state.lineBreak);
+    void navigator.clipboard?.writeText(text).then(() => {
+      if (kind === "cut" && view && !view.state.readOnly) view.dispatch(view.state.replaceSelection(""), { userEvent: "delete.cut" });
+    }, () => say(`Press ${navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}${kind === "cut" ? "X" : "C"} to ${kind}.`));
+  }
+  async function paste() {
+    if (!view) return;
+    view.focus();
+    try {
+      const text = await navigator.clipboard.readText();
+      if (view && !view.state.readOnly) view.dispatch(view.state.replaceSelection(text), { userEvent: "input.paste", scrollIntoView: true });
+    } catch {
+      say(`Press ${navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}V to paste.`);
+    }
+  }
+  function selectAll() {
+    if (!view) return;
+    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+    view.focus();
+  }
+
   /** Opens Find / Replace in the file in the editor. */
   export function find() {
     if (view) openSearchPanel(view);
@@ -273,9 +357,11 @@
   <div class="tools" aria-label="Code tools">
     {#if isTypeScript(file)}<label><input type="checkbox" checked={idsShown} onchange={toggleIds} /> Show request ids</label>{/if}
     <button class="ghost" onclick={find}>Find / Replace</button>
+    {#if notice}<span class="notice" role="status">{notice}</span>{/if}
   </div>
   <div class="editor" bind:this={host}></div>
 </div>
+{#if menu}<EditorMenu {...menu} {readonly} onCut={() => clipboard("cut")} onCopy={() => clipboard("copy")} onPaste={paste} onSelectAll={selectAll} onBeautify={() => beautifyNow()} onUnbeautify={() => beautifyNow(true)} onClose={closeMenu} />{/if}
 
 <style>
   /* Keep CodeMirror’s sticky panels inside the editor’s stacking context. */
@@ -320,6 +406,7 @@
   .tools { flex: none; display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
   .tools label { display: inline-flex; align-items: center; white-space: nowrap; font-size: 12px; }
   .tools button { font-size: 11px; padding: 3px 6px; }
+  .notice { font-size: 11px; color: var(--dim); white-space: nowrap; }
   :global(.cm-foldPlaceholder) { color: var(--accent); background: var(--select); border: 1px solid var(--line); font: inherit; padding: 0 6px; border-radius: 4px; }
   .editor {
     flex: 1; min-height: 0;
