@@ -42,7 +42,7 @@ use content_encoding::decode;
 pub use content_encoding::diagnostic_text;
 use cookies::Cookie;
 pub(crate) use dns::DnsCache;
-use tls::H2Authority;
+use tls::{H2Authority, Offer, UserSessions};
 pub use tls::{Tls, Versions};
 
 trait Stream: AsyncRead + AsyncWrite + Unpin {}
@@ -306,6 +306,8 @@ pub type Dns = Rc<Net>;
 
 pub struct Client {
     tls: Arc<Tls>,
+    /// This user's resumable TLS sessions.
+    sessions: UserSessions,
     net: Dns,
     private_dns: DnsCache,
     idle: RefCell<HashMap<Origin, Pool>>,
@@ -558,7 +560,7 @@ impl Client {
     }
 
     pub(crate) fn websocket_tls(&self) -> tokio_rustls::TlsConnector {
-        self.tls.http11.clone().into()
+        self.sessions.config(&self.tls, Offer::Http11).into()
     }
     pub fn new(
         tls: Arc<Tls>,
@@ -569,6 +571,7 @@ impl Client {
     ) -> Client {
         Client {
             tls,
+            sessions: UserSessions::default(),
             net: dns,
             private_dns: DnsCache::default(),
             idle: RefCell::new(HashMap::new()),
@@ -631,6 +634,8 @@ impl Client {
 
 #[cfg(test)]
 mod coalescing_tests;
+#[cfg(test)]
+mod resumption_tests;
 
 #[cfg(test)]
 mod retain_tests {

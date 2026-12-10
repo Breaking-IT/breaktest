@@ -1,19 +1,23 @@
-//! TLS settings shared by all users, and the identity check for a shared HTTP/2 connection.
+//! TLS settings shared by all users, each user's resumable sessions, and the identity check
+//! for a shared HTTP/2 connection.
 
 use super::Net;
+use rustls::client::{ClientSessionStore, Tls12ClientSessionValue, Tls13ClientSessionValue};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use std::sync::Arc;
+use std::cell::OnceCell;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
-/// TLS settings shared by all users. Sessions are not resumed across users: every new
-/// connection is a full handshake.
+/// TLS settings shared by all users. These never resume a session; a user connects with
+/// [`UserSessions`], which resumes the user's own sessions only.
 pub struct Tls {
     pub(super) config: Arc<rustls::ClientConfig>,
     /// The same settings offering only HTTP/1.1, for the lean connection.
     pub(super) http11: Arc<rustls::ClientConfig>,
     /// Offering only HTTP/2.
     pub(super) http2: Arc<rustls::ClientConfig>,
-    /// The same settings for QUIC, offering HTTP/3.
-    pub(super) quic: quinn::ClientConfig,
+    /// Offering only HTTP/3, for QUIC.
+    pub(super) http3: Arc<rustls::ClientConfig>,
     pub(super) versions: Versions,
     pub(super) verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
     pub(super) client_auth: bool,
@@ -110,14 +114,11 @@ impl Tls {
         http2.alpn_protocols = vec![b"h2".to_vec()];
         let mut http3 = config.clone();
         http3.alpn_protocols = vec![b"h3".to_vec()];
-        let quic = quinn::ClientConfig::new(Arc::new(
-            quinn::crypto::rustls::QuicClientConfig::try_from(http3).expect("TLS 1.3 is enabled"),
-        ));
         Ok(Tls {
             config: Arc::new(config),
             http11: Arc::new(http11),
             http2: Arc::new(http2),
-            quic,
+            http3: Arc::new(http3),
             versions,
             verifier,
             client_auth,
@@ -125,6 +126,173 @@ impl Tls {
     }
 }
 
+/// Which ALPN offer a connection makes.
+#[derive(Clone, Copy)]
+pub(super) enum Offer {
+    /// HTTP/2 and HTTP/1.1, for `Versions::Auto`.
+    Any,
+    Http11,
+    Http2,
+}
+
+/// The TLS settings of one user. A browser resumes a session on its later connections to a
+/// server, so a user's first connection to a server is a full handshake and the next ones
+/// resume. Users never share sessions. Built on the user's first TLS connection.
+#[derive(Default)]
+pub(super) struct UserSessions {
+    any: OnceCell<Arc<rustls::ClientConfig>>,
+    http11: OnceCell<Arc<rustls::ClientConfig>>,
+    http2: OnceCell<Arc<rustls::ClientConfig>>,
+    quic: OnceCell<quinn::ClientConfig>,
+    /// Shared by the two offers that can end on HTTP/1.1: after an `Any` connection learns that
+    /// a server speaks only HTTP/1.1, the user's next connections offer only HTTP/1.1.
+    http11_sessions: OnceCell<Arc<SessionStore>>,
+}
+
+impl UserSessions {
+    pub(super) fn config(&self, tls: &Tls, offer: Offer) -> Arc<rustls::ClientConfig> {
+        // Every TLS 1.3 ticket holds its own copy of the server's certificate chain, so keep
+        // only as many as the next connections can use. HTTP/1.1 opens parallel connections;
+        // HTTP/2 usually needs a second one only after the first was closed.
+        let http11_sessions = || {
+            self.http11_sessions
+                .get_or_init(|| Arc::new(SessionStore::new(2)))
+                .clone()
+        };
+        let (cell, shared) = match offer {
+            Offer::Any => (&self.any, &tls.config),
+            Offer::Http11 => (&self.http11, &tls.http11),
+            Offer::Http2 => (&self.http2, &tls.http2),
+        };
+        cell.get_or_init(|| {
+            let sessions = match offer {
+                Offer::Any | Offer::Http11 => http11_sessions(),
+                Offer::Http2 => Arc::new(SessionStore::new(1)),
+            };
+            let mut config = (**shared).clone();
+            config.resumption = rustls::client::Resumption::store(sessions);
+            Arc::new(config)
+        })
+        .clone()
+    }
+
+    /// QUIC settings offering HTTP/3. Like HTTP/2, a user usually has one connection to a
+    /// server and needs a second only after the first was closed.
+    pub(super) fn quic(&self, tls: &Tls) -> quinn::ClientConfig {
+        self.quic
+            .get_or_init(|| {
+                let mut config = (*tls.http3).clone();
+                config.resumption =
+                    rustls::client::Resumption::store(Arc::new(SessionStore::new(1)));
+                quinn::ClientConfig::new(Arc::new(
+                    quinn::crypto::rustls::QuicClientConfig::try_from(config)
+                        .expect("TLS 1.3 is enabled"),
+                ))
+            })
+            .clone()
+    }
+}
+
+/// How many servers one user keeps sessions for; the oldest is forgotten first.
+const SESSION_SERVERS: usize = 16;
+
+/// One user's resumable sessions, by server. Like a browser, a TLS 1.3 ticket is used once.
+struct SessionStore {
+    tickets: usize,
+    servers: Mutex<Vec<ServerSessions>>,
+}
+
+struct ServerSessions {
+    name: ServerName<'static>,
+    kx_hint: Option<rustls::NamedGroup>,
+    tls12: Option<Tls12ClientSessionValue>,
+    tls13: VecDeque<Tls13ClientSessionValue>,
+}
+
+impl SessionStore {
+    fn new(tickets: usize) -> SessionStore {
+        SessionStore {
+            tickets,
+            servers: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn with<T>(
+        &self,
+        name: &ServerName<'_>,
+        f: impl FnOnce(&mut ServerSessions) -> T,
+    ) -> Option<T> {
+        let mut servers = self.servers.lock().unwrap();
+        servers.iter_mut().find(|s| s.name == *name).map(f)
+    }
+
+    fn edit(&self, name: ServerName<'static>, f: impl FnOnce(&mut ServerSessions)) {
+        let mut servers = self.servers.lock().unwrap();
+        let index = match servers.iter().position(|s| s.name == name) {
+            Some(index) => index,
+            None => {
+                if servers.len() == SESSION_SERVERS {
+                    servers.remove(0);
+                }
+                servers.push(ServerSessions {
+                    name,
+                    kx_hint: None,
+                    tls12: None,
+                    tls13: VecDeque::new(),
+                });
+                servers.len() - 1
+            }
+        };
+        f(&mut servers[index]);
+    }
+}
+
+impl std::fmt::Debug for SessionStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionStore").finish_non_exhaustive()
+    }
+}
+
+impl ClientSessionStore for SessionStore {
+    fn set_kx_hint(&self, name: ServerName<'static>, group: rustls::NamedGroup) {
+        self.edit(name, |s| s.kx_hint = Some(group));
+    }
+
+    fn kx_hint(&self, name: &ServerName<'_>) -> Option<rustls::NamedGroup> {
+        self.with(name, |s| s.kx_hint).flatten()
+    }
+
+    fn set_tls12_session(&self, name: ServerName<'static>, value: Tls12ClientSessionValue) {
+        self.edit(name, |s| s.tls12 = Some(value));
+    }
+
+    fn tls12_session(&self, name: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
+        self.with(name, |s| s.tls12.clone()).flatten()
+    }
+
+    fn remove_tls12_session(&self, name: &ServerName<'static>) {
+        self.with(name, |s| s.tls12 = None);
+    }
+
+    fn insert_tls13_ticket(&self, name: ServerName<'static>, value: Tls13ClientSessionValue) {
+        let tickets = self.tickets;
+        self.edit(name, |s| {
+            if s.tls13.len() == tickets {
+                s.tls13.pop_front();
+            }
+            s.tls13.push_back(value);
+        });
+    }
+
+    fn take_tls13_ticket(&self, name: &ServerName<'static>) -> Option<Tls13ClientSessionValue> {
+        self.with(name, |s| s.tls13.pop_back()).flatten()
+    }
+}
+
+/// Without certificate checks a load test only needs the session keys. It accepts any
+/// certificate and skips the server's handshake signature, which costs the client a public-key
+/// operation per connection (an RSA-4096 verification on some servers). Nothing changes on the
+/// wire: the server still signs, and the offered signature schemes stay the same.
 #[derive(Debug)]
 struct NoVerify(Arc<rustls::crypto::CryptoProvider>);
 
@@ -142,30 +310,20 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
 
     fn verify_tls12_signature(
         &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
     }
 
     fn verify_tls13_signature(
         &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {

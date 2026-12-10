@@ -22,7 +22,7 @@ impl Client {
             let tls = if origin.https {
                 let name = ServerName::try_from(origin.host.to_string())
                     .map_err(|_| format!("`{}` is not a valid server name", origin.host))?;
-                Some((self.tls.http11.clone(), name))
+                Some((self.sessions.config(&self.tls, Offer::Http11), name))
             } else {
                 None
             };
@@ -43,11 +43,12 @@ impl Client {
         crate::startup::byte_sent();
         let name = ServerName::try_from(origin.host.to_string())
             .map_err(|_| format!("`{}` is not a valid server name", origin.host))?;
-        let config = if matches!(version, Versions::Http2 | Versions::Http3) {
-            self.tls.http2.clone()
+        let offer = if matches!(version, Versions::Http2 | Versions::Http3) {
+            Offer::Http2
         } else {
-            self.tls.config.clone()
+            Offer::Any
         };
+        let config = self.sessions.config(&self.tls, offer);
         let start = Instant::now();
         let mut tls = tokio_rustls::TlsConnector::from(config)
             .connect(name, read_ahead::ReadAhead::new(tcp))
@@ -131,7 +132,7 @@ impl Client {
             info.source = endpoint.local_addr().ok();
             attempted_peer(*address);
             let connecting = endpoint
-                .connect_with(self.tls.quic.clone(), *address, &origin.host)
+                .connect_with(self.sessions.quic(&self.tls), *address, &origin.host)
                 .map_err(|e| format!("cannot start HTTP/3 to {}: {e}", origin.host))?;
             crate::startup::byte_sent();
             let last = index + 1 == candidates.len();
