@@ -9,6 +9,11 @@ use commands::{
 };
 use std::process::ExitCode;
 
+// glibc's malloc showed as about 12% of a load run's CPU on Linux.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(
     name = "bt",
