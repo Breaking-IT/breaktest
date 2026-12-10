@@ -156,9 +156,7 @@ impl Client {
             write_name(&mut head, &http::header::CONNECTION);
             head.extend_from_slice(b": close\r\n");
         }
-        if !has_auth
-            && let Some(credentials) = request.credentials.as_ref()
-        {
+        if !has_auth && let Some(credentials) = request.credentials.as_ref() {
             let value = if credentials.mechanism == AuthMechanism::Ntlm {
                 None
             } else if credentials.mechanism == AuthMechanism::Digest {
@@ -202,7 +200,12 @@ impl Client {
                     head.extend_from_slice(b"\r\n");
                 }
             } else {
-                self.write_cookie_header(&origin.host, request.url.path(), origin.https, &mut head)?;
+                self.write_cookie_header(
+                    &origin.host,
+                    request.url.path(),
+                    origin.https,
+                    &mut head,
+                )?;
             }
         }
         if let Some(authorization) = settings
@@ -551,7 +554,8 @@ mod tests {
             if ntlm {
                 ref_headers.remove(http::header::CONNECTION);
             }
-            let expected = Client::http11_head(&req, &origin, &settings, &ref_headers, req.body.len());
+            let expected =
+                Client::http11_head(&req, &origin, &settings, &ref_headers, req.body.len());
             let (actual, close_after) = client
                 .write_http11_head(&req, &origin, &settings, ntlm, req.body.len())
                 .unwrap();

@@ -254,9 +254,7 @@ impl Client {
                     self.with_pool_or_insert(&origin, |pool| {
                         if !pool.negotiated {
                             pool.negotiated = true;
-                            if !multiplexed
-                                && let Some(gate) = &pool.gate
-                            {
+                            if !multiplexed && let Some(gate) = &pool.gate {
                                 gate.add_permits(
                                     settings.max_connections_per_host.saturating_sub(1),
                                 );
@@ -526,11 +524,7 @@ impl Client {
                             let take = n.min(limit - kept_len);
                             match &mut kept {
                                 BodyAcc::Empty => {
-                                    let chunk = if take == n {
-                                        data
-                                    } else {
-                                        data.slice(..take)
-                                    };
+                                    let chunk = if take == n { data } else { data.slice(..take) };
                                     kept_len = take;
                                     kept = BodyAcc::Single(chunk);
                                 }
@@ -584,12 +578,7 @@ impl Client {
                     body,
                     diagnostic,
                     unavailable: body_unavailable,
-                } = mode.body(
-                    parts.status.as_u16(),
-                    &parts.headers,
-                    kept_bytes,
-                    encoded,
-                )?;
+                } = mode.body(parts.status.as_u16(), &parts.headers, kept_bytes, encoded)?;
                 if self.capture.get() {
                     stats.finish(
                         received_in,

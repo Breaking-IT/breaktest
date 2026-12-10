@@ -49,14 +49,22 @@ impl Client {
         (origin, Some(gate))
     }
 
-    pub(super) fn with_pool<R>(&self, origin: &Origin, f: impl FnOnce(&mut Pool) -> R) -> Option<R> {
+    pub(super) fn with_pool<R>(
+        &self,
+        origin: &Origin,
+        f: impl FnOnce(&mut Pool) -> R,
+    ) -> Option<R> {
         let mut idle = self.idle.borrow_mut();
         idle.iter_mut()
             .find(|(o, _)| o.as_ref() == origin)
             .map(|(_, pool)| f(pool))
     }
 
-    pub(super) fn with_pool_or_insert<R>(&self, origin: &Rc<Origin>, f: impl FnOnce(&mut Pool) -> R) -> R {
+    pub(super) fn with_pool_or_insert<R>(
+        &self,
+        origin: &Rc<Origin>,
+        f: impl FnOnce(&mut Pool) -> R,
+    ) -> R {
         let mut idle = self.idle.borrow_mut();
         if let Some((_, pool)) = idle.iter_mut().find(|(o, _)| o.as_ref() == origin.as_ref()) {
             return f(pool);

@@ -184,8 +184,7 @@ impl Client {
                 } else if key.eq_ignore_ascii_case("max-age") {
                     if let Ok(age) = value.parse::<i64>() {
                         // Zero or less: expired now (RFC 6265 5.2.2).
-                        cookie.expires =
-                            Some(if age <= 0 { f64::MIN } else { now + age as f64 });
+                        cookie.expires = Some(if age <= 0 { f64::MIN } else { now + age as f64 });
                         max_age = true;
                     }
                 } else if key.eq_ignore_ascii_case("expires") && !max_age {
@@ -207,7 +206,9 @@ impl Client {
 
 #[inline]
 fn is_valid_header_bytes(bytes: &[u8]) -> bool {
-    bytes.iter().all(|&b| b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0x80)
+    bytes
+        .iter()
+        .all(|&b| b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0x80)
 }
 
 /// The cookie jar as scripts see it (`cookies.*`).
