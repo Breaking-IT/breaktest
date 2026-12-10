@@ -38,6 +38,11 @@ libc.workspace = true
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 rfd = { version = "0.17", default-features = false }
 
+# A run keeps macOS from napping Studio, and with it the engine it started (app_nap.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSProcessInfo", "NSString"] }
+
 [dev-dependencies]
 # The tests of the k6 import resolve a configuration themselves; Studio asks the engine.
 bt-check.workspace = true
