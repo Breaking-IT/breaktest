@@ -15,7 +15,7 @@ mod stores;
 
 pub use edit::Edit;
 pub use record::{
-    Aggregate, ChartWindow, Dashboard, RunRecord, RunStatus, ScatterPoint, Series,
+    Aggregate, ChartWindow, Dashboard, RunRecord, RunStatus, Scatter, ScatterPoint, Series,
     SeriesStatistics, Statistics, Totals, WindowStatistics,
 };
 pub use run::{Outcome, Run};
@@ -287,14 +287,15 @@ pub fn window_errors(
     Ok(dashboard::window_errors(root, id, range, types)?)
 }
 
-/// The stored samples of one series, up to the earliest 100,000 by completion time,
-/// within `range` (seconds from the run start) or the whole run.
+/// The stored samples of one series by completion time, within `range` (seconds from the run
+/// start) or the whole run: all of them up to 3,000,000, or that many spread over the period
+/// with its errors and slowest samples kept.
 pub fn scatter(
     root: &Path,
     id: &str,
     series: &Series,
     range: Option<[f64; 2]>,
-) -> Result<Vec<ScatterPoint>, Error> {
+) -> Result<Scatter, Error> {
     let _view = edit::read_publication(root)?;
     check_bundle(root, id)?;
     Ok(dashboard::scatter(root, id, series, range)?)

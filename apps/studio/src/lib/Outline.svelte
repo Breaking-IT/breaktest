@@ -10,28 +10,21 @@
   import type { Entity } from "./project-entities";
   import type { FlagMark } from "./plan-flags";
   import { accepts, movable, canInsert, tsContainer, canRemove, canDuplicate, lookOf, type Placement } from "./outline-rules";
+  import { outlineView, hasSteps, CODE_ROW, type OutlineMode } from "./outline-view";
 
 
   let { manifestFile, onValidate, onFolder, onNewFile, onRename, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; /** New file in a folder of the project (relative to it, empty for its top). */ onNewFile?:(folder:string)=>void; /** Rename a file or folder of the Files section. */ onRename?:(node:OutlineNode)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
-  function groupCode(node: OutlineNode): OutlineNode {
-    if (!node.children.length) return node;
-    const children: OutlineNode[] = [];
-    for (const child of node.children) {
-      // A call of one of the project's functions with steps is a step of its own, shown as
-      // what the function is; other code is gathered.
-      const ownStep = child.kind === "call" && child.children.length > 0;
-      if (["code", "call"].includes(child.kind) && !ownStep && !child.disabled && node.kind !== "request") {
-        let group = children.at(-1);
-        if (group?.kind !== "customCode") {
-          group = { kind: "customCode", label: "Custom code", file: child.file, detail: "", line: child.line, path: [...child.path, "@code"], children: [] };
-          children.push(group);
-        }
-        group.children.push(groupCode(child));
-      } else children.push(groupCode(child));
-    }
-    return { ...node, children };
+  // The steps view puts the samplers forward and keeps code quiet; the code view shows every
+  // statement (outline-view.ts). The choice is kept for the next start.
+  let mode = $state<OutlineMode>(readMode());
+  function readMode(): OutlineMode { try { return localStorage.getItem("bt-outline-view") === "code" ? "code" : "steps"; } catch { return "steps"; } }
+  function toggleMode() {
+    mode = mode === "steps" ? "code" : "steps";
+    try { localStorage.setItem("bt-outline-view", mode); } catch { /* not kept */ }
   }
-  const displayed = $derived(nodes.map(groupCode));
+  const displayed = $derived(outlineView(nodes, mode));
+  /** The icon a row shows: in the steps view a call that holds steps is no code. */
+  const lookFor = (node: OutlineNode) => { const look = lookOf(node); return look === "code" && node.kind === "call" && mode === "steps" && hasSteps(node) ? "script" : look; };
   const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
@@ -286,9 +279,17 @@
   function commit(id: string) {
     clearTimeout(timer); timer = undefined;
     const node = rows[rowAt.get(id) ?? -1]?.node;
-    if (!node || ["folder","sharedGroup","customCode"].includes(node.kind)) return;
+    if (!node || ["folder","sharedGroup"].includes(node.kind)) return;
     committed = id;
-    return onSelect(node);
+    return choose(node);
+  }
+  /** Selects the element of a row. A row of code selects its first statement, which shows its
+   *  code; the cursor stays on the row and the row stays closed. */
+  function choose(node: OutlineNode) {
+    if (node.kind !== CODE_ROW) return onSelect(node);
+    const first = node.children[0];
+    revealed = committed = key(first);
+    return onSelect(first);
   }
   /** While keys are held the cursor moves at once and the editor catches up when it rests: a
    * big step or a file switch per repeat would make the keys lag. */
@@ -342,7 +343,7 @@
       const row = rows[index];
       if (!row) return;
       if (row.node?.kind === "result") onOpenResult?.(row.node);
-      else if (row.node && row.node.kind !== "folder" && row.node.kind !== "sharedGroup" && row.node.kind !== "customCode") void commit(row.id);
+      else if (row.node && row.node.kind !== "folder" && row.node.kind !== "sharedGroup") void commit(row.id);
       else if (row.open !== null) setOpen(index, !row.open);
       return;
     }
@@ -389,34 +390,36 @@
     {@const open = sectionOpen(section.id)}
     <div class="section" data-project-folder={section.id==="files" ? "" : undefined} oncontextmenu={(event)=>context(event,null,["tests","flows","profiles"].includes(section.id)?section.id as Entity:null)} class:cursor={cursor === sectionRowId(section.id)} role="treeitem" tabindex="-1" id={domId(sectionRowId(section.id))} aria-level={1} aria-selected={cursor === sectionRowId(section.id)} aria-expanded={section.nodes.length ? open : undefined}>
       <button class="section-head ghost" tabindex="-1" onclick={() => { marked=[];anchor="";pointAt(sectionRowId(section.id)); expanded[`section:${section.id}`] = !open; }}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}{#if !open}{@render inside(flagsIn(section.id === "shared" ? section.nodes.flatMap((g) => g.children) : section.nodes))}{/if}<span class="count">{section.count}</span></button>
+      {#if section.id === "flows"}<button class="ghost view-toggle" class:on={mode === "code"} aria-pressed={mode === "code"} aria-label="Show all code" title={mode === "code" ? "Showing all code: click to show the steps, with code kept quiet" : "Showing the steps: click to show all code"} onclick={toggleMode}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m5.5 4-4 4 4 4m5-8 4 4-4 4"/></svg></button>{/if}
       {#if ["flows","tests","profiles"].includes(section.id)}<button class="ghost" aria-label={"Add to "+section.label} onclick={()=>onEntity(section.id as Entity)}>+</button>{/if}
     </div>
     {#if open}{#if section.count || section.id === "shared"}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
   {/each}
 </div>
-{#snippet branch(items: OutlineNode[], depth: number)}
+{#snippet branch(items: OutlineNode[], depth: number, quietParent = false)}
   <ul role={depth === 0 ? "none" : "group"}>
     {#each items as node (node.uid ?? key(node))}
       {@const mark = flags[key(node)]}
       {@const shown = shownChildren(node)}
+      {@const quiet = quietParent || !!node.quiet}
       <li role="treeitem" tabindex="-1" id={domId(key(node))} aria-level={depth + 2} aria-selected={marked.length ? marked.includes(key(node)) : cursor === key(node)} aria-expanded={shown.length ? isOpen(node, depth) : undefined}>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="item" data-project-folder={node.path[0]==="@file" ? node.kind==="folder" ? node.file : (node.file ?? "").split("/").slice(0,-1).join("/") : undefined} class:disabled-step={!!node.disabled} class:flagged={!!mark?.colors.length} style:--flag={mark?.colors[0]} class:selected={marked.length ? marked.includes(key(node)) : cursor === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
+        <div class="item" data-project-folder={node.path[0]==="@file" ? node.kind==="folder" ? node.file : (node.file ?? "").split("/").slice(0,-1).join("/") : undefined} class:disabled-step={!!node.disabled} class:quiet class:flagged={!!mark?.colors.length} style:--flag={mark?.colors[0]} class:selected={marked.length ? marked.includes(key(node)) : cursor === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
           {#if shown.length}
             <button class="disclosure ghost" tabindex="-1" style:margin-left="{3 + depth * 9}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => { marked=[];anchor=key(node);pointAt(key(node)); expanded[openKey(node)] = !isOpen(node, depth); }}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{3 + depth * 9}px"></span>{/if}
-          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if(extendSelection(event,node))return; pointAt(key(node)); if (node.kind === "folder" || node.kind === "sharedGroup" || node.kind === "customCode") expanded[openKey(node)] = !isOpen(node, depth); else void onSelect(node); }} ondblclick={() => { if (node.kind === "result") onOpenResult?.(node); else if (shown.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}${node.wrapper ? ' · in code: ' + node.wrapper : ''}`}>
-            <span class="icon {lookOf(node)}" aria-hidden="true">{#if node.kind === "think"}
+          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if(extendSelection(event,node))return; pointAt(key(node)); if (node.kind === "folder" || node.kind === "sharedGroup") expanded[openKey(node)] = !isOpen(node, depth); else void choose(node); }} ondblclick={() => { if (node.kind === "result") onOpenResult?.(node); else if (shown.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}${node.wrapper ? ' · in code: ' + node.wrapper : ''}${node.via ? ' · written in ' + node.via.join(' › ') : ''}${node.kind === CODE_ROW && node.quiet ? ' · ' + node.children.length + ' statements of code' : ''}`}>
+            <span class="icon {lookFor(node)}" aria-hidden="true">{#if node.kind === "think"}
               <svg viewBox="0 0 16 16" class="outline-icon"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>
-            {:else if ["customCode", "code"].includes(lookOf(node))}
+            {:else if ["customCode", "code"].includes(lookFor(node))}
               <svg viewBox="0 0 16 16" class="outline-icon"><path d="m5.5 4-4 4 4 4m5-8 4 4-4 4"/></svg>
-            {:else if node.kind === "profile"}<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h12M2 8h12M2 12h12"/><path stroke-width="3" d="M5 2v4m6 0v4m-5 0v4"/></g></svg>{:else if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[lookOf(node)] ?? "·"}{/if}</span>
-            <span class="label">{node.label}</span>{#if node.wrapper}<span class="wrapper">{node.wrapper}</span>{/if}{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(["sharedGroup", "customCode"].includes(node.kind) ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
+            {:else if node.kind === "profile"}<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h12M2 8h12M2 12h12"/><path stroke-width="3" d="M5 2v4m6 0v4m-5 0v4"/></g></svg>{:else if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[lookFor(node)] ?? "·"}{/if}</span>
+            <span class="label">{node.label}</span>{#if node.via}<span class="via" title={"Written in " + node.via.join(" › ")}>{node.via.join(" › ")}</span>{/if}{#if node.wrapper}<span class="wrapper">{node.wrapper}</span>{/if}{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(["sharedGroup", "customCode"].includes(node.kind) ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
             {#if shown.length}<span class="count">{shown.length}</span>{:else if node.kind === "result"}<span class="count">{node.detail}</span>{:else if node.kind === "think" && node.detail}<span class="count" title="Average pause">{node.detail}</span>{/if}
           </button>
           {#if node.kind==="sharedGroup"}<button class="ghost" aria-label={"Add to "+node.label} onclick={()=>onEntity(node.detail as Entity)}>+</button>{/if}
         </div>
-        {#if shown.length && isOpen(node, depth)}{@render branch(shown, depth + 1)}{/if}
+        {#if shown.length && isOpen(node, depth)}{@render branch(shown, depth + 1, quiet)}{/if}
       </li>
     {/each}
   </ul>
@@ -603,6 +606,16 @@
   /* The code around a native call (`→ request · .text()`): yields its room to the label first. */
   .wrapper { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-family: var(--mono); font-size: 11px; }
 
+  /* The breadcrumb of a step lifted out of wrappers: `closeSocket › try`. */
+  .via { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: 11px; }
+  .via::before { content: "in "; }
+  /* Plain code in the steps view: there, but out of the way. */
+  .quiet .row { color: var(--dim); font-family: var(--mono); font-size: 11px; padding-top: 1px; padding-bottom: 1px; }
+  .quiet { min-height: 22px; }
+  .quiet .icon { opacity: .7; }
+  .view-toggle svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; display: block; }
+  .view-toggle { color: var(--dim); }
+  .view-toggle.on { color: var(--accent); }
   .dragging { opacity: .45; }
   .drop-before { box-shadow: inset 0 2px var(--accent); }
   .drop-after { box-shadow: inset 0 -2px var(--accent); }

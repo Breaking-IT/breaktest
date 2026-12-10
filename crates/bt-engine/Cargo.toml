@@ -16,7 +16,6 @@ bt-sink.workspace = true
 bytes.workspace = true
 encoding_rs.workspace = true
 fastrand.workspace = true
-flate2 = { workspace = true, features = ["zlib", "runtime_detection"] }
 h2 = "0.4"
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
@@ -55,6 +54,12 @@ chrono.workspace = true
 html-escape = "0.2"
 sha1 = "0.10"
 csv.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+flate2 = { workspace = true, features = ["zlib", "runtime_detection"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+flate2 = { workspace = true, features = ["zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
