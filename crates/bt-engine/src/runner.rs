@@ -811,6 +811,7 @@ pub fn run_controlled(
             run_stop: crate::exec::RunStop::new(stop.clone()),
             pause: options.pause.clone(),
             schedule: None,
+            local_hard_stop: None,
             program: program.clone(),
             tls: tls.clone(),
             dns: Dns::default(),
@@ -944,6 +945,9 @@ pub fn run_controlled(
                     script_stop,
                     run_stop: crate::exec::RunStop::new(stop.clone()),
                     pause,
+                    local_hard_stop: schedule
+                        .as_ref()
+                        .map(|_| crate::exec::LocalSignal::default()),
                     schedule,
                     program,
                     tls,
@@ -976,6 +980,18 @@ pub fn run_controlled(
                     first_request_handover(&mut recorder.borrow_mut(), live_to.clone(), report);
                 }
                 local.block_on(&runtime, async {
+                    let hard_stop_forwarder = worker
+                        .schedule
+                        .as_ref()
+                        .zip(worker.local_hard_stop.as_ref())
+                        .map(|(schedule, local)| {
+                            let end = schedule.hard_stop.end.clone();
+                            let local = local.clone();
+                            tokio::task::spawn_local(async move {
+                                end.wait().await;
+                                local.trigger();
+                            })
+                        });
                     let points = live_to.clone().filter(|_| range_details).map(|live| {
                         tokio::task::spawn_local(stream_studio(recorder.clone(), live, scatter))
                     });
@@ -1036,6 +1052,9 @@ pub fn run_controlled(
                     }
                     for task in running {
                         worker.joined(task.await);
+                    }
+                    if let Some(forwarder) = hard_stop_forwarder {
+                        forwarder.abort();
                     }
                     if let Some(handover) = handover {
                         handover.abort();

@@ -949,6 +949,37 @@ fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
 }
 
 #[test]
+fn json_option_passes_its_key_to_the_serializer_once() {
+    let f = ts_flow(
+        "stop",
+        r#"
+        let calls = 0;
+        for (let n = 0; n < 3; n++) {
+            const value = {toJSON(key) { calls++; return {key, n}; }};
+            const r = await vu.post('/echo', {json: value});
+            if (r.json().key !== 'json' || r.json().n !== n || calls !== n + 1)
+                throw Error('incorrect toJSON invocation');
+        }
+    "#,
+    );
+    assert_clean(&run(&f));
+}
+
+#[test]
+fn fixed_json_survives_repreparing_changed_headers() {
+    let f = ts_flow(
+        "stop",
+        r#"
+        for (const header of ['first', Symbol(), 'last']) {
+            const r = await vu.post('/echo', {json: {id: 42}, headers: {'X-Optional': header}});
+            if (r.json().id !== 42) throw Error('lost fixed JSON');
+        }
+    "#,
+    );
+    assert_clean(&run(&f));
+}
+
+#[test]
 fn direct_request_options_preserve_json_conversion_and_exceptions() {
     let f = js(r#"
         let reads=0, conversions=0;

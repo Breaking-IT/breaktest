@@ -177,6 +177,9 @@ pub(super) struct Worker {
     /// Holds the workload timeline, or step boundaries during validation.
     pub(super) pause: Option<Arc<crate::Pause>>,
     pub(super) schedule: Option<Arc<schedule::Schedule>>,
+    /// Per-worker local mirror of `schedule.hard_stop.end`, so tasks never contend on the
+    /// global cross-worker `Notify` waiter mutex or atomic state.
+    pub(super) local_hard_stop: Option<crate::exec::LocalSignal>,
     pub(super) program: Arc<Program>,
     /// The TLS configuration of each flow's users, by flow id.
     pub(super) tls: Arc<std::collections::HashMap<String, Arc<Tls>>>,
@@ -434,7 +437,7 @@ impl Worker {
                 }
                 tokio::select! {
                     _ = notified => {}
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    _ = self.schedule_stop.wait() => return None,
                 }
             }
         }
@@ -515,14 +518,19 @@ impl Worker {
             return;
         }
         let hard_stop = self.schedule.as_ref().map(|s| s.hard_stop.end.as_ref());
+        let local_hard_stop = self.local_hard_stop.as_ref();
         let retire = self.schedule.as_ref().and_then(|s| {
             stage_end
                 .filter(|end| deadline.is_none_or(|hard| *end < hard))
                 .map(|end| s.retire_at(end))
         });
         let leaving = retire.as_ref().map(|a| a.end.as_ref()).or(hard_stop);
-        let mut interrupted = std::pin::pin!(wait_for_end(hard_stop));
-        let mut leave_pacing = std::pin::pin!(wait_for_end(leaving));
+        let mut interrupted = std::pin::pin!(wait_for_local_or_end(local_hard_stop, hard_stop));
+        let mut leave_pacing = std::pin::pin!(wait_for_leaving(
+            retire.as_ref().map(|a| a.end.as_ref()),
+            local_hard_stop,
+            hard_stop,
+        ));
         let own_end = user_duration
             .filter(|_| !self.validate)
             .map(|d| tokio::time::Instant::now() + d);
@@ -738,9 +746,18 @@ impl Worker {
                     other => other,
                 };
                 let hard_stop = worker.schedule.as_ref().map(|s| s.hard_stop.end.as_ref());
-                let result = match (setup, hard_stop) {
+                let local_hard_stop = worker.local_hard_stop.as_ref();
+                let result = match (setup, local_hard_stop, hard_stop) {
                     // At the end of the test, a user stops where it is.
-                    (Ok(()), Some(end)) => {
+                    (Ok(()), Some(local), _) => {
+                        until_deadline(
+                            &user,
+                            std::pin::pin!(local.wait()),
+                            std::pin::pin!(user.iteration(steps)),
+                        )
+                        .await
+                    }
+                    (Ok(()), None, Some(end)) => {
                         until_deadline(
                             &user,
                             std::pin::pin!(end.wait()),
@@ -748,10 +765,12 @@ impl Worker {
                         )
                         .await
                     }
-                    (Ok(()), None) => user.iteration(steps).await,
-                    (failed, _) => failed,
+                    (Ok(()), None, None) => user.iteration(steps).await,
+                    (failed, _, _) => failed,
                 };
-                let ending = worker.stopping() || hard_stop.is_some_and(schedule::End::reached);
+                let ending = worker.stopping()
+                    || local_hard_stop.is_some_and(crate::exec::LocalSignal::is_triggered)
+                    || hard_stop.is_some_and(schedule::End::reached);
                 end_background(&user, false, ending).await;
                 let cleanup = user.iteration(&flow.teardown).await;
                 if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest))
@@ -770,10 +789,25 @@ impl Worker {
     }
 }
 
-async fn wait_for_end(end: Option<&schedule::End>) {
-    match end {
-        Some(end) => end.wait().await,
-        None => std::future::pending().await,
+async fn wait_for_local_or_end(
+    local: Option<&crate::exec::LocalSignal>,
+    end: Option<&schedule::End>,
+) {
+    match (local, end) {
+        (Some(local), _) => local.wait().await,
+        (None, Some(end)) => end.wait().await,
+        (None, None) => std::future::pending().await,
+    }
+}
+
+async fn wait_for_leaving(
+    retire: Option<&schedule::End>,
+    local_hard_stop: Option<&crate::exec::LocalSignal>,
+    hard_stop: Option<&schedule::End>,
+) {
+    match retire {
+        Some(retire) => retire.wait().await,
+        None => wait_for_local_or_end(local_hard_stop, hard_stop).await,
     }
 }
 

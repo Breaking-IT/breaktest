@@ -637,6 +637,8 @@ dependencies = [
  "chrono",
  "hex",
  "libc",
+ "objc2",
+ "objc2-foundation",
  "regex",
  "rfd",
  "serde",

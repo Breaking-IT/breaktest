@@ -9,8 +9,9 @@
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { compactLiveTicks, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
+  import { rawSamples, type RawSamples } from "./lib/raw-samples";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
-  import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { nameError, renamedPath } from "./lib/file-actions";
@@ -36,6 +37,7 @@
   import Assistant from "./lib/Assistant.svelte";
   import ChatDock from "./lib/ChatDock.svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { BridgeTexts, RESEND } from "./lib/bridge-texts";
   let assistant = $state<Assistant>();
   let chatDock = $state<ReturnType<typeof ChatDock>>();
   let revision = $state(0);
@@ -80,7 +82,7 @@
   import ExportSingleFile from "./lib/ExportSingleFile.svelte";
   import OpenPack from "./lib/OpenPack.svelte";
   import SaveAs from "./lib/SaveAs.svelte";
-  import { carryProjectSettings, isProjectPlan, savedAsNotes, unsavedBuffers, type ProjectSavedAs } from "./lib/save-as";
+  import { carryProjectSettings, isProjectPlan, savedAsNotes, sizeLabel, unsavedBuffers, type ProjectSavedAs } from "./lib/save-as";
   import { droppedPack, isPack, unpackNotes } from "./lib/pack-open.ts";
   import { menuDispatcher, recentTarget } from "./lib/app-menu";
   import Backdrop from "./lib/Backdrop.svelte";
@@ -154,6 +156,14 @@
   let flagsOpen = $state(false);
   let flagResults = $state<Record<number, { keys: string[]; error?: string }>>({});
   let selected = $state.raw<OutlineNode | null>(null);
+  /** A file too large for the editor, picked in the file tree: its first lines, read-only. */
+  let filePreview = $state.raw<(FileHead & { file: string }) | null>(null);
+  /** The largest file (bytes) that opens in the editor (a 57 MB CSV: 150 ms in the browser
+   *  preview, about a second in a debug desktop build). Larger ones show a preview. */
+  const EDIT_AT_ONCE = 64 * 1024 * 1024;
+  /** How much of a file too large for the editor the preview reads: some thousands of CSV rows. */
+  const PREVIEW_BYTES = 256 * 1024;
+  const lineCount = (text: string) => { let lines = 0; for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines++; return lines; };
   let message = $state("");
 
   // The run the engine is on, or was on last: a validation shows in the validation window,
@@ -164,7 +174,7 @@
   let engineInfo = $state("");
   let stopping = $state(false);
   let forceStopping = $state(false);
-  let rawPoints = $state.raw(new Map<string, import("./lib/backend").RawPoint[]>());
+  let rawPoints = $state.raw(new Map<string, RawSamples>());
   let runPrecision = $state<import("./lib/backend").MetricsPrecision>();
   let errorHistory = $state.raw<import("./lib/backend").ErrorHistory | null>(null);
   let runErrors = $state.raw<import("./lib/backend").RunError[]>([]);
@@ -233,7 +243,7 @@
       if (liveScatter.length < scatterLimit || points.some(p=>p[0] < liveScatter[liveScatter.length-1][0])) {
         liveScatter = [...liveScatter, ...points].sort((a,b)=>a[0]-b[0]).slice(0,scatterLimit);
       } else { pendingPoints=[]; pointFrame=0; return; }
-      if (scatterKey) rawPoints = new Map([[scatterKey, mergeScatterSamples(historyScatter, liveScatter)]]);
+      if (scatterKey) rawPoints = new Map([[scatterKey, rawSamples(mergeScatterSamples(historyScatter, liveScatter))]]);
       pendingPoints=[]; pointFrame=0;
     });
   }
@@ -611,7 +621,7 @@
     if (!isDesktop || !path) return;
     // The agent reads and edits the files on disk, so they are saved first (as before a run).
     if (dirty && !(await save())) throw new Error(message || "The project could not be saved");
-    await invoke("bridge_publish", { snapshot: snapshotNow() });
+    await publishBridge(snapshotNow());
   }
   /** The name of a file of the plan as the user knows it: relative to the project folder. */
   const nameOf = (file: string) => (base && file.startsWith(`${base}/`) ? file.slice(base.length + 1) : file.split(/[\\/]/).pop() ?? file);
@@ -700,10 +710,22 @@
     const pageStats = runMode === "validate" ? bridgePageStats(validation.stats, validation.longFrames) : { stats: [], longFrames: [] };
     return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, view: chatViewNow(), validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], console: runMode === "validate" ? (validation.console ?? []).slice(-500) : [], stats: pageStats.stats, longFrames: pageStats.longFrames, logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, run: validation.run, exitCode: runMode === "validate" ? validation.exitCode : null } };
   }
+  const bridgeTexts = new BridgeTexts();
+  /** Publishes a snapshot to the bridge. A large text it already holds goes as what changed
+   * in it (bridge-texts.ts); when the bridge no longer holds it, the texts go whole. */
+  async function publishBridge(snapshot: ReturnType<typeof snapshotNow>) {
+    try {
+      await invoke("bridge_publish", { snapshot: bridgeTexts.encode(snapshot) });
+    } catch (error) {
+      if (String(error) !== RESEND) throw error;
+      bridgeTexts.clear();
+      await invoke("bridge_publish", { snapshot: bridgeTexts.encode(snapshot) });
+    }
+  }
   $effect(() => {
     if (!isDesktop || !path) return;
     const snapshot = snapshotNow();
-    const timer = setTimeout(() => { void invoke("bridge_publish", { snapshot }).catch(error => { message = String(error); }); }, 100);
+    const timer = setTimeout(() => { void publishBridge(snapshot).catch(error => { message = String(error); }); }, 100);
     return () => clearTimeout(timer);
   });
   onMount(() => {
@@ -1151,7 +1173,7 @@
     const why = await start(false, run.test, false, { target: validationTarget, options: { ...validation.options, headed: false } });
     if (why) throw new Error(why);
     // The chat follows the run in the snapshot (studio_view's wait): it says so at once.
-    await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
+    await publishBridge(snapshotNow()).catch(() => {});
     return { started: true, test: run.test, name: lastRun, state: "running", note: "The load test runs on Studio's Run tab. studio_view {wait} follows it (its numbers now, or once it has ended); studio_stop stops it." };
   }
   /** Stops what runs in Studio as the Stop button does: a load test (the second press forces
@@ -1161,7 +1183,7 @@
     for (let press = 0; press < presses; press++) await stop();
     // A stop the engine did not take leaves the run going, with why in its log.
     if (presses && running && !stopping) throw new Error(`Studio could not stop it: ${logs.at(-1) ?? "the engine did not answer"}`);
-    await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
+    await publishBridge(snapshotNow()).catch(() => {});
     return reply;
   }
   /** Starts a validation as the Validate button does, with the chat's target and options for
@@ -1171,7 +1193,7 @@
     const why = await start(true, null, false, run);
     if (why) throw new Error(why);
     // The chat follows the run in the snapshot: it has this run's number at once.
-    await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
+    await publishBridge(snapshotNow()).catch(() => {});
     const { headed, thinkTime, viewport, onError } = runOptions(run.options, validationBrowser(checked.browser, run.target));
     return { started: true, run: validation.run, flow: run.target.startsWith("all-") ? null : run.target, parallel: run.target === "all-parallel", options: { headed, thinkTime, viewport: viewport || null, onError } };
   }
@@ -1285,6 +1307,7 @@
     file: activeFile, mainLabel: plan.split(/[\\/]/).pop(),
     files: (function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [absOf(f.path) === plan ? "" : f.path]); })(files),
     read: (file) => file === activeFile ? Promise.resolve(text) : others[absOf(file)] ? Promise.resolve(others[absOf(file)].text) : api!.readFile(absOf(file)),
+    head: (file, maxBytes) => file === activeFile ? Promise.resolve(headOf(text, maxBytes).text) : others[absOf(file)] ? Promise.resolve(headOf(others[absOf(file)].text, maxBytes).text) : readHead(api!, absOf(file), maxBytes).then((head) => head.text),
     // A saved file is read again only when the listing says it changed on disk.
     stamp: (file) => {
       if (file === activeFile || others[absOf(file)]) return undefined;
@@ -1318,6 +1341,8 @@
   }
   // A file picked in the file tree shows as text in either mode.
   const textView = $derived(view === "code" || selected?.kind === "file");
+  /** Whether the editor's place shows the preview of the picked file instead. */
+  const previewShown = $derived(!!filePreview && selected?.kind === "file" && filePreview.file === (absOf(selected.file!) === plan ? "" : selected.file));
   let problemsOpen = $state(false);
   let lastProblem = $state<string | null>(null);
   let ignoredKeys = $state<string[]>([]);
@@ -2581,12 +2606,28 @@
     pendingLine = null;
     // A file opens as text, like in an IDE; the plan file itself is the plan.
     if (node.kind === "file") {
-      if (Number(node.detail) > 2_000_000) { message = `${node.file} is too large to edit here`; return; }
-      try { await switchFile(absOf(node.file!) === plan ? "" : node.file!, seq); } catch (error) { message = String(error); return; }
+      const file = absOf(node.file!) === plan ? "" : node.file!;
+      // A file too large for the editor shows its first lines. One already in the editor, or
+      // changed there, stays there.
+      const kept = others[absOf(file)];
+      if (Number(node.detail) > EDIT_AT_ONCE && file !== activeFile && !(kept && kept.text !== kept.saved)) {
+        try {
+          const start = performance.now();
+          const head = await readHead(api!, absOf(file), PREVIEW_BYTES);
+          measure("file-preview", start);
+          if (seq !== selectSeq) return;
+          filePreview = { ...head, file };
+        } catch (error) { message = String(error); return; }
+        selected = node;
+        return;
+      }
+      try { await switchFile(file, seq); } catch (error) { message = String(error); return; }
       if (seq !== selectSeq) return;
+      filePreview = null;
       selected = node;
       return;
     }
+    filePreview = null;
     if ((node.file ?? "") !== activeFile) {
       try { await switchFile(node.file ?? "", seq); } catch (error) { message = String(error); return; }
       if (seq !== selectSeq || (node.file ?? "") !== activeFile) return;
@@ -3143,7 +3184,7 @@
       else if(event.type==="scatterHistory") {
         if(scatterKey && JSON.stringify(event.series)===scatterKey) {
           historyScatter=event.points;
-          rawPoints=new Map([[scatterKey,mergeScatterSamples(historyScatter,liveScatter)]]);
+          rawPoints=new Map([[scatterKey,rawSamples(mergeScatterSamples(historyScatter,liveScatter))]]);
         }
       }
       else if(event.type==="rawPoints") {
@@ -3282,7 +3323,15 @@
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
-        <div class="pane" class:hidden={!textView}>
+        {#if previewShown && filePreview}
+          <div class="pane file-preview">
+            <p class="preview-bar" role="status">
+              <span>Read-only preview: the first {lineCount(filePreview.text).toLocaleString("en-US")} lines ({sizeLabel(filePreview.text.length)}) of {sizeLabel(filePreview.size)}. Too large to open in the editor; edit it in another program.</span>
+            </p>
+            {#key filePreview}<Editor text={filePreview.text} file={filePreview.file} readonly diagnostics={[]} onChange={() => {}} />{/key}
+          </div>
+        {/if}
+        <div class="pane" class:hidden={!textView || previewShown}>
           <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
         </div>
         {#if !textView}<div class="pane"><TypeScriptInspector browserUse={checked.browser} onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
@@ -3863,6 +3912,9 @@
   .pane.hidden {
     visibility: hidden;
   }
+  .file-preview { display: flex; flex-direction: column; }
+  .file-preview > :global(.code-editor) { flex: 1; min-height: 0; height: auto; }
+  .preview-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); }
 
   .status {
     grid-column: 1 / -1;

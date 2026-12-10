@@ -2530,7 +2530,7 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
             assert_eq!(data["summary"]["requests"], 0);
             assert_eq!(data["summary"]["errors"], 1);
             let series = ("custom".into(), "Page".into(), Some("Visit".into()));
-            let points = bt_results::scatter(root, id, &series, None).unwrap();
+            let points = bt_results::scatter(root, id, &series, None).unwrap().points;
             assert_eq!(points.len(), 3);
             assert!(points.iter().any(|p| p.duration_us == 900000 && !p.ok));
             let range = results(root, &["show", id, "--from", "0", "--to", "60"]);
@@ -2934,7 +2934,9 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
     };
     let series = |id: &str, name: &str| {
         let series = ("custom".to_owned(), name.to_owned(), None);
-        bt_results::scatter(&root, id, &series, None).unwrap()
+        bt_results::scatter(&root, id, &series, None)
+            .unwrap()
+            .points
     };
     let dashboard = |id: &str| -> Value {
         serde_json::from_str(bt_results::dashboard(&root, id).unwrap().json()).unwrap()

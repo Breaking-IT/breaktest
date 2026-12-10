@@ -118,6 +118,9 @@ impl Engine {
         }
         (result, timeout)
     }
+    pub fn flow_flags(&self, id: usize) -> crate::script::FlowFlags {
+        self.flow_flags.get(id).copied().unwrap_or_default()
+    }
     pub fn flow_start(
         &mut self,
         id: usize,
@@ -127,7 +130,7 @@ impl Engine {
         call: &Call<'_>,
         vu: &mut Option<v8::Global<v8::Object>>,
         ops: &FlowOps,
-    ) -> Result<v8::Global<v8::Promise>, String> {
+    ) -> Result<(v8::Global<v8::Promise>, FlowState), String> {
         if self.flow_poisoned {
             return Err("flow worker was terminated and cannot safely resume".into());
         }
@@ -206,7 +209,8 @@ impl Engine {
                         .map_err(|_| "flow must return a promise".to_owned())?;
                     promise.mark_as_handled();
                     tc.perform_microtask_checkpoint();
-                    Ok(v8::Global::new(tc, promise))
+                    let state = promise_state(tc, &this.host, this.lines.as_ref(), promise, ops);
+                    Ok((v8::Global::new(tc, promise), state))
                 }
                 None => Err(exception_text(tc, 1, Some(this.prelude))),
             }
@@ -226,7 +230,6 @@ impl Engine {
         failures: &mut Vec<String>,
         overrides: &mut crate::http::SampleOverride,
     ) -> Result<Settle, String> {
-        static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let bytes = native.retained_size();
         let created = ops.responses_created.get() + 1;
         ops.responses_created.set(created);
@@ -252,7 +255,8 @@ impl Engine {
             }
         }
         ops.retained_bytes.set(ops.retained_bytes.get() + bytes);
-        let id = IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.next_response_id += 1;
+        let id = self.next_response_id;
         let payload = Rc::new(RefCell::new(Some(native)));
         ops.responses.borrow_mut().insert(
             id,
@@ -333,15 +337,19 @@ impl Engine {
     }
     pub fn flow_resume(
         &mut self,
+        promise: &v8::Global<v8::Promise>,
         resolver: Resolver,
         value: Settle,
         call: &Call<'_>,
         ops: &FlowOps,
-    ) {
+    ) -> FlowState {
         if self.flow_poisoned {
-            return;
+            return FlowState::Failed(
+                "flow worker cannot safely resume after invalid asynchronous hook or execution timeout"
+                    .into(),
+            );
         }
-        self.flow_enter(call, ops, |scope, _| {
+        let (state, timeout) = self.flow_enter(call, ops, |scope, this| {
             store_vars(scope, ops);
             let Resolver { resolver, tx } = resolver;
             let resolver = v8::Local::new(scope, &resolver);
@@ -402,64 +410,16 @@ impl Engine {
                 }
             }
             scope.perform_microtask_checkpoint();
+            let promise = v8::Local::new(scope, promise);
+            promise_state(scope, &this.host, this.lines.as_ref(), promise, ops)
         });
-    }
-    pub fn flow_state(&mut self, promise: &v8::Global<v8::Promise>, ops: &FlowOps) -> FlowState {
-        if self.flow_poisoned {
-            return FlowState::Failed("flow worker cannot safely resume after invalid asynchronous hook or execution timeout".into());
-        }
-        v8::scope!(let scope,&mut self.isolate);
-        let context = v8::Local::new(scope, &self.context);
-        let mut cs = v8::ContextScope::new(scope, context);
-        v8::scope!(let scope,&mut cs);
-        let promise = v8::Local::new(scope, promise);
-        // Nothing to look for until a promise has been rejected in this engine.
-        if self.host.rejections.get() {
-            let unhandled = global_function(scope, "__flowUnhandled");
-            let receiver = v8::undefined(scope).into();
-            let user: v8::Local<v8::Value> = match ops.vu.borrow().as_ref() {
-                Some(vu) => v8::Local::new(scope, vu).into(),
-                None => v8::undefined(scope).into(),
-            };
-            if let Some(error) = unhandled.call(scope, receiver, &[promise.into(), user])
-                && !error.is_undefined()
-            {
-                return FlowState::Failed(error.to_rust_string_lossy(scope));
-            }
-        }
-        match promise.state() {
-            v8::PromiseState::Pending => FlowState::Pending,
-            v8::PromiseState::Fulfilled => FlowState::Done,
-            v8::PromiseState::Rejected => {
-                promise.mark_as_handled();
-                let error = promise.result(scope);
-                let mut text = error.to_rust_string_lossy(scope);
-                // The transaction it failed (see `vu.transaction` in the prelude).
-                ops.error_tx.set(
-                    v8::Local::<v8::Object>::try_from(error)
-                        .ok()
-                        .and_then(|object| {
-                            let key = v8::String::new(scope, "__btTransaction")?;
-                            let value = object.get(scope, key.into())?;
-                            v8::Local::<v8::Int32>::try_from(value).ok()
-                        })
-                        .map(|index| index.value()),
-                );
-                // Where in the project's sources it was thrown, from its stack.
-                if let (Some((before, table)), Ok(object)) =
-                    (&self.lines, v8::Local::<v8::Object>::try_from(error))
-                    && let Some(key) = v8::String::new(scope, "stack")
-                    && let Some(stack) = object.get(scope, key.into()).filter(|s| s.is_string())
-                    && let Some(at) = bt_plan::typescript::lines::stack_location(
-                        &stack.to_rust_string_lossy(scope),
-                        table,
-                        *before,
-                    )
-                {
-                    text = format!("{}\n    at {at}", text.trim_end());
-                }
-                FlowState::Failed(text)
-            }
+        if timeout {
+            FlowState::Failed(
+                "flow worker cannot safely resume after invalid asynchronous hook or execution timeout"
+                    .into(),
+            )
+        } else {
+            state
         }
     }
     /// The iteration of a browser flow ends: the glue finalises its pages' metrics, which it
@@ -547,5 +507,64 @@ impl Engine {
     }
     pub fn flow_is_poisoned(&self) -> bool {
         self.flow_poisoned
+    }
+}
+
+fn promise_state(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: &host::Host,
+    lines: Option<&(usize, String)>,
+    promise: v8::Local<'_, v8::Promise>,
+    ops: &FlowOps,
+) -> FlowState {
+    // Nothing to look for until a promise has been rejected in this engine.
+    if host.rejections.get() {
+        let unhandled = global_function(scope, "__flowUnhandled");
+        let receiver = v8::undefined(scope).into();
+        let user: v8::Local<v8::Value> = match ops.vu.borrow().as_ref() {
+            Some(vu) => v8::Local::new(scope, vu).into(),
+            None => v8::undefined(scope).into(),
+        };
+        if let Some(error) = unhandled.call(scope, receiver, &[promise.into(), user]) {
+            if error.is_null() {
+                host.rejections.set(false);
+            } else if !error.is_undefined() {
+                return FlowState::Failed(error.to_rust_string_lossy(scope));
+            }
+        }
+    }
+    match promise.state() {
+        v8::PromiseState::Pending => FlowState::Pending,
+        v8::PromiseState::Fulfilled => FlowState::Done,
+        v8::PromiseState::Rejected => {
+            promise.mark_as_handled();
+            let error = promise.result(scope);
+            let mut text = error.to_rust_string_lossy(scope);
+            // The transaction it failed (see `vu.transaction` in the prelude).
+            ops.error_tx.set(
+                v8::Local::<v8::Object>::try_from(error)
+                    .ok()
+                    .and_then(|object| {
+                        let key = v8::String::new(scope, "__btTransaction")?;
+                        let value = object.get(scope, key.into())?;
+                        v8::Local::<v8::Int32>::try_from(value).ok()
+                    })
+                    .map(|index| index.value()),
+            );
+            // Where in the project's sources it was thrown, from its stack.
+            if let (Some((before, table)), Ok(object)) =
+                (lines, v8::Local::<v8::Object>::try_from(error))
+                && let Some(key) = v8::String::new(scope, "stack")
+                && let Some(stack) = object.get(scope, key.into()).filter(|s| s.is_string())
+                && let Some(at) = bt_plan::typescript::lines::stack_location(
+                    &stack.to_rust_string_lossy(scope),
+                    table,
+                    *before,
+                )
+            {
+                text = format!("{}\n    at {at}", text.trim_end());
+            }
+            FlowState::Failed(text)
+        }
     }
 }
