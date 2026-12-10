@@ -1,5 +1,6 @@
 //! One module per command (or family of commands); `main` parses and dispatches.
 pub mod agent;
+mod banner;
 pub mod browser;
 pub mod check;
 pub mod control;
