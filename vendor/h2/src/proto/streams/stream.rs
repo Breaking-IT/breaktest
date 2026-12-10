@@ -365,7 +365,10 @@ impl Stream {
     }
 
     pub fn wait_send(&mut self, cx: &Context) {
-        self.send_task = Some(cx.waker().clone());
+        match &self.send_task {
+            Some(existing) if existing.will_wake(cx.waker()) => {}
+            _ => self.send_task = Some(cx.waker().clone()),
+        }
     }
 
     pub fn notify_recv(&mut self) {

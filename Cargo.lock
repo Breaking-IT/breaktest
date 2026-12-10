@@ -485,6 +485,7 @@ dependencies = [
  "sysinfo",
  "tokio",
  "tokio-rustls",
+ "tracing",
  "ureq",
  "url",
  "v8",

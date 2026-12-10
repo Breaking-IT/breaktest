@@ -45,6 +45,9 @@ pub(super) struct Recv {
     /// Locally reset streams that should be reaped when they expire
     pending_reset_expired: store::Queue<stream::NextResetExpire>,
 
+    /// Lock-free mirror of `!pending_reset_expired.is_empty()`.
+    has_reset_expired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+
     /// How long locally reset streams should ignore received frames
     reset_duration: Duration,
 
@@ -85,7 +88,11 @@ pub(crate) enum Open {
 }
 
 impl Recv {
-    pub fn new(peer: peer::Dyn, config: &Config) -> Self {
+    pub fn new(
+        peer: peer::Dyn,
+        config: &Config,
+        has_reset_expired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
         let next_stream_id = if peer.is_server() { 1 } else { 2 };
 
         let mut flow = FlowControl::new();
@@ -106,6 +113,7 @@ impl Recv {
             max_stream_id: StreamId::MAX,
             pending_accept: store::Queue::new(),
             pending_reset_expired: store::Queue::new(),
+            has_reset_expired,
             reset_duration: config.local_reset_duration,
             buffer: Buffer::new(),
             is_push_enabled: config.local_push_enabled,
@@ -331,7 +339,7 @@ impl Recv {
             let is_open = stream.state.ensure_recv_open()?;
 
             if is_open {
-                stream.push_task = Some(cx.waker().clone());
+                update_waker(&mut stream.push_task, cx.waker());
                 Poll::Pending
             } else {
                 Poll::Ready(None)
@@ -365,7 +373,7 @@ impl Recv {
                         )));
                     }
 
-                    stream.recv_task = Some(cx.waker().clone());
+                    update_waker(&mut stream.recv_task, cx.waker());
                     return Poll::Pending;
                 }
             }
@@ -405,7 +413,7 @@ impl Recv {
         // No informational response available at the front
         if stream.state.ensure_recv_open()? {
             // Request to get notified once more frames arrive
-            stream.recv_task = Some(cx.waker().clone());
+            update_waker(&mut stream.recv_task, cx.waker());
             Poll::Pending
         } else {
             // No more frames will be received
@@ -1036,6 +1044,8 @@ impl Recv {
             counts.inc_num_reset_streams();
             tracing::trace!("enqueue_reset_expiration; added {:?}", stream.id);
             self.pending_reset_expired.push(stream);
+            self.has_reset_expired
+                .store(true, std::sync::atomic::Ordering::Release);
         } else {
             tracing::trace!(
                 "enqueue_reset_expiration; dropped {:?}, over max_concurrent_reset_streams",
@@ -1056,6 +1066,10 @@ impl Recv {
                 now.saturating_duration_since(reset_at) > reset_duration
             }) {
                 counts.transition_after(stream, true);
+            }
+            if self.pending_reset_expired.is_empty() {
+                self.has_reset_expired
+                    .store(false, std::sync::atomic::Ordering::Release);
             }
         }
     }
@@ -1087,6 +1101,8 @@ impl Recv {
         while let Some(stream) = self.pending_reset_expired.pop(store) {
             counts.transition_after(stream, true);
         }
+        self.has_reset_expired
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 
     fn clear_all_pending_accept(&mut self, store: &mut Store, counts: &mut Counts) {
@@ -1246,7 +1262,7 @@ impl Recv {
             Some(event) => {
                 // Frame is not trailers.. not ready to poll trailers yet.
                 stream.pending_recv.push_front(&mut self.buffer, event);
-                stream.recv_task = Some(cx.waker().clone());
+                update_waker(&mut stream.recv_task, cx.waker());
                 Poll::Pending
             }
             None => self.schedule_recv(cx, stream),
@@ -1260,12 +1276,20 @@ impl Recv {
     ) -> Poll<Option<Result<T, proto::Error>>> {
         if stream.state.ensure_recv_open()? {
             // Request to get notified once more frames arrive
-            stream.recv_task = Some(cx.waker().clone());
+            update_waker(&mut stream.recv_task, cx.waker());
             Poll::Pending
         } else {
             // No more frames will be received
             Poll::Ready(None)
         }
+    }
+}
+
+#[inline]
+fn update_waker(slot: &mut Option<std::task::Waker>, waker: &std::task::Waker) {
+    match slot {
+        Some(existing) if existing.will_wake(waker) => {}
+        slot => *slot = Some(waker.clone()),
     }
 }
 

@@ -12,6 +12,7 @@ use http::{HeaderMap, Request, Response};
 use std::task::{Context, Poll, Waker};
 use tokio::io::AsyncWrite;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{fmt, io};
 
@@ -33,6 +34,9 @@ where
     /// bit of unsafe code. This optimization has been postponed until it has
     /// been shown to be necessary.
     send_buffer: Arc<SendBuffer<B>>,
+
+    /// Fast-path flag indicating whether any locally reset streams need expiration checks.
+    has_reset_expired: Arc<AtomicBool>,
 
     _p: ::std::marker::PhantomData<P>,
 }
@@ -120,10 +124,12 @@ where
 {
     pub fn new(config: Config) -> Self {
         let peer = P::r#dyn();
+        let has_reset_expired = Arc::new(AtomicBool::new(false));
 
         Streams {
-            inner: Inner::new(peer, config),
+            inner: Inner::new(peer, config, has_reset_expired.clone()),
             send_buffer: Arc::new(SendBuffer::new()),
+            has_reset_expired,
             _p: ::std::marker::PhantomData,
         }
     }
@@ -179,6 +185,9 @@ where
     }
 
     pub fn clear_expired_reset_streams(&mut self) {
+        if !self.has_reset_expired.load(Ordering::Acquire) {
+            return;
+        }
         let mut me = self.inner.lock().unwrap();
         let me = &mut *me;
         me.actions
@@ -190,7 +199,7 @@ where
         &mut self,
         cx: &mut Context,
         dst: &mut Codec<T, Prioritized<B>>,
-    ) -> Poll<io::Result<()>>
+    ) -> Poll<io::Result<bool>>
     where
         T: AsyncWrite + Unpin,
     {
@@ -198,7 +207,7 @@ where
             // Make any required socket progress before taking stream locks.
             ready!(dst.poll_ready(cx))?;
 
-            let status = {
+            let (status, has_streams) = {
                 let mut me = self.inner.lock().unwrap();
                 let status = me.buffer_pending(&self.send_buffer, dst)?;
 
@@ -207,10 +216,13 @@ where
                 // producer that queues another frame while the codec is being
                 // flushed will then take and wake this task.
                 if status == BufferStatus::Complete {
-                    me.actions.task = Some(cx.waker().clone());
+                    match &me.actions.task {
+                        Some(existing) if existing.will_wake(cx.waker()) => {}
+                        _ => me.actions.task = Some(cx.waker().clone()),
+                    }
                 }
 
-                status
+                (status, me.counts.has_streams())
             };
 
             match status {
@@ -222,13 +234,17 @@ where
             // stream-state or send-buffer mutexes.
             ready!(dst.flush(cx))?;
 
+            if !dst.has_last_data_frame() {
+                return Poll::Ready(Ok(has_streams));
+            }
+
             let reclaimed = {
                 let mut me = self.inner.lock().unwrap();
                 me.reclaim_written_frame(&self.send_buffer, dst)
             };
 
             if !reclaimed {
-                return Poll::Ready(Ok(()));
+                return Poll::Ready(Ok(has_streams));
             }
         }
     }
@@ -453,11 +469,15 @@ impl<B> DynStreams<'_, B> {
 }
 
 impl Inner {
-    fn new(peer: peer::Dyn, config: Config) -> Arc<Mutex<Self>> {
+    fn new(
+        peer: peer::Dyn,
+        config: Config,
+        has_reset_expired: Arc<AtomicBool>,
+    ) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Inner {
             counts: Counts::new(peer, &config),
             actions: Actions {
-                recv: Recv::new(peer, &config),
+                recv: Recv::new(peer, &config, has_reset_expired),
                 send: Send::new(&config),
                 task: None,
                 conn_error: None,
@@ -1109,6 +1129,7 @@ where
         let Self {
             inner,
             send_buffer,
+            has_reset_expired: _,
             _p,
         } = self;
         DynStreams {
@@ -1166,6 +1187,7 @@ where
         Streams {
             inner: self.inner.clone(),
             send_buffer: self.send_buffer.clone(),
+            has_reset_expired: self.has_reset_expired.clone(),
             _p: ::std::marker::PhantomData,
         }
     }

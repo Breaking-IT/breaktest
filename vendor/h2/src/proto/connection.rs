@@ -273,13 +273,16 @@ where
     }
 
     /// Closes the connection by transitioning to a GOAWAY state
-    /// iff there are no streams or references
-    pub fn maybe_close_connection_if_no_streams(&mut self) {
+    /// iff there are no streams or references. Returns whether there were
+    /// active streams or other references before the check.
+    pub fn maybe_close_connection_if_no_streams(&mut self) -> bool {
         // If we poll() and realize that there are no streams or references
         // then we can close the connection by transitioning to GOAWAY
-        if !self.inner.streams.has_streams_or_other_references() {
+        let had = self.inner.streams.has_streams_or_other_references();
+        if !had {
             self.inner.as_dyn().go_away_now(Reason::NO_ERROR);
         }
+        had
     }
 
     /// Checks if there are any streams
@@ -322,7 +325,8 @@ where
                             // Ensure all window updates have been sent.
                             //
                             // This will also handle flushing `self.codec`
-                            ready!(self.inner.streams.poll_complete(cx, &mut self.codec))?;
+                            let has_streams =
+                                ready!(self.inner.streams.poll_complete(cx, &mut self.codec))?;
 
                             if (self.inner.error.is_some()
                                 || self.inner.go_away.should_close_on_idle())
@@ -334,7 +338,7 @@ where
 
                             // A parked client with no streams need not retain the last
                             // burst's frame buffer. Preserve an incomplete control frame.
-                            if !P::r#dyn().is_server() && !self.inner.streams.has_streams() {
+                            if !P::r#dyn().is_server() && !has_streams {
                                 self.codec.release_idle_read_buffer();
                             }
 

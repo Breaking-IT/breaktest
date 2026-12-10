@@ -131,6 +131,11 @@ impl<T, B> Codec<T, B> {
         self.inner.get_mut().get_mut()
     }
 
+    /// Returns whether a data frame is waiting to be reclaimed.
+    pub(crate) fn has_last_data_frame(&self) -> bool {
+        self.inner.get_ref().has_last_data_frame()
+    }
+
     /// Takes the data payload value that was fully written to the socket
     pub(crate) fn take_last_data_frame(&mut self) -> Option<Data<B>> {
         self.framed_write().take_last_data_frame()

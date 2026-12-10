@@ -236,7 +236,7 @@ pub struct Connection<T, B: Buf = Bytes> {
 #[derive(Debug)]
 #[must_use = "futures do nothing unless polled"]
 pub struct ResponseFuture {
-    inner: proto::OpaqueStreamRef,
+    inner: Option<proto::OpaqueStreamRef>,
     push_promise_consumed: bool,
 }
 
@@ -524,14 +524,14 @@ where
             .send_request(request, end_of_stream, self.pending.as_ref())
             .map_err(Into::into)
             .map(|(stream, is_full)| {
-                if stream.is_pending_open() && is_full {
+                if is_full && stream.is_pending_open() {
                     // Only prevent sending another request when the request queue
                     // is not full.
                     self.pending = Some(stream.clone_to_opaque());
                 }
 
                 let response = ResponseFuture {
-                    inner: stream.clone_to_opaque(),
+                    inner: Some(stream.clone_to_opaque()),
                     push_promise_consumed: false,
                 };
 
@@ -1485,8 +1485,7 @@ where
         // dropped after the shutdown check, before inner.poll registers a
         // waker. A snapshot taken after that drop would be false and skip the
         // self-wake below, leaving the connection pending without closing.
-        let had_streams_or_refs = self.inner.has_streams_or_other_references();
-        self.inner.maybe_close_connection_if_no_streams();
+        let had_streams_or_refs = self.inner.maybe_close_connection_if_no_streams();
         let result = self.inner.poll(cx).map_err(Into::into);
         // if we had streams/refs, and don't anymore, wake up one more time to
         // ensure proper shutdown
@@ -1518,8 +1517,13 @@ impl Future for ResponseFuture {
     type Output = Result<Response<RecvStream>, crate::Error>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let (parts, _) = ready!(self.inner.poll_response(cx))?.into_parts();
-        let body = RecvStream::new(FlowControl::new(self.inner.clone()));
+        let inner = self
+            .inner
+            .as_mut()
+            .expect("ResponseFuture polled after completion");
+        let (parts, _) = ready!(inner.poll_response(cx))?.into_parts();
+        let inner = self.inner.take().unwrap();
+        let body = RecvStream::new(FlowControl::new(inner));
 
         Poll::Ready(Ok(Response::from_parts(parts, body)))
     }
@@ -1532,7 +1536,11 @@ impl ResponseFuture {
     ///
     /// If the lock on the stream store has been poisoned.
     pub fn stream_id(&self) -> crate::StreamId {
-        crate::StreamId::from_internal(self.inner.stream_id())
+        let inner = self
+            .inner
+            .as_ref()
+            .expect("ResponseFuture already completed");
+        crate::StreamId::from_internal(inner.stream_id())
     }
 
     /// Polls for informational responses (1xx status codes).
@@ -1547,7 +1555,11 @@ impl ResponseFuture {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Response<()>, crate::Error>>> {
-        self.inner.poll_informational(cx).map_err(Into::into)
+        let inner = self
+            .inner
+            .as_mut()
+            .expect("ResponseFuture already completed");
+        inner.poll_informational(cx).map_err(Into::into)
     }
 
     /// Returns a stream of PushPromises
@@ -1561,8 +1573,12 @@ impl ResponseFuture {
             panic!("Reference to push promises stream taken!");
         }
         self.push_promise_consumed = true;
+        let inner = self
+            .inner
+            .as_ref()
+            .expect("ResponseFuture already completed");
         PushPromises {
-            inner: self.inner.clone(),
+            inner: inner.clone(),
         }
     }
 }
@@ -1584,7 +1600,7 @@ impl PushPromises {
             Poll::Ready(Some(Ok((request, response)))) => {
                 let response = PushedResponseFuture {
                     inner: ResponseFuture {
-                        inner: response,
+                        inner: Some(response),
                         push_promise_consumed: false,
                     },
                 };

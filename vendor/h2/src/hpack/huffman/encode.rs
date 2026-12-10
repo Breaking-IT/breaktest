@@ -3,6 +3,7 @@ use crate::hpack::huffman::table::{ENCODE_CODES, ENCODE_CODE_LENGTHS};
 use bytes::{BufMut, BytesMut};
 
 pub fn encode(src: &[u8], dst: &mut BytesMut) {
+    dst.reserve(src.len());
     let mut bits = 0u64;
     let mut bits_len = 0;
 

@@ -347,6 +347,11 @@ impl<T, B> FramedWrite<T, B> {
         self.encoder.hpack.update_max_size(val);
     }
 
+    /// Returns whether a data frame is waiting to be reclaimed.
+    pub fn has_last_data_frame(&self) -> bool {
+        self.encoder.last_data_frame.is_some()
+    }
+
     /// Retrieve the last data frame that has been sent
     pub fn take_last_data_frame(&mut self) -> Option<frame::Data<B>> {
         self.encoder.last_data_frame.take()

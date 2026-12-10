@@ -40,6 +40,7 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 serde_json_path.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time", "macros", "sync"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
+tracing = { version = "0.1", default-features = false, features = ["release_max_level_off"] }
 url.workspace = true
 v8 = "152"
 webpki-roots.workspace = true
