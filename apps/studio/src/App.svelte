@@ -155,16 +155,13 @@
   let flagsOpen = $state(false);
   let flagResults = $state<Record<number, { keys: string[]; error?: string }>>({});
   let selected = $state.raw<OutlineNode | null>(null);
-  /** A file too large to edit at once, picked in the file tree: its first lines, read-only,
-   *  until "Open whole file" puts all of it in the editor. */
+  /** A file too large for the editor, picked in the file tree: its first lines, read-only. */
   let filePreview = $state.raw<(FileHead & { file: string }) | null>(null);
-  let openingWhole = $state(false);
-  /** Files up to this size (bytes) open in the editor as before; larger ones show a preview. */
-  const EDIT_AT_ONCE = 2_000_000;
-  /** How much of a large file the preview reads: some thousands of CSV rows. */
+  /** The largest file (bytes) that opens in the editor (a 57 MB CSV: 150 ms in the browser
+   *  preview, about a second in a debug desktop build). Larger ones show a preview. */
+  const EDIT_AT_ONCE = 64 * 1024 * 1024;
+  /** How much of a file too large for the editor the preview reads: some thousands of CSV rows. */
   const PREVIEW_BYTES = 256 * 1024;
-  /** The largest file "Open whole file" puts in the editor. */
-  const OPEN_WHOLE_LIMIT = 64 * 1024 * 1024;
   const lineCount = (text: string) => { let lines = 0; for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines++; return lines; };
   let message = $state("");
 
@@ -2609,8 +2606,8 @@
     // A file opens as text, like in an IDE; the plan file itself is the plan.
     if (node.kind === "file") {
       const file = absOf(node.file!) === plan ? "" : node.file!;
-      // A large file shows its first lines at once; reading, sending and laying out all of it
-      // waits until it is asked for. One already in the editor, or changed there, stays there.
+      // A file too large for the editor shows its first lines. One already in the editor, or
+      // changed there, stays there.
       const kept = others[absOf(file)];
       if (Number(node.detail) > EDIT_AT_ONCE && file !== activeFile && !(kept && kept.text !== kept.saved)) {
         try {
@@ -2636,24 +2633,6 @@
     }
     selected = node;
     if (view === "code" && reveal !== "none") revealNode(node, reveal === "focus");
-  }
-
-  /** Puts all of the previewed file in the editor. */
-  async function openWholeFile() {
-    const preview = filePreview, node = selected;
-    if (!preview || node?.kind !== "file" || preview.size > OPEN_WHOLE_LIMIT) return;
-    const seq = ++selectSeq;
-    openingWhole = true;
-    try {
-      const start = performance.now();
-      await switchFile(preview.file, seq);
-      await tick();
-      measure("file-open-whole", start);
-    } catch (error) { message = String(error); return; }
-    finally { openingWhole = false; }
-    if (seq !== selectSeq || preview.file !== activeFile) return;
-    filePreview = null;
-    selected = node;
   }
 
   let allowanceSteps = $state.raw<Command[] | null>(null);
@@ -3346,9 +3325,7 @@
         {#if previewShown && filePreview}
           <div class="pane file-preview">
             <p class="preview-bar" role="status">
-              <span>{#if filePreview.truncated}Read-only preview: the first {lineCount(filePreview.text).toLocaleString("en-US")} lines ({sizeLabel(filePreview.text.length)}) of {sizeLabel(filePreview.size)}.{:else}{sizeLabel(filePreview.size)}, read-only.{/if}</span>
-              {#if filePreview.size <= OPEN_WHOLE_LIMIT}<button disabled={openingWhole} onclick={openWholeFile}>{openingWhole ? "Opening…" : "Open whole file"}</button>
-              {:else}<span class="dim">Too large to open in the editor; edit it in another program.</span>{/if}
+              <span>Read-only preview: the first {lineCount(filePreview.text).toLocaleString("en-US")} lines ({sizeLabel(filePreview.text.length)}) of {sizeLabel(filePreview.size)}. Too large to open in the editor; edit it in another program.</span>
             </p>
             {#key filePreview}<Editor text={filePreview.text} file={filePreview.file} readonly diagnostics={[]} onChange={() => {}} />{/key}
           </div>
@@ -3937,7 +3914,6 @@
   .file-preview { display: flex; flex-direction: column; }
   .file-preview > :global(.code-editor) { flex: 1; min-height: 0; height: auto; }
   .preview-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); }
-  .preview-bar button { font-size: 12px; padding: 3px 8px; }
 
   .status {
     grid-column: 1 / -1;
