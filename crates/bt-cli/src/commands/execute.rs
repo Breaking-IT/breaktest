@@ -698,7 +698,10 @@ fn execute(
         if let Some(run) = &local_run {
             output.push(format!("BreakTest DB ({})", run.directory().display()));
         } else if let Some(config) = writer.as_ref().filter(|c| !c.url.is_empty()) {
-            output.push(format!("BreakTest DB {} (run {})", config.url, config.run_id));
+            output.push(format!(
+                "BreakTest DB {} (run {})",
+                config.url, config.run_id
+            ));
         }
         if let Some(path) = &target.csv {
             output.push(format!("CSV ({})", path.display()));
