@@ -122,6 +122,12 @@ test("a syntax error is reported as syntax, without type errors of the same file
   assert.ok(found.length > 0 && found.every((d) => d.syntax));
 });
 
+test("open workload stages accept /m and /sec rate aliases", () => {
+  const { service } = open(`import type { Stage } from "breaktest";
+export const stage: Stage = { rate: "4500/m", rampTo: "75/sec" };`, CONFIG);
+  assert.deepEqual(service.diagnostics(CONFIG), []);
+});
+
 test("the starter project has no diagnostics, without breaktest types on disk", () => {
   const { service } = open(newTypeScriptProject("Shop"), CONFIG, { [virtualName("flows/main.ts")]: starterFlow });
   assert.deepEqual(service.diagnostics(CONFIG), []);

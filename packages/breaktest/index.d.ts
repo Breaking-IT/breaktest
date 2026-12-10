@@ -763,7 +763,7 @@ declare module "breaktest" {
     export function flow<S extends object = Record<string, unknown>>(
         options: FlowOptions<S>, body: (vu: VU<S>) => Promise<void>,
     ): Flow;
-    export type Rate = number | `${number}/${"s" | "min" | "h"}`;
+    export type Rate = number | `${number}/${"s" | "sec" | "m" | "min" | "h"}`;
     export type Stage = {
         /** Time to reach the target. */
         ramp?: Duration;
