@@ -170,24 +170,27 @@ fn stringify_json_option(
     scope: &mut v8::PinScope<'_, '_>,
     value: v8::Local<'_, v8::Value>,
 ) -> Result<Option<Bytes>, String> {
-    if value.is_undefined() || value.is_function() || value.is_symbol() {
-        return Ok(None);
-    }
     v8::tc_scope!(let tc, scope);
-    let Some(serialized) = v8::json::stringify(tc, value) else {
-        // Either an exception was thrown in `tc` (BigInt, circular, getter/toJSON throw),
-        // or `toJSON()` returned undefined/function/symbol.
+    // Preserve the option key passed to toJSON and let V8 omit unsupported
+    // values. A null prototype keeps user-defined Object.prototype hooks out.
+    let key = v8::String::new(tc, "json").unwrap();
+    let wrapper =
+        v8::Object::with_prototype_and_properties(tc, v8::null(tc).into(), &[key.into()], &[value]);
+    let Some(serialized) = v8::json::stringify(tc, wrapper.into()) else {
         if tc.has_caught() {
             tc.rethrow();
-            return Err("cannot serialize request JSON".into());
         }
-        return Ok(None);
+        return Err("cannot serialize request JSON".into());
     };
     let text = serialized.to_rust_string_lossy(tc);
+    if text == "{}" {
+        return Ok(None);
+    }
     if has_escaped_lone_surrogate(text.as_bytes()) {
         return Err("invalid Unicode surrogate in request options".into());
     }
-    Ok(Some(Bytes::from(text.into_bytes())))
+    let bytes = Bytes::from(text);
+    Ok(Some(bytes.slice(r#"{"json":"#.len()..bytes.len() - 1)))
 }
 
 /// ECMA-262 `JSON.stringify` escapes lone UTF-16 surrogates as `\ud800`..`\udfff` while escaping

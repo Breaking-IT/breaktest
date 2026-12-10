@@ -129,7 +129,7 @@ impl<'p> User<'p> {
                     }
                 }
                 let mut fallback = self.flow_shape(flow, method, path, &full)?;
-                if let Some(bytes) = json_body {
+                if let Some(bytes) = json_body.or_else(|| kept.fixed_json.clone()) {
                     fallback.request.body = Body::JsonBytes(bytes);
                 }
                 return Ok((Rc::new(fallback), discard));
