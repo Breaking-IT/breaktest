@@ -128,11 +128,10 @@ impl<'p> User<'p> {
                             let value = if *all {
                                 Extracted::List(match self.lists.borrow_mut().remove(s) {
                                     Some(found) => found.into(),
-                                    None => vars
-                                        .get(*s)
-                                        .cloned()
-                                        .flatten()
-                                        .map_or_else(|| Rc::from([]), |default| Rc::from([default])),
+                                    None => vars.get(*s).cloned().flatten().map_or_else(
+                                        || Rc::from([]),
+                                        |default| Rc::from([default]),
+                                    ),
                                 })
                             } else {
                                 Extracted::Text(vars.get(*s)?.clone()?)
@@ -166,8 +165,7 @@ impl<'p> User<'p> {
             let extracted = values.into_iter().collect();
 
             let native = NativeResponse {
-                request: keep
-                    .then(|| Box::new(crate::script::HttpRequestSnapshot::new(prepared))),
+                request: keep.then(|| Box::new(crate::script::HttpRequestSnapshot::new(prepared))),
                 read_once: false,
                 ok: problems.is_empty(),
                 latency: response.latency.as_secs_f64() * 1000.0,
@@ -179,8 +177,7 @@ impl<'p> User<'p> {
                 } else {
                     Default::default()
                 },
-                body: (keep && response.body_unavailable.is_none())
-                    .then(|| response.body.clone()),
+                body: (keep && response.body_unavailable.is_none()).then(|| response.body.clone()),
                 body_unavailable: response.body_unavailable.clone(),
                 extracted,
             };
@@ -1405,9 +1402,13 @@ impl<'p> User<'p> {
             if let Some(abort) = abort {
                 stop = Some(abort);
             }
-            state = engine
-                .borrow_mut()
-                .flow_resume(&promise, resolver, value, &self.script_call(), &ops);
+            state = engine.borrow_mut().flow_resume(
+                &promise,
+                resolver,
+                value,
+                &self.script_call(),
+                &ops,
+            );
         };
         drop(waiting);
         // The iteration ends: its pages' metrics are final, under the transactions they belong
