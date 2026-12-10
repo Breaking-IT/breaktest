@@ -24,7 +24,7 @@
   import { showRequestIds } from "./id-display";
   import { newlineIndent, tabIndent } from "./tab-indent";
   import { switchFile } from "./editor-files";
-  import { beautify } from "./beautify";
+  import { beautify, unbeautify } from "./beautify";
   import EditorMenu from "./EditorMenu.svelte";
 
   // `project` (optional) lets the language service see the other files of a project.
@@ -249,7 +249,7 @@
 
   // The right-click menu. A right click outside the selection puts the cursor there first, as a
   // left click would; inside it the selection stays, for Cut, Copy or Beautify.
-  let menu = $state<{ x: number; y: number; selected: boolean; beautify: ReturnType<typeof beautifyHere> } | null>(null);
+  let menu = $state<{ x: number; y: number; selected: boolean; beautify: ReturnType<typeof beautifyHere>; unbeautify: ReturnType<typeof beautifyHere> } | null>(null);
   /** A short message in the tool bar (why Beautify did nothing, how to paste); goes away. */
   let notice = $state("");
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -270,29 +270,29 @@
     }
     if (pos !== null && !editor.state.selection.ranges.some((r) => !r.empty && r.from <= pos && pos <= r.to)) editor.dispatch({ selection: { anchor: pos } });
   }
-  /** What Beautify would do with the selection, or why it would not. */
-  function beautifyHere() {
+  /** What Beautify (or Unbeautify, `oneLine`) would do with the selection, or why it would not. */
+  function beautifyHere(oneLine = false) {
     if (!view) return { reason: "No file" };
     if (view.state.doc.length > 5_000_000) return { reason: "The file is too large" };
     const { from, to } = view.state.selection.main;
-    return beautify(view.state.doc.toString(), from, to, isTypeScript(file));
+    return (oneLine ? unbeautify : beautify)(view.state.doc.toString(), from, to, isTypeScript(file));
   }
   function openMenu(event: MouseEvent) {
     event.preventDefault();
     if (!view) return;
-    menu = { x: event.clientX, y: event.clientY, selected: !view.state.selection.main.empty, beautify: beautifyHere() };
+    menu = { x: event.clientX, y: event.clientY, selected: !view.state.selection.main.empty, beautify: beautifyHere(), unbeautify: beautifyHere(true) };
   }
   function closeMenu() {
     if (!menu) return;
     menu = null;
     view?.focus();
   }
-  /** Beautify as one undo step of its own; the result is selected. */
-  function beautifyNow() {
+  /** Beautify (or Unbeautify, `oneLine`) as one undo step of its own; the result is selected. */
+  function beautifyNow(oneLine = false) {
     if (!view) return;
     if (readonly) { say("This file is read-only."); return; }
-    const result = beautifyHere();
-    if ("reason" in result) { say(`Beautify: ${result.reason}.`); return; }
+    const result = beautifyHere(oneLine);
+    if ("reason" in result) { say(`${oneLine ? "Unbeautify" : "Beautify"}: ${result.reason}.`); return; }
     view.dispatch({
       changes: { from: result.from, to: result.to, insert: result.insert },
       selection: EditorSelection.range(result.from, result.from + result.insert.length),
@@ -361,7 +361,7 @@
   </div>
   <div class="editor" bind:this={host}></div>
 </div>
-{#if menu}<EditorMenu {...menu} {readonly} onCut={() => clipboard("cut")} onCopy={() => clipboard("copy")} onPaste={paste} onSelectAll={selectAll} onBeautify={beautifyNow} onClose={closeMenu} />{/if}
+{#if menu}<EditorMenu {...menu} {readonly} onCut={() => clipboard("cut")} onCopy={() => clipboard("copy")} onPaste={paste} onSelectAll={selectAll} onBeautify={() => beautifyNow()} onUnbeautify={() => beautifyNow(true)} onClose={closeMenu} />{/if}
 
 <style>
   /* Keep CodeMirror’s sticky panels inside the editor’s stacking context. */

@@ -1,8 +1,9 @@
 // Beautify in the code editor: the selected text (or, with nothing selected, what is around the
 // cursor) laid out over several lines. JSON gets two-space indentation, an object or array
 // literal of a flow one property per line, a string that holds JSON or XML becomes a template
-// literal with the same value laid out. Only layout changes: every token keeps its spelling, and
-// a result that would read differently is not offered.
+// literal with the same value laid out. Unbeautify does the reverse: the same text on one line
+// (a string holding JSON becomes a plain string again). Only layout changes: every token keeps
+// its spelling, and a result that would read differently is not offered.
 
 import ts from "typescript";
 
@@ -17,13 +18,15 @@ const MAX = 5_000_000;
 const HOLE_OPEN = "", HOLE_CLOSE = "";
 const HOLES = /(\d+)/g;
 
-const indent = (base: string, depth: number) => `\n${base}${"  ".repeat(depth)}`;
+/** The line break and indentation before something at `depth`; nothing on one line (`compact`). */
+const indent = (base: string, depth: number, compact = false) => compact ? "" : `\n${base}${"  ".repeat(depth)}`;
 
 /** JSON laid out as `JSON.stringify(value, null, 2)` lays it out, from the raw tokens: keys keep
  * their order, strings their escapes and numbers their spelling. Every line after the first
  * starts with `base`. With `holes`, a run of template stand-ins is a value too. Null when the
- * text is not a JSON object or array. */
-export function layoutJson(raw: string, base = "", holes = false): string | null {
+ * text is not a JSON object or array. `compact`: on one line, without spaces, as
+ * `JSON.stringify(value)` writes it. */
+export function layoutJson(raw: string, base = "", holes = false, compact = false): string | null {
   const STRING = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
   const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
   const LITERAL = /true|false|null/y;
@@ -45,19 +48,19 @@ export function layoutJson(raw: string, base = "", holes = false): string | null
       out += c; at++; space();
       if (raw[at] === close) { out += close; at++; return true; }
       for (;;) {
-        out += indent(base, depth + 1);
+        out += indent(base, depth + 1, compact);
         space();
         if (c === "{") {
           if (!token(STRING)) return false;
           space();
           if (raw[at] !== ":") return false;
-          out += ": "; at++;
+          out += compact ? ":" : ": "; at++;
         }
         if (!value(depth + 1)) return false;
         space();
         if (raw[at] === ",") { out += ","; at++; continue; }
         if (raw[at] !== close) return false;
-        out += indent(base, depth) + close; at++;
+        out += indent(base, depth, compact) + close; at++;
         return true;
       }
     }
@@ -82,8 +85,9 @@ const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input"
 
 /** XML (or HTML whose elements are closed) with one element per line: an element that holds
  * only text, or text and elements mixed, stays as it is; whitespace between elements becomes
- * the layout. Null when the text is not a balanced list of elements. */
-export function layoutXml(raw: string, base = ""): string | null {
+ * the layout. Null when the text is not a balanced list of elements. `compact`: no layout, the
+ * elements one after the other. */
+export function layoutXml(raw: string, base = "", compact = false): string | null {
   const text = raw.trim();
   if (!text.startsWith("<")) return null;
   const html = /^(?:<!doctype\s+html|<html[\s>])/i.test(text);
@@ -133,22 +137,27 @@ export function layoutXml(raw: string, base = ""): string | null {
     const children = node.children.filter((child) => !blank(child));
     if (!children.length) return node.children.length ? text.slice(node.start, node.end) : node.open + node.close;
     if (children.some((child) => child.kind === "text")) return text.slice(node.start, node.end);
-    return node.open + children.map((child) => indent(base, depth + 1) + print(child, depth + 1)).join("") + indent(base, depth) + node.close;
+    return node.open + children.map((child) => indent(base, depth + 1, compact) + print(child, depth + 1)).join("") + indent(base, depth, compact) + node.close;
   };
   const top = root.filter((node) => !blank(node));
   if (top.some((node) => node.kind === "text") || !top.some((node) => node.kind === "element")) return null;
-  const out = top.map((node) => print(node, 0)).join(indent(base, 0));
+  const out = top.map((node) => print(node, 0)).join(indent(base, 0, compact));
   // Only whitespace between tags changed.
   const squash = (s: string) => s.replace(/>\s+</g, "><");
   return squash(out) === squash(text) ? out : null;
 }
 
-/** The parts of a parsed text in order, comments left out: what must stay the same. */
-function tokens(node: ts.Node, file: ts.SourceFile, out: string[] = []): string[] {
-  const children = node.getChildren(file);
-  if (!children.length) { if (node.kind !== ts.SyntaxKind.EndOfFileToken) out.push(`${node.kind}:${node.getText(file)}`); return out; }
-  for (const child of children) tokens(child, file, out);
-  return out;
+/** The parts of a parsed text in order, comments left out: what must stay the same. A comma
+ * before `}` or `]` is left out too: it means nothing, and one line goes without it. */
+function tokens(node: ts.Node, file: ts.SourceFile): string[] {
+  const out: string[] = [];
+  const visit = (n: ts.Node) => {
+    const children = n.getChildren(file);
+    if (!children.length) { if (n.kind !== ts.SyntaxKind.EndOfFileToken) out.push(n.getText(file)); return; }
+    children.forEach(visit);
+  };
+  visit(node);
+  return out.filter((token, i) => !(token === "," && (out[i + 1] === "}" || out[i + 1] === "]")));
 }
 
 /** Whether a comment sits between two tokens of `node`: only spaces and comments can, so a `/`
@@ -172,11 +181,13 @@ function parseExpression(text: string): { file: ts.SourceFile; expression: ts.Ex
 const isLiteral = (node: ts.Node): node is ts.ObjectLiteralExpression | ts.ArrayLiteralExpression => ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node);
 
 /** An object or array literal with each property or element on its own line, nested literals
- * too; anything else in it (calls, template literals, functions) as it is written. */
-function layoutLiteral(node: ts.Expression, file: ts.SourceFile, base: string, depth = 0): string {
-  const block = (open: string, close: string, items: string[], trailing: boolean) =>
-    open + items.map((item, i) => indent(base, depth + 1) + item + (i < items.length - 1 || trailing ? "," : "")).join("") + indent(base, depth) + close;
-  const inner = (expression: ts.Expression) => layoutLiteral(expression, file, base, depth + 1);
+ * too; anything else in it (calls, template literals, functions) as it is written. `compact`:
+ * all on one line, `{ a: 1, b: [1, 2] }`, without a trailing comma. */
+function layoutLiteral(node: ts.Expression, file: ts.SourceFile, base: string, compact: boolean, depth = 0): string {
+  const block = (open: string, close: string, items: string[], trailing: boolean) => compact
+    ? open === "{" ? `{ ${items.join(", ")} }` : `[${items.join(", ")}]`
+    : open + items.map((item, i) => indent(base, depth + 1) + item + (i < items.length - 1 || trailing ? "," : "")).join("") + indent(base, depth) + close;
+  const inner = (expression: ts.Expression) => layoutLiteral(expression, file, base, compact, depth + 1);
   if (ts.isObjectLiteralExpression(node) && node.properties.length) {
     return block("{", "}", node.properties.map((property) => {
       if (ts.isPropertyAssignment(property)) return `${property.name.getText(file)}: ${inner(property.initializer)}`;
@@ -191,12 +202,13 @@ function layoutLiteral(node: ts.Expression, file: ts.SourceFile, base: string, d
 }
 
 /** `node` laid out, or why not: it has comments, holes, or the result would read differently. */
-function beautifyLiteral(node: ts.ObjectLiteralExpression | ts.ArrayLiteralExpression, file: ts.SourceFile, base: string): string | NotBeautified {
-  if (hasComments(node, file)) return { reason: "It has comments, which Beautify would move" };
+function beautifyLiteral(node: ts.ObjectLiteralExpression | ts.ArrayLiteralExpression, file: ts.SourceFile, base: string, compact: boolean): string | NotBeautified {
+  if (hasComments(node, file)) return { reason: "It has comments, which would move" };
   let holes = false;
   node.forEachChild(function visit(child) { if (ts.isOmittedExpression(child)) holes = true; else if (isLiteral(child) || ts.isPropertyAssignment(child) || ts.isSpreadElement(child) || ts.isSpreadAssignment(child)) child.forEachChild(visit); });
   if (holes) return { reason: "The array has empty slots" };
-  const out = layoutLiteral(node, file, base);
+  const out = layoutLiteral(node, file, base, compact);
+  if (compact && out.includes("\n")) return { reason: "Part of it is written over several lines" };
   const again = parseExpression(out);
   const before = tokens(node, file), after = again && isLiteral(again.expression) ? tokens(again.expression, again.file) : null;
   if (!after || after.length !== before.length || after.some((t, i) => t !== before[i])) return { reason: "It cannot be laid out without changing it" };
@@ -238,9 +250,11 @@ function stringValue(node: Stringy, file: ts.SourceFile): { value: string; holes
   };
 }
 
-/** `value` as the text of a template literal, the stand-ins back as their `${…}`. */
-function templateLiteral(value: string, holes: string[]): string {
-  const escaped = value.replace(/\\/g, "\\\\").replace(/`/g, "\\`").replace(/\$\{/g, "\\${").replace(/\r/g, "\\r");
+/** `value` as the text of a template literal, the stand-ins back as their `${…}`; `oneLine`
+ * writes line breaks as `\n`. */
+function templateLiteral(value: string, holes: string[], oneLine = false): string {
+  let escaped = value.replace(/\\/g, "\\\\").replace(/`/g, "\\`").replace(/\$\{/g, "\\${").replace(/\r/g, "\\r");
+  if (oneLine) escaped = escaped.replace(/\n/g, "\\n");
   return `\`${escaped.replace(HOLES, (_, i: string) => holes[Number(i)])}\``;
 }
 
@@ -260,13 +274,23 @@ const isSpace = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\
  * Nothing selected: in code, the string or object literal at the cursor; elsewhere the whole
  * document. */
 export function beautify(doc: string, from: number, to: number, code: boolean): Beautified | NotBeautified {
+  return reformat(doc, from, to, code, false);
+}
+
+/** What Unbeautify does: as Beautify, but the result is on one line. A string comes back as a
+ * plain string, or a template literal on one line when it has `${…}` parts. */
+export function unbeautify(doc: string, from: number, to: number, code: boolean): Beautified | NotBeautified {
+  return reformat(doc, from, to, code, true);
+}
+
+function reformat(doc: string, from: number, to: number, code: boolean, compact: boolean): Beautified | NotBeautified {
   let start = from, end = to;
   if (start === end && !code) { start = 0; end = doc.length; }
   while (start < end && isSpace(doc[start])) start++;
   while (end > start && isSpace(doc[end - 1])) end--;
   if (doc.length > MAX) return { reason: "The file is too large" };
   const done = (at: number, until: number, insert: string, what: string): Beautified | NotBeautified =>
-    insert === doc.slice(at, until) ? { reason: "Already laid out" } : { from: at, to: until, insert, what };
+    insert === doc.slice(at, until) ? { reason: compact ? "Already on one line" : "Already laid out" } : { from: at, to: until, insert, what };
   const selected = doc.slice(start, end);
   const base = lineIndent(doc, start);
 
@@ -280,18 +304,21 @@ export function beautify(doc: string, from: number, to: number, code: boolean): 
       let first = at + 1, last = until - 1;
       while (first < last && isSpace(doc[first])) first++;
       while (last > first && isSpace(doc[last - 1])) last--;
-      if (start !== end && !(start <= first && end >= last)) return { reason: "Select the whole string to beautify it" };
+      if (start !== end && !(start <= first && end >= last)) return { reason: "Select the whole string" };
       const content = stringValue(string, file);
       const stringBase = lineIndent(doc, at);
-      const json = content && layoutJson(content.value, stringBase, true);
-      const laid = content && (json ?? layoutXml(content.value, stringBase));
-      if (content && laid !== null) return done(at, until, templateLiteral(laid, content.holes), json !== null ? "JSON string" : "XML string");
-      why = { reason: !content ? "Beautify does not change tagged templates" : start === end ? "The string holds no JSON or XML" : "The selection is not JSON or XML" };
+      const json = content && layoutJson(content.value, stringBase, true, compact);
+      const laid = content && (json ?? layoutXml(content.value, stringBase, compact));
+      if (content && laid !== null) {
+        const literal = compact && !content.holes.length ? JSON.stringify(laid) : templateLiteral(laid, content.holes, compact);
+        return done(at, until, literal, json !== null ? "JSON string" : "XML string");
+      }
+      why = { reason: !content ? "Tagged templates are left as they are" : start === end ? "The string holds no JSON or XML" : "The selection is not JSON or XML" };
       // With nothing selected, the object or array the string is in is next.
       if (start !== end) return why;
     }
     if (start === end) {
-      // The innermost object or array around the cursor that Beautify changes.
+      // The innermost object or array around the cursor that this changes.
       // Past the first one only through the literals it is in, not out to the code around them.
       let found = false;
       for (let node: ts.Node | undefined = around; node; node = node.parent) {
@@ -301,7 +328,7 @@ export function beautify(doc: string, from: number, to: number, code: boolean): 
         if (!isLiteral(node) || !(ts.isObjectLiteralExpression(node) ? node.properties : node.elements).length) continue;
         found = true;
         const at = node.getStart(file);
-        const laid = beautifyLiteral(node, file, lineIndent(doc, at));
+        const laid = beautifyLiteral(node, file, lineIndent(doc, at), compact);
         const result = typeof laid === "string" ? done(at, node.end, laid, ts.isObjectLiteralExpression(node) ? "object" : "array") : laid;
         if ("insert" in result) return result;
         why ??= result;
@@ -311,17 +338,17 @@ export function beautify(doc: string, from: number, to: number, code: boolean): 
   }
 
   if (start === end) return { reason: "The file is empty" };
-  const json = layoutJson(selected, base);
+  const json = layoutJson(selected, base, false, compact);
   if (json !== null) return done(start, end, json, "JSON");
   if (code) {
     const parsed = parseExpression(selected);
     if (parsed && isLiteral(parsed.expression)) {
-      const laid = beautifyLiteral(parsed.expression, parsed.file, base);
+      const laid = beautifyLiteral(parsed.expression, parsed.file, base, compact);
       return typeof laid === "string" ? done(start, end, laid, ts.isObjectLiteralExpression(parsed.expression) ? "object" : "array") : laid;
     }
     return { reason: "Select JSON, an object or array, or a string" };
   }
-  const xml = layoutXml(selected, base);
+  const xml = layoutXml(selected, base, compact);
   if (xml !== null) return done(start, end, xml, /^\s*<(?:!doctype\s+html|html[\s>])/i.test(selected) ? "HTML" : "XML");
   return { reason: from === to ? "The file is not JSON or XML" : "The selection is not JSON or XML" };
 }

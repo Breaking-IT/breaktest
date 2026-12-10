@@ -1,14 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import ts from "typescript";
-import { beautify, layoutJson, layoutXml, type Beautified } from "../src/lib/beautify.ts";
+import { beautify, unbeautify, layoutJson, layoutXml, type Beautified } from "../src/lib/beautify.ts";
 
 /** `doc` after Beautify on `selected` (its first occurrence; a number is a cursor). */
-const run = (doc: string, selected: string | number, code = true) => {
+const run = (doc: string, selected: string | number, code = true, change = beautify) => {
   const from = typeof selected === "number" ? selected : doc.indexOf(selected);
   assert.ok(from >= 0, `${selected} is in the document`);
   const to = typeof selected === "number" ? selected : from + selected.length;
-  return beautify(doc, from, to, code);
+  return change(doc, from, to, code);
+};
+/** `doc` after Unbeautify on the text Beautify put in. */
+const roundTrip = (doc: string, selected: string | number, code = true) => {
+  const result = run(doc, selected, code) as Beautified;
+  const laid = apply(doc, result);
+  return apply(laid, unbeautify(laid, result.from, result.from + result.insert.length, code));
 };
 const apply = (doc: string, result: ReturnType<typeof beautify>) => {
   assert.ok("insert" in result, "reason" in result ? result.reason : "");
@@ -143,5 +149,35 @@ test("what cannot be laid out safely is not offered, with the reason", () => {
   assert.match((run(`{\n  "a": 1\n}`, 0, false) as { reason: string }).reason, /Already/);
   // A tagged template is left alone: its tag sees the text as written.
   const tagged = flow("const q = String.raw`{\"a\":1}`;");
-  assert.match((run(tagged, tagged.indexOf('"a"')) as { reason: string }).reason, /tagged/);
+  assert.match((run(tagged, tagged.indexOf('"a"')) as { reason: string }).reason, /Tagged/);
+});
+
+test("Unbeautify puts JSON on one line as JSON.stringify writes it, keeping its tokens", () => {
+  const doc = `{\n  "cart": {\n    "items": [\n      {\n        "sku": "A-1",\n        "qty": 2\n      }\n    ],\n    "total": 12.50,\n    "empty": {}\n  }\n}`;
+  assert.equal(apply(doc, unbeautify(doc, 0, 0, false)), `{"cart":{"items":[{"sku":"A-1","qty":2}],"total":12.50,"empty":{}}}`);
+  assert.match((unbeautify(`{"a":1}`, 0, 0, false) as { reason: string }).reason, /one line/);
+});
+
+test("Unbeautify undoes Beautify", () => {
+  const json = `{\n  "cart": {"items":[{"sku":"A-1","qty":2}],"total":12.50}\n}`;
+  assert.equal(roundTrip(json, `{"items":[{"sku":"A-1","qty":2}],"total":12.50}`, false), json);
+  const literal = "{ name: 'shop', items: [1, 2, { label: `item ${id}` }], ...defaults, total: price * 2 }";
+  const code = flow(`await vu.post("/api/cart", { json: ${literal} });`);
+  assert.equal(roundTrip(code, literal), code);
+  // A JSON string comes back as a plain string.
+  const body = JSON.stringify(JSON.stringify({ items: [{ sku: "A-1" }], note: 'say "hi" `now` ${not a part}\\' }));
+  const stringDoc = flow(`await vu.post("/api/cart", { body: ${body} });`);
+  assert.equal(roundTrip(stringDoc, body), stringDoc);
+  // With `${}` parts, a template literal on one line.
+  const template = flow("await vu.post(\"/api/cart\", { body: `{\"id\":${id},\"name\":\"${vu.var(\"name\")}\"}` });");
+  assert.equal(roundTrip(template, template.indexOf("name")), template);
+  const xml = flow(`await vu.post("/soap", { body: '<a><b>1</b><c/></a>' });`);
+  assert.equal(roundTrip(xml, xml.indexOf("<b>")), flow(`await vu.post("/soap", { body: "<a><b>1</b><c/></a>" });`));
+});
+
+test("Unbeautify drops a trailing comma and leaves code over several lines alone", () => {
+  const doc = flow(`const list = [\n    1,\n    2,\n  ];`);
+  assert.equal(apply(doc, run(doc, doc.indexOf("1,"), true, unbeautify)), flow(`const list = [1, 2];`));
+  const fn = flow(`const o = {\n    a: 1,\n    run: () => {\n      return 1;\n    },\n  };`);
+  assert.match((run(fn, fn.indexOf("a: 1"), true, unbeautify) as { reason: string }).reason, /several lines/);
 });

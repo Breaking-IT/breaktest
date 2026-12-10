@@ -1,14 +1,17 @@
 <script lang="ts">
-  // The code editor's right-click menu: the clipboard, Select All and Beautify. Beautify is
-  // greyed out, with the reason under it, where it would not lay anything out.
-  let { x, y, selected, readonly, beautify, onCut, onCopy, onPaste, onSelectAll, onBeautify, onClose }: {
+  // The code editor's right-click menu: the clipboard, Select All, Beautify and Unbeautify (back
+  // to one line). Each of those two is greyed out, with the reason under it, where it would not
+  // change anything.
+  let { x, y, selected, readonly, beautify, unbeautify, onCut, onCopy, onPaste, onSelectAll, onBeautify, onUnbeautify, onClose }: {
     x: number; y: number;
     /** Whether text is selected (Cut and Copy need some). */
     selected: boolean;
     readonly: boolean;
     /** What Beautify would lay out, or why it would not. */
     beautify: { what: string } | { reason: string };
-    onCut: () => void; onCopy: () => void; onPaste: () => void; onSelectAll: () => void; onBeautify: () => void;
+    /** What Unbeautify would put on one line, or why it would not. */
+    unbeautify: { what: string } | { reason: string };
+    onCut: () => void; onCopy: () => void; onPaste: () => void; onSelectAll: () => void; onBeautify: () => void; onUnbeautify: () => void;
     onClose: () => void;
   } = $props();
 
@@ -19,7 +22,7 @@
 
   // Kept inside the window.
   const left = $derived(Math.max(8, Math.min(x, (typeof window === "undefined" ? 1200 : window.innerWidth) - 290)));
-  const top = $derived(Math.max(8, Math.min(y, (typeof window === "undefined" ? 800 : window.innerHeight) - 210)));
+  const top = $derived(Math.max(8, Math.min(y, (typeof window === "undefined" ? 800 : window.innerHeight) - 260)));
 
   $effect(() => {
     const away = (event: PointerEvent) => { if (box && !box.contains(event.target as Node)) onClose(); };
@@ -54,6 +57,12 @@
     {:else}
       <button role="menuitem" disabled aria-describedby="beautify-why">Beautify<kbd>{beautifyKey}</kbd></button>
       <p class="hint" id="beautify-why">{readonly ? "This file is read-only" : "reason" in beautify ? beautify.reason : ""}</p>
+    {/if}
+    {#if "what" in unbeautify && !readonly}
+      <button role="menuitem" onclick={run(onUnbeautify)}>Unbeautify <span class="dim">{unbeautify.what} to one line</span></button>
+    {:else}
+      <button role="menuitem" disabled aria-describedby="unbeautify-why">Unbeautify</button>
+      {#if !readonly && "reason" in unbeautify && !("reason" in beautify && beautify.reason === unbeautify.reason)}<p class="hint" id="unbeautify-why">{unbeautify.reason}</p>{/if}
     {/if}
   </div>
 </div>
