@@ -181,3 +181,34 @@ test("Unbeautify drops a trailing comma and leaves code over several lines alone
   const fn = flow(`const o = {\n    a: 1,\n    run: () => {\n      return 1;\n    },\n  };`);
   assert.match((run(fn, fn.indexOf("a: 1"), true, unbeautify) as { reason: string }).reason, /several lines/);
 });
+
+test("selected properties of a larger object are laid out on their own, the rest stays", () => {
+  const doc = `export default defineProject({
+  profiles: {
+    "load": {
+      http: {
+        baseUrl: "https://shop.test",
+        connectTimeout: "10s",
+      },
+      headers: { accept: "*/*" },
+    },
+  },
+});`;
+  const http = `http: {
+        baseUrl: "https://shop.test",
+        connectTimeout: "10s",
+      },`;
+  const one = apply(doc, run(doc, http, true, unbeautify));
+  assert.equal(one, doc.replace(http, `http: { baseUrl: "https://shop.test", connectTimeout: "10s" },`));
+  assert.equal((run(doc, http, true, unbeautify) as Beautified).what, "property");
+  // And back; the comma that ends the selection stays.
+  assert.equal(apply(one, run(one, `http: { baseUrl: "https://shop.test", connectTimeout: "10s" },`)), doc.replace(http, `http: {
+        baseUrl: "https://shop.test",
+        connectTimeout: "10s"
+      },`));
+  // Several properties go on one line together.
+  const both = `http: { baseUrl: "https://shop.test", connectTimeout: "10s" },\n      headers: { accept: "*/*" },`;
+  assert.equal(apply(one, run(one, both, true, unbeautify)), one.replace(both, `http: { baseUrl: "https://shop.test", connectTimeout: "10s" }, headers: { accept: "*/*" },`));
+  // With the cursor on a property's name, its value is the one that changes.
+  assert.equal(apply(doc, run(doc, doc.indexOf("http"), true, unbeautify)), one);
+});

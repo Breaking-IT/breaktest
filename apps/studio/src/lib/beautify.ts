@@ -178,38 +178,59 @@ function parseExpression(text: string): { file: ts.SourceFile; expression: ts.Ex
   return { file, expression: statement.expression.expression };
 }
 
+/** Properties (`a: 1, b: [2]`) or elements (`1, { b: 2 }`) cut from a larger literal, parsed in
+ * an object or array of their own; null when they are not. */
+function parseMembers(text: string): { file: ts.SourceFile; expression: ts.ObjectLiteralExpression | ts.ArrayLiteralExpression } | null {
+  for (const [open, close] of [["{", "}"], ["[", "]"]]) {
+    const parsed = parseExpression(`${open}\n${text}\n${close}`);
+    if (parsed && isLiteral(parsed.expression) && members(parsed.expression).length) return { file: parsed.file, expression: parsed.expression };
+  }
+  return null;
+}
+
 const isLiteral = (node: ts.Node): node is ts.ObjectLiteralExpression | ts.ArrayLiteralExpression => ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node);
 
 /** An object or array literal with each property or element on its own line, nested literals
  * too; anything else in it (calls, template literals, functions) as it is written. `compact`:
  * all on one line, `{ a: 1, b: [1, 2] }`, without a trailing comma. */
 function layoutLiteral(node: ts.Expression, file: ts.SourceFile, base: string, compact: boolean, depth = 0): string {
-  const block = (open: string, close: string, items: string[], trailing: boolean) => compact
-    ? open === "{" ? `{ ${items.join(", ")} }` : `[${items.join(", ")}]`
-    : open + items.map((item, i) => indent(base, depth + 1) + item + (i < items.length - 1 || trailing ? "," : "")).join("") + indent(base, depth) + close;
-  const inner = (expression: ts.Expression) => layoutLiteral(expression, file, base, compact, depth + 1);
-  if (ts.isObjectLiteralExpression(node) && node.properties.length) {
-    return block("{", "}", node.properties.map((property) => {
-      if (ts.isPropertyAssignment(property)) return `${property.name.getText(file)}: ${inner(property.initializer)}`;
-      if (ts.isSpreadAssignment(property)) return `...${inner(property.expression)}`;
-      return property.getText(file);
-    }), node.properties.hasTrailingComma);
-  }
-  if (ts.isArrayLiteralExpression(node) && node.elements.length) {
-    return block("[", "]", node.elements.map((element) => ts.isSpreadElement(element) ? `...${inner(element.expression)}` : inner(element)), node.elements.hasTrailingComma);
-  }
-  return node.getText(file);
+  if (!isLiteral(node) || !members(node).length) return node.getText(file);
+  const items = layoutMembers(node, file, base, compact, depth);
+  if (compact) return ts.isObjectLiteralExpression(node) ? `{ ${items.join(", ")} }` : `[${items.join(", ")}]`;
+  const trailing = members(node).hasTrailingComma;
+  const [open, close] = ts.isObjectLiteralExpression(node) ? ["{", "}"] : ["[", "]"];
+  return open + items.map((item, i) => indent(base, depth + 1) + item + (i < items.length - 1 || trailing ? "," : "")).join("") + indent(base, depth) + close;
 }
 
-/** `node` laid out, or why not: it has comments, holes, or the result would read differently. */
-function beautifyLiteral(node: ts.ObjectLiteralExpression | ts.ArrayLiteralExpression, file: ts.SourceFile, base: string, compact: boolean): string | NotBeautified {
+const members = (node: ts.ObjectLiteralExpression | ts.ArrayLiteralExpression): ts.NodeArray<ts.Node> => ts.isObjectLiteralExpression(node) ? node.properties : node.elements;
+
+/** The properties or elements of a literal at `depth`, each laid out; their values one deeper. */
+function layoutMembers(node: ts.ObjectLiteralExpression | ts.ArrayLiteralExpression, file: ts.SourceFile, base: string, compact: boolean, depth: number): string[] {
+  const inner = (expression: ts.Expression) => layoutLiteral(expression, file, base, compact, depth + 1);
+  return members(node).map((member) => {
+    if (ts.isPropertyAssignment(member)) return `${member.name.getText(file)}: ${inner(member.initializer)}`;
+    if (ts.isSpreadAssignment(member) || ts.isSpreadElement(member)) return `...${inner(member.expression)}`;
+    if (ts.isExpression(member) && !ts.isObjectLiteralElement(member)) return inner(member);
+    return member.getText(file);
+  });
+}
+
+/** `node` laid out, or why not: it has comments, holes, or the result would read differently.
+ * `partOf`: `node` is a stand-in around properties or elements selected from a larger literal
+ * (see `parseMembers`): only those are laid out, one per line (all on one line, `compact`). */
+function beautifyLiteral(node: ts.ObjectLiteralExpression | ts.ArrayLiteralExpression, file: ts.SourceFile, base: string, compact: boolean, partOf = false): string | NotBeautified {
   if (hasComments(node, file)) return { reason: "It has comments, which would move" };
   let holes = false;
   node.forEachChild(function visit(child) { if (ts.isOmittedExpression(child)) holes = true; else if (isLiteral(child) || ts.isPropertyAssignment(child) || ts.isSpreadElement(child) || ts.isSpreadAssignment(child)) child.forEachChild(visit); });
   if (holes) return { reason: "The array has empty slots" };
-  const out = layoutLiteral(node, file, base, compact);
+  let out: string;
+  if (partOf) {
+    // The comma after the last one stays: it separates it from what follows the selection.
+    const items = layoutMembers(node, file, base, compact, -1);
+    out = items.join(compact ? ", " : `,${indent(base, 0)}`) + (members(node).hasTrailingComma ? "," : "");
+  } else out = layoutLiteral(node, file, base, compact);
   if (compact && out.includes("\n")) return { reason: "Part of it is written over several lines" };
-  const again = parseExpression(out);
+  const again = partOf ? parseMembers(out) : parseExpression(out);
   const before = tokens(node, file), after = again && isLiteral(again.expression) ? tokens(again.expression, again.file) : null;
   if (!after || after.length !== before.length || after.some((t, i) => t !== before[i])) return { reason: "It cannot be laid out without changing it" };
   return out;
@@ -318,20 +339,15 @@ function reformat(doc: string, from: number, to: number, code: boolean, compact:
       if (start !== end) return why;
     }
     if (start === end) {
-      // The innermost object or array around the cursor that this changes.
-      // Past the first one only through the literals it is in, not out to the code around them.
-      let found = false;
+      // The innermost object or array around the cursor; on the name of a property, its value.
+      // Not out of a function or block the cursor is in.
       for (let node: ts.Node | undefined = around; node; node = node.parent) {
-        // Nor out of a function or block the cursor is in.
-        if (!found && (ts.isBlock(node) || ts.isFunctionLike(node) || ts.isClassLike(node))) break;
-        if (found && !isLiteral(node) && !ts.isPropertyAssignment(node) && !ts.isSpreadAssignment(node) && !ts.isSpreadElement(node)) break;
-        if (!isLiteral(node) || !(ts.isObjectLiteralExpression(node) ? node.properties : node.elements).length) continue;
-        found = true;
-        const at = node.getStart(file);
-        const laid = beautifyLiteral(node, file, lineIndent(doc, at), compact);
-        const result = typeof laid === "string" ? done(at, node.end, laid, ts.isObjectLiteralExpression(node) ? "object" : "array") : laid;
-        if ("insert" in result) return result;
-        why ??= result;
+        if (ts.isBlock(node) || ts.isFunctionLike(node) || ts.isClassLike(node)) break;
+        const target = ts.isPropertyAssignment(node) ? node.initializer : node;
+        if (!isLiteral(target) || !members(target).length) continue;
+        const at = target.getStart(file);
+        const laid = beautifyLiteral(target, file, lineIndent(doc, at), compact);
+        return typeof laid === "string" ? done(at, target.end, laid, ts.isObjectLiteralExpression(target) ? "object" : "array") : laid;
       }
       return why ?? { reason: "Select JSON, or put the cursor in an object, array or string" };
     }
@@ -346,7 +362,14 @@ function reformat(doc: string, from: number, to: number, code: boolean, compact:
       const laid = beautifyLiteral(parsed.expression, parsed.file, base, compact);
       return typeof laid === "string" ? done(start, end, laid, ts.isObjectLiteralExpression(parsed.expression) ? "object" : "array") : laid;
     }
-    return { reason: "Select JSON, an object or array, or a string" };
+    const part = parseMembers(selected);
+    if (part) {
+      const laid = beautifyLiteral(part.expression, part.file, base, compact, true);
+      const count = members(part.expression).length;
+      const what = ts.isObjectLiteralExpression(part.expression) ? (count > 1 ? "properties" : "property") : (count > 1 ? "elements" : "element");
+      return typeof laid === "string" ? done(start, end, laid, what) : laid;
+    }
+    return { reason: "Select JSON, an object or array, properties or a string" };
   }
   const xml = layoutXml(selected, base, compact);
   if (xml !== null) return done(start, end, xml, /^\s*<(?:!doctype\s+html|html[\s>])/i.test(selected) ? "HTML" : "XML");
