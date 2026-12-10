@@ -1,5 +1,5 @@
 //! Reconstruct Studio's reporting intervals from a sealed Enterprise bundle.
-use super::{Result, ScatterPoint, Series as ScatterSeries, read, run as native};
+use super::{Result, Scatter, ScatterPoint, Series as ScatterSeries, read, run as native};
 use bt_local_db::Embedded;
 use serde_json::{Value, json};
 use std::{
@@ -141,7 +141,7 @@ pub(super) fn scatter(
     id: &str,
     series: &ScatterSeries,
     range: Option<[f64; 2]>,
-) -> Result<Vec<ScatterPoint>> {
+) -> Result<Scatter> {
     let db = super::stores::sealed(root, id)?;
     let window = Window::open(&db, id, &metadata(root, id)?, 1)?;
     let (start, end) = match range {
@@ -149,59 +149,115 @@ pub(super) fn scatter(
         None => (window.origin / 1000 * 1000, window.end),
     };
     let (kind, name, parent) = series;
-    if kind != "request" && kind != "custom" {
-        return native::scatter_points(&db, &format!("/runs/{id}/query"), series, start, end);
-    }
-    // A request and a custom sample may share a name: the store marks a custom sample that
-    // has no HTTP status with this response code.
-    let custom = kind == "custom";
-    let wanted = |sampler: &str, transaction: Option<&str>, code: Option<&str>| {
-        sampler == name.as_str()
-            && transaction == parent.as_deref()
-            && (code == Some("CUSTOM")) == custom
-    };
-    series_points(start, end, native::SCATTER_LIMIT, |left, right, visit| {
-        db.visit_series_timings(id, left, right, wanted, visit)
-    })
+    let scan: Box<dyn Fn(&mut dyn FnMut(i64, bool, Option<i64>)) -> Result<()>> =
+        match kind.as_str() {
+            "transaction" => {
+                Box::new(|visit| Ok(db.visit_transaction_timings(id, start, end, name, visit)?))
+            }
+            "request" | "custom" => {
+                // A request and a custom sample may share a name: the store marks a custom
+                // sample that has no HTTP status with this response code.
+                let custom = kind == "custom";
+                Box::new(move |visit| {
+                    let wanted = |sampler: &str, transaction: Option<&str>, code: Option<&str>| {
+                        sampler == name.as_str()
+                            && transaction == parent.as_deref()
+                            && (code == Some("CUSTOM")) == custom
+                    };
+                    Ok(db.visit_series_timings(id, start, end, wanted, visit)?)
+                })
+            }
+            _ => return Err("Unknown scatter series kind".into()),
+        };
+    series_points(start, end, SCATTER_LIMIT, scan)
 }
 
-/// The earliest `limit` samples from `start` to `end` that `scan` visits, by completion
-/// time. Consecutive windows, each twice as long as the one before, are read until `limit`
-/// is reached, so a dense series stops early and a sparse one takes a few reads.
+/// The most samples of one series the raw scatter of a saved run is sent: 27 MB on the wire
+/// and 51 MB in Studio, read in a few hundred milliseconds and drawn in tens.
+const SCATTER_LIMIT: usize = 3_000_000;
+/// The parts of the period a reduced series keeps the slowest samples of.
+const SLOW_PARTS: usize = 1000;
+
+/// The samples from `start` to `end` that `scan` visits, by completion time: all of them up
+/// to `limit`. Above it, a second scan keeps every n-th sample, spread as the samples are, in
+/// three quarters of `limit`, every error (or every n-th of them) in an eighth, and the
+/// slowest of each thousandth of the period in the last eighth, so the reduced chart has the
+/// shape, errors and outliers of the whole one.
 fn series_points(
     start: i64,
     end: i64,
     limit: usize,
-    mut scan: impl FnMut(i64, i64, &mut dyn FnMut(i64, bool, Option<i64>)) -> Result<()>,
-) -> Result<Vec<ScatterPoint>> {
-    let mut found = Vec::<(i64, i64, bool)>::new();
-    let (mut left, mut span) = (start, SECOND);
-    while left < end && found.len() < limit {
-        let right = left.saturating_add(span).min(end);
-        scan(left, right, &mut |at, ok, ms| {
-            // A sample without a response time has no place on the chart.
-            if let Some(ms) = ms {
+    mut scan: impl FnMut(&mut dyn FnMut(i64, bool, Option<i64>)) -> Result<()>,
+) -> Result<Scatter> {
+    let (mut found, mut total, mut errors) = (Vec::<(i64, i64, bool)>::new(), 0usize, 0usize);
+    scan(&mut |at, ok, ms| {
+        // A sample without a response time has no place on the chart.
+        if let Some(ms) = ms {
+            total += 1;
+            errors += usize::from(!ok);
+            if found.len() < limit {
                 found.push((at, ms, ok));
-                // Earlier windows are all earlier: keeping the earliest is the same here.
-                if found.len() >= 2 * limit {
-                    found.sort_by_key(|p| p.0);
-                    found.truncate(limit);
-                }
             }
-        })?;
-        left = right;
-        span = span.saturating_mul(2);
+        }
+    })?;
+    if total > limit {
+        found = reduced(start, end, limit, total, errors, scan)?;
     }
     found.sort_by_key(|p| p.0);
-    found.truncate(limit);
-    Ok(found
-        .into_iter()
-        .map(|(at, ms, ok)| ScatterPoint {
-            at_ms: at / 1000 + PG_EPOCH_MS,
-            duration_us: ms * 1000,
-            ok,
-        })
-        .collect())
+    Ok(Scatter {
+        points: found
+            .into_iter()
+            .map(|(at, ms, ok)| ScatterPoint {
+                at_ms: at / 1000 + PG_EPOCH_MS,
+                duration_us: ms * 1000,
+                ok,
+            })
+            .collect(),
+        total: total as u64,
+    })
+}
+
+fn reduced(
+    start: i64,
+    end: i64,
+    limit: usize,
+    total: usize,
+    errors: usize,
+    mut scan: impl FnMut(&mut dyn FnMut(i64, bool, Option<i64>)) -> Result<()>,
+) -> Result<Vec<(i64, i64, bool)>> {
+    use std::{cmp::Reverse, collections::BinaryHeap};
+    let spread = total.div_ceil(limit / 4 * 3).max(1);
+    let error_step = errors.div_ceil(limit / 8).max(1);
+    let slow_kept = (limit / 8 / SLOW_PARTS).max(1);
+    let part_us = ((end - start) / SLOW_PARTS as i64).max(1);
+    let mut slowest: Vec<BinaryHeap<Reverse<(i64, usize, i64, bool)>>> =
+        (0..SLOW_PARTS).map(|_| BinaryHeap::new()).collect();
+    let mut kept = Vec::with_capacity(limit);
+    let (mut n, mut error) = (0usize, 0usize);
+    scan(&mut |at, ok, ms| {
+        let Some(ms) = ms else { return };
+        if n.is_multiple_of(spread) || (!ok && error.is_multiple_of(error_step)) {
+            kept.push((at, ms, ok));
+        } else {
+            let part = (((at - start) / part_us).max(0) as usize).min(SLOW_PARTS - 1);
+            let heap = &mut slowest[part];
+            if heap.len() < slow_kept {
+                heap.push(Reverse((ms, n, at, ok)));
+            } else if heap.peek().is_some_and(|Reverse(least)| ms > least.0) {
+                heap.pop();
+                heap.push(Reverse((ms, n, at, ok)));
+            }
+        }
+        n += 1;
+        error += usize::from(!ok);
+    })?;
+    kept.extend(
+        slowest
+            .into_iter()
+            .flatten()
+            .map(|Reverse((ms, _, at, ok))| (at, ms, ok)),
+    );
+    Ok(kept)
 }
 
 /// The dashboard (`range` none), or the statistics of a time window.
@@ -928,48 +984,198 @@ mod tests {
         assert!(type_filters(pairs, &types(&["DNS"])).is_empty());
     }
 
-    #[test]
-    fn a_series_keeps_its_earliest_samples_and_stops_reading_once_it_has_enough() {
-        // One sample every 100 ms over a minute, visited out of order within each read,
-        // and every tenth without a response time.
-        let samples: Vec<(i64, Option<i64>)> = (0..600)
-            .rev()
-            .map(|n| (n * SECOND / 10, (n % 10 != 9).then_some(n)))
-            .collect();
-        let mut reads = Vec::new();
-        let points = series_points(0, 60 * SECOND, 25, |from, to, visit| {
-            reads.push((from, to));
-            for &(at, ms) in samples.iter().filter(|(at, _)| (from..to).contains(at)) {
-                visit(at, ms.is_some_and(|ms| ms % 2 == 0), ms);
+    /// A scan of the given samples, as (completion time, response time) with errors where
+    /// `failed` says, visited out of order.
+    fn visiting(
+        samples: &[(i64, Option<i64>)],
+        failed: impl Fn(i64) -> bool,
+    ) -> impl Fn(&mut dyn FnMut(i64, bool, Option<i64>)) -> Result<()> {
+        move |visit| {
+            for &(at, ms) in samples.iter().rev() {
+                visit(at, !failed(at), ms);
             }
             Ok(())
-        })
-        .unwrap();
-        let expected: Vec<_> = (0..600).filter(|n| n % 10 != 9).take(25).collect();
-        assert_eq!(
-            points
-                .iter()
-                .map(|p| p.duration_us / 1000)
-                .collect::<Vec<_>>(),
-            expected
-        );
+        }
+    }
+
+    #[test]
+    fn a_series_has_all_its_samples_by_completion_time() {
+        // One sample every 100 ms over a minute, every tenth without a response time.
+        let samples: Vec<(i64, Option<i64>)> = (0..600)
+            .map(|n| (n * SECOND / 10, (n % 10 != 9).then_some(n)))
+            .collect();
+        let scatter =
+            series_points(0, 60 * SECOND, 1000, visiting(&samples, |at| at % 3 == 0)).unwrap();
+        assert_eq!(scatter.total, 540);
+        let expected: Vec<_> = (0..600).filter(|n| n % 10 != 9).collect();
+        let durations: Vec<_> = scatter
+            .points
+            .iter()
+            .map(|p| p.duration_us / 1000)
+            .collect();
+        assert_eq!(durations, expected);
+        assert_eq!(scatter.points[3].at_ms, 300 + PG_EPOCH_MS);
         assert!(
-            points
+            scatter
+                .points
                 .iter()
-                .all(|p| p.ok == (p.duration_us / 1000 % 2 == 0))
+                .all(|p| p.ok == ((p.at_ms - PG_EPOCH_MS) * 1000 % 3 != 0))
         );
-        assert_eq!(points[3].at_ms, 300 + PG_EPOCH_MS);
-        // Windows of 1 and 2 seconds hold 27 timed samples: the rest of the minute is not read.
-        assert_eq!(reads, [(0, SECOND), (SECOND, 3 * SECOND)]);
-        // A sparse series reads to the end, in a few reads.
-        let mut count = 0;
-        let few = series_points(0, 60 * SECOND, 25, |_, _, visit| {
-            count += 1;
-            visit(count, true, Some(1));
-            Ok(())
+    }
+
+    #[test]
+    fn a_large_series_is_spread_over_the_whole_period_with_its_errors_and_slowest_samples() {
+        // 100,000 samples over 100 seconds for a limit of 16,000: a slow one in every second,
+        // and 51 errors in its first half.
+        let samples: Vec<(i64, Option<i64>)> = (0..100_000)
+            .map(|n| {
+                (
+                    n * 1000,
+                    Some(if n % 1000 == 500 { 900 } else { 1 + n % 3 }),
+                )
+            })
+            .collect();
+        let failed = |at: i64| at / 1000 % 997 == 0 && at < 50_000 * 1000;
+        let mut scans = 0;
+        let scan = visiting(&samples, failed);
+        let scatter = series_points(0, 100 * SECOND, 16_000, |visit| {
+            scans += 1;
+            scan(visit)
         })
         .unwrap();
-        assert_eq!((few.len(), count), (6, 6));
+        assert_eq!(scatter.total, 100_000);
+        assert_eq!(
+            scans, 2,
+            "a series over the limit is read again for the subset"
+        );
+        let points = &scatter.points;
+        assert!(
+            points.len() <= 16_000 && points.len() > 12_000,
+            "{}",
+            points.len()
+        );
+        assert!(points.windows(2).all(|w| w[0].at_ms <= w[1].at_ms));
+        // Spread over the whole period, not its start.
+        let seconds = |p: &ScatterPoint| (p.at_ms - PG_EPOCH_MS) / 1000;
+        assert_eq!(seconds(&points[0]), 0);
+        assert_eq!(seconds(points.last().unwrap()), 99);
+        let per_second = points.iter().filter(|p| seconds(p) == 70).count();
+        assert!((120..=200).contains(&per_second), "{per_second}");
+        // Every error and every slow sample is kept.
+        assert_eq!(points.iter().filter(|p| !p.ok).count(), 51);
+        assert_eq!(
+            points.iter().filter(|p| p.duration_us == 900_000).count(),
+            100
+        );
+        // A series at the limit is read once and sent whole.
+        let few = series_points(0, 100 * SECOND, 100_000, visiting(&samples, failed)).unwrap();
+        assert_eq!((few.points.len(), few.total), (100_000, 100_000));
+    }
+
+    #[test]
+    fn a_saved_run_has_every_sample_of_a_request_and_a_transaction_over_the_whole_run() {
+        use std::time::{Duration, SystemTime};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = bt_writer_db::Config {
+            url: String::new(),
+            local: None,
+            run_id: String::new(),
+            token: String::new(),
+            location: "test".into(),
+            node_name: "test".into(),
+            error_details: false,
+            response_bodies: false,
+            queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES,
+        };
+        let run =
+            super::super::Run::start(tmp.path().into(), "load", "Run", "", &mut config).unwrap();
+        let id = run.id().to_owned();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = bt_writer_db::Writer::start(config.clone(), 1, stop).unwrap();
+        let mut rows = bt_writer_db::Rows::new(&config);
+        let start = SystemTime::now();
+        // 1,000 requests and transactions over ten minutes, every hundredth failing.
+        for n in 0..1000u64 {
+            let end = start + Duration::from_millis(600 * n);
+            let elapsed = Duration::from_millis(1 + n % 7);
+            rows.request(
+                &bt_writer_db::RequestRow {
+                    end,
+                    transaction: Some("Call"),
+                    name: "Invite",
+                    ok: n % 100 != 0,
+                    sent: 1,
+                    received: 2,
+                    code: "200",
+                    connect: None,
+                    latency: elapsed,
+                    elapsed,
+                },
+                None,
+            );
+            rows.transaction(end, "Call", n % 100 != 0, 1, 2, elapsed * 2);
+        }
+        let message = bt_writer_db::Message::Rows {
+            worker: 0,
+            chunk: rows.take(),
+            last: true,
+        };
+        writer.sender().send(message).unwrap();
+        writer.finish().unwrap();
+        let outcome = super::super::Outcome {
+            fields: vec![],
+            delivered: Ok(()),
+            failed: false,
+            thresholds_failed: false,
+        };
+        run.finish(&Ok(outcome), false).unwrap();
+        let read = |kind: &str, name: &str, parent: Option<&str>| {
+            let series = (kind.into(), name.into(), parent.map(Into::into));
+            super::super::scatter(tmp.path(), &id, &series, None).unwrap()
+        };
+        let started = start
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        for (scatter, factor) in [
+            (read("request", "Invite", Some("Call")), 1),
+            (read("transaction", "Call", None), 2),
+        ] {
+            assert_eq!((scatter.points.len(), scatter.total), (1000, 1000));
+            assert!(scatter.points.windows(2).all(|w| w[0].at_ms <= w[1].at_ms));
+            assert!((scatter.points[999].at_ms - started - 599_400).abs() <= 1);
+            assert_eq!(scatter.points.iter().filter(|p| !p.ok).count(), 10);
+            assert_eq!(scatter.points[5].duration_us, 6000 * factor);
+        }
+        assert_eq!(read("transaction", "Other", None).total, 0);
+        assert_eq!(read("request", "Invite", None).total, 0);
+    }
+
+    #[test]
+    fn samples_travel_as_columns_of_offsets_milliseconds_and_outcomes() {
+        let point = |at_ms, duration_us, ok| ScatterPoint {
+            at_ms,
+            duration_us,
+            ok,
+        };
+        let scatter = Scatter {
+            points: vec![
+                point(1_700_000_000_000, 4000, true),
+                point(1_700_000_000_250, 1_000, false),
+            ],
+            total: 7,
+        };
+        let bytes = scatter.to_bytes();
+        assert_eq!(bytes.len(), 24 + 2 * 9);
+        assert_eq!(&bytes[..8], &[2, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            f64::from_le_bytes(bytes[8..16].try_into().unwrap()),
+            1_700_000_000_000.0
+        );
+        assert_eq!(f64::from_le_bytes(bytes[16..24].try_into().unwrap()), 7.0);
+        assert_eq!(&bytes[24..32], &[0, 0, 0, 0, 250, 0, 0, 0]);
+        assert_eq!(&bytes[32..40], &[4, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(&bytes[40..], &[1, 0]);
     }
 
     #[test]

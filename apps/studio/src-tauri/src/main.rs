@@ -974,8 +974,12 @@ async fn result_history(
                 json(&rows)?
             }
             (None, ..) => json(&bt_results::list(&root)?)?,
+            // The samples of a series travel as bytes (`Scatter::to_bytes`), an ArrayBuffer to
+            // the page: a tenth of their JSON, with nothing to parse.
             (Some(id), Some(series), range, _) => {
-                json(&bt_results::scatter(&root, &id, &series, range)?)?
+                return Ok(tauri::ipc::Response::new(
+                    bt_results::scatter(&root, &id, &series, range)?.to_bytes(),
+                ));
             }
             (Some(id), None, Some(range), Some(width)) => {
                 json(&bt_results::chart_window(&root, &id, range, width)?)?

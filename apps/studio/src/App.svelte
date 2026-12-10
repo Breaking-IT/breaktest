@@ -9,6 +9,7 @@
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { compactLiveTicks, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
+  import { rawSamples, type RawSamples } from "./lib/raw-samples";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
@@ -173,7 +174,7 @@
   let engineInfo = $state("");
   let stopping = $state(false);
   let forceStopping = $state(false);
-  let rawPoints = $state.raw(new Map<string, import("./lib/backend").RawPoint[]>());
+  let rawPoints = $state.raw(new Map<string, RawSamples>());
   let runPrecision = $state<import("./lib/backend").MetricsPrecision>();
   let errorHistory = $state.raw<import("./lib/backend").ErrorHistory | null>(null);
   let runErrors = $state.raw<import("./lib/backend").RunError[]>([]);
@@ -242,7 +243,7 @@
       if (liveScatter.length < scatterLimit || points.some(p=>p[0] < liveScatter[liveScatter.length-1][0])) {
         liveScatter = [...liveScatter, ...points].sort((a,b)=>a[0]-b[0]).slice(0,scatterLimit);
       } else { pendingPoints=[]; pointFrame=0; return; }
-      if (scatterKey) rawPoints = new Map([[scatterKey, mergeScatterSamples(historyScatter, liveScatter)]]);
+      if (scatterKey) rawPoints = new Map([[scatterKey, rawSamples(mergeScatterSamples(historyScatter, liveScatter))]]);
       pendingPoints=[]; pointFrame=0;
     });
   }
@@ -3183,7 +3184,7 @@
       else if(event.type==="scatterHistory") {
         if(scatterKey && JSON.stringify(event.series)===scatterKey) {
           historyScatter=event.points;
-          rawPoints=new Map([[scatterKey,mergeScatterSamples(historyScatter,liveScatter)]]);
+          rawPoints=new Map([[scatterKey,rawSamples(mergeScatterSamples(historyScatter,liveScatter))]]);
         }
       }
       else if(event.type==="rawPoints") {

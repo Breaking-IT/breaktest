@@ -8,6 +8,7 @@ import type { FilteredCount } from "./request-filter.ts";
 import type { TranslationJob, TranslationReply } from "./script-translate.ts";
 import type { ModelCatalog } from "./chat-model.ts";
 import { requestIds } from "./typescript-plan.ts";
+import { decodeRawSamples, NO_RAW_SAMPLES, type RawSamples } from "./raw-samples.ts";
 import { streamValidation } from "./mock-validation.ts";
 import { flowIdFor, projectFlowFile } from "./app-menu.ts";
 import { importedProject, newSingleFileProject, newTypeScriptProject, starterAgents, starterFlow } from "./new-project.ts";
@@ -473,7 +474,8 @@ export interface Backend {
   history(path:string, sizes?:boolean):Promise<RunRecord[]>;
   runLog(path:string,id:string,offset:number):Promise<{lines:string[]; next:number|null}>;
   runDetail(path:string,id:string):Promise<RunDetail>;
-  historicalScatter(path:string,id:string,series:ScatterSeries,range?:[number,number]):Promise<RawPoint[]>;
+  /** The samples of a series of a saved run in `range` (seconds from its start) or all of it: every one, or a subset spread over the period when there are millions. */
+  historicalScatter(path:string,id:string,series:ScatterSeries,range?:[number,number]):Promise<RawSamples>;
   historicalChart(path:string,id:string,range:[number,number],chartWidth:number):Promise<{ticks:Tick[];start:number;width:number;observed?:[string,string,[number,number][]][]}>;
   /** Asks the running engine for its latest errors in `range` (of `types` only, when given). */
   errorRange(range:[number,number]|null,types?:string[]|null):Promise<void>;
@@ -667,7 +669,7 @@ async function tauriBackend(): Promise<Transport> {
     history: (path,sizes) => invoke("result_history", {path,sizes}),
     runLog: (path,id,logOffset) => invoke("result_history",{path,id,logOffset}),
     runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id}).then(decodeDashboard),
-    historicalScatter: (path,id,series,range) => invoke("result_history",{path,id,series,range}),
+    historicalScatter: (path,id,series,range) => invoke<ArrayBuffer>("result_history",{path,id,series,range}).then(decodeRawSamples),
     historicalChart: (path,id,range,chartWidth) => invoke("result_history",{path,id,range,chartWidth}),
     errorRange: (range,types) => invoke("error_range",{range,types:types ?? null}),
     historicalErrors: (path,id,range,types) => invoke("result_history",{path,id,range,errors:true,types:types ?? null}),
@@ -862,7 +864,7 @@ function previewBackend(): Transport {
     history: async () => [],
     runLog: async () => ({lines:[],next:null}),
     runDetail: async () => { throw Error("No stored preview run"); },
-    historicalScatter: async () => [],
+    historicalScatter: async () => NO_RAW_SAMPLES,
     historicalChart: async () => ({ticks:[],start:0,width:1}),
     errorRange: async () => {},
     historicalErrors: async () => [],
