@@ -285,25 +285,22 @@ pub(in crate::script) fn sleep_callback(
     thread_local! { static DELAYS: RefCell<HashMap<(bool, String), crate::program::Delay>> = RefCell::default(); }
     let source = host::arg(scope, &args, 0);
     let plain_string = args.get(3).is_true();
-    let delay = match DELAYS.with(|kept| {
-        kept.borrow()
-            .iter()
-            .find(|((p, s), _)| *p == plain_string && s == &source)
-            .map(|(_, d)| *d)
-    }) {
+    let key = (plain_string, source);
+    let delay = match DELAYS.with(|kept| kept.borrow().get(&key).copied()) {
         Some(delay) => delay,
-        None => match decode_sleep(&source, plain_string) {
+        None => match decode_sleep(&key.1, plain_string) {
             Ok(delay) => {
                 DELAYS.with(|kept| {
                     let mut kept = kept.borrow_mut();
                     if kept.len() < 1024 {
-                        kept.insert((plain_string, source), delay);
+                        kept.insert(key, delay);
                     }
                 });
                 delay
             }
             Err(error) => {
                 // Not left to the flow: a `catch` or a `vu.retry` around it would hide it.
+                let (_, source) = key;
                 let shown = if plain_string {
                     serde_json::to_string(&source).unwrap_or(source)
                 } else {

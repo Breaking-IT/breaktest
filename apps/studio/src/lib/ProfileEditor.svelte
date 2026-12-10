@@ -8,7 +8,7 @@
   import { placeKey } from './key-order';
   import BrowserSettings from './BrowserSettings.svelte';
   import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, fileOf, isValueFile, freeName, previewRows, dataFiles, newDataFile, type CsvKey } from './profile-edit';
-  import type { Backend } from './backend';
+  import { readHead, type Backend } from './backend';
 
   let { data, path, onEdit, api, folder, files = [], onOpenFile, onFilesChanged, browserProject = false, computed, onShowCode }: {
     data: Json; path: (string | number)[]; onEdit: (data: Json) => void; api: Backend;
@@ -67,7 +67,8 @@
   const existing = $derived(dataFiles(files).filter(f => !profileFiles.some(p => fileOf(p) === f)));
   async function preview(file: string, delimiter?: string) {
     if (previews[file]) { delete previews[file]; return; }
-    try { previews[file] = previewRows(await api.readFile(abs(file)), delimiter); }
+    // Ten rows need only the start of the file, however large it is.
+    try { previews[file] = previewRows((await readHead(api, abs(file), 256 * 1024)).text, delimiter); }
     catch (e) { previews[file] = String(e); }
   }
   const option = (i: number, key: CsvKey, value: unknown) => act(() => setCsvOption(data, path, i, key, value));

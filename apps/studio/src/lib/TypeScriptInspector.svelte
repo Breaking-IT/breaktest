@@ -3,7 +3,7 @@
   import Dropdown from "./Dropdown.svelte";
   // UI-mode for a TypeScript file. A step written as data gets the same form as in a plan; a
   // form edit changes only that option in the source. Anything else is edited as code.
-  import type { Backend, OutlineNode } from "./backend";
+  import { readHead, type Backend, type OutlineNode } from "./backend";
   import { isMatchKind, isStreamKind, matchLabels, streamLabels } from "./stream-steps";
   import RecordedStreamTrail from "./RecordedStreamTrail.svelte";
   import type { Recorded } from "./recorded";
@@ -61,7 +61,7 @@
     let cancelled = false;
     void Promise.all(csv.map(async ({ file, columns, delimiter }) => {
       if (columns) return columns;
-      try { return csvColumns(await api.readFile(folder ? `${folder}/${file}` : file), delimiter); } catch { return []; }
+      try { return csvColumns((await readHead(api, folder ? `${folder}/${file}` : file, 64 * 1024)).text, delimiter); } catch { return []; }
     })).then((found) => { if (!cancelled) columns = [...new Set(found.flat())]; });
     return () => { cancelled = true; };
   });

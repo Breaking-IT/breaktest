@@ -14,7 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 const MAX_FILE: u64 = 8 * 1024 * 1024;
-const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
+/// Studio's snapshot holds its editor's text and every unsaved file's: the editor opens files
+/// up to 64 MB.
+const MAX_MESSAGE: u64 = 256 * 1024 * 1024;
 const MAX_EVENTS: usize = 50_000;
 /// What Studio does for the chat (its bridge's `action`), and how long it takes at most:
 /// `validate` and `run` answer once the run has started; `view` tells what Studio shows and
@@ -311,7 +313,15 @@ impl Server {
     }
     /// Studio's state, when it runs with this plan open.
     pub fn snapshot(&self) -> Result<Option<Value>> {
-        let Some(snapshot) = self.bridge("snapshot", json!({}))? else {
+        self.snapshot_of(json!({}))
+    }
+    /// Studio's state without the texts in its editor: for the run and the validation, asked
+    /// for again and again while one is followed, without copying a large file each time.
+    fn snapshot_without_texts(&self) -> Result<Option<Value>> {
+        self.snapshot_of(json!({"texts":false}))
+    }
+    fn snapshot_of(&self, params: Value) -> Result<Option<Value>> {
+        let Some(snapshot) = self.bridge("snapshot", params)? else {
             return Ok(None);
         };
         let plan = self.plan.clone().ok_or("Call plan_open first")?;
@@ -704,7 +714,7 @@ impl Server {
     /// The validation Studio shows (the user's, or one the chat ran earlier), as events, its
     /// state and its exit; none when Studio is not running or has none.
     fn studio_run(&self) -> Result<Option<(Vec<Value>, &'static str, Option<report::Exit>)>> {
-        let Some(snapshot) = self.snapshot()? else {
+        let Some(snapshot) = self.snapshot_without_texts()? else {
             return Ok(None);
         };
         let validation = &snapshot["validation"];
@@ -767,7 +777,7 @@ impl Server {
     /// Whether Studio has a load run going (setting up is not yet: nothing to follow). An
     /// unreachable Studio has none.
     fn load_run_going(&self) -> bool {
-        matches!(self.snapshot(), Ok(Some(snapshot))
+        matches!(self.snapshot_without_texts(), Ok(Some(snapshot))
             if matches!(snapshot["view"]["run"]["state"].as_str(), Some("running" | "paused" | "stopping")))
     }
     /// While Studio has a load run going, waits until it has ended or `limit` has passed; at

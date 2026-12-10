@@ -337,6 +337,7 @@ globalThis.vars = freeze({
     has: (name) => Object.hasOwn(scopeVars(), text(name)),
     remove: (name) => putVar(name, undefined),
 });
+let __activeRejections = 0;
 globalThis.__flowRejection = (promise, reason, unhandled, context, vu) => {
     const root = context ? context.root : vu?.__scope;
     if (!root || root.closed) return;
@@ -346,15 +347,18 @@ globalThis.__flowRejection = (promise, reason, unhandled, context, vu) => {
         let message;
         try { message = "Unhandled promise rejection: " + String(reason).slice(0,4096); }
         catch (_) { message = "Unhandled promise rejection (unprintable reason)"; }
+        if (!rejected.has(promise)) __activeRejections++;
         rejected.set(promise, message);
-    } else rejected.delete(promise);
+    } else if (rejected.delete(promise)) {
+        __activeRejections = Math.max(0, __activeRejections - 1);
+    }
 };
 globalThis.__flowUnhandled = (promise, vu) => {
     const rejected = vu?.__scope?.rejections;
-    if (!rejected) return undefined;
+    if (!rejected) return __activeRejections === 0 ? null : undefined;
     // The executor itself consumes the root promise rejection.
-    rejected.delete(promise);
-    if (!rejected.size) return undefined;
+    if (rejected.delete(promise)) __activeRejections = Math.max(0, __activeRejections - 1);
+    if (!rejected.size) return __activeRejections === 0 ? null : undefined;
     return rejected.values().next().value;
 };
 globalThis.__flowModuleStart=()=>{flowContextSet({root:{closed:false}});};
@@ -363,7 +367,12 @@ globalThis.__flowModuleEnd=()=>{
     flowContextSet(null);
     if(!root)return undefined;
     root.closed=true;
-    return root.rejections?.values().next().value;
+    const first = root.rejections?.values().next().value;
+    if (root.rejections) {
+        __activeRejections = Math.max(0, __activeRejections - root.rejections.size);
+        root.rejections.clear();
+    }
+    return first;
 };
 const flowScope = vu => {
     const c = flowContextGet();
@@ -845,7 +854,7 @@ globalThis.__flowClose = vu => {
         }
         root.responses.clear();
     }
-    if(root.rejections)root.rejections.clear();
+    if(root.rejections){__activeRejections=Math.max(0,__activeRejections-root.rejections.size);root.rejections.clear();}
     if (browserFlows) browserFlows.close(vu);
 };
 // A handle's data is a private field stamped on it: no WeakMap entry per response.
@@ -861,16 +870,15 @@ const [responseHandle,responseData]=(()=>{
     }
     return [(target,data)=>new Handle(target,data),Handle.of];
 })();
-const cacheData=response=>{
-    const data=responseData(response);
-    __flowRead(data.id,0);
-    if(!data.cacheRef){
-        const root=data.root;
-        root.cacheRegistrations=(root.cacheRegistrations||0)+1;
-        if(root.cacheRegistrations%256===0&&root.responses)for(const ref of root.responses)if(!ref.deref())root.responses.delete(ref);
-        data.cacheRef=new WeakRef(data);(root.responses||(root.responses=new Set())).add(data.cacheRef);
+const registerCache = data => {
+    if (!data.cacheRef) {
+        const root = data.root;
+        root.cacheRegistrations = (root.cacheRegistrations || 0) + 1;
+        if (root.cacheRegistrations % 256 === 0 && root.responses)
+            for (const ref of root.responses) if (!ref.deref()) root.responses.delete(ref);
+        data.cacheRef = new WeakRef(data);
+        (root.responses || (root.responses = new Set())).add(data.cacheRef);
     }
-    return data;
 };
 const extractedHandler=freeze({
     get(target,key){return typeof key==="string"?__flowRead(responseData(target.owner).id,7,key):undefined;},
@@ -881,6 +889,13 @@ function consumeBody(receiver,field){
     data.cachedText=data.cachedJson=undefined;
     data.hasText=data.hasJson=false;
     return result;
+}
+function responseScalar(receiver, key, field) {
+    const data = responseData(receiver);
+    if (!data.hasScalars) return __flowRead(data.id, field);
+    if (!data.root || data.root.closed || flowContextGet()?.root !== data.root)
+        throw __flowError("ResponseExpiredError: response scope ended");
+    return data[key];
 }
 const FlowResponse=freeze({
     get request(){
@@ -899,11 +914,11 @@ const FlowResponse=freeze({
         }
         return data.request;
     },
-    get ok(){const d=responseData(this);if(d.hasScalars){if(d.root.closed)throw __flowError("ResponseExpiredError: response scope ended");return d.ok;}return __flowRead(d.id,1);},
-    get latency(){const d=responseData(this);if(d.hasScalars){if(d.root.closed)throw __flowError("ResponseExpiredError: response scope ended");return d.latency;}return __flowRead(d.id,2);},
-    get size(){const d=responseData(this);if(d.hasScalars){if(d.root.closed)throw __flowError("ResponseExpiredError: response scope ended");return d.size;}return __flowRead(d.id,3);},
-    get status(){const d=responseData(this);if(d.hasScalars){if(d.root.closed)throw __flowError("ResponseExpiredError: response scope ended");return d.status;}return __flowRead(d.id,4);},
-    get duration(){const d=responseData(this);if(d.hasScalars){if(d.root.closed)throw __flowError("ResponseExpiredError: response scope ended");return d.duration;}return __flowRead(d.id,5);},
+    get ok(){return responseScalar(this,"ok",1);},
+    get latency(){return responseScalar(this,"latency",2);},
+    get size(){return responseScalar(this,"size",3);},
+    get status(){return responseScalar(this,"status",4);},
+    get duration(){return responseScalar(this,"duration",5);},
     get extracted(){
         const data=responseData(this);
         if(!data.extracted){const target=Object.create(null);Object.defineProperty(target,"owner",{value:this,configurable:true});data.extracted=new Proxy(target,extractedHandler);}
@@ -911,8 +926,8 @@ const FlowResponse=freeze({
     },
     bytes(){return __flowRead(responseData(this).id,10);},
     header(name){return __flowRead(responseData(this).id,8,text(name));},
-    text(){const data=cacheData(this);if(!data.hasText){data.cachedText=__flowRead(data.id,9);data.hasText=true;}return data.cachedText;},
-    json(){const data=cacheData(this);if(!data.hasJson){data.cachedJson=JSON.parse(data.hasText?data.cachedText:__flowRead(data.id,9));data.hasJson=true;}return data.cachedJson;},
+    text(){const data=responseData(this);if(data.hasText){__flowRead(data.id,0);return data.cachedText;}const t=__flowRead(data.id,9);data.cachedText=t;data.hasText=true;registerCache(data);return t;},
+    json(){const data=responseData(this);if(data.hasJson){__flowRead(data.id,0);return data.cachedJson;}const raw=data.hasText?(__flowRead(data.id,0),data.cachedText):__flowRead(data.id,9);const parsed=JSON.parse(raw);data.cachedJson=parsed;data.hasJson=true;registerCache(data);return parsed;},
     releaseBody(){consumeBody(this,6);},
     takeBytes(){return consumeBody(this,11);},
 });

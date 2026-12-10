@@ -17,6 +17,7 @@ mod chat_models;
 mod check;
 mod engine;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_head;
 mod file_limit;
 mod har_project;
 mod k6;
@@ -973,8 +974,12 @@ async fn result_history(
                 json(&rows)?
             }
             (None, ..) => json(&bt_results::list(&root)?)?,
+            // The samples of a series travel as bytes (`Scatter::to_bytes`), an ArrayBuffer to
+            // the page: a tenth of their JSON, with nothing to parse.
             (Some(id), Some(series), range, _) => {
-                json(&bt_results::scatter(&root, &id, &series, range)?)?
+                return Ok(tauri::ipc::Response::new(
+                    bt_results::scatter(&root, &id, &series, range)?.to_bytes(),
+                ));
             }
             (Some(id), None, Some(range), Some(width)) => {
                 json(&bt_results::chart_window(&root, &id, range, width)?)?
@@ -1249,6 +1254,7 @@ fn main() {
             updater::update_open_page,
             updater::update_reported,
             read_file,
+            file_head::read_file_head,
             create_project,
             list_files,
             enable_editor_support,

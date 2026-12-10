@@ -827,10 +827,18 @@ impl<'a> Visit<'a> for Scan<'_> {
                             format!("__btSite({origin}, {discard}, {mode}, {keys}{mask_hint})")
                         };
                         let table = site_table(&self.source_hash);
+                        let mut cache_fixed_object = None;
                         let (argument, prefix, changing) = if let Some(options) =
                             call.arguments.get(index).and_then(|a| a.as_expression())
                         {
                             let changing = if invariant(options, &self.constants, true) {
+                                if matches!(
+                                    options.get_inner_expression(),
+                                    Expression::ObjectExpression(_)
+                                ) && invariant(options, &self.constants, false)
+                                {
+                                    cache_fixed_object = Some(options.span());
+                                }
                                 Some(vec![])
                             } else {
                                 changing_options(options, &self.constants)
@@ -852,10 +860,21 @@ impl<'a> Visit<'a> for Scan<'_> {
                         } else {
                             ""
                         };
-                        self.insert(
-                            argument.end as usize,
-                            format!(", {prefix}{table}[{first}{offset}]"),
-                        );
+                        if let Some(opts_span) = cache_fixed_object {
+                            self.insert(
+                                opts_span.start as usize,
+                                format!("({table}[{first}].o ??= "),
+                            );
+                            self.insert(
+                                argument.end as usize,
+                                format!("), {prefix}{table}[{first}{offset}]"),
+                            );
+                        } else {
+                            self.insert(
+                                argument.end as usize,
+                                format!(", {prefix}{table}[{first}{offset}]"),
+                            );
+                        }
                     }
                 }
                 if self.receivers.host(&call.callee, "csv")

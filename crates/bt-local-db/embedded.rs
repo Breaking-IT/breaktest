@@ -381,6 +381,38 @@ impl Embedded {
         .map_err(|_| "503 invalid raw timing data".into())
     }
 
+    /// Visit the completion time, outcome and response time (milliseconds) of each sample of
+    /// the transaction `name` from `start` to `end`, as [`Self::visit_series_timings`] does
+    /// for requests.
+    pub fn visit_transaction_timings(
+        &self,
+        id: &str,
+        start: i64,
+        end: i64,
+        name: &str,
+        mut visit: impl FnMut(i64, bool, Option<i64>),
+    ) -> Result<()> {
+        crate::engine::memory::admit("/query")?;
+        let run = self.0.load(id)?;
+        let state = run.state.read().map_err(|_| "503 run lock poisoned")?;
+        if state.halted {
+            return Err("503 run halted".into());
+        }
+        let engine = state.engine.as_ref().ok_or("409 shared engine required")?;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.scan_projected("transactions", start, end, &[0, 3, 4, 7], |r| {
+                if r[3].as_deref() == Some(name.as_bytes()) {
+                    visit(
+                        i64v(r[0].as_deref().unwrap()),
+                        r[4].as_deref().is_some_and(|v| v[0] != 0),
+                        r[7].as_deref().map(|v| i64::from(i32v(v))),
+                    );
+                }
+            });
+        }))
+        .map_err(|_| "503 invalid transaction timing data".into())
+    }
+
     /// The distinct (response code, response message) pairs of the errors from `start` to
     /// `end`: what the error chart's types are made of. A run that wrote per-second error
     /// counts beside its errors is read from those for the whole seconds of the range; only

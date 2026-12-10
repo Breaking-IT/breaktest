@@ -87,6 +87,8 @@ pub enum Op {
         /// None for a call site the worker has already prepared.
         options: Option<serde_json::Value>,
         binary_body: Option<Bytes>,
+        /// Pre-serialized UTF-8 JSON bytes from V8 `JSON.stringify` for top-level `json`.
+        json_body: Option<Bytes>,
         /// Bitmask of response capabilities read by JS (1=body, 2=headers, 4=request, 8=extracted).
         response_mask: u8,
         after: Option<v8::Global<v8::Function>>,
@@ -228,11 +230,35 @@ pub enum Op {
         event: serde_json::Map<String, serde_json::Value>,
     },
 }
+/// Fast non-cryptographic hasher for internal per-flow integer maps.
+#[derive(Default, Clone, Copy)]
+struct FxBuildHasher;
+struct FxHasher(u64);
+impl std::hash::BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+    fn build_hasher(&self) -> Self::Hasher {
+        FxHasher(0)
+    }
+}
+impl std::hash::Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
 #[derive(Default)]
 pub struct FlowOps {
     pub ops: RefCell<Vec<Op>>,
     tracked: RefCell<HashMap<i32, Vec<TrackedOperation>>>,
-    responses: RefCell<HashMap<u64, ResponseEntry>>,
+    responses: RefCell<HashMap<u64, ResponseEntry, FxBuildHasher>>,
     /// The error policy the flow set with `vu.onError`, for the rest of this run of it.
     pub policy: Cell<Option<crate::program::OnError>>,
     pub drain_deadline: Cell<Option<Instant>>,

@@ -181,6 +181,13 @@ impl<'p> User<'p> {
             Body::None => Bytes::new(),
             Body::Text(tpl) => Bytes::from(encode(self.render(tpl))),
             Body::Json(json) => Bytes::from(encode(json.to_string())),
+            Body::JsonBytes(bytes) => match request.encoding {
+                None => bytes.clone(),
+                Some(encoding) => {
+                    let text = std::str::from_utf8(bytes).unwrap_or("");
+                    Bytes::from(encoding.encode(text).0.into_owned())
+                }
+            },
             Body::Form(fields) => {
                 let mut form = Vec::new();
                 for (key, value) in fields {

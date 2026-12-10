@@ -135,8 +135,13 @@ pub(in crate::script) fn csv_callback(
         // Fast path for load runs: build the JS object directly without JSON serialization/parsing.
         let obj = v8::Object::new(scope);
         for (k, v) in data.headers.iter().zip(row) {
-            if let (Some(k), Some(v)) = (v8::String::new(scope, k), v8::String::new(scope, v)) {
-                obj.set(scope, k.into(), v.into());
+            let (Some(key), Some(value)) = (v8::String::new(scope, k), v8::String::new(scope, v))
+            else {
+                return host::throw(scope, "CSV field exceeds the JavaScript string limit");
+            };
+            // JSON.parse creates own properties even for names such as __proto__.
+            if obj.create_data_property(scope, key.into(), value.into()) != Some(true) {
+                return host::throw(scope, "cannot create CSV field");
             }
         }
         rv.set(obj.into());

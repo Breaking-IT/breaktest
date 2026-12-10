@@ -8,7 +8,7 @@ impl<'p> User<'p> {
     pub(super) fn input_text<'s>(&self, input: In, seen: &'s Seen<'_>) -> Cow<'s, str> {
         let response = seen.response;
         match input {
-            In::Body => Cow::Borrowed(seen.text.as_ref()),
+            In::Body => Cow::Borrowed(seen.text()),
             In::Headers => Cow::Owned(
                 response
                     .headers
