@@ -352,11 +352,85 @@ fn stale(current: &Value, next: &Value) -> bool {
         && current["path"] == next["path"]
         && next["revision"].as_u64().unwrap_or(0) < current["revision"].as_u64().unwrap_or(0)
 }
+/// Studio's answer to [`RESEND`] is the snapshot again with every text whole
+/// (bridge-texts.ts has the same words).
+#[cfg(any(unix, test))]
+const RESEND: &str = "Studio bridge: send the texts whole";
+/// Puts back the whole texts of a snapshot. Studio sends a large text once: after that, as an
+/// edit (`textEdits`, by where it goes: "" is `text`, others are `dirtyFiles` keys) of a text
+/// of `current`, named by its id in `textIds`, with the UTF-16 range replaced. An edit of a
+/// text `current` does not hold fails with [`RESEND`].
+#[cfg(any(unix, test))]
+fn whole_texts(current: &Value, next: &mut Value) -> Result<(), String> {
+    let Some(Value::Object(edits)) = next.as_object_mut().and_then(|n| n.remove("textEdits"))
+    else {
+        return Ok(());
+    };
+    let same = current["session"] == next["session"] && current["path"] == next["path"];
+    for (key, edit) in edits {
+        let text = same
+            .then(|| held_text(current, &edit["base"]))
+            .flatten()
+            .and_then(|base| splice(base, &edit))
+            .ok_or(RESEND)?;
+        let slot = if key.is_empty() {
+            &mut next["text"]
+        } else {
+            &mut next["dirtyFiles"][key.as_str()]
+        };
+        *slot = Value::String(text);
+    }
+    Ok(())
+}
+/// The text of `snapshot` with this id.
+#[cfg(any(unix, test))]
+fn held_text<'a>(snapshot: &'a Value, id: &Value) -> Option<&'a str> {
+    let (key, _) = snapshot["textIds"]
+        .as_object()?
+        .iter()
+        .find(|(_, held)| !id.is_null() && *held == id)?;
+    if key.is_empty() {
+        snapshot["text"].as_str()
+    } else {
+        snapshot["dirtyFiles"][key.as_str()].as_str()
+    }
+}
+#[cfg(any(unix, test))]
+fn splice(base: &str, edit: &Value) -> Option<String> {
+    let from = byte_offset(base, edit["from"].as_u64()?)?;
+    let to = byte_offset(base, edit["to"].as_u64()?)?;
+    let insert = edit["insert"].as_str()?;
+    if from > to {
+        return None;
+    }
+    let mut text = String::with_capacity(base.len() - (to - from) + insert.len());
+    text.push_str(&base[..from]);
+    text.push_str(insert);
+    text.push_str(&base[to..]);
+    Some(text)
+}
+/// Where a UTF-16 offset (as JavaScript counts) falls in `text`, if between two characters.
+#[cfg(any(unix, test))]
+fn byte_offset(text: &str, units: u64) -> Option<usize> {
+    let units = usize::try_from(units).ok()?;
+    // Up to there one byte is one unit: most of a large data file.
+    if text.as_bytes().get(..units).is_some_and(<[u8]>::is_ascii) {
+        return Some(units);
+    }
+    let mut counted = 0;
+    for (at, char) in text.char_indices() {
+        if counted >= units {
+            return (counted == units).then_some(at);
+        }
+        counted += char.len_utf16();
+    }
+    (counted == units).then_some(text.len())
+}
 #[tauri::command]
-pub fn bridge_publish(state: State<Bridge>, snapshot: Value) -> Result<(), String> {
+pub fn bridge_publish(state: State<Bridge>, mut snapshot: Value) -> Result<(), String> {
     #[cfg(not(unix))]
     {
-        let _ = (state, snapshot);
+        let _ = (state, &mut snapshot);
         Err("Studio agent bridge currently requires Unix file permissions".into())
     }
     #[cfg(unix)]
@@ -368,6 +442,7 @@ pub fn bridge_publish(state: State<Bridge>, snapshot: Value) -> Result<(), Strin
         if stale(&inner.snapshot, &snapshot) {
             return Ok(());
         }
+        whole_texts(&inner.snapshot, &mut snapshot)?;
         let discovery = folder.join("studio.json");
         if inner.discovery.as_ref() != Some(&discovery) {
             private_dir(&folder)?;
@@ -663,6 +738,38 @@ mod tests {
             &current,
             &json!({"session":"a","path":"/q/breaktest.config.ts","revision":2})
         ));
+    }
+    #[test]
+    fn a_text_studio_sent_before_comes_back_whole_from_its_edit() {
+        let current = json!({"session":"a","path":"/p/breaktest.config.ts","file":"/p/data.csv",
+            "text":"id,name\n1,é😀x\n","dirtyFiles":{"/p/users.csv":"a\nb\n"},
+            "textIds":{"":7,"/p/users.csv":3}});
+        let whole = |next: &str| {
+            let mut next: Value = serde_json::from_str(next).unwrap();
+            whole_texts(&current, &mut next).map(|()| next)
+        };
+        // Unchanged, edited after a character outside the BMP (two UTF-16 units), and a file
+        // moved from the editor to the unsaved files.
+        let next = whole(
+            r#"{"session":"a","path":"/p/breaktest.config.ts","file":"/p/users.csv",
+            "dirtyFiles":{"/p/data.csv":"new"},"textIds":{"":3,"/p/other.csv":7},
+            "textEdits":{"":{"base":3,"from":0,"to":0,"insert":""},
+                "/p/other.csv":{"base":7,"from":13,"to":14,"insert":"y,z"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(next["text"], "a\nb\n");
+        assert_eq!(next["dirtyFiles"]["/p/other.csv"], "id,name\n1,é😀y,z\n");
+        assert_eq!(next["dirtyFiles"]["/p/data.csv"], "new");
+        assert!(next.get("textEdits").is_none());
+        // A text the bridge does not hold, of another page, or a range inside a character.
+        for next in [
+            r#"{"session":"a","path":"/p/breaktest.config.ts","textEdits":{"":{"base":9,"from":0,"to":0,"insert":""}}}"#,
+            r#"{"session":"b","path":"/p/breaktest.config.ts","textEdits":{"":{"base":7,"from":0,"to":0,"insert":""}}}"#,
+            r#"{"session":"a","path":"/p/breaktest.config.ts","textEdits":{"":{"base":7,"from":12,"to":12,"insert":""}}}"#,
+            r#"{"session":"a","path":"/p/breaktest.config.ts","textEdits":{"":{"base":7,"from":3,"to":99,"insert":""}}}"#,
+        ] {
+            assert_eq!(whole(next), Err(RESEND.into()), "{next}");
+        }
     }
     #[test]
     fn requests_need_the_token_and_a_validation_belongs_to_the_open_project() {

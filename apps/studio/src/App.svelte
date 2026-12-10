@@ -36,6 +36,7 @@
   import Assistant from "./lib/Assistant.svelte";
   import ChatDock from "./lib/ChatDock.svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { BridgeTexts, RESEND } from "./lib/bridge-texts";
   let assistant = $state<Assistant>();
   let chatDock = $state<ReturnType<typeof ChatDock>>();
   let revision = $state(0);
@@ -622,7 +623,7 @@
     if (!isDesktop || !path) return;
     // The agent reads and edits the files on disk, so they are saved first (as before a run).
     if (dirty && !(await save())) throw new Error(message || "The project could not be saved");
-    await invoke("bridge_publish", { snapshot: snapshotNow() });
+    await publishBridge(snapshotNow());
   }
   /** The name of a file of the plan as the user knows it: relative to the project folder. */
   const nameOf = (file: string) => (base && file.startsWith(`${base}/`) ? file.slice(base.length + 1) : file.split(/[\\/]/).pop() ?? file);
@@ -711,10 +712,22 @@
     const pageStats = runMode === "validate" ? bridgePageStats(validation.stats, validation.longFrames) : { stats: [], longFrames: [] };
     return { session: bridgeSession, validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, view: chatViewNow(), validation: { samples, diagnostics: runMode === "validate" ? validation.diagnostics : [], console: runMode === "validate" ? (validation.console ?? []).slice(-500) : [], stats: pageStats.stats, longFrames: pageStats.longFrames, logs: recentLogs(runMode === "validate" ? validation.logs : logs), summary: lastSummary, running, agent: agentRun, mode: runMode, run: validation.run, exitCode: runMode === "validate" ? validation.exitCode : null } };
   }
+  const bridgeTexts = new BridgeTexts();
+  /** Publishes a snapshot to the bridge. A large text it already holds goes as what changed
+   * in it (bridge-texts.ts); when the bridge no longer holds it, the texts go whole. */
+  async function publishBridge(snapshot: ReturnType<typeof snapshotNow>) {
+    try {
+      await invoke("bridge_publish", { snapshot: bridgeTexts.encode(snapshot) });
+    } catch (error) {
+      if (String(error) !== RESEND) throw error;
+      bridgeTexts.clear();
+      await invoke("bridge_publish", { snapshot: bridgeTexts.encode(snapshot) });
+    }
+  }
   $effect(() => {
     if (!isDesktop || !path) return;
     const snapshot = snapshotNow();
-    const timer = setTimeout(() => { void invoke("bridge_publish", { snapshot }).catch(error => { message = String(error); }); }, 100);
+    const timer = setTimeout(() => { void publishBridge(snapshot).catch(error => { message = String(error); }); }, 100);
     return () => clearTimeout(timer);
   });
   onMount(() => {
@@ -1162,7 +1175,7 @@
     const why = await start(false, run.test, false, { target: validationTarget, options: { ...validation.options, headed: false } });
     if (why) throw new Error(why);
     // The chat follows the run in the snapshot (studio_view's wait): it says so at once.
-    await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
+    await publishBridge(snapshotNow()).catch(() => {});
     return { started: true, test: run.test, name: lastRun, state: "running", note: "The load test runs on Studio's Run tab. studio_view {wait} follows it (its numbers now, or once it has ended); studio_stop stops it." };
   }
   /** Stops what runs in Studio as the Stop button does: a load test (the second press forces
@@ -1172,7 +1185,7 @@
     for (let press = 0; press < presses; press++) await stop();
     // A stop the engine did not take leaves the run going, with why in its log.
     if (presses && running && !stopping) throw new Error(`Studio could not stop it: ${logs.at(-1) ?? "the engine did not answer"}`);
-    await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
+    await publishBridge(snapshotNow()).catch(() => {});
     return reply;
   }
   /** Starts a validation as the Validate button does, with the chat's target and options for
@@ -1182,7 +1195,7 @@
     const why = await start(true, null, false, run);
     if (why) throw new Error(why);
     // The chat follows the run in the snapshot: it has this run's number at once.
-    await invoke("bridge_publish", { snapshot: snapshotNow() }).catch(() => {});
+    await publishBridge(snapshotNow()).catch(() => {});
     const { headed, thinkTime, viewport, onError } = runOptions(run.options, validationBrowser(checked.browser, run.target));
     return { started: true, run: validation.run, flow: run.target.startsWith("all-") ? null : run.target, parallel: run.target === "all-parallel", options: { headed, thinkTime, viewport: viewport || null, onError } };
   }
