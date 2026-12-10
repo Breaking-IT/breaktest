@@ -541,6 +541,31 @@ where
             })
     }
 
+    /// Returns whether this handle is waiting on a previously queued pending-open stream.
+    #[inline]
+    pub fn has_pending_open(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Sends a complete HTTP/2 request (headers plus optional complete body, ending the send
+    /// stream immediately) in a single lock acquisition without allocating a `SendStream`.
+    pub fn send_request_oneshot(
+        &mut self,
+        request: Request<()>,
+        body: Option<B>,
+    ) -> Result<ResponseFuture, crate::Error> {
+        let (opaque, pending) = self
+            .inner
+            .send_request_oneshot(request, body, self.pending.as_ref())?;
+        if let Some(pending) = pending {
+            self.pending = Some(pending);
+        }
+        Ok(ResponseFuture {
+            inner: opaque,
+            push_promise_consumed: false,
+        })
+    }
+
     /// Returns whether the [extended CONNECT protocol][1] is enabled or not.
     ///
     /// This setting is configured by the server peer by sending the

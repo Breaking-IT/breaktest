@@ -359,6 +359,107 @@ where
         ))
     }
 
+    /// Opens a client stream, sends its headers and optional complete body in a single lock
+    /// acquisition, and returns only the response stream handle (plus an optional pending-open
+    /// handle when stream concurrency is full), avoiding constructing/dropping a `SendStream`.
+    pub fn send_request_oneshot(
+        &mut self,
+        mut request: Request<()>,
+        body: Option<B>,
+        pending: Option<&OpaqueStreamRef>,
+    ) -> Result<(OpaqueStreamRef, Option<OpaqueStreamRef>), SendError> {
+        use super::stream::ContentLength;
+        use http::Method;
+
+        let protocol = request.extensions_mut().remove::<Protocol>();
+        request.extensions_mut().clear();
+
+        let mut me = self.inner.lock().unwrap();
+        let me = &mut *me;
+
+        let mut send_buffer = self.send_buffer.inner.lock().unwrap();
+        let send_buffer = &mut *send_buffer;
+
+        me.actions.ensure_no_conn_error()?;
+        me.actions.send.ensure_next_stream_id()?;
+
+        if let Some(stream) = pending {
+            if me.store.resolve(stream.key).is_pending_open {
+                return Err(UserError::Rejected.into());
+            }
+        }
+
+        if me.counts.peer().is_server() {
+            return Err(UserError::UnexpectedFrameType.into());
+        }
+
+        let stream_id = me.actions.send.open()?;
+
+        let mut stream = Stream::new(
+            stream_id,
+            me.actions.send.init_window_sz(),
+            me.actions.recv.init_window_sz(),
+        );
+
+        if *request.method() == Method::HEAD {
+            stream.content_length = ContentLength::Head;
+        }
+
+        let end_of_stream = body.is_none();
+        let headers =
+            client::Peer::convert_send_message(stream_id, request, protocol, end_of_stream)?;
+
+        let mut stream = me.store.insert(stream.id, stream);
+        let key = stream.key();
+
+        let sent = me.actions.send.send_headers(
+            headers,
+            send_buffer,
+            &mut stream,
+            &mut me.counts,
+            &mut me.actions.task,
+        );
+
+        if let Err(err) = sent {
+            stream.unlink();
+            stream.remove();
+            return Err(err.into());
+        }
+
+        if let Some(data) = body {
+            let mut frame = frame::Data::new(stream_id, data);
+            frame.set_end_stream(true);
+            let actions = &mut me.actions;
+            let res = me.counts.transition(stream, |counts, stream| {
+                actions
+                    .send
+                    .send_data(frame, send_buffer, stream, counts, &mut actions.task)
+            });
+            if let Err(err) = res {
+                let actions = &mut me.actions;
+                let stream = me.store.resolve(key);
+                me.counts.transition(stream, |counts, stream| {
+                    maybe_cancel(stream, actions, counts);
+                });
+                return Err(err.into());
+            }
+            stream = me.store.resolve(key);
+        }
+
+        debug_assert!(!stream.state.is_closed());
+
+        me.refs += 1;
+        let response = OpaqueStreamRef::new(self.inner.clone(), &mut stream);
+        let pending_handle =
+            if stream.is_pending_open && me.counts.next_send_stream_will_reach_capacity() {
+                me.refs += 1;
+                Some(OpaqueStreamRef::new(self.inner.clone(), &mut stream))
+            } else {
+                None
+            };
+        Ok((response, pending_handle))
+    }
+
     pub(crate) fn is_extended_connect_protocol_enabled(&self) -> bool {
         self.inner
             .lock()

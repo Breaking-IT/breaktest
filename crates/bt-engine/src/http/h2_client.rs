@@ -1,10 +1,11 @@
 //! A multiplexed HTTP/2 sender. Each request opens its own stream on the caller's task.
 use super::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::task::{Context, Poll, Waker};
 
 #[derive(Clone)]
 pub(super) struct H2Client {
-    sender: h2::client::SendRequest<Bytes>,
+    sender: Rc<RefCell<h2::client::SendRequest<Bytes>>>,
     closed: Rc<Cell<bool>>,
 }
 
@@ -31,7 +32,10 @@ impl H2Client {
             let _ = connection.await;
             finished.set(true);
         });
-        Ok(Self { sender, closed })
+        Ok(Self {
+            sender: Rc::new(RefCell::new(sender)),
+            closed,
+        })
     }
 
     pub(super) fn is_closed(&self) -> bool {
@@ -48,21 +52,62 @@ impl H2Client {
         if connect && (!body.is_empty() || nonzero_length(request.headers())) {
             return Err("HTTP/2 CONNECT with a request body is unsupported".into());
         }
-        std::future::poll_fn(|cx| self.sender.poll_ready(cx))
-            .await
-            .map_err(|e| {
-                self.closed.set(true);
-                e.to_string()
-            })?;
-        let (response, mut stream) = self
-            .sender
-            .send_request(request, body.is_empty() && !connect)
-            .map_err(|e| e.to_string())?;
-        if !body.is_empty() {
-            // The complete upload already exists in Prepared. h2 queues a reference to
-            // those bytes and applies the peer's flow control as it writes DATA frames.
-            stream.send_data(body, true).map_err(|e| e.to_string())?;
-        }
+        let response = if !connect {
+            let oneshot_body = (!body.is_empty()).then_some(body);
+            let mut noop_cx = Context::from_waker(Waker::noop());
+            // Fast path: reuse the shared SendRequest without cloning Streams (2 mutex locks + 4 Arc ops).
+            let ready = {
+                let mut sender = self.sender.borrow_mut();
+                if !sender.has_pending_open() {
+                    Ok(true)
+                } else {
+                    match sender.poll_ready(&mut noop_cx) {
+                        Poll::Ready(Ok(())) => Ok(true),
+                        Poll::Ready(Err(e)) => {
+                            self.closed.set(true);
+                            Err(e.to_string())
+                        }
+                        Poll::Pending => Ok(false),
+                    }
+                }
+            }?;
+            if ready {
+                let mut sender = self.sender.borrow_mut();
+                sender
+                    .send_request_oneshot(request, oneshot_body)
+                    .map_err(|e| {
+                        if matches!(sender.poll_ready(&mut noop_cx), Poll::Ready(Err(_))) {
+                            self.closed.set(true);
+                        }
+                        e.to_string()
+                    })?
+            } else {
+                // Backpressure (MAX_CONCURRENT_STREAMS reached): clone an owned handle so we
+                // can await readiness without holding the RefCell across an await point.
+                let mut owned = self.sender.borrow().clone();
+                std::future::poll_fn(|cx| owned.poll_ready(cx))
+                    .await
+                    .map_err(|e| {
+                        self.closed.set(true);
+                        e.to_string()
+                    })?;
+                owned
+                    .send_request_oneshot(request, oneshot_body)
+                    .map_err(|e| e.to_string())?
+            }
+        } else {
+            let mut owned = self.sender.borrow().clone();
+            std::future::poll_fn(|cx| owned.poll_ready(cx))
+                .await
+                .map_err(|e| {
+                    self.closed.set(true);
+                    e.to_string()
+                })?;
+            let (response, _stream) = owned
+                .send_request(request, false)
+                .map_err(|e| e.to_string())?;
+            response
+        };
         let response = response.await.map_err(|e| e.to_string())?;
         if connect
             && response.status() == http::StatusCode::OK
