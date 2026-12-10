@@ -118,7 +118,7 @@ pub struct ConnectionInfo {
     pub ssl_ms: Option<f64>,
     pub source: Option<SocketAddr>,
     pub destination: Option<SocketAddr>,
-    pub tls_version: Option<String>,
+    pub tls_version: Option<std::borrow::Cow<'static, str>>,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -310,7 +310,7 @@ pub struct Client {
     sessions: UserSessions,
     net: Dns,
     private_dns: DnsCache,
-    idle: RefCell<HashMap<Origin, Pool>>,
+    idle: RefCell<Vec<(Rc<Origin>, Pool)>>,
     /// Origins that rejected coalescing stay on dedicated connections for this user.
     dedicated: RefCell<HashSet<Origin>>,
     cookies: RefCell<Vec<Cookie>>,
@@ -574,7 +574,7 @@ impl Client {
             sessions: UserSessions::default(),
             net: dns,
             private_dns: DnsCache::default(),
-            idle: RefCell::new(HashMap::new()),
+            idle: RefCell::new(Vec::new()),
             dedicated: RefCell::new(HashSet::new()),
             cookies: RefCell::new(Vec::new()),
             use_cookies,

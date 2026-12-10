@@ -3,11 +3,85 @@
 use super::*;
 
 impl Client {
+    pub(super) fn pool_for(
+        &self,
+        https: bool,
+        host: &str,
+        port: u16,
+        version: Versions,
+        route: usize,
+        ntlm: Option<&Credentials>,
+    ) -> (Rc<Origin>, Option<Arc<tokio::sync::Semaphore>>) {
+        let mut idle = self.idle.borrow_mut();
+        if let Some((origin, pool)) = idle.iter_mut().find(|(o, _)| {
+            o.https == https
+                && o.port == port
+                && o.version == version
+                && o.route == route
+                && o.host.as_ref() == host
+                && o.ntlm.as_deref() == ntlm
+        }) {
+            let gate = if pool.multiplexed {
+                None
+            } else {
+                Some(
+                    pool.gate
+                        .get_or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)))
+                        .clone(),
+                )
+            };
+            return (origin.clone(), gate);
+        }
+        let origin = Rc::new(Origin {
+            ntlm: ntlm.cloned().map(Arc::new),
+            https,
+            host: host.into(),
+            port,
+            version,
+            route,
+        });
+        let mut pool = Pool::default();
+        let gate = pool
+            .gate
+            .get_or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)))
+            .clone();
+        idle.push((origin.clone(), pool));
+        (origin, Some(gate))
+    }
+
+    pub(super) fn with_pool<R>(
+        &self,
+        origin: &Origin,
+        f: impl FnOnce(&mut Pool) -> R,
+    ) -> Option<R> {
+        let mut idle = self.idle.borrow_mut();
+        idle.iter_mut()
+            .find(|(o, _)| o.as_ref() == origin)
+            .map(|(_, pool)| f(pool))
+    }
+
+    pub(super) fn with_pool_or_insert<R>(
+        &self,
+        origin: &Rc<Origin>,
+        f: impl FnOnce(&mut Pool) -> R,
+    ) -> R {
+        let mut idle = self.idle.borrow_mut();
+        if let Some((_, pool)) = idle.iter_mut().find(|(o, _)| o.as_ref() == origin.as_ref()) {
+            return f(pool);
+        }
+        idle.push((origin.clone(), Pool::default()));
+        f(&mut idle.last_mut().unwrap().1)
+    }
+
     /// `probe`: read the socket for real instead of trusting the reactor's readiness (see
     /// `LeanConn::is_alive`).
     pub(super) fn checkout(&self, origin: &Origin, probe: bool) -> Option<Conn> {
         let mut idle = self.idle.borrow_mut();
-        let conns = &mut idle.get_mut(origin)?.connections;
+        let conns = &mut idle
+            .iter_mut()
+            .find(|(o, _)| o.as_ref() == origin)?
+            .1
+            .connections;
         loop {
             let conn = conns.last_mut()?;
             let usable = match &mut conn.transport {
@@ -49,16 +123,14 @@ impl Client {
                 && other.route == origin.route
                 && !proxied(settings, &other.host)
         };
-        let candidates: Vec<_> = self
+        let has_candidates = self
             .idle
             .borrow()
             .iter()
             .filter(|(other, _)| shareable(other))
             .flat_map(|(_, pool)| &pool.connections)
-            .filter(|conn| matches!(&conn.transport, Transport::H2(sender) if !sender.is_closed()))
-            .filter_map(Conn::share)
-            .collect();
-        if candidates.is_empty() {
+            .any(|conn| matches!(&conn.transport, Transport::H2(sender) if !sender.is_closed()));
+        if !has_candidates {
             return None;
         }
         let host = settings
@@ -92,38 +164,47 @@ impl Client {
         if self.dedicated.borrow().contains(origin) {
             return None;
         }
-        let conn = candidates.into_iter().find(|conn| {
-            conn.info
-                .destination
-                .is_some_and(|peer| addresses.contains(&peer))
-                && conn
-                    .h2_authority
-                    .as_ref()
-                    .is_some_and(|authority| authority.covers(&self.tls, &origin.host))
-        })?;
+        let conn = self
+            .idle
+            .borrow()
+            .iter()
+            .filter(|(other, _)| shareable(other))
+            .flat_map(|(_, pool)| &pool.connections)
+            .find(|conn| {
+                matches!(&conn.transport, Transport::H2(sender) if !sender.is_closed())
+                    && conn
+                        .info
+                        .destination
+                        .is_some_and(|peer| addresses.contains(&peer))
+                    && conn
+                        .h2_authority
+                        .as_ref()
+                        .is_some_and(|authority| authority.covers(&self.tls, &origin.host))
+            })
+            .and_then(Conn::share)?;
         // Every candidate is HTTP/2, so it can be shared.
         let shared = conn.share()?;
         // Cache the authorized alias so subsequent requests do not repeat DNS/certificate work.
-        let mut pools = self.idle.borrow_mut();
-        let pool = pools.entry(origin.clone()).or_default();
+        let mut idle = self.idle.borrow_mut();
+        let pool = if let Some((_, pool)) = idle.iter_mut().find(|(o, _)| o.as_ref() == origin) {
+            pool
+        } else {
+            idle.push((Rc::new(origin.clone()), Pool::default()));
+            &mut idle.last_mut().unwrap().1
+        };
         pool.negotiated = true;
         pool.multiplexed = true;
         pool.connections.push(shared);
         Some(conn)
     }
 
-    pub(super) fn checkin(&self, origin: Origin, conn: Conn, reused: bool) {
+    pub(super) fn checkin(&self, origin: &Rc<Origin>, conn: Conn, reused: bool) {
         let keep = match &conn.transport {
             Transport::H2(_) | Transport::H3(_) => !reused,
             Transport::Lean(lean) => !lean.closed,
         };
         if keep {
-            self.idle
-                .borrow_mut()
-                .entry(origin)
-                .or_default()
-                .connections
-                .push(conn);
+            self.with_pool_or_insert(origin, |pool| pool.connections.push(conn));
         }
     }
 
@@ -131,18 +212,21 @@ impl Client {
     /// Serialize just the handshake so concurrent requests can share its first QUIC session.
     pub(super) async fn advertised_h3(
         &self,
-        origin: &Origin,
+        origin: &Rc<Origin>,
         settings: &HttpSettings,
         timeout: Duration,
     ) -> Option<(Conn, Option<Duration>)> {
-        if origin.version != Versions::Auto || proxied(settings, &origin.host) {
+        if origin.version != Versions::Auto
+            || self.net.http3.borrow().is_empty()
+            || proxied(settings, &origin.host)
+        {
             return None;
         }
         let advertised_port = || {
             self.net
                 .http3
                 .borrow()
-                .get(origin)
+                .get(origin.as_ref())
                 .and_then(|(port, expires)| (Instant::now() < *expires).then_some(*port))
         };
         let port = advertised_port()?;
@@ -150,13 +234,15 @@ impl Client {
             self.net
                 .h3_retry_after
                 .borrow()
-                .get(origin)
+                .get(origin.as_ref())
                 .is_some_and(|(failed, until)| *failed == port && Instant::now() < *until)
         };
         let pooled = || {
             self.idle
                 .borrow()
-                .get(origin)?
+                .iter()
+                .find(|(o, _)| o.as_ref() == origin.as_ref())?
+                .1
                 .connections
                 .iter()
                 .rev()
@@ -176,14 +262,9 @@ impl Client {
         if backed_off() {
             return None;
         }
-        let lock = self
-            .idle
-            .borrow_mut()
-            .entry(origin.clone())
-            .or_default()
-            .upgrade
-            .get_or_insert_with(Default::default)
-            .clone();
+        let lock = self.with_pool_or_insert(origin, |pool| {
+            pool.upgrade.get_or_insert_with(Default::default).clone()
+        });
         let _guard = lock.lock().await;
         if advertised_port() != Some(port) {
             return None;
@@ -207,7 +288,7 @@ impl Client {
             }
             _ => {
                 self.net.h3_retry_after.borrow_mut().insert(
-                    origin.clone(),
+                    (**origin).clone(),
                     (port, Instant::now() + Duration::from_secs(60)),
                 );
                 None

@@ -26,11 +26,15 @@ impl Cookie {
     }
 
     /// Whether this cookie goes with a request to `host` and `path` (whatever its expiry).
+    #[inline]
     fn matches(&self, host: &str, path: &str, secure: bool) -> bool {
         let domain_ok = if self.host_only {
             host == self.domain
         } else {
-            host == self.domain || host.ends_with(&format!(".{}", self.domain))
+            host == self.domain
+                || (host.len() > self.domain.len()
+                    && host.ends_with(&self.domain)
+                    && host.as_bytes()[host.len() - self.domain.len() - 1] == b'.')
         };
         domain_ok && path.starts_with(&self.path) && (!self.secure || secure)
     }
@@ -48,11 +52,57 @@ impl Client {
         self.cookies_for(&origin.host, path, origin.https)
     }
 
-    fn cookies_for(&self, host: &str, path: &str, secure: bool) -> Option<String> {
-        let now = now_seconds();
+    /// Writes `cookie: k=v; ...` directly into `out` without allocating an intermediate `String`.
+    pub(super) fn write_cookie_header(
+        &self,
+        host: &str,
+        path: &str,
+        secure: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<(), String> {
         let mut cookies = self.cookies.borrow_mut();
-        // Expired cookies go before a request: none is sent.
-        cookies.retain(|c| c.live(now));
+        if cookies.is_empty() {
+            return Ok(());
+        }
+        if cookies.iter().any(|c| c.expires.is_some()) {
+            let now = now_seconds();
+            cookies.retain(|c| c.live(now));
+        }
+        let mut wrote = false;
+        for cookie in cookies.iter() {
+            if cookie.matches(host, path, secure) {
+                if !is_valid_header_bytes(cookie.name.as_bytes())
+                    || !is_valid_header_bytes(cookie.value.as_bytes())
+                {
+                    return Err("invalid cookie value".into());
+                }
+                if !wrote {
+                    out.extend_from_slice(b"cookie: ");
+                    wrote = true;
+                } else {
+                    out.extend_from_slice(b"; ");
+                }
+                out.extend_from_slice(cookie.name.as_bytes());
+                out.push(b'=');
+                out.extend_from_slice(cookie.value.as_bytes());
+            }
+        }
+        if wrote {
+            out.extend_from_slice(b"\r\n");
+        }
+        Ok(())
+    }
+
+    fn cookies_for(&self, host: &str, path: &str, secure: bool) -> Option<String> {
+        let mut cookies = self.cookies.borrow_mut();
+        if cookies.is_empty() {
+            return None;
+        }
+        if cookies.iter().any(|c| c.expires.is_some()) {
+            let now = now_seconds();
+            // Expired cookies go before a request: none is sent.
+            cookies.retain(|c| c.live(now));
+        }
         let mut out = String::new();
         for cookie in cookies.iter() {
             if cookie.matches(host, path, secure) {
@@ -80,8 +130,12 @@ impl Client {
     }
 
     fn store_cookies_for(&self, host: &str, request_path: &str, headers: &HeaderMap) {
+        let mut set_cookies = headers.get_all(SET_COOKIE).iter().peekable();
+        if set_cookies.peek().is_none() {
+            return;
+        }
         let now = now_seconds();
-        for header in headers.get_all(SET_COOKIE) {
+        for header in set_cookies {
             let Ok(text) = header.to_str() else { continue };
             let mut parts = text.split(';');
             let Some((name, value)) = parts.next().and_then(|pair| pair.split_once('=')) else {
@@ -108,33 +162,34 @@ impl Client {
                     .split_once('=')
                     .map(|(k, v)| (k.trim(), v.trim()))
                     .unwrap_or((attribute.trim(), ""));
-                match key.to_ascii_lowercase().as_str() {
-                    "domain" if !value.is_empty() => {
-                        cookie.domain = value.trim_start_matches('.').to_ascii_lowercase();
-                        cookie.host_only = false;
+                if key.eq_ignore_ascii_case("domain") && !value.is_empty() {
+                    cookie.domain = value.trim_start_matches('.').to_ascii_lowercase();
+                    cookie.host_only = false;
+                } else if key.eq_ignore_ascii_case("path") && value.starts_with('/') {
+                    cookie.path = value.to_owned();
+                } else if key.eq_ignore_ascii_case("secure") {
+                    cookie.secure = true;
+                } else if key.eq_ignore_ascii_case("httponly") {
+                    cookie.http_only = true;
+                } else if key.eq_ignore_ascii_case("samesite") {
+                    cookie.same_site = if value.eq_ignore_ascii_case("strict") {
+                        Some("Strict")
+                    } else if value.eq_ignore_ascii_case("lax") {
+                        Some("Lax")
+                    } else if value.eq_ignore_ascii_case("none") {
+                        Some("None")
+                    } else {
+                        None
+                    };
+                } else if key.eq_ignore_ascii_case("max-age") {
+                    if let Ok(age) = value.parse::<i64>() {
+                        // Zero or less: expired now (RFC 6265 5.2.2).
+                        cookie.expires = Some(if age <= 0 { f64::MIN } else { now + age as f64 });
+                        max_age = true;
                     }
-                    "path" if value.starts_with('/') => cookie.path = value.to_owned(),
-                    "secure" => cookie.secure = true,
-                    "httponly" => cookie.http_only = true,
-                    "samesite" => {
-                        cookie.same_site = match value.to_ascii_lowercase().as_str() {
-                            "strict" => Some("Strict"),
-                            "lax" => Some("Lax"),
-                            "none" => Some("None"),
-                            _ => None,
-                        }
-                    }
-                    "max-age" => {
-                        if let Ok(age) = value.parse::<i64>() {
-                            // Zero or less: expired now (RFC 6265 5.2.2).
-                            cookie.expires =
-                                Some(if age <= 0 { f64::MIN } else { now + age as f64 });
-                            max_age = true;
-                        }
-                    }
+                } else if key.eq_ignore_ascii_case("expires") && !max_age {
                     // Max-Age wins over Expires, whatever their order.
-                    "expires" if !max_age => cookie.expires = http_date(value).or(cookie.expires),
-                    _ => {}
+                    cookie.expires = http_date(value).or(cookie.expires);
                 }
             }
             let mut cookies = self.cookies.borrow_mut();
@@ -147,6 +202,13 @@ impl Client {
             }
         }
     }
+}
+
+#[inline]
+fn is_valid_header_bytes(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .all(|&b| b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0x80)
 }
 
 /// The cookie jar as scripts see it (`cookies.*`).
