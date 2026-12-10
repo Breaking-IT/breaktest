@@ -253,12 +253,11 @@ impl Stats {
         self.ms(self.max_ticks as f64)
     }
     pub(crate) fn percentile_ms(&self, q: f64) -> f64 {
-        self.ms(
-            self.times
-                .as_ref()
-                .expect("histogram required for percentile thresholds")
-                .value_at_quantile(q) as f64,
-        )
+        self.ms(self
+            .times
+            .as_ref()
+            .expect("histogram required for percentile thresholds")
+            .value_at_quantile(q) as f64)
     }
 
     #[inline]
@@ -346,7 +345,6 @@ impl Stats {
                 }
             }
         }
-        drop(visit);
         debug_assert_eq!(remaining, 0, "rank exceeds successful sample count");
         [0, 1, 2].map(|i| Some((highs[i] - lows[i]).mul_add(targets[i].2, lows[i])))
     }
@@ -1952,15 +1950,14 @@ mod attempt_tests {
 
     #[test]
     fn series_key_ref_matches_owned_hash_and_percentiles_span_fast_and_overflow_buckets() {
-        use std::hash::{BuildHasher, Hash, Hasher};
+        use std::hash::BuildHasher;
         for parent in [None, Some("tx")] {
             let owned: SeriesKey = (Kind::Request, "home".to_owned(), parent.map(str::to_owned));
             let borrowed = SeriesKeyRef(Kind::Request, "home", parent);
-            let mut h1 = FxBuildHasher.build_hasher();
-            let mut h2 = FxBuildHasher.build_hasher();
-            owned.hash(&mut h1);
-            borrowed.hash(&mut h2);
-            assert_eq!(h1.finish(), h2.finish());
+            assert_eq!(
+                FxBuildHasher.hash_one(&owned),
+                FxBuildHasher.hash_one(&borrowed)
+            );
             assert!(indexmap::Equivalent::equivalent(&borrowed, &owned));
         }
 
