@@ -116,7 +116,6 @@ fn request(inner: &mut Inner, value: &Value) -> Result<Value, String> {
 }
 /// The snapshot without the editor's text and the unsaved files (`texts: false`): what a
 /// question about the run or the validation needs, without copying a large file each time.
-#[cfg(any(unix, test))]
 fn without_texts(snapshot: &Value) -> Value {
     match snapshot {
         Value::Object(fields) => Value::Object(
