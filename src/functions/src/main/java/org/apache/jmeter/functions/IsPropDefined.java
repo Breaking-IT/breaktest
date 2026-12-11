@@ -48,6 +48,12 @@ public class IsPropDefined extends AbstractFunction {
 
     private CompoundVariable[] values;
 
+    /**
+     * True when the single argument is static text, so the result depends only
+     * on the JMeter properties, never on the thread context.
+     */
+    private boolean stable;
+
     @Override
     public String execute(SampleResult previousResult, Sampler currentSampler)
             throws InvalidVariableException {
@@ -62,6 +68,12 @@ public class IsPropDefined extends AbstractFunction {
         checkParameterCount(parameters, MIN_PARAMETER_COUNT,
                 MAX_PARAMETER_COUNT);
         values = parameters.toArray(new CompoundVariable[parameters.size()]);
+        stable = values.length == 1 && values[0].isStatic();
+    }
+
+    @Override
+    public boolean isStable() {
+        return stable;
     }
 
     @Override

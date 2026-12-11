@@ -177,6 +177,31 @@ public class CompoundVariable implements Function {
         return dependencies;
     }
 
+    /**
+     * Returns whether this variable consists only of static text, i.e. it
+     * contains no function calls or variable references, so every execution
+     * returns the same value.
+     *
+     * @return true if all compiled components are static text
+     */
+    public boolean isStatic() {
+        return !isDynamic;
+    }
+
+    /**
+     * Returns the sole function component when this variable consists only of
+     * a single function call, or null otherwise (no component, plain text, or
+     * several components).
+     *
+     * @return the only {@link Function} component, or null
+     */
+    public Function singleFunction() {
+        if (compiledComponents.size() == 1 && compiledComponents.get(0) instanceof Function function) {
+            return function;
+        }
+        return null;
+    }
+
     @SuppressWarnings("unchecked") // clone will produce correct type
     public CompoundVariable getFunction() {
         CompoundVariable func = new CompoundVariable();

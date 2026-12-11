@@ -74,4 +74,25 @@ public interface Function {
      * @return List with brief descriptions for each parameter the function takes
      */
     List<String> getArgumentDesc();
+
+    /**
+     * Returns whether this function is stable, i.e. its result depends only on
+     * its own arguments and the JMeter properties, never on the thread context
+     * (previous result, current sampler, variables), and is not modified by
+     * {@link #setParameters(Collection)}.
+     * <p>
+     * A stable function may be evaluated without a thread context
+     * (i.e. {@code execute(null, null)}) and its result may be cached and
+     * shared between threads until the JMeter properties change
+     * (see {@link org.apache.jmeter.util.JMeterUtils#getPropertyVersion()}).
+     * <p>
+     * Functions returning volatile values (e.g. counters, timestamps, UUIDs)
+     * or reading variables should return {@code false}.
+     *
+     * @return true if the function result is stable, false otherwise;
+     *         defaults to false
+     */
+    default boolean isStable() {
+        return false;
+    }
 }

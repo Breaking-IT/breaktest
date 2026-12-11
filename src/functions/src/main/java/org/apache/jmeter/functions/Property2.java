@@ -66,6 +66,12 @@ public class Property2 extends AbstractFunction {
 
     private Object[] values;
 
+    /**
+     * True when all arguments are static text, so the result depends only on
+     * the JMeter properties, never on the thread context.
+     */
+    private boolean stable;
+
     public Property2() {
     }
 
@@ -91,6 +97,19 @@ public class Property2 extends AbstractFunction {
     public void setParameters(Collection<CompoundVariable> parameters) throws InvalidVariableException {
         checkParameterCount(parameters, MIN_PARAMETER_COUNT, MAX_PARAMETER_COUNT);
         values = parameters.toArray();
+        stable = true;
+        for (Object value : values) {
+            if (!((CompoundVariable) value).isStatic()) {
+                stable = false;
+                break;
+            }
+        }
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean isStable() {
+        return stable;
     }
 
     /** {@inheritDoc} */

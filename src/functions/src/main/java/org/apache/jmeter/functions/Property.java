@@ -62,6 +62,14 @@ public class Property extends AbstractFunction {
 
     private Object[] values;
 
+    /**
+     * True when this function has a single static argument and no side effects,
+     * so the result depends only on the JMeter properties.
+     * With a second (store-as) argument the function writes a variable and is
+     * therefore not stable.
+     */
+    private boolean stable;
+
     public Property() {
     }
 
@@ -93,6 +101,13 @@ public class Property extends AbstractFunction {
     public void setParameters(Collection<CompoundVariable> parameters) throws InvalidVariableException {
         checkParameterCount(parameters, MIN_PARAMETER_COUNT, MAX_PARAMETER_COUNT);
         values = parameters.toArray();
+        stable = parameters.size() == 1 && ((CompoundVariable) values[0]).isStatic();
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public boolean isStable() {
+        return stable;
     }
 
     /** {@inheritDoc} */

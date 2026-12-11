@@ -18,6 +18,8 @@
 package org.apache.jmeter.testelement.property;
 
 import org.apache.jmeter.engine.util.CompoundVariable;
+import org.apache.jmeter.functions.Function;
+import org.apache.jmeter.functions.InvalidVariableException;
 import org.apache.jmeter.testelement.TestElement;
 import org.apache.jmeter.threads.JMeterContext;
 import org.apache.jmeter.threads.JMeterContextService;
@@ -43,6 +45,32 @@ public class FunctionProperty extends AbstractProperty {
 
     private String overrideValue;
 
+    /**
+     * The single function held by {@link #function} when it is stable
+     * (see {@link Function#isStable()}), or null when the property does not
+     * hold exactly one stable function. Resolved at most once per instance.
+     */
+    private transient Function stableFunction;
+
+    /**
+     * Whether resolution of {@link #stableFunction} has been attempted.
+     */
+    private transient boolean stableFunctionResolved;
+
+    /**
+     * Cached result of {@link #stableFunction}, meaningful while
+     * {@link #stableCacheVersion} matches the current JMeter properties
+     * version. Written before {@link #stableCacheVersion}; read after it.
+     */
+    private volatile transient String stableCacheValue;
+
+    /**
+     * The {@link JMeterUtils#getPropertyVersion()} value at which
+     * {@link #stableCacheValue} was computed. A change of the JMeter properties
+     * (e.g. via {@code __setProperty}) invalidates the cached value.
+     */
+    private volatile transient long stableCacheVersion = -1L;
+
     public FunctionProperty(String name, CompoundVariable func) {
         super(name);
         function = func;
@@ -56,9 +84,17 @@ public class FunctionProperty extends AbstractProperty {
     public void setObjectValue(Object v) {
         if (v instanceof CompoundVariable compoundVariable && !isRunningVersion()) {
             function = compoundVariable;
+            resetStableCache();
         } else {
             overrideValue = v.toString();
         }
+    }
+
+    private void resetStableCache() {
+        stableFunction = null;
+        stableFunctionResolved = false;
+        stableCacheValue = null;
+        stableCacheVersion = -1L;
     }
 
     @Override
@@ -85,13 +121,14 @@ public class FunctionProperty extends AbstractProperty {
      * iteration) if the property is a running version. Otherwise, the raw
      * string representation of the function is provided.
      *
+     * <p>When the property holds a single stable function (see
+     * {@link Function#isStable()}), its result is cached across samples and
+     * threads, and invalidated when the JMeter properties change.</p>
+     *
      * @see JMeterProperty#getStringValue()
      */
     @Override
     public String getStringValue() {
-        JMeterContext ctx = JMeterContextService.getContext();// Expensive, so
-                                                                // do
-        // once
         if (!isRunningVersion() /*|| !ctx.isSamplingStarted()*/) {
             log.debug("Not running version, return raw function string");
             return function.getRawParameters();
@@ -100,6 +137,13 @@ public class FunctionProperty extends AbstractProperty {
         if (overrideValue != null) {
             return overrideValue;
         }
+        String stableValue = getStableValue();
+        if (stableValue != null) {
+            return stableValue;
+        }
+        JMeterContext ctx = JMeterContextService.getContext();// Expensive, so
+                                                                // do
+        // once
         if (!FUNCTION_CACHE_PER_ITERATION || !ctx.isSamplingStarted()) {
             return function.execute();
         }
@@ -114,6 +158,56 @@ public class FunctionProperty extends AbstractProperty {
         }
         return cacheValue;
 
+    }
+
+    /**
+     * Returns the cached result of a stable single function, computing and
+     * caching it when the JMeter properties changed since the last evaluation.
+     * <p>
+     * Stable functions ignore the thread context, so they are evaluated with a
+     * null context and the result may be shared between threads. The cache
+     * survives sample recovery; it is only invalidated by a change of the
+     * JMeter properties (see {@link JMeterUtils#getPropertyVersion()}).
+     *
+     * @return the cached function result, or null when the property does not
+     *         hold a single stable function
+     */
+    private String getStableValue() {
+        if (!stableFunctionResolved) {
+            stableFunctionResolved = true;
+            CompoundVariable func = function;
+            if (func != null) {
+                Function single = func.singleFunction();
+                if (single != null && single.isStable()) {
+                    stableFunction = single;
+                }
+            }
+        }
+        Function stableFunc = stableFunction;
+        if (stableFunc == null) {
+            return null;
+        }
+        long version = JMeterUtils.getPropertyVersion();
+        // Read the version before the value: the writer stores the value
+        // before the version, so a matching version guarantees a consistent
+        // value read.
+        if (version == stableCacheVersion) {
+            String cached = stableCacheValue;
+            if (cached != null) {
+                return cached;
+            }
+        }
+        try {
+            String value = stableFunc.execute(null, null);
+            stableCacheValue = value;
+            stableCacheVersion = version;
+            return value;
+        } catch (InvalidVariableException e) {
+            // Should not happen for a stable function; fall back to the
+            // regular evaluation path
+            log.debug("Stable function failed: {}", stableFunc.getReferenceKey(), e);
+            return null;
+        }
     }
 
     /**
@@ -149,6 +243,12 @@ public class FunctionProperty extends AbstractProperty {
         prop.overrideValue = overrideValue;
         prop.testIteration = testIteration;
         prop.function = function;
+        // The clone shares the same function, so it inherits the stable
+        // cache (still keyed by the properties version)
+        prop.stableFunction = stableFunction;
+        prop.stableFunctionResolved = stableFunctionResolved;
+        prop.stableCacheValue = stableCacheValue;
+        prop.stableCacheVersion = stableCacheVersion;
         return prop;
     }
 
@@ -159,5 +259,9 @@ public class FunctionProperty extends AbstractProperty {
     public void recoverRunningVersion(TestElement owner) {
         cacheValue = null;
         overrideValue = null;
+        // Note: the stable function cache is deliberately kept: a stable
+        // function result only changes when the JMeter properties change,
+        // which is tracked by the properties version, so the cached value
+        // survives sample recovery.
     }
 }
