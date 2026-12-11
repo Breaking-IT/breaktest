@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Analyze collapsed JFR stacks: inclusive/exclusive frame costs, idle split, cluster sums.
 
-Usage: analyze.py <collapsed-file> [--leaf-pattern RE] [--incl-pattern RE]
+Usage: analyze.py <collapsed-file> [--leaf=RE] [--incl=RE]
 """
+import argparse
 import re
-import sys
 from collections import Counter
+
 
 def load(path):
     stacks = []
@@ -20,15 +21,23 @@ def load(path):
             stacks.append((frames, count))
     return stacks
 
+
 def main():
-    path = sys.argv[1]
-    stacks = load(path)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path")
+    parser.add_argument("--incl", "--incl-pattern", action="append", default=[])
+    parser.add_argument("--leaf", "--leaf-pattern", action="append", default=[])
+    args = parser.parse_args()
+    stacks = load(args.path)
     total = sum(c for _, c in stacks)
-    # idle split
-    idle = sum(c for frames, c in stacks
-               if "cvwait" in " ".join(frames) or "kevent" in " ".join(frames))
-    busy = total - idle
-    print(f"total={total} busy={busy} idle(cvwait+kevent)={idle} ({idle/total:.1%})")
+    stacks = [(frames, count) for frames, count in stacks
+              if not any("cvwait" in frame or "kevent" in frame for frame in frames)]
+    busy = sum(count for _, count in stacks)
+    idle = total - busy
+    share = idle / total if total else 0
+    print(f"total={total} busy={busy} idle(cvwait+kevent)={idle} ({share:.1%})")
+    if not busy:
+        return
 
     # exclusive (leaf) counts
     leaf = Counter()
@@ -51,31 +60,26 @@ def main():
         "TestCompiler": re.compile(r"TestCompiler"),
         "socket read (native)": re.compile(r"socketRead|SocketInputStream"),
     }
+
+    def inclusive(pattern):
+        return sum(count for frames, count in stacks if any(pattern.search(f) for f in frames))
+
     print("\n== Cluster inclusive (share of busy) ==")
     for name, pat in clusters.items():
-        c = sum(c for frames, cnt in stacks for c in [cnt] if any(pat.search(f) for f in frames))
+        c = inclusive(pat)
         print(f"{c:6d} {c/busy:6.1%}busy  {name}")
 
-    # inclusive for a custom pattern
-    for arg in sys.argv[2:]:
-        if arg.startswith("--incl="):
-            pat = re.compile(arg[7:])
-            rows = Counter()
-            for frames, cnt in stacks:
-                if any(pat.search(f) for f in frames):
-                    rows["MATCH"] += cnt
-            print(f"\n== inclusive {arg[7:]} ==")
-            for k, v in rows.items():
-                print(f"{v:6d} {v/busy:6.1%}busy  {k}")
-        elif arg.startswith("--leaf="):
-            pat = re.compile(arg[7:])
-            rows = Counter()
-            for frames, cnt in stacks:
-                if pat.search(frames[-1]):
-                    rows[frames[-1]] += cnt
-            print(f"\n== exclusive leaf matching {arg[7:]} ==")
-            for k, v in rows.most_common(30):
-                print(f"{v:6d} {v/busy:6.1%}busy  {k}")
+    for pattern in args.incl:
+        count = inclusive(re.compile(pattern))
+        print(f"\n== inclusive {pattern} ==")
+        print(f"{count:6d} {count/busy:6.1%}busy  MATCH")
+    for pattern in args.leaf:
+        pat = re.compile(pattern)
+        print(f"\n== exclusive leaf matching {pattern} ==")
+        matches = [(frame, count) for frame, count in leaf.most_common() if pat.search(frame)]
+        for frame, count in matches[:30]:
+            print(f"{count:6d} {count/busy:6.1%}busy  {frame}")
+
 
 if __name__ == "__main__":
     main()
