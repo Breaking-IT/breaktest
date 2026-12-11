@@ -20,6 +20,7 @@ package org.apache.jmeter.functions;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.apache.jmeter.engine.util.CompoundVariable;
 import org.apache.jmeter.samplers.SampleResult;
@@ -48,11 +49,14 @@ public class IsPropDefined extends AbstractFunction {
 
     private CompoundVariable[] values;
 
-    /**
-     * True when the single argument is static text, so the result depends only
-     * on the JMeter properties, never on the thread context.
-     */
-    private boolean stable;
+    @Override
+    public Supplier<String> createEvaluator() {
+        if (getClass() != IsPropDefined.class) {
+            return null;
+        }
+        String key = values[0].getLiteralValue();
+        return key == null ? null : () -> Boolean.toString(JMeterUtils.getProperty(key) != null);
+    }
 
     @Override
     public String execute(SampleResult previousResult, Sampler currentSampler)
@@ -68,12 +72,6 @@ public class IsPropDefined extends AbstractFunction {
         checkParameterCount(parameters, MIN_PARAMETER_COUNT,
                 MAX_PARAMETER_COUNT);
         values = parameters.toArray(new CompoundVariable[parameters.size()]);
-        stable = values.length == 1 && values[0].isStatic();
-    }
-
-    @Override
-    public boolean isStable() {
-        return stable;
     }
 
     @Override

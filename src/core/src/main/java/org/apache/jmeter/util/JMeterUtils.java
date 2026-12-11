@@ -48,7 +48,6 @@ import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 import javax.swing.ImageIcon;
@@ -129,20 +128,6 @@ public class JMeterUtils implements UnitTestManager {
     private static final String ENGLISH_LANGUAGE = Locale.ENGLISH.getLanguage();
 
     private static volatile Properties appProperties;
-
-    private static final AtomicLong propertiesVersion = new AtomicLong();
-
-    /**
-     * Version counter, incremented whenever the JMeter properties change.
-     * Used by {@link org.apache.jmeter.testelement.property.FunctionProperty}
-     * to invalidate cached results of stable functions (e.g. {@code __P})
-     * when properties are modified at runtime (e.g. via {@code __setProperty}).
-     *
-     * @return the current version of the JMeter properties
-     */
-    public static long getPropertyVersion() {
-        return propertiesVersion.get();
-    }
 
     private static final CopyOnWriteArrayList<LocaleChangeListener> localeChangeListeners =
             new CopyOnWriteArrayList<>();
@@ -247,7 +232,6 @@ public class JMeterUtils implements UnitTestManager {
             }
         }
         appProperties = p;
-        propertiesVersion.incrementAndGet();
     }
 
     /**
@@ -951,9 +935,7 @@ public class JMeterUtils implements UnitTestManager {
      * @return the previous value of the property
      */
     public static Object setProperty(String propName, String propValue) {
-        Object previous = appProperties.setProperty(propName, propValue);
-        propertiesVersion.incrementAndGet();
-        return previous;
+        return appProperties.setProperty(propName, propValue);
     }
 
     /**

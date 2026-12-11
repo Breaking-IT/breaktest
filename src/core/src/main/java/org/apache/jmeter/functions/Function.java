@@ -19,6 +19,7 @@ package org.apache.jmeter.functions;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.apache.jmeter.engine.util.CompoundVariable;
 import org.apache.jmeter.samplers.SampleResult;
@@ -76,23 +77,13 @@ public interface Function {
     List<String> getArgumentDesc();
 
     /**
-     * Returns whether this function is stable, i.e. its result depends only on
-     * its own arguments and the JMeter properties, never on the thread context
-     * (previous result, current sampler, variables), and is not modified by
-     * {@link #setParameters(Collection)}.
-     * <p>
-     * A stable function may be evaluated without a thread context
-     * (i.e. {@code execute(null, null)}) and its result may be cached and
-     * shared between threads until the JMeter properties change
-     * (see {@link org.apache.jmeter.util.JMeterUtils#getPropertyVersion()}).
-     * <p>
-     * Functions returning volatile values (e.g. counters, timestamps, UUIDs)
-     * or reading variables should return {@code false}.
+     * Optionally prepare a direct evaluation of a standalone call after parameter binding.
+     * The evaluator may be shared across threads and must return the same non-null string
+     * as executing the call in the current context, including any runtime property changes.
      *
-     * @return true if the function result is stable, false otherwise;
-     *         defaults to false
+     * @return a thread-safe evaluator, or null to use normal function execution
      */
-    default boolean isStable() {
-        return false;
+    default Supplier<String> createEvaluator() {
+        return null;
     }
 }
