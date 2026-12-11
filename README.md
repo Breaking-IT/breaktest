@@ -133,7 +133,9 @@ Common options of `validate` and `run`: `--param NAME=VALUE` and `--param-file f
 browser flows too; see below),
 `--headed` (browser flows show their window, with full Chromium), `--viewport WxH` (the page
 size of every browser flow of the run, over its settings), `--users-per-browser N`
-(users sharing one browser bt starts, default 50), `--browser-endpoint ws://…` (Playwright
+(users sharing one browser bt starts, default 50), `--browser-low-memory` (reduce headless
+JavaScript memory use at a [possible CPU cost](docs/TYPESCRIPT.md#resource-use)),
+`--browser-endpoint ws://…` (Playwright
 browser servers elsewhere instead, which bt does not start; repeat it or give a comma list, or
 set `BT_BROWSER_ENDPOINT`),
 `--csv`, `--events`, `--control`, `--db-url`.

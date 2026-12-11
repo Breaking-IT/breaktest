@@ -41,6 +41,8 @@ pub struct Config {
     /// `--filmstrip`: a validation that shows every exchange also captures the frames of its
     /// pages.
     pub filmstrip: bool,
+    /// Reclaim discarded documents between iterations of a managed headless run.
+    pub low_memory: bool,
 }
 
 impl Config {
@@ -68,6 +70,7 @@ impl Config {
             viewport: None,
             network: None,
             filmstrip: false,
+            low_memory: false,
         })
     }
 
@@ -121,6 +124,9 @@ impl Config {
         // gives each page of a context without its own `userAgent` that identity.
         let mut options =
             serde_json::json!({ "context": context, "identity": settings.chrome_identity() });
+        if self.low_memory {
+            options["lowMemory"] = true.into();
+        }
         if let Some(filter) = request_filter(settings) {
             options["filter"] = filter;
         }

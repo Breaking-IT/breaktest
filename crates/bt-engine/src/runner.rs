@@ -216,6 +216,7 @@ fn browser_config(
         };
         let (count, warnings) =
             crate::browser::browsers_for(program, test, options.validate, launch.users_per_browser);
+        config.low_memory = launch.low_memory && !launch.headed && !options.validate;
         for warning in warnings {
             eprintln!("warning: {warning}");
         }

@@ -48,6 +48,8 @@ pub struct Launch {
     pub browsers: Option<PathBuf>,
     /// Full Chromium with a window, instead of the headless shell.
     pub headed: bool,
+    /// Favor lower renderer memory on managed headless runs.
+    pub low_memory: bool,
     /// Users sharing one browser; a run starts `ceil(browser users / this)` browsers.
     pub users_per_browser: u32,
     /// The address the servers listen on: loopback for a run.
@@ -66,6 +68,7 @@ impl Launch {
             package: package.into(),
             browsers: None,
             headed: false,
+            low_memory: false,
             users_per_browser: 50,
             host: "127.0.0.1".into(),
             port: 0,
@@ -245,13 +248,19 @@ fn spawn(
     count: usize,
     on_exit: Arc<dyn Fn(String) + Send + Sync>,
 ) -> Result<(Server, mpsc::Receiver<Started>), String> {
+    let mut args = launch.args.clone();
+    if launch.low_memory && !launch.headed {
+        // Keep young heaps small, but give allocation-heavy sites more room between
+        // collections than V8's optimize-for-size setting. Users already run in parallel.
+        args.push("--js-flags=--max-semi-space-size=4,--single-threaded-gc".into());
+    }
     let config = serde_json::json!({
         "package": launch.package,
         "headed": launch.headed,
         "host": launch.host,
         "port": port,
         "parent": std::process::id(),
-        "args": launch.args,
+        "args": args,
     });
     let mut command = Command::new(&launch.node);
     command

@@ -832,7 +832,7 @@ globalThis.__flowStart = (vu, main, iteration, phase, slotIteration) => {
         vu.__onError = options.onError || "stop";
         __flowPolicy(options.onError);
         // A browser flow's end waits, briefly, for the response bodies it still fetches.
-        const settled = run => browserFlows ? browserFlows.settle(vu, run) : run;
+        const settled = run => browserFlows ? browserFlows.settle(vu, run, phase === "iteration") : run;
         if (phase === "setup") return options.setup ? settled(Promise.resolve(options.setup(vu))) : Promise.resolve();
         if (phase === "teardown") return options.teardown ? settled(Promise.resolve(options.teardown(vu))) : Promise.resolve();
         return settled(Promise.resolve(main(vu))).catch(error=>{root.closed=true;throw error;});

@@ -31,6 +31,8 @@
         }
         sessions.set(vu, s = {
             vu, conn: null, browser: null, context: null, page: null, closed: undefined,
+            // Main-frame navigations of vu.page() since the last low-memory collection.
+            navigations: undefined,
             pending: Object.create(null), timers: new Map(), pumpRoot: null, waiting: false,
             // Request capture: open transactions and attempts, pages with a CDP session,
             // finished records not yet handed to the engine, body fetches under way, and the
@@ -463,10 +465,7 @@
             if (!capture.stream(ps.page, params.requestId)) ps.streams.delete(params.requestId);
         }
         if (ps.metrics && method === "Network.requestWillBeSent") onMetric(s, ps, method, params);
-        if (done.length) {
-            const flags = __browserCapture();
-            for (const r of done) if (r.start) emit(s, ps, r, flags);
-        }
+        for (const r of done) if (r.start) emit(s, ps, r, ps.flags);
     };
 
     // ---- WebSocket frames, in a validation ----
@@ -644,7 +643,9 @@
     let capturedPages = 0;
     const capturing = async (s, page, cdp, flags, filter) => {
         const prefix = flags & INSPECT ? `p${++capturedPages}:` : "";
-        const ps = {cdp, page: capture.page(undefined, filter, prefix), inspect: !!(flags & INSPECT)};
+        // A reset can hand the page only to a session with identical capture flags.
+        // Avoid crossing into Rust to rebuild the metric mask for every response.
+        const ps = {cdp, page: capture.page(undefined, filter, prefix), flags, inspect: !!(flags & INSPECT)};
         s.captures.add(ps);
         for (const event of capture.EVENTS) cdp.on(event, params => {
             try { onEvent(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
@@ -672,7 +673,8 @@
         if (flags & INSPECT) await cdp.send("Network.configureDurableMessages", buffers(flags)).catch(() => {});
         if (filter) await filtering(s, cdp, filter, true);
         if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps), statsOf(s, ps, page)]);
-        if (selectedMetrics(flags).length) await measure(s, ps);
+        const selected = selectedMetrics(flags);
+        if (selected.length) await measure(s, ps, selected);
         if (flags & FILMSTRIP) await filmstrip(s, ps, page);
         page.once("close", () => {
             s.captures.delete(ps);
@@ -1361,11 +1363,10 @@
     // FCP, DOMContentLoaded and Load together; the performance timeline LCP and CLS, one entry
     // type each; the interaction script INP. A run records the selected metrics; a validation
     // also shows what a mechanism that is on gives for nothing (all three lifecycle times).
-    const measure = async (s, ps) => {
-        const flags = __browserCapture(), selected = selectedMetrics(flags);
+    const measure = async (s, ps, selected) => {
         const lifecycle = selected.some(m => LIFECYCLE_METRICS.includes(m));
         const types = [selected.includes("LCP") && "largest-contentful-paint", selected.includes("CLS") && "layout-shift"].filter(Boolean);
-        ps.shown = new Set(flags & INSPECT && lifecycle ? [...selected, ...LIFECYCLE_METRICS] : selected);
+        ps.shown = new Set(ps.inspect && lifecycle ? [...selected, ...LIFECYCLE_METRICS] : selected);
         ps.metrics = metrics.page(ps.page.mainFrame);
         // While the session is reset for a new user, its page loads are no one's.
         ps.metrics.owner = () => s.resetting ? NO_ONE : owner(s) || outside(s);
@@ -1392,7 +1393,7 @@
         // An interaction's announcement; page stats' calls of their own binding are none.
         if (method === "Runtime.bindingCalled" && params.name === metrics.BINDING && metrics.outstanding(ps.metrics)) s.announced = __browserNow();
         // A validation names the largest contentful element, while it is still there.
-        if (method === "PerformanceTimeline.timelineEventAdded" && __browserCapture() & INSPECT) describe(ps, params.event);
+        if (method === "PerformanceTimeline.timelineEventAdded" && ps.inspect) describe(ps, params.event);
         if (out.length) send(s, ps, out);
     };
     const describe = (ps, e) => {
@@ -1509,12 +1510,16 @@
             return made;
         };
     };
+    // Busy renderers can keep several discarded documents. In low-memory mode, spread
+    // the cost of a full collection over multiple navigations. A slow or closing page
+    // must not hold up the next iteration indefinitely or turn a pass into a failure.
+    const GC_NAVIGATIONS = 9, GC_TIMEOUT = 1000;
     // The flow's end waits for body fetches still under way, at most BODY_TIMEOUT, so their
     // samples are recorded in the scope they ran in; before that, at most METRICS_WAIT for a
     // page load's lifecycle metrics or an interaction's entry still to come. A validation's
     // long frames come after their frame was presented: the last transaction's are waited
     // for first (`browser-stats.js`'s FLUSH), at most LONG_FRAME_SETTLE.
-    const settle = (vu, run) => {
+    const settle = (vu, run, iteration) => {
         const s = sessions.get(vu);
         if (!s) return run;
         const wait = async () => {
@@ -1524,6 +1529,11 @@
             if (s.metricPages.size && pendingMetrics(s)) await settleMetrics(s, METRICS_WAIT, true);
             if (s.fetching.size) { await Promise.allSettled([...s.fetching]); flush(s); }
             if ([...s.captures].some(ps => ps.film)) await settleFilm(s);
+            // Only between iterations, after any transaction and its page measurements.
+            if (iteration && s.navigations >= GC_NAVIGATIONS && s.page && !s.crashed && !s.page.isClosed()) {
+                s.navigations = 0;
+                await withTimeout(quietly(s, () => s.page.requestGC()), GC_TIMEOUT, "page collection").catch(() => {});
+            }
         };
         return run.then(async value => { await wait(); return value; }, async error => { await wait(); throw error; });
     };
@@ -1647,7 +1657,10 @@
         taintAll(s, context.debugger, "debugger", ["pausedDetails"]);
         taintOn(s, context.request, ["dispose"], "request");
         // The origins whose storage the reset clears: of every frame of the context's pages.
-        context.on("framenavigated", frame => visited(s, frame.url()));
+        context.on("framenavigated", frame => {
+            visited(s, frame.url());
+            if (s.navigations !== undefined && !s.resetting && frame === s.page?.mainFrame()) s.navigations++;
+        });
         context.on("page", page => { for (const frame of page.frames()) visited(s, frame.url()); });
     };
     const watchPage = (s, page) => {
@@ -1772,6 +1785,7 @@
         const browser = await connect(s);
         const options = JSON.parse(__browserOptions());
         const made = await own(() => browser.newContext(options.context));
+        if (options.lowMemory) s.navigations = 0;
         if (options.timeout !== undefined) made.setDefaultTimeout(options.timeout);
         if (options.navigationTimeout !== undefined) made.setDefaultNavigationTimeout(options.navigationTimeout);
         made.once("close", () => { if (s.context === made) { s.context = null; s.page = null; } });
@@ -1787,6 +1801,7 @@
         const made = await (await context(s)).newPage();
         if (s.page) { s.own.delete(s.page); s.own.delete(s.page.mainFrame()); }
         s.page = made;
+        if (s.navigations !== undefined) s.navigations = 0;
         s.crashed = false;
         watchPage(s, made);
         keepListeners(s, made);

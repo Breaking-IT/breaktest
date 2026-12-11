@@ -466,17 +466,7 @@ fn a_viewport_option_is_checked_and_says_when_it_has_no_effect() {
 }
 
 #[cfg(unix)]
-#[test]
-fn a_browser_flow_names_a_missing_node_and_full_chromium_for_headed() {
-    let site = HttpServer::ok();
-    let dir = TestDir::new("browser-preflight-node");
-    let plan = project(
-        &dir,
-        &site,
-        "const page = await vu.page();",
-        "{ flow: main, loops: 1 }",
-    );
-    // An install with only the headless shell.
+fn mock_headless_install(dir: &TestDir) -> PathBuf {
     let root = dir.join("install");
     let package = root.join(format!("playwright-{}/package", bt_engine::PLAYWRIGHT));
     std::fs::create_dir_all(&package).unwrap();
@@ -496,6 +486,68 @@ fn a_browser_flow_names_a_missing_node_and_full_chromium_for_headed() {
     let shell = root.join("ms-playwright/chromium_headless_shell-1");
     std::fs::create_dir_all(&shell).unwrap();
     std::fs::write(shell.join("INSTALLATION_COMPLETE"), "").unwrap();
+    root
+}
+
+#[cfg(unix)]
+#[test]
+fn low_memory_is_opt_in_and_only_changes_headless_launches() {
+    let dir = TestDir::new("browser-low-memory");
+    let root = mock_headless_install(&dir);
+    let node = dir.join("node");
+    // Record the launcher's config, then stop before a browser is needed.
+    bt_test_support::write_script(
+        &node,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo v22.0.0; exit 0; fi
+printf '%s' "$3" > "$CONFIG"
+echo '{"error":"recorded config"}'
+exit 1
+"#,
+    );
+    let args = |options: &[&str], env: Option<&str>| {
+        let config = dir.join("config.json");
+        let mut command = bt();
+        command.env_remove("BT_BROWSER_LOW_MEMORY");
+        if let Some(value) = env {
+            command.env("BT_BROWSER_LOW_MEMORY", value);
+        }
+        let output = command
+            .args(["browser", "serve"])
+            .args(options)
+            .env("BT_BROWSER_DIR", &root)
+            .env("BT_NODE", &node)
+            .env("BT_CHROMIUM_EXECUTABLE", &node)
+            .env("CONFIG", &config)
+            .output()
+            .unwrap();
+        assert!(
+            describe(&output).contains("recorded config"),
+            "{}",
+            describe(&output)
+        );
+        let config: Value = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
+        config["args"].clone()
+    };
+    let optimized = serde_json::json!(["--js-flags=--max-semi-space-size=4,--single-threaded-gc"]);
+    assert_eq!(args(&[], None), serde_json::json!([]));
+    assert_eq!(args(&["--browser-low-memory"], None), optimized);
+    assert_eq!(args(&[], Some("1")), optimized);
+    assert_eq!(args(&["--headed"], Some("1")), serde_json::json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_browser_flow_names_a_missing_node_and_full_chromium_for_headed() {
+    let site = HttpServer::ok();
+    let dir = TestDir::new("browser-preflight-node");
+    let plan = project(
+        &dir,
+        &site,
+        "const page = await vu.page();",
+        "{ flow: main, loops: 1 }",
+    );
+    let root = mock_headless_install(&dir);
     let validate = |envs: &[(&str, &Path)], extra: &[&str]| {
         let output = bt()
             .arg("validate")
@@ -833,8 +885,8 @@ fn a_validation_and_a_run_drive_the_browser_bt_starts() {
     );
     assert_eq!(row(&summary(&output), "Home document"), (2, 0));
     assert_eq!(row(&summary(&output), "GET /"), (0, 0));
-    // Two users per browser: two browsers for two users at one.
-    let output = run(&plan, &["--users-per-browser", "1"]);
+    // One user per browser, both launched with the headless memory option.
+    let output = run(&plan, &["--users-per-browser", "1", "--browser-low-memory"]);
     assert!(output.status.success(), "{}", describe(&output));
     assert!(
         lines(&output)
@@ -940,6 +992,44 @@ fn users_have_their_own_cookies_and_storage() {
         .collect();
     assert_eq!(cookies.len(), 2);
     assert_ne!(cookies[0], cookies[1]);
+}
+
+#[test]
+fn low_memory_collects_between_iterations_and_keeps_the_session() {
+    if !browser_installed("low_memory_collects_between_iterations_and_keeps_the_session") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-collect");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  if (!vu.state.visits) {
+    vu.state.visits = 0;
+    vu.state.collections = 0;
+    const collect = page.requestGC.bind(page);
+    page.requestGC = async () => {
+      await collect();
+      vu.state.collections++;
+      throw new Error('an optional collection failed');
+    };
+    await page.goto('/login?u=returning');
+  }
+  await vu.transaction('Visit', async () => {
+    for (let i = 0; i < 3; i++) await page.goto('/whoami');
+    if (await page.locator('#who').textContent() !== 'returning') throw new Error('lost cookie');
+    if (await page.evaluate(() => localStorage.getItem('u')) !== 'returning') throw new Error('lost storage');
+    const expected = vu.state.visits++ < 3 ? 0 : 1;
+    if (vu.state.collections !== expected) throw new Error('unexpected collection count ' + vu.state.collections);
+  });"#,
+        "{ flow: main, loops: 5, newUserEachIteration: false }",
+    );
+    let output = run(&plan, &["--browser-low-memory"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let result = summary(&output);
+    assert_eq!(row(&result, "Visit"), (5, 0), "{}", describe(&output));
+    assert_eq!(row(&result, "GET /whoami"), (15, 0));
 }
 
 #[test]
@@ -3015,10 +3105,17 @@ fn a_run_measures_the_browsers_bt_starts_and_not_one_elsewhere() {
     .unwrap();
     let served: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
     let endpoint = served["endpoints"][0].as_str().unwrap().to_owned();
-    let output = run(&plan, &["--browser-endpoint", &endpoint]);
+    let output = run(
+        &plan,
+        &["--browser-endpoint", &endpoint, "--browser-low-memory"],
+    );
     drop(serve.stdin.take());
     let _ = serve.wait();
     assert!(output.status.success(), "{}", describe(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--browser-low-memory has no effect with --browser-endpoint")
+    );
     let ticks = resource_ticks(&output);
     assert!(!ticks.is_empty(), "{}", describe(&output));
     for tick in &ticks {

@@ -35,9 +35,11 @@ bt run my-test --test load --browser-endpoint ws://browsers:9300/<id>,ws://brows
 
 `--browser-endpoint` (repeatable, or a comma list) and `BT_BROWSER_ENDPOINT` (a comma list)
 take `ws://` or `wss://` URLs. With an endpoint, bt starts nothing: it needs no Node and no
-`bt browser install`, and `--headed` and `--users-per-browser` have no effect (`--headed` warns).
-Nor do the browser flows' `http.hosts`, which bt passes to the browsers it starts as
-`--host-resolver-rules`: a run warns and names the switch to start that server's browser with
+`bt browser install`. The client options `--headed`, `--browser-low-memory` and
+`--users-per-browser` have no effect. Use `--headed` or `--browser-low-memory` on
+`bt browser serve` and choose the number of servers with `--count`.
+The browser flows' `http.hosts` also require a setting when starting the external browser.
+The run warns and prints the corresponding `--host-resolver-rules` switch
 (`chromium.launchServer({ args: ["--host-resolver-rules=MAP shop.test 10.0.0.5"] })`). The
 profile's `proxy` works with any server: it is a per-context option.
 `bt browser serve` prints one endpoint per server (`--format json`: `{"playwright", "endpoints"}`)
@@ -152,6 +154,43 @@ and 125–160 MB and the Node server about 0.2–0.3 cores; the rest is Chromium
 cost more (about 3.3 cores on Playwright's build). A smaller viewport and returning users
 (`newUserEachIteration: false`) lower the cost; request capture adds about 5% to the browser's
 CPU. Measure the site under test before setting capacity rules.
+
+### Lower memory use in headless Chromium
+
+`--browser-low-memory` (or `BT_BROWSER_LOW_MEMORY=1`) passes
+`--js-flags=--max-semi-space-size=4,--single-threaded-gc` to headless Chromium. These
+[V8 settings](https://chromium.googlesource.com/v8/v8/+/refs/heads/main/src/flags/flag-definitions.h)
+limit the space used for short-lived JavaScript objects and reduce background work during
+garbage collection. They set no hard limit on the browser's footprint. Collection can pause
+page scripts longer, so compare transaction timings before adopting this for a test.
+
+During a managed headless load run, bt also asks Playwright to collect garbage on
+`vu.page()` at the end of an iteration once that page has accumulated at least nine
+main-frame navigations. This lets a returning user release discarded documents while
+keeping cookies, storage and connections. The request happens after transactions finish
+and can add up to one second to the iteration. A failure to collect does not fail the flow.
+Validations and `bt browser serve` use only the V8 settings. With `--browser-endpoint`, set
+the option on the server. Headed launches ignore it.
+
+One comparison used Chromium 159 on macOS arm64 at 1280×720. Each user opened the
+[local shop](../tools/playwright-client/site.js), searched for a product and added it to
+the cart. The figures average the browser tree's physical footprint per user and total
+browser CPU from second 4 onward. Each pair ran concurrently on the same host.
+
+| Workload | Default memory | Low memory | Default CPU | Low-memory CPU |
+|---|---:|---:|---:|---:|
+| 6 returning users, 250 ms pauses, 70 s | 322 MB/user | 124 MB/user | 1.45 cores | 1.46 cores |
+| 6 returning users, 1 s pauses, 65 s | 170 MB/user | 106 MB/user | 0.47 cores | 0.46 cores |
+| 8 fresh users per iteration, 1 s pauses, 25 s | 84 MB/user | 81 MB/user | 0.91 cores | 0.87 cores |
+
+With 250 ms pauses, users completed 1,164 transactions by default and 1,155 with the option,
+with no errors. In the last ten seconds they averaged 427 and 131 MB/user respectively.
+With one-second pauses, both returning-user runs completed 354 transactions and 924
+requests with no errors.
+For capacity planning, measure over the expected session length and check how much work
+the users completed. A low CPU reading can also mean the browser was waiting.
+
+### Measuring browser resources
 
 What bt measures of the browsers it starts: every second, the CPU (`browser_cpu_percent`, 100%
 per logical CPU) and memory of the launchers and all processes below them, found again at each
