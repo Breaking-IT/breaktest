@@ -1,7 +1,7 @@
 // Playwright 1.65.1 client for bt's browser flows. Generated; do not edit.
 // Built by tools/playwright-client/build.sh from microsoft/playwright@bbd948344ea9a60bf1e6f125c02ca99b2b51593b
 // with esbuild 0.28.1.
-// sha256 of the rest of this file: 30e726939a2aec877fc884f88600e2d18cd2b3ce39facfdbe1ee199c44a80287
+// sha256 of the rest of this file: ba7b4dc439a3bf9333aa91971fed54f30734b84c05d76fea11373b609e4612f9
 /*
  * Playwright 1.65.1
  * Copyright (c) Microsoft Corporation.
@@ -10,7 +10,7 @@
  * file except in compliance with the License. You may obtain a copy of the License at
  * http://www.apache.org/licenses/LICENSE-2.0, or see tools/playwright-client/LICENSE and
  * NOTICE in the breaktest repository. Changed for bt: bundled with shims for Node APIs
- * (tools/playwright-client/shims) and wrapped in a factory function.
+ * (tools/playwright-client/shims), wrapped in a factory and patched for lazy network metadata.
  */
 globalThis.__btPlaywrightClient = function (setTimeout, clearTimeout, performance) {
 "use strict";
@@ -9984,7 +9984,6 @@ ${headers.join("\n")}`;
       this._redirectedFrom = _Request.fromNullable(initializer.redirectedFrom);
       if (this._redirectedFrom)
         this._redirectedFrom._redirectedTo = this;
-      this._provisionalHeaders = new RawHeaders(initializer.headers);
       this._timing = {
         startTime: 0,
         domainLookupStart: -1,
@@ -10042,7 +10041,7 @@ ${headers.join("\n")}`;
     headers() {
       if (this._fallbackOverrides.headers)
         return RawHeaders._fromHeadersObjectLossy(this._fallbackOverrides.headers).headers();
-      return this._provisionalHeaders.headers();
+      return (this._provisionalHeaders ??= new RawHeaders(this._initializer.headers)).headers();
     }
     async _actualHeaders() {
       if (this._fallbackOverrides.headers)
@@ -10432,8 +10431,7 @@ ${headers.join("\n")}`;
   var Response = class _Response extends ChannelOwner {
     constructor(parent, type, guid, initializer) {
       super(parent, type, guid, initializer);
-      this._finishedPromise = new ManualPromise();
-      this._provisionalHeaders = new RawHeaders(initializer.headers);
+      this._finished = false;
       this._request = Request.from(this._initializer.request);
       this._request._response = this;
       Object.assign(this._request._timing, this._initializer.timing);
@@ -10463,7 +10461,7 @@ ${headers.join("\n")}`;
      * @deprecated
      */
     headers() {
-      return this._provisionalHeaders.headers();
+      return (this._provisionalHeaders ??= new RawHeaders(this._initializer.headers)).headers();
     }
     async _actualHeaders() {
       if (!this._actualHeadersPromise) {
@@ -10485,8 +10483,16 @@ ${headers.join("\n")}`;
     async headerValues(name) {
       return (await this._actualHeaders()).getAll(name);
     }
+    _markFinished() {
+      this._finished = true;
+      this._finishedPromise?.resolve(null);
+      this._finishedPromise = void 0;
+    }
     async finished() {
-      return await this.request()._targetClosedScope().race(this._finishedPromise);
+      const done = this._finishedPromise ?? new ManualPromise();
+      if (this._finished) done.resolve(null);
+      else this._finishedPromise = done;
+      return await this.request()._targetClosedScope().race(done);
     }
     async body() {
       return (await this._channel.body({}, kNoTimeout)).binary;
@@ -12675,7 +12681,7 @@ ${value}`;
       if (page)
         page.emit(Events.Page.RequestFinished, request);
       if (response)
-        response._finishedPromise.resolve(null);
+        response._markFinished();
     }
     async _onRoute(route) {
       route._context = this;

@@ -1021,6 +1021,64 @@ fn users_have_their_own_cookies_and_storage() {
 }
 
 #[test]
+fn response_handles_keep_headers_timing_redirects_and_completion_across_iterations() {
+    if !browser_installed(
+        "response_handles_keep_headers_timing_redirects_and_completion_across_iterations",
+    ) {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-retained-response");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  if (!vu.state.saved) {
+    await page.setExtraHTTPHeaders({ 'X-Test-Header': 'original' });
+    const waiting = [];
+    page.once('response', response => {
+      waiting.push(response.finished(), response.finished());
+    });
+    const first = await page.goto('/whoami');
+    if (waiting.length !== 2 || (await Promise.all(waiting)).some(v => v !== null))
+      throw new Error('an early completion waiter failed');
+    if (await first.finished() !== null) throw new Error('repeat completion failed');
+    vu.state.saved = await page.goto('/hop');
+    await page.setExtraHTTPHeaders({ 'X-Test-Header': 'changed' });
+    for (let i = 0; i < 10; i++) await page.goto('/whoami');
+  } else {
+    await vu.transaction('Read retained response', async () => {
+      const response = vu.state.saved, request = response.request();
+      const from = request.redirectedFrom();
+      if (!from || !from.url().endsWith('/hop') || from.redirectedTo() !== request)
+        throw new Error('redirect chain lost');
+      if (await request.response() !== response || await response.finished() !== null)
+        throw new Error('response identity or completion lost');
+      if (request.headers()['x-test-header'] !== 'original' ||
+          (await request.allHeaders())['x-test-header'] !== 'original' ||
+          !response.headers()['content-type'].includes('text/html') ||
+          !(await response.headerValue('content-type')).includes('text/html'))
+        throw new Error('retained headers changed');
+      if (request.timing().responseEnd < 0) throw new Error('missing timing');
+    });
+  }"#,
+        "{ flow: main, loops: 2, newUserEachIteration: false }",
+    );
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let result = summary(&output);
+    assert_eq!(
+        row(&result, "Read retained response"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(row(&result, "GET /whoami"), (11, 0));
+    assert_eq!(row(&result, "GET /hop"), (1, 0));
+    assert_eq!(row(&result, "GET /shop"), (1, 0));
+}
+
+#[test]
 fn low_memory_collects_between_iterations_and_keeps_the_session() {
     if !browser_installed("low_memory_collects_between_iterations_and_keeps_the_session") {
         return;

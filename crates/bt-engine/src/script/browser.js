@@ -437,6 +437,13 @@
         if (frame) (frame.pending || (frame.pending = new Set())).add(fetch);
     }
     const onEvent = (s, ps, method, params) => {
+        // Data chunks never complete a request. Count the bytes and pass any
+        // streamed content on in the same listener, without a records array.
+        if (method === "Network.dataReceived") {
+            capture.feed(ps.page, method, params);
+            if (ps.streams?.size) onStream(s, ps, method, params);
+            return;
+        }
         const done = [];
         const started = capture.feed(ps.page, method, params, done);
         if (started) {
@@ -446,8 +453,10 @@
             started.allowedErrors = browserErrorRulesFor(s.vu.vars, started.url);
             // Chromium's wall clock beside its monotonic one, and the page's latest main
             // document: what a page-load mark is placed and counted by.
-            if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
-            if (started.document) ps.document = started.start;
+            if (ps.inspect) {
+                if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
+                if (started.document) ps.document = started.start;
+            }
             // The old document's last reading: its renderer process may go with it.
             if (started.document && ps.stats) statsRead(s, ps);
             if (started.document && ps.film) filmNavigates(s, ps, params.wallTime > 0 ? params.wallTime * 1000 : Date.now());
@@ -465,7 +474,10 @@
             if (!capture.stream(ps.page, params.requestId)) ps.streams.delete(params.requestId);
         }
         if (ps.metrics && method === "Network.requestWillBeSent") onMetric(s, ps, method, params);
-        for (const r of done) if (r.start) emit(s, ps, r, ps.flags);
+        for (const r of done) {
+            if (r.start) emit(s, ps, r, ps.flags);
+            if (r.stream) capture.releaseStream(ps.page, r);
+        }
     };
 
     // ---- WebSocket frames, in a validation ----
@@ -521,7 +533,7 @@
     // from its request on (`streamEarly`); its body stays available as any other's. What came
     // before that took effect (a server that answers at once, or a fetch that did not ask for
     // a stream) is not shown, and a warning says so.
-    const STREAM_EVENTS = ["Network.eventSourceMessageReceived", "Network.dataReceived"];
+    const STREAM_EVENTS = ["Network.eventSourceMessageReceived"];
     const ASKS_FOR_STREAM = /text\/event-stream/i;
     const streamEarly = (ps, e) => {
         if ((e.type !== "Fetch" && e.type !== "XHR") || e.redirectResponse) return;
@@ -535,6 +547,7 @@
     const follow = (s, ps, id) => {
         const r = capture.stream(ps.page, id);
         if (!r || !r.start || r.start.vu !== s.vu || r.ignored !== undefined || ps.streams.has(id)) return;
+        const name = r.name;
         const st = {key: capture.links(ps.page, r).requestId, events: 0};
         ps.streams.set(id, st);
         if (r.type === "eventsource") return;
@@ -548,14 +561,14 @@
             reply => {
                 const pending = st.pending;
                 st.pending = undefined;
-                if (!reply.bufferedData && st.missed) log.warn(`browser: the events of ${r.name} in its first ${st.missed} bytes are not shown: they came before bt could read them`);
+                if (!reply.bufferedData && st.missed) log.warn(`browser: the events of ${name} in its first ${st.missed} bytes are not shown: they came before bt could read them`);
                 read(s, ps, st, reply.bufferedData, undefined);
                 for (const [data, timestamp] of pending) read(s, ps, st, data, timestamp);
             },
             error => {
                 st.pending = undefined;
                 if (ps.streams.get(id) !== st) return;
-                log.warn(`browser: the events of ${r.name} are not shown: ${firstLine(error)}`);
+                log.warn(`browser: the events of ${name} are not shown: ${firstLine(error)}`);
                 streamEvent(s, ps, st, {dropped: true}, undefined);
             });
     };
@@ -645,7 +658,8 @@
         const prefix = flags & INSPECT ? `p${++capturedPages}:` : "";
         // A reset can hand the page only to a session with identical capture flags.
         // Avoid crossing into Rust to rebuild the metric mask for every response.
-        const ps = {cdp, page: capture.page(undefined, filter, prefix), flags, inspect: !!(flags & INSPECT)};
+        const inspect = !!(flags & INSPECT);
+        const ps = {cdp, page: capture.page(undefined, filter, prefix, inspect), flags, inspect};
         s.captures.add(ps);
         for (const event of capture.EVENTS) cdp.on(event, params => {
             try { onEvent(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
@@ -1376,15 +1390,18 @@
         });
         s.metricPages.add(ps);
         const calls = [];
-        // The Page domain says when a document commits (`frameNavigated`): every metric needs it.
-        calls.push(ps.cdp.send("Page.enable"));
+        // Every metric needs frameNavigated. In a validation marks and consoleOf
+        // have already enabled Page and Runtime on this same CDP session.
+        if (!ps.inspect) calls.push(ps.cdp.send("Page.enable"));
         if (lifecycle) calls.push(ps.cdp.send("Page.setLifecycleEventsEnabled", {enabled: true}));
         if (types.length) calls.push(ps.cdp.send("PerformanceTimeline.enable", {eventTypes: types}));
-        if (selected.includes("INP")) calls.push(
-            ps.cdp.send("Runtime.enable"),
-            ps.cdp.send("Runtime.addBinding", {name: metrics.BINDING, executionContextName: metrics.WORLD}),
-            ps.cdp.send("Page.addScriptToEvaluateOnNewDocument", {source: metrics.SCRIPT, worldName: metrics.WORLD, runImmediately: true}),
-        );
+        if (selected.includes("INP")) {
+            if (!ps.inspect) calls.push(ps.cdp.send("Runtime.enable"));
+            calls.push(
+                ps.cdp.send("Runtime.addBinding", {name: metrics.BINDING, executionContextName: metrics.WORLD}),
+                ps.cdp.send("Page.addScriptToEvaluateOnNewDocument", {source: metrics.SCRIPT, worldName: metrics.WORLD, runImmediately: true}),
+            );
+        }
         await Promise.all(calls);
     };
     const onMetric = (s, ps, method, params) => {

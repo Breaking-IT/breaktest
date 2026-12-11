@@ -12,7 +12,19 @@ committed and embedded in `bt`; building bt needs no Node.
   platform layer of its own: `build.sh` swaps these in by alias.
 - `build.sh`: bundles a Playwright checkout at the pinned release (see the variables at its top)
   with the pinned esbuild, and wraps it in a factory so its timers stay private.
+- `network.patch`: applied only to a temporary copy of the pinned client. Build the
+  provisional header indexes when a flow reads them and allocate a response completion
+  promise only when a flow waits for it. Keep the protocol and the lifetime of request
+  and response handles unchanged. Review this patch when updating Playwright.
 - `launch-server.js`, `site.js`: a browser server and a small test site for local checks.
+- `benchmark-retention.js`: replay 5,000 navigation request/response pairs through the
+  embedded client, keeping every handle live. Compare the JS heap of two bundles in
+  separate Node processes. For end-to-end memory and CPU, use the [shop benchmark](../../docs/BROWSER-SERVERS.md#reproducing-the-comparison).
+
+    ```sh
+    node --expose-gc tools/playwright-client/benchmark-retention.js /path/to/previous-bundle.js
+    node --expose-gc tools/playwright-client/benchmark-retention.js
+    ```
 
 To rebuild after changing the version (also in `crates/bt-engine/src/browser/version.rs`):
 

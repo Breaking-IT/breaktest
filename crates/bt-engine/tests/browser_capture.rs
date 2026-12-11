@@ -45,6 +45,32 @@ fn translate() -> Value {
     serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap()
 }
 
+#[test]
+fn load_capture_keeps_every_sample_and_error_detail_without_validation_metadata() {
+    let driver = format!(
+        r#"(() => {{
+            const read = (f, inspect) => {{
+                const p = __btCapture.page(f.mainFrame, undefined, "", inspect);
+                const done = [];
+                for (const e of f.events)
+                    __btCapture.feed(p, e.method, e.params, e.method === "Network.dataReceived" ? undefined : done);
+                if (!inspect && done.some(r => r.cookies || (r.initiator && r.initiator.type !== "preflight")))
+                    throw new Error("validation metadata retained");
+                return done.map(r => [r.sample, __btCapture.details(r)]);
+            }};
+            const out = {{}};
+            for (const [name, f] of Object.entries({EVENTS}))
+                out[name] = [read(f, true), read(f, false)];
+            return JSON.stringify(out);
+        }})()"#
+    );
+    let source = format!("{}\n{driver}", bt_engine::testing::BROWSER_CAPTURE);
+    let out: Value = serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap();
+    for (name, pair) in out.as_object().unwrap() {
+        assert_eq!(pair[0], pair[1], "{name}");
+    }
+}
+
 fn records<'a>(all: &'a Value, sequence: &str) -> &'a Vec<Value> {
     all[sequence]["records"].as_array().unwrap()
 }
@@ -921,7 +947,13 @@ fn an_event_stream_is_a_record_at_its_response_and_its_end_is_none() {
                 for (const e of f.events) {{
                     const before = done.length;
                     __btCapture.feed(page, e.method, e.params, done);
-                    for (const r of done.slice(before)) followed[r.id] = {{pushedAt: e.method, stream: __btCapture.stream(page, r.id) === r}};
+                    for (const r of done.slice(before)) {{
+                        followed[r.id] = {{pushedAt: e.method, stream: __btCapture.stream(page, r.id) === r}};
+                        if (r.stream) {{
+                            __btCapture.releaseStream(page, r);
+                            if (__btCapture.stream(page, r.id) === r) throw new Error("handshake retained");
+                        }}
+                    }}
                 }}
                 out[name] = {{
                     open: page.requests.size, streams: page.streams.size, waiting: page.waiting.size,

@@ -2180,13 +2180,13 @@ fn validation_events_mark_the_page_loads_of_their_transaction() {
                 .browser_endpoint(&server.url),
         )
         .unwrap();
-        // Once for the marks, once for the page metrics.
+        // The marks and page metrics share one Page subscription.
         let enabled = server
             .methods("send")
             .iter()
             .filter(|m| m["params"]["method"] == "Page.enable")
             .count();
-        assert_eq!(enabled, 2);
+        assert_eq!(enabled, 1);
         return;
     }
     let events = child_output("validation_events_mark_the_page_loads_of_their_transaction");
@@ -2510,6 +2510,11 @@ fn page_stats_and_the_inp_script_keep_to_their_own_binding() {
         )
         .unwrap();
         assert_eq!(summary.script_errors, 0);
+        // The console and INP share Runtime on the same session.
+        let sent = sent_methods(&server);
+        for domain in ["Network.enable", "Page.enable", "Runtime.enable"] {
+            assert_eq!(sent.iter().filter(|m| *m == domain).count(), 1, "{sent:?}");
+        }
         let mut bindings: Vec<String> = sent_params(&server, "Runtime.addBinding")
             .iter()
             .map(|p| {
