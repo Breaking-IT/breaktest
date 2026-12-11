@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import org.apache.jmeter.functions.Function;
 import org.apache.jmeter.functions.InvalidVariableException;
@@ -56,6 +57,7 @@ public class CompoundVariable implements Function {
     private boolean isDynamic;
 
     private String permanentResults;
+    private Supplier<String> evaluator;
 
     // Type is ArrayList, so we can use ArrayList#clone
     private ArrayList<Object> compiledComponents = new ArrayList<>();
@@ -109,7 +111,23 @@ public class CompoundVariable implements Function {
         }
     }
 
+    /**
+     * @return the parsed literal (including unescaped delimiters), or null for a dynamic expression
+     */
+    public String getLiteralValue() {
+        if (getClass() != CompoundVariable.class || isDynamic) {
+            return null;
+        }
+        if (compiledComponents.isEmpty()) {
+            return "";
+        }
+        return compiledComponents.size() == 1 && compiledComponents.get(0) instanceof String text ? text : null;
+    }
+
     public String execute() {
+        if (evaluator != null) {
+            return evaluator.get();
+        }
         if (isDynamic || permanentResults == null) {
             JMeterContext context = JMeterContextService.getContext();
             SampleResult previousResult = context.getPreviousResult();
@@ -184,6 +202,7 @@ public class CompoundVariable implements Function {
         func.rawParameters = rawParameters;
         func.hasFunction = hasFunction;
         func.isDynamic = isDynamic;
+        func.evaluator = evaluator;
         return func;
     }
 
@@ -197,6 +216,7 @@ public class CompoundVariable implements Function {
         // TODO should this also clear isDynamic, rawParameters, permanentResults?
         hasFunction = false;
         compiledComponents.clear();
+        evaluator = null;
     }
 
     public void setParameters(String parameters) throws InvalidVariableException {
@@ -206,6 +226,8 @@ public class CompoundVariable implements Function {
         }
 
         compiledComponents = functionParser.compileString(parameters);
+        evaluator = getClass() == CompoundVariable.class && compiledComponents.size() == 1
+                && compiledComponents.get(0) instanceof Function function ? function.createEvaluator() : null;
         if (compiledComponents.size() > 1 || !(compiledComponents.get(0) instanceof String)) {
             hasFunction = true;
         }

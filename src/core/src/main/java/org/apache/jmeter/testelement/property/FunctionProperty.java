@@ -89,10 +89,7 @@ public class FunctionProperty extends AbstractProperty {
      */
     @Override
     public String getStringValue() {
-        JMeterContext ctx = JMeterContextService.getContext();// Expensive, so
-                                                                // do
-        // once
-        if (!isRunningVersion() /*|| !ctx.isSamplingStarted()*/) {
+        if (!isRunningVersion()) {
             log.debug("Not running version, return raw function string");
             return function.getRawParameters();
         }
@@ -100,7 +97,11 @@ public class FunctionProperty extends AbstractProperty {
         if (overrideValue != null) {
             return overrideValue;
         }
-        if (!FUNCTION_CACHE_PER_ITERATION || !ctx.isSamplingStarted()) {
+        if (!FUNCTION_CACHE_PER_ITERATION) {
+            return function.execute();
+        }
+        JMeterContext ctx = JMeterContextService.getContext();
+        if (!ctx.isSamplingStarted()) {
             return function.execute();
         }
         log.debug("Running version, executing function");

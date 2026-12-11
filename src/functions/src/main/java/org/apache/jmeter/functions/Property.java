@@ -20,6 +20,7 @@ package org.apache.jmeter.functions;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.apache.jmeter.engine.util.CompoundVariable;
 import org.apache.jmeter.samplers.SampleResult;
@@ -60,23 +61,32 @@ public class Property extends AbstractFunction {
         desc.add(JMeterUtils.getResString("property_default_param")); //$NON-NLS-1$
     }
 
-    private Object[] values;
+    private CompoundVariable[] values;
 
     public Property() {
+    }
+
+    @Override
+    public Supplier<String> createEvaluator() {
+        if (getClass() != Property.class || values.length != 1) {
+            return null;
+        }
+        String key = values[0].getLiteralValue();
+        return key == null ? null : () -> JMeterUtils.getPropDefault(key, key);
     }
 
     /** {@inheritDoc} */
     @Override
     public String execute(SampleResult previousResult, Sampler currentSampler)
             throws InvalidVariableException {
-        String propertyName = ((CompoundVariable) values[0]).execute();
+        String propertyName = values[0].execute();
         String propertyDefault = propertyName;
         if (values.length > 2) { // We have a 3rd parameter
-            propertyDefault = ((CompoundVariable) values[2]).execute();
+            propertyDefault = values[2].execute();
         }
         String propertyValue = JMeterUtils.getPropDefault(propertyName, propertyDefault);
         if (values.length > 1) {
-            String variableName = ((CompoundVariable) values[1]).execute();
+            String variableName = values[1].execute();
             if (!variableName.isEmpty()) {// Allow for empty name
                 final JMeterVariables variables = getVariables();
                 if (variables != null) {
@@ -92,7 +102,7 @@ public class Property extends AbstractFunction {
     @Override
     public void setParameters(Collection<CompoundVariable> parameters) throws InvalidVariableException {
         checkParameterCount(parameters, MIN_PARAMETER_COUNT, MAX_PARAMETER_COUNT);
-        values = parameters.toArray();
+        values = parameters.toArray(CompoundVariable[]::new);
     }
 
     /** {@inheritDoc} */

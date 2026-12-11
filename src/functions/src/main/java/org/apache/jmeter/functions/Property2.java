@@ -20,6 +20,7 @@ package org.apache.jmeter.functions;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.apache.jmeter.engine.util.CompoundVariable;
 import org.apache.jmeter.samplers.SampleResult;
@@ -64,20 +65,30 @@ public class Property2 extends AbstractFunction {
         desc.add(JMeterUtils.getResString("property_default_param")); //$NON-NLS-1$
     }
 
-    private Object[] values;
+    private CompoundVariable[] values;
 
     public Property2() {
+    }
+
+    @Override
+    public Supplier<String> createEvaluator() {
+        if (getClass() != Property2.class) {
+            return null;
+        }
+        String key = values[0].getLiteralValue();
+        String fallback = values.length == 1 ? "1" : values[1].getLiteralValue();
+        return key == null || fallback == null ? null : () -> JMeterUtils.getPropDefault(key, fallback);
     }
 
     /** {@inheritDoc} */
     @Override
     public String execute(SampleResult previousResult, Sampler currentSampler)
             throws InvalidVariableException {
-        String propertyName = ((CompoundVariable) values[0]).execute();
+        String propertyName = values[0].execute();
 
         String propertyDefault = "1"; //$NON-NLS-1$
         if (values.length > 1) { // We have a default
-            propertyDefault = ((CompoundVariable) values[1]).execute();
+            propertyDefault = values[1].execute();
         }
 
         String propertyValue = JMeterUtils.getPropDefault(propertyName, propertyDefault);
@@ -90,7 +101,7 @@ public class Property2 extends AbstractFunction {
     @Override
     public void setParameters(Collection<CompoundVariable> parameters) throws InvalidVariableException {
         checkParameterCount(parameters, MIN_PARAMETER_COUNT, MAX_PARAMETER_COUNT);
-        values = parameters.toArray();
+        values = parameters.toArray(CompoundVariable[]::new);
     }
 
     /** {@inheritDoc} */

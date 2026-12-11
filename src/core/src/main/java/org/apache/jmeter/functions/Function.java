@@ -19,6 +19,7 @@ package org.apache.jmeter.functions;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.apache.jmeter.engine.util.CompoundVariable;
 import org.apache.jmeter.samplers.SampleResult;
@@ -74,4 +75,15 @@ public interface Function {
      * @return List with brief descriptions for each parameter the function takes
      */
     List<String> getArgumentDesc();
+
+    /**
+     * Optionally prepare a direct evaluation of a standalone call after parameter binding.
+     * The evaluator may be shared across threads and must return the same non-null string
+     * as executing the call in the current context, including any runtime property changes.
+     *
+     * @return a thread-safe evaluator, or null to use normal function execution
+     */
+    default Supplier<String> createEvaluator() {
+        return null;
+    }
 }
