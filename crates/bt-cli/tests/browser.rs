@@ -491,7 +491,7 @@ fn mock_headless_install(dir: &TestDir) -> PathBuf {
 
 #[cfg(unix)]
 #[test]
-fn low_memory_is_opt_in_and_only_changes_headless_launches() {
+fn low_memory_defaults_to_managed_headless_runs_only() {
     let dir = TestDir::new("browser-low-memory");
     let root = mock_headless_install(&dir);
     let node = dir.join("node");
@@ -505,15 +505,31 @@ echo '{"error":"recorded config"}'
 exit 1
 "#,
     );
-    let args = |options: &[&str], env: Option<&str>| {
+    let site = HttpServer::ok();
+    let plan = project(
+        &dir,
+        &site,
+        "const page = await vu.page();",
+        "{ flow: main, loops: 1 }",
+    );
+    let args = |mode: &str, options: &[&str], env: Option<&str>| {
         let config = dir.join("config.json");
         let mut command = bt();
         command.env_remove("BT_BROWSER_LOW_MEMORY");
         if let Some(value) = env {
             command.env("BT_BROWSER_LOW_MEMORY", value);
         }
+        command.env_remove("BT_BROWSER_ENDPOINT");
+        match mode {
+            "serve" => command.args(["browser", "serve"]),
+            "run" => command
+                .arg("run")
+                .arg(&plan)
+                .args(["--test", "load", "--no-db"]),
+            "validate" => command.arg("validate").arg(&plan),
+            _ => unreachable!(),
+        };
         let output = command
-            .args(["browser", "serve"])
             .args(options)
             .env("BT_BROWSER_DIR", &root)
             .env("BT_NODE", &node)
@@ -530,10 +546,20 @@ exit 1
         config["args"].clone()
     };
     let optimized = serde_json::json!(["--js-flags=--max-semi-space-size=4,--single-threaded-gc"]);
-    assert_eq!(args(&[], None), serde_json::json!([]));
-    assert_eq!(args(&["--browser-low-memory"], None), optimized);
-    assert_eq!(args(&[], Some("1")), optimized);
-    assert_eq!(args(&["--headed"], Some("1")), serde_json::json!([]));
+    let normal = serde_json::json!([]);
+    assert_eq!(args("run", &[], None), optimized);
+    assert_eq!(
+        args("run", &["--browser-low-memory=false"], Some("1")),
+        normal
+    );
+    assert_eq!(args("run", &[], Some("0")), normal);
+    assert_eq!(args("run", &["--browser-low-memory"], Some("0")), optimized);
+    assert_eq!(args("run", &["--headed"], None), normal);
+    assert_eq!(args("validate", &[], None), normal);
+    assert_eq!(args("serve", &[], None), normal);
+    assert_eq!(args("serve", &["--browser-low-memory"], None), optimized);
+    assert_eq!(args("serve", &[], Some("1")), optimized);
+    assert_eq!(args("serve", &["--headed"], Some("1")), normal);
 }
 
 #[cfg(unix)]
@@ -1015,6 +1041,10 @@ fn low_memory_collects_between_iterations_and_keeps_the_session() {
       throw new Error('an optional collection failed');
     };
     await page.goto('/login?u=returning');
+    // Same-document navigations should not cause an early collection.
+    await page.evaluate(() => {
+      for (let i = 0; i < 10; i++) history.pushState({}, '', '#' + i);
+    });
   }
   await vu.transaction('Visit', async () => {
     for (let i = 0; i < 3; i++) await page.goto('/whoami');
@@ -1025,7 +1055,7 @@ fn low_memory_collects_between_iterations_and_keeps_the_session() {
   });"#,
         "{ flow: main, loops: 5, newUserEachIteration: false }",
     );
-    let output = run(&plan, &["--browser-low-memory"]);
+    let output = run(&plan, &[]);
     assert!(output.status.success(), "{}", describe(&output));
     let result = summary(&output);
     assert_eq!(row(&result, "Visit"), (5, 0), "{}", describe(&output));

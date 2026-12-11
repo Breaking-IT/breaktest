@@ -640,7 +640,7 @@ fn execute(
     let mut browser_launch = None;
     if let Some(id) = browser_flow(&program, target.test.as_deref(), flow.as_deref()) {
         if browser_endpoints.is_empty() {
-            match target.browser.launch(target.users_per_browser) {
+            match target.browser.launch(target.users_per_browser, !validate) {
                 Ok(launch) => browser_launch = Some(launch),
                 Err(message) => {
                     eprintln!(
@@ -656,7 +656,7 @@ fn execute(
                     "warning: --headed has no effect with --browser-endpoint: the browser server decides"
                 );
             }
-            if target.browser.low_memory {
+            if target.browser.low_memory == Some(true) {
                 eprintln!(
                     "warning: --browser-low-memory has no effect with --browser-endpoint: set it on the browser server"
                 );

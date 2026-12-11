@@ -157,38 +157,61 @@ CPU. Measure the site under test before setting capacity rules.
 
 ### Lower memory use in headless Chromium
 
-`--browser-low-memory` (or `BT_BROWSER_LOW_MEMORY=1`) passes
-`--js-flags=--max-semi-space-size=4,--single-threaded-gc` to headless Chromium. These
-[V8 settings](https://chromium.googlesource.com/v8/v8/+/refs/heads/main/src/flags/flag-definitions.h)
-limit the space used for short-lived JavaScript objects and reduce background work during
-garbage collection. They set no hard limit on the browser's footprint. Collection can pause
-page scripts longer, so compare transaction timings before adopting this for a test.
+By default, `bt run` passes `--js-flags=--max-semi-space-size=4,--single-threaded-gc`
+to headless Chromium instances it starts. These settings limit the space used for
+short-lived JavaScript objects and reduce parallel work during garbage collection.
+They set no hard limit on the browser's footprint. Collection can pause page scripts
+longer. To compare with Chromium's usual behavior, use `--browser-low-memory=false`
+or `BT_BROWSER_LOW_MEMORY=0`.
 
-During a managed headless load run, bt also asks Playwright to collect garbage on
-`vu.page()` at the end of an iteration once that page has accumulated at least nine
-main-frame navigations. This lets a returning user release discarded documents while
-keeping cookies, storage and connections. The request happens after transactions finish
-and can add up to one second to the iteration. A failure to collect does not fail the flow.
-Validations and `bt browser serve` use only the V8 settings. With `--browser-endpoint`, set
-the option on the server. Headed launches ignore it.
+After at least nine main page loads on `vu.page()`, bt asks Playwright to collect
+garbage at the end of the iteration. The counter advances on `DOMContentLoaded`,
+so changes to the URL within a document do not count. This lets a returning user
+release discarded documents while keeping cookies, storage and connections. The
+request happens after transactions finish and can add up to one second to the iteration.
+A failure to collect does not fail the flow.
 
-One comparison used Chromium 159 on macOS arm64 at 1280×720. Each user opened the
-[local shop](../tools/playwright-client/site.js), searched for a product and added it to
-the cart. The figures average the browser tree's physical footprint per user and total
-browser CPU from second 4 onward. Each pair ran concurrently on the same host.
+For `bt validate` and `bt browser serve`, use `--browser-low-memory` or
+`BT_BROWSER_LOW_MEMORY=1` to opt in to the V8 settings alone. With `--browser-endpoint`,
+configure the server. Headed launches ignore the option.
 
-| Workload | Default memory | Low memory | Default CPU | Low-memory CPU |
-|---|---:|---:|---:|---:|
-| 6 returning users, 250 ms pauses, 70 s | 322 MB/user | 124 MB/user | 1.45 cores | 1.46 cores |
-| 6 returning users, 1 s pauses, 65 s | 170 MB/user | 106 MB/user | 0.47 cores | 0.46 cores |
-| 8 fresh users per iteration, 1 s pauses, 25 s | 84 MB/user | 81 MB/user | 0.91 cores | 0.87 cores |
+On one macOS arm64 host with Chromium 159, the local shop benchmark below gave
+the following results for returning users. Each case ran separately with a 1280×720
+viewport, five new users per second and 60 seconds at the target count. The table
+averages browser processes including Node, sampled once a second from two seconds
+after ramp-up until the last regular tick. It excludes the load generator and shop.
 
-With 250 ms pauses, users completed 1,164 transactions by default and 1,155 with the option,
-with no errors. In the last ten seconds they averaged 427 and 131 MB/user respectively.
-With one-second pauses, both returning-user runs completed 354 transactions and 924
-requests with no errors.
-For capacity planning, measure over the expected session length and check how much work
-the users completed. A low CPU reading can also mean the browser was waiting.
+| Users | Usual GC | Low memory | Usual CPU | Low-memory CPU |
+|---:|---:|---:|---:|---:|
+| 50 | 7.28 GB | 3.72 GB | 3.54 cores | 3.65 cores |
+| 100 | 15.12 GB | 7.40 GB | 7.58 cores | 7.82 cores |
+
+All four runs finished with zero errors. With 100 users, the usual settings completed
+6,047 transactions and low-memory mode completed 6,044. These results depend on the
+site and session length. Fresh users that discard their context after each iteration
+can see much smaller savings.
+
+#### Reproducing the comparison
+
+Run `node tools/playwright-client/site.js 8080` from the repository root. In another
+terminal, run the [benchmark](../tools/playwright-client/benchmark) one case at a time.
+Each user browses the shop, searches for a product and adds it to the cart. The user
+keeps the session between iterations and pauses for one second after each transaction.
+
+```sh
+for users in 50 100; do
+    ramp=$((users / 5))
+    for mode in false true; do
+        bt run tools/playwright-client/benchmark --test load --no-db --events \
+            --workers 8 --users "$users" --ramp-up "${ramp}s" --duration "$((ramp + 60))s" \
+            --browser-low-memory="$mode" > "shop-$users-$mode.jsonl"
+    done
+done
+```
+
+Compare the [browser resource samples](#measuring-browser-resources) at full load.
+Check transaction counts, error counts and latency percentiles in the final summary
+as well. A low CPU reading can also mean the browser was waiting.
 
 ### Measuring browser resources
 

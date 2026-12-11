@@ -1657,16 +1657,18 @@
         taintAll(s, context.debugger, "debugger", ["pausedDetails"]);
         taintOn(s, context.request, ["dispose"], "request");
         // The origins whose storage the reset clears: of every frame of the context's pages.
-        context.on("framenavigated", frame => {
-            visited(s, frame.url());
-            if (s.navigations !== undefined && !s.resetting && frame === s.page?.mainFrame()) s.navigations++;
-        });
+        context.on("framenavigated", frame => visited(s, frame.url()));
         context.on("page", page => { for (const frame of page.frames()) visited(s, frame.url()); });
     };
     const watchPage = (s, page) => {
         taintOn(s, page, PAGE_TAINTS, "page");
         taintAll(s, page.coverage, "coverage");
         taintAll(s, page.screencast, "screencast", ["stop", "hideActions", "hideOverlays"]);
+        // A history or fragment change fires framenavigated without discarding a
+        // document. Count main page loads only, using Playwright's existing events.
+        if (s.navigations !== undefined) page.on("domcontentloaded", () => {
+            if (!s.resetting && s.page === page) s.navigations++;
+        });
         page.once("crash", () => { if (s.page === page) s.crashed = true; });
         for (const frame of page.frames()) visited(s, frame.url());
     };
