@@ -5792,6 +5792,10 @@ await vu.transaction('Locators', async () => {
   await expect(page.locator('#later')).toHaveText('Saved');
   const sum = await page.evaluate(([a, b]) => a + b, [20, 22]);
   if (sum !== 42) throw new Error('bad eval: ' + sum);
+  // Interleave small replies with a result spanning several Chromium pipe reads.
+  const values = ['before', 'é漢🚀'.repeat(32000), 'after'];
+  const replies = await Promise.all(values.map(value => page.evaluate(x => x, value)));
+  if (replies.some((v, i) => v !== values[i])) throw new Error('damaged evaluation result');
 });
 await vu.transaction('Interrupted action', async () => {
   await page.close();
