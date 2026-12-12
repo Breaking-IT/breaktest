@@ -518,6 +518,38 @@ fn filtered(name: &str, events: Option<&str>, block: &[&str], ignore: &[&str]) -
 }
 
 #[test]
+fn raw_request_headers_can_arrive_after_a_redirect_or_loading_finished() {
+    // Both hops use the same id. Delay the raw headers until after the next hop
+    // starts and the final response finishes, preserving their own event order.
+    let fixtures: Value = serde_json::from_str(EVENTS).unwrap();
+    let events = fixtures["redirect"]["events"].as_array().unwrap();
+    let id = &events[0]["params"]["requestId"];
+    let hops: Vec<_> = events
+        .iter()
+        .filter(|e| &e["params"]["requestId"] == id)
+        .collect();
+    let replay = |events: &[&Value]| {
+        let json = serde_json::to_string(events).unwrap();
+        filtered("", Some(&json), &[], &[])
+    };
+    let expected = replay(&hops);
+    assert_eq!(expected["records"].as_array().unwrap().len(), 2);
+    assert_eq!(expected["held"], serde_json::json!([0, 0, 0, 0]));
+    let mut during_redirect = hops.clone();
+    assert_eq!(hops[1]["method"], "Network.requestWillBeSentExtraInfo");
+    assert_eq!(hops[2]["method"], "Network.requestWillBeSent");
+    during_redirect.swap(1, 2);
+    assert_eq!(replay(&during_redirect), expected);
+
+    let (mut delayed, extra): (Vec<_>, Vec<_>) = hops
+        .into_iter()
+        .partition(|e| !e["method"].as_str().unwrap().ends_with("ExtraInfo"));
+    assert_eq!(extra.len(), 4);
+    delayed.extend(extra);
+    assert_eq!(replay(&delayed), expected);
+}
+
+#[test]
 fn ignored_subresources_give_no_record_and_leave_nothing_behind() {
     let all = translate();
     let every = names(records(&all, "journey"));

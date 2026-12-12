@@ -421,9 +421,10 @@ globalThis.__btCapture = (() => {
             return begin(p, e, previous);
         },
         "Network.requestWillBeSentExtraInfo"(p, e) {
-            // Raw headers (cookies included) arrive before or after their request; a redirect
-            // has one per hop.
-            const r = p.requests.get(e.requestId);
+            // A fast response can finish before either raw header event arrives.
+            // Match waiting hops first, even if a redirect has already reused the id.
+            const waiting = p.waiting.get(e.requestId);
+            const r = waiting?.find(w => !w.r.extra)?.r || p.requests.get(e.requestId);
             const associatedCookies = p.inspect ? e.associatedCookies : undefined;
             if (r && !r.extra) { r.extra = e.headers; r.cookies = associatedCookies; }
             else p.early.set(e.requestId, {headers: e.headers, associatedCookies});
