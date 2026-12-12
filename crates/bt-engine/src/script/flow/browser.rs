@@ -92,8 +92,8 @@ pub(in crate::script) fn browser_drain_callback(
 ) {
     let messages = session(scope).map(|s| s.drain()).unwrap_or_default();
     let mut elements = Vec::with_capacity(messages.len());
-    for message in &messages {
-        match v8::String::new(scope, message) {
+    for message in messages {
+        match v8::String::new_from_utf8(scope, &message, v8::NewStringType::Normal) {
             Some(value) => elements.push(value.into()),
             None => return host::throw(scope, "a browser message is too large for a string"),
         }

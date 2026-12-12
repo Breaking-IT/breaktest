@@ -16,6 +16,7 @@
 //! heartbeat going on, and [`Session::adopt`] gives it to the next user of the same settings.
 
 use bt_plan::model::BrowserSettings;
+use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -53,7 +54,7 @@ impl Default for Heartbeat {
 
 #[derive(Default)]
 struct Shared {
-    inbound: RefCell<VecDeque<String>>,
+    inbound: RefCell<VecDeque<Bytes>>,
     inbound_bytes: Cell<usize>,
     outbound_bytes: Cell<usize>,
     /// Why the connection ended; set once.
@@ -510,7 +511,7 @@ impl Session {
 
     /// The next queued messages in arrival order: at least one when any is queued, at most a
     /// bounded batch.
-    pub fn drain(&self) -> Vec<String> {
+    pub fn drain(&self) -> Vec<Bytes> {
         let link = self.link.borrow();
         let Some(link) = link.as_ref() else {
             return Vec::new();
@@ -582,6 +583,18 @@ impl Session {
     }
 }
 
+// with_utf8() already checked text messages. Keep the frame's buffer until V8
+// reads it. Binary messages can need replacement characters, which count towards
+// both queue and batch limits.
+fn message_bytes(frame: Frame) -> Bytes {
+    if frame.opcode() == OpCode::Binary
+        && let std::borrow::Cow::Owned(text) = String::from_utf8_lossy(frame.payload())
+    {
+        return Bytes::from(text);
+    }
+    frame.into_payload()
+}
+
 async fn drive(
     ws: yawc::TcpWebSocket,
     mut outbound: mpsc::UnboundedReceiver<String>,
@@ -632,7 +645,6 @@ async fn drive(
                     last_frame.set(Instant::now());
                     match frame.opcode() {
                         OpCode::Text | OpCode::Binary => {
-                            let text = String::from_utf8_lossy(frame.payload()).into_owned();
                             let queued = shared.inbound_bytes.get();
                             if queued > INBOUND_LIMIT {
                                 return format!(
@@ -640,6 +652,7 @@ async fn drive(
                                     INBOUND_LIMIT >> 20
                                 );
                             }
+                            let text = message_bytes(frame);
                             shared.inbound_bytes.set(queued + text.len());
                             shared.inbound.borrow_mut().push_back(text);
                             shared.notify.notify_one();
@@ -785,6 +798,18 @@ mod tests {
                     .all(|(i, m)| *m == format!("up {i}"))
             );
         });
+    }
+
+    #[test]
+    fn valid_messages_keep_their_buffer_and_invalid_binary_is_repaired() {
+        for frame in [Frame::text("Zoë 🌍"), Frame::binary("東京")] {
+            let payload = frame.payload().clone();
+            let message = message_bytes(frame);
+            assert_eq!(message, payload);
+            assert_eq!(message.as_ptr(), payload.as_ptr());
+        }
+        let message = message_bytes(Frame::binary(&b"bad\xffbyte"[..]));
+        assert_eq!(message, "bad\u{fffd}byte");
     }
 
     #[test]
