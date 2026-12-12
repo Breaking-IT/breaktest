@@ -260,9 +260,11 @@ pub(super) fn finalize(db: &bt_local_db::Embedded, id: &str, payload: &Value) ->
 }
 
 const PG_EPOCH_MS: i64 = 946_684_800_000;
-pub(super) const SCATTER_LIMIT: usize = 100_000;
+/// The most samples a live run's raw scatter reads from the store: the earliest, which the
+/// live samples continue.
+const SCATTER_LIMIT: usize = 100_000;
 
-pub(super) fn scatter_points(
+fn scatter_points(
     db: &bt_local_db::Embedded,
     path: &str,
     series: &Series,

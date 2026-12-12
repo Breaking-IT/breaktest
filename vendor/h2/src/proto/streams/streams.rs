@@ -12,7 +12,6 @@ use http::{HeaderMap, Request, Response};
 use std::task::{Context, Poll, Waker};
 use tokio::io::AsyncWrite;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{fmt, io};
 
@@ -34,9 +33,6 @@ where
     /// bit of unsafe code. This optimization has been postponed until it has
     /// been shown to be necessary.
     send_buffer: Arc<SendBuffer<B>>,
-
-    /// Fast-path flag indicating whether any locally reset streams need expiration checks.
-    has_reset_expired: Arc<AtomicBool>,
 
     _p: ::std::marker::PhantomData<P>,
 }
@@ -124,12 +120,10 @@ where
 {
     pub fn new(config: Config) -> Self {
         let peer = P::r#dyn();
-        let has_reset_expired = Arc::new(AtomicBool::new(false));
 
         Streams {
-            inner: Inner::new(peer, config, has_reset_expired.clone()),
+            inner: Inner::new(peer, config),
             send_buffer: Arc::new(SendBuffer::new()),
-            has_reset_expired,
             _p: ::std::marker::PhantomData,
         }
     }
@@ -185,9 +179,6 @@ where
     }
 
     pub fn clear_expired_reset_streams(&mut self) {
-        if !self.has_reset_expired.load(Ordering::Acquire) {
-            return;
-        }
         let mut me = self.inner.lock().unwrap();
         let me = &mut *me;
         me.actions
@@ -216,12 +207,11 @@ where
                 // producer that queues another frame while the codec is being
                 // flushed will then take and wake this task.
                 if status == BufferStatus::Complete {
-                    match &me.actions.task {
-                        Some(existing) if existing.will_wake(cx.waker()) => {}
-                        _ => me.actions.task = Some(cx.waker().clone()),
-                    }
+                    super::update_waker(&mut me.actions.task, cx.waker());
                 }
 
+                // Only a buffer reclamation hint. Shutdown checks still read
+                // the live stream count after flushing.
                 (status, me.counts.has_streams())
             };
 
@@ -283,7 +273,7 @@ where
         mut request: Request<()>,
         end_of_stream: bool,
         pending: Option<&OpaqueStreamRef>,
-    ) -> Result<(StreamRef<B>, bool), SendError> {
+    ) -> Result<(StreamRef<B>, OpaqueStreamRef, bool), SendError> {
         use super::stream::ContentLength;
         use http::Method;
 
@@ -361,17 +351,17 @@ where
         // closed state.
         debug_assert!(!stream.state.is_closed());
 
-        // TODO: ideally, OpaqueStreamRefs::new would do this, but we're holding
-        // the lock, so it can't.
-        me.refs += 1;
-
-        let is_full = me.counts.next_send_stream_will_reach_capacity();
+        // Create both handles under the insertion lock. Each new handle
+        // increments the stream count and needs one connection reference.
+        me.refs += 2;
+        let queue_full = stream.is_pending_open && me.counts.next_send_stream_will_reach_capacity();
         Ok((
             StreamRef {
                 opaque: OpaqueStreamRef::new(self.inner.clone(), &mut stream),
                 send_buffer: self.send_buffer.clone(),
             },
-            is_full,
+            OpaqueStreamRef::new(self.inner.clone(), &mut stream),
+            queue_full,
         ))
     }
 
@@ -469,15 +459,11 @@ impl<B> DynStreams<'_, B> {
 }
 
 impl Inner {
-    fn new(
-        peer: peer::Dyn,
-        config: Config,
-        has_reset_expired: Arc<AtomicBool>,
-    ) -> Arc<Mutex<Self>> {
+    fn new(peer: peer::Dyn, config: Config) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Inner {
             counts: Counts::new(peer, &config),
             actions: Actions {
-                recv: Recv::new(peer, &config, has_reset_expired),
+                recv: Recv::new(peer, &config),
                 send: Send::new(&config),
                 task: None,
                 conn_error: None,
@@ -1129,7 +1115,6 @@ where
         let Self {
             inner,
             send_buffer,
-            has_reset_expired: _,
             _p,
         } = self;
         DynStreams {
@@ -1187,7 +1172,6 @@ where
         Streams {
             inner: self.inner.clone(),
             send_buffer: self.send_buffer.clone(),
-            has_reset_expired: self.has_reset_expired.clone(),
             _p: ::std::marker::PhantomData,
         }
     }
@@ -1412,12 +1396,6 @@ impl<B> StreamRef<B> {
         me.actions.recv.take_request(&mut stream)
     }
 
-    /// Called by a client to see if the current stream is pending open
-    pub fn is_pending_open(&self) -> bool {
-        let mut me = self.opaque.inner.lock().unwrap();
-        me.store.resolve(self.opaque.key).is_pending_open
-    }
-
     /// Request capacity to send data
     pub fn reserve_capacity(&mut self, capacity: WindowSize) {
         let mut me = self.opaque.inner.lock().unwrap();
@@ -1493,13 +1471,21 @@ impl OpaqueStreamRef {
         }
     }
     /// Called by a client to check for a received response.
-    pub fn poll_response(&mut self, cx: &Context) -> Poll<Result<Response<()>, proto::Error>> {
+    pub fn poll_response(
+        &mut self,
+        cx: &Context,
+    ) -> Poll<Result<(Response<()>, OpaqueStreamRef), proto::Error>> {
         let mut me = self.inner.lock().unwrap();
         let me = &mut *me;
 
         let mut stream = me.store.resolve(self.key);
 
-        me.actions.recv.poll_response(cx, &mut stream)
+        let response = ready!(me.actions.recv.poll_response(cx, &mut stream))?;
+        // Keep the future's handle valid for stream_id and push_promises.
+        // Only a successful response gives the body its own reference.
+        me.refs += 1;
+        let body = OpaqueStreamRef::new(self.inner.clone(), &mut stream);
+        Poll::Ready(Ok((response, body)))
     }
 
     /// Called by a client to check for informational responses (1xx status codes)

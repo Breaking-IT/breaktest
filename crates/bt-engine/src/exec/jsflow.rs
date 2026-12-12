@@ -30,6 +30,24 @@ fn flow_error_abort(flow: &JsFlow, ops: &FlowOps, fallback: Option<Abort>) -> Op
     ops.policy.get().map_or(fallback, OnError::abort)
 }
 
+enum SingleOp {
+    Sleep {
+        resolver: Resolver,
+        duration: Duration,
+        skipped: bool,
+        transaction: Option<Rc<Tx>>,
+    },
+    Send {
+        resolver: Resolver,
+        shape: Result<Rc<Shape>, String>,
+        discard: bool,
+        response_mask: u8,
+        after: Option<v8::Global<v8::Function>>,
+        tx: Option<Rc<Tx>>,
+        attempt: Option<Rc<Attempt>>,
+    },
+}
+
 struct FlowCleanup<'a, 'p> {
     user: &'a User<'p>,
     engine: Rc<RefCell<crate::script::Engine>>,
@@ -44,6 +62,219 @@ impl Drop for FlowCleanup<'_, '_> {
     }
 }
 impl<'p> User<'p> {
+    async fn exec_js_sleep(
+        &self,
+        duration: Duration,
+        skipped: bool,
+        transaction: Option<Rc<Tx>>,
+        outer: Option<&Tx>,
+        resolver: Resolver,
+    ) -> (Resolver, Settle, Option<Abort>) {
+        if !skipped {
+            let started = Instant::now();
+            self.pause(duration).await;
+            if let Some(tx) = transaction.as_deref().or(outer) {
+                tx.add_interval(started, Instant::now());
+            }
+        }
+        (resolver, Settle::Undefined, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_js_send(
+        &self,
+        flow: &'p JsFlow,
+        shape: Result<Rc<Shape>, String>,
+        discard: bool,
+        response_mask: u8,
+        after: Option<v8::Global<v8::Function>>,
+        tx: Option<Rc<Tx>>,
+        outer: Option<&Tx>,
+        attempt: Option<Rc<Attempt>>,
+        engine: &Rc<RefCell<crate::script::Engine>>,
+        ops: &FlowOps,
+        resolver: Resolver,
+    ) -> (Resolver, Settle, Option<Abort>) {
+        let shape = match shape {
+            Ok(s) => s,
+            Err(e) => return (resolver, Settle::Reject(e), None),
+        };
+        if self.run_stopped() {
+            return (resolver, Settle::Undefined, None);
+        }
+        let mut handle = None;
+        let mut responded = false;
+        let mut sample_failed = false;
+        let mask = if after.is_some() {
+            15
+        } else if discard {
+            0
+        } else {
+            response_mask
+        };
+        let keep_body = mask & 1 != 0;
+        let keep_headers = mask & 2 != 0;
+        let keep_request = mask & 4 != 0;
+        let keep_extracted = mask & 8 != 0;
+        let mut hook = |response: &crate::http::Response,
+                        prepared: &crate::http::Prepared,
+                        problems: &mut Vec<String>| {
+            // Timed only when an `after` runs: the value is reported as its duration.
+            let hook_started = (after.is_some() && !prepared.is_preflight).then(Instant::now);
+            responded = true;
+            // The user's `vu.vars` keeps each extracted name that has a value. A
+            // `which: "all"` extractor always gives a list: its matches (taken, not
+            // copied, from what `extract` collected), `[default]`, or `[]`. Other
+            // extractors pay nothing for it.
+            let mut values: Vec<(String, Extracted)> =
+                if prepared.is_preflight || shape.extracted.is_empty() {
+                    Vec::new()
+                } else {
+                    let vars = self.vars.borrow();
+                    shape
+                        .extracted
+                        .iter()
+                        .filter_map(|(n, s, all)| {
+                            let value = if *all {
+                                Extracted::List(match self.lists.borrow_mut().remove(s) {
+                                    Some(found) => found.into(),
+                                    None => vars.get(*s).cloned().flatten().map_or_else(
+                                        || Rc::from([]),
+                                        |default| Rc::from([default]),
+                                    ),
+                                })
+                            } else {
+                                Extracted::Text(vars.get(*s)?.clone()?)
+                            };
+                            Some((n.clone(), value))
+                        })
+                        .collect()
+                };
+            // JMeter's numbered names of `compat: jmeterNames` extractors: `vu.vars` only.
+            if !prepared.is_preflight && !shape.extracted.is_empty() {
+                let mut numbered = self.numbered.borrow_mut();
+                if !numbered.is_empty() {
+                    let mut vars = ops.vars.borrow_mut();
+                    for (n, s, _) in shape.extracted.iter() {
+                        for (suffix, value) in numbered.remove(s).into_iter().flatten() {
+                            vars.push((format!("{n}{suffix}"), Extracted::Text(value)));
+                        }
+                    }
+                }
+            }
+            // Move values directly into vu.vars when the response needs no snapshot.
+            if !keep_extracted {
+                ops.vars.borrow_mut().extend(std::mem::take(&mut values));
+            } else if !values.is_empty() {
+                ops.vars.borrow_mut().extend(values.iter().cloned());
+            }
+            if discard {
+                sample_failed = !problems.is_empty();
+                return Default::default();
+            }
+            if mask == 0 {
+                sample_failed = !problems.is_empty();
+                handle = Some(Settle::Metadata {
+                    ok: !sample_failed,
+                    status: response.status,
+                    latency: response.latency.as_secs_f64() * 1000.0,
+                    duration: response.elapsed.as_secs_f64() * 1000.0,
+                    size: response.received,
+                });
+                return Default::default();
+            }
+            let extracted = values.into_iter().collect();
+
+            let native = NativeResponse {
+                request: keep_request
+                    .then(|| Box::new(crate::script::HttpRequestSnapshot::new(prepared))),
+                read_once: false,
+                ok: problems.is_empty(),
+                latency: response.latency.as_secs_f64() * 1000.0,
+                size: response.received,
+                status: response.status,
+                duration: response.elapsed.as_secs_f64() * 1000.0,
+                headers: if keep_headers {
+                    crate::script::FlatHeaders::new(&response.headers)
+                } else {
+                    Default::default()
+                },
+                body: (keep_body && response.body_unavailable.is_none())
+                    .then(|| response.body.clone()),
+                body_unavailable: response.body_unavailable.clone(),
+                extracted,
+            };
+            let after = after.as_ref().filter(|_| !prepared.is_preflight);
+            let mut set = crate::http::SampleOverride::default();
+            match engine.borrow_mut().flow_response(
+                native,
+                after,
+                &self.script_call(),
+                ops,
+                problems,
+                &mut set,
+            ) {
+                Ok(h) => handle = Some(h),
+                Err(e) => problems.push(e),
+            }
+            sample_failed = !problems.is_empty();
+            crate::exec::request::Hooked {
+                after: hook_started.map(|started| started.elapsed()),
+                set,
+            }
+        };
+        {
+            let mut vars = self.vars.borrow_mut();
+            if vars.len() <= shape.last_slot {
+                vars.resize(shape.last_slot + 1, None);
+            }
+            for (name, slot, _) in shape.extracted.iter() {
+                vars[*slot] = None;
+                self.js_names.borrow_mut().insert(*slot, name.clone());
+            }
+        }
+        let base = flow.base_tpl.as_ref().map(|base| self.render(base));
+        // Pinned where it is built: awaiting it by value would copy it.
+        let result = {
+            let request = std::pin::pin!(self.request_with_hook(
+                &shape.request,
+                base.as_deref().unwrap_or(&flow.base),
+                tx.as_deref().or(outer),
+                after.is_some(),
+                keep_body,
+                Some(&mut hook),
+            ));
+            match attempt.as_ref() {
+                Some(a) => a.clone().scope(request).await,
+                None => request.await,
+            }
+        };
+        let failed = sample_failed || !responded || result.is_err();
+        let abort = if attempt.is_some() {
+            None
+        } else if failed {
+            flow_error_abort(flow, ops, result.err())
+        } else {
+            None
+        };
+        let value = if attempt.is_some() && failed {
+            Settle::Reject("AttemptFailed: request failed in retry".into())
+        } else if discard && responded && abort.is_none() {
+            Settle::Undefined
+        } else {
+            match (handle, abort) {
+                (Some(h), None) => h,
+                (_, Some(_)) => {
+                    Settle::Reject("request failed; flow error policy closed the scope".into())
+                }
+                (None, None) => Settle::Reject(
+                    "TransportError: HTTP request failed before a usable response".into(),
+                ),
+            }
+        };
+        (resolver, value, abort)
+    }
+
     pub(super) async fn js_flow(&self, flow: &'p JsFlow, outer: Option<&Tx>) -> Result<(), Abort> {
         self.js_flow_inner(flow, outer, None, None).await
     }
@@ -66,6 +297,16 @@ impl<'p> User<'p> {
         let Some(engine) = self.scripts.clone() else {
             return self.execution_failed("flow", "no script engine", outer);
         };
+        if callback.is_none() && self.browser.is_none() {
+            let flags = engine.borrow().flow_flags(flow.script);
+            match flow.phase {
+                Phase::Teardown if !flags.has_teardown => return Ok(()),
+                Phase::Setup if !flags.has_setup && !flags.has_state && !self.verbose => {
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         let ops = FlowOps::default();
         if let Some(session) = self.browser.as_deref() {
             session.use_settings(&flow.browser);
@@ -94,7 +335,7 @@ impl<'p> User<'p> {
                 self.show_flow_event("inputs", event, Instant::now(), outer);
             }
         }
-        let promise = engine.borrow_mut().flow_start(
+        let started = engine.borrow_mut().flow_start(
             flow.script,
             if callback.is_some() {
                 Phase::Background
@@ -107,8 +348,8 @@ impl<'p> User<'p> {
             &mut instance.borrow_mut(),
             &ops,
         );
-        let promise = match promise {
-            Ok(p) => p,
+        let (promise, mut state) = match started {
+            Ok(started) => started,
             Err(e) => {
                 self.diagnose("TypeScript flow", &e, None);
                 return if engine.borrow().flow_is_poisoned()
@@ -230,6 +471,59 @@ impl<'p> User<'p> {
                 }
                 announced = false;
             }
+            let mut single_op: Option<SingleOp> = None;
+            macro_rules! promote_single {
+                ($slot:expr) => {
+                    if let Some(op) = ($slot).take() {
+                        match op {
+                            SingleOp::Sleep {
+                                resolver,
+                                duration,
+                                skipped,
+                                transaction,
+                            } => {
+                                waiting.push(pending_operation(move || {
+                                    self.exec_js_sleep(
+                                        duration,
+                                        skipped,
+                                        transaction,
+                                        outer,
+                                        resolver,
+                                    )
+                                }));
+                            }
+                            SingleOp::Send {
+                                resolver,
+                                shape,
+                                discard,
+                                response_mask,
+                                after,
+                                tx,
+                                attempt,
+                            } => {
+                                let engine = engine.clone();
+                                let ops = &ops;
+                                waiting.push(pending_operation(move || async move {
+                                    self.exec_js_send(
+                                        flow,
+                                        shape,
+                                        discard,
+                                        response_mask,
+                                        after,
+                                        tx,
+                                        outer,
+                                        attempt,
+                                        &engine,
+                                        ops,
+                                        resolver,
+                                    )
+                                    .await
+                                }));
+                            }
+                        }
+                    }
+                };
+            }
             for op in queued {
                 // Paused: the first transaction start or sleep holds, and all after it.
                 if paused
@@ -305,7 +599,8 @@ impl<'p> User<'p> {
                             None
                         };
                         if let Some(refusal) = refusal {
-                            engine.borrow_mut().flow_resume(
+                            state = engine.borrow_mut().flow_resume(
+                                &promise,
                                 resolver,
                                 Settle::Reject(refusal.into()),
                                 &self.script_call(),
@@ -313,6 +608,7 @@ impl<'p> User<'p> {
                             );
                             continue;
                         }
+                        promote_single!(single_op);
                         let session = self.browser.as_deref().unwrap();
                         waiting.push(pending_operation(move || async move {
                             let value = match session.connect(self.id).await {
@@ -337,12 +633,15 @@ impl<'p> User<'p> {
                             None
                         };
                         match refusal {
-                            Some(message) => engine.borrow_mut().flow_resume(
-                                resolver,
-                                Settle::Reject(message.into()),
-                                &self.script_call(),
-                                &ops,
-                            ),
+                            Some(message) => {
+                                state = engine.borrow_mut().flow_resume(
+                                    &promise,
+                                    resolver,
+                                    Settle::Reject(message.into()),
+                                    &self.script_call(),
+                                    &ops,
+                                );
+                            }
                             None => browser_wait = Some(resolver),
                         }
                     }
@@ -541,7 +840,8 @@ impl<'p> User<'p> {
                         callback,
                     } => {
                         if stop.is_some() {
-                            engine.borrow_mut().flow_resume(
+                            state = engine.borrow_mut().flow_resume(
+                                &promise,
                                 resolver,
                                 Settle::Reject("ScopeClosedError".into()),
                                 &self.script_call(),
@@ -549,6 +849,7 @@ impl<'p> User<'p> {
                             );
                             continue;
                         }
+                        promote_single!(single_op);
                         let parent = instance.borrow().as_ref().unwrap().clone();
                         let child =
                             engine
@@ -577,6 +878,7 @@ impl<'p> User<'p> {
                         key,
                         action,
                     } => {
+                        promote_single!(single_op);
                         waiting.push(pending_operation(move || async move {
                             let result = self.control_js_background(&key, &action).await;
                             (
@@ -695,7 +997,8 @@ impl<'p> User<'p> {
                         tx,
                     } => {
                         if stop.is_some() {
-                            engine.borrow_mut().flow_resume(
+                            state = engine.borrow_mut().flow_resume(
+                                &promise,
                                 resolver,
                                 Settle::Reject("ScopeClosedError: flow stopped".into()),
                                 &self.script_call(),
@@ -718,16 +1021,19 @@ impl<'p> User<'p> {
                                 transaction.as_deref().or(outer),
                             );
                         }
-                        waiting.push(pending_operation(move || async move {
-                            if !skipped {
-                                let started = Instant::now();
-                                self.pause(duration).await;
-                                if let Some(tx) = transaction.as_deref().or(outer) {
-                                    tx.add_interval(started, Instant::now());
-                                }
-                            }
-                            (resolver, Settle::Undefined, None)
-                        }));
+                        let op = SingleOp::Sleep {
+                            resolver,
+                            duration,
+                            skipped,
+                            transaction,
+                        };
+                        if waiting.is_empty() && single_op.is_none() {
+                            single_op = Some(op);
+                        } else {
+                            promote_single!(single_op);
+                            let mut tmp = Some(op);
+                            promote_single!(tmp);
+                        }
                     }
                     Op::SocketMatch {
                         protocol,
@@ -736,6 +1042,7 @@ impl<'p> User<'p> {
                         generation,
                         handler,
                     } => {
+                        promote_single!(single_op);
                         let engine = engine.clone();
                         let ops = &ops;
                         waiting.push(pending_operation(move || async move {
@@ -767,7 +1074,8 @@ impl<'p> User<'p> {
                         retry,
                     } => {
                         if stop.is_some() {
-                            engine.borrow_mut().flow_resume(
+                            state = engine.borrow_mut().flow_resume(
+                                &promise,
                                 resolver,
                                 Settle::Reject("ScopeClosedError: flow stopped".into()),
                                 &self.script_call(),
@@ -775,6 +1083,7 @@ impl<'p> User<'p> {
                             );
                             continue;
                         }
+                        promote_single!(single_op);
                         let tx = txs.get(tx as usize).and_then(Clone::clone);
                         let attempt = attempts.get(&retry).map(|a| a.0.clone());
                         let engine = engine.clone();
@@ -822,7 +1131,8 @@ impl<'p> User<'p> {
                         path,
                         options,
                         binary_body,
-                        extracted_only,
+                        json_body,
+                        response_mask,
                         after,
                         tx,
                         retry,
@@ -832,7 +1142,8 @@ impl<'p> User<'p> {
                         keys,
                     } => {
                         if stop.is_some() {
-                            engine.borrow_mut().flow_resume(
+                            state = engine.borrow_mut().flow_resume(
+                                &promise,
                                 resolver,
                                 Settle::Reject("ScopeClosedError: flow stopped".into()),
                                 &self.script_call(),
@@ -840,8 +1151,9 @@ impl<'p> User<'p> {
                             );
                             continue;
                         }
-                        let prepared = self
-                            .site_shape(flow, site, mode, &method, &path, options, keys, changing);
+                        let prepared = self.site_shape(
+                            flow, site, mode, &method, &path, options, keys, changing, json_body,
+                        );
                         let discard = prepared.as_ref().is_ok_and(|p| p.1) && after.is_none();
                         let shape = prepared.map(|(mut shape, _)| {
                             // Explicit JSON wins over body, as it does for text and files.
@@ -857,95 +1169,100 @@ impl<'p> User<'p> {
                         let tx = (tx >= 0)
                             .then(|| txs.get(tx as usize).and_then(Clone::clone))
                             .flatten();
-                        let engine = engine.clone();
-                        let ops = &ops;
-                        waiting.push(pending_operation(move || async move{
-                            let shape=match shape{Ok(s)=>s,Err(e)=>return(resolver,Settle::Reject(e),None)};
-                            if self.run_stopped() { return (resolver,Settle::Undefined,None); }
-                            let mut handle=None;
-                            let mut responded=false;
-                            let mut sample_failed=false;
-                            let keep = after.is_some() || (!discard && !extracted_only);
-                            let mut hook=|response:&crate::http::Response,prepared:&crate::http::Prepared,problems:&mut Vec<String>|{
-                                // Timed only when an `after` runs: the value is reported as its duration.
-                                let hook_started=(after.is_some()&&!prepared.is_preflight).then(Instant::now);
-                                responded=true;
-                                // The user's `vu.vars` keeps each extracted name that has a value. A
-                                // `which: "all"` extractor always gives a list: its matches (taken, not
-                                // copied, from what `extract` collected), `[default]`, or `[]`. Other
-                                // extractors pay nothing for it.
-                                let mut values:Vec<(String,Extracted)>=if prepared.is_preflight || shape.extracted.is_empty(){Vec::new()}else{
-                                    let vars=self.vars.borrow();
-                                    shape.extracted.iter().filter_map(|(n,s,all)|{
-                                        let value=if *all {
-                                            Extracted::List(match self.lists.borrow_mut().remove(s){
-                                                Some(found)=>found.into(),
-                                                None=>vars.get(*s).cloned().flatten().map_or_else(||Rc::from([]),|default|Rc::from([default])),
-                                            })
-                                        }else{Extracted::Text(vars.get(*s)?.clone()?)};
-                                        Some((n.clone(),value))
-                                    }).collect()
-                                };
-                                // JMeter's numbered names of `compat: jmeterNames` extractors: `vu.vars` only.
-                                if !prepared.is_preflight && !shape.extracted.is_empty() {
-                                    let mut numbered=self.numbered.borrow_mut();
-                                    if !numbered.is_empty() {
-                                        let mut vars=ops.vars.borrow_mut();
-                                        for (n,s,_) in shape.extracted.iter() {
-                                            for (suffix,value) in numbered.remove(s).into_iter().flatten() {
-                                                vars.push((format!("{n}{suffix}"),Extracted::Text(value)));
-                                            }
-                                        }
-                                    }
-                                }
-                                // Without a handle the values go to `vu.vars` only: moved, not copied.
-                                if discard {ops.vars.borrow_mut().extend(std::mem::take(&mut values));}
-                                else if !values.is_empty(){ops.vars.borrow_mut().extend(values.iter().cloned());}
-                                if discard {
-                                    sample_failed = !problems.is_empty();
-                                    return Default::default();
-                                }
-                                let extracted=values.into_iter().collect();
-
-                                let native = NativeResponse {
-                                    request: keep.then(|| Box::new(crate::script::HttpRequestSnapshot::new(prepared))),
-                                    read_once: false,
-                                    ok: problems.is_empty(),
-                                    latency: response.latency.as_secs_f64()*1000.0,
-                                    size: response.received,
-                                    status: response.status,
-                                    duration: response.elapsed.as_secs_f64()*1000.0,
-                                    headers: if keep { crate::script::FlatHeaders::new(&response.headers) } else { Default::default() },
-                                    body: (keep && response.body_unavailable.is_none()).then(|| response.body.clone()),
-                                    body_unavailable: response.body_unavailable.clone(),
-                                    extracted,
-                                };
-                                let after = after.as_ref().filter(|_| !prepared.is_preflight);
-                                let mut set=crate::http::SampleOverride::default();
-                                match engine.borrow_mut().flow_response(native,after,&self.script_call(),ops,problems,&mut set){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
-                                sample_failed = !problems.is_empty();
-                                crate::exec::request::Hooked{after:hook_started.map(|started|started.elapsed()),set}
-                            };
-                            {
-                                let mut vars=self.vars.borrow_mut();
-                                if vars.len()<=shape.last_slot{vars.resize(shape.last_slot+1,None);}
-                                for (name,slot,_) in shape.extracted.iter() { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
-                            }
-                            let base=flow.base_tpl.as_ref().map(|base|self.render(base));
-                            // Pinned where it is built: awaiting it by value would copy it.
-                            let result={let request=std::pin::pin!(self.request_with_hook(&shape.request,base.as_deref().unwrap_or(&flow.base),tx.as_deref().or(outer),after.is_some(),!discard,Some(&mut hook)));
-                            match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await}};
-                            let failed=sample_failed||!responded||result.is_err();
-                            let abort=if attempt.is_some(){None}else if failed {
-                                flow_error_abort(flow, ops, result.err())
-                            }else{None};
-                            let value=if attempt.is_some()&&failed{Settle::Reject("AttemptFailed: request failed in retry".into())}else if discard&&responded&&abort.is_none(){Settle::Undefined}else{match (handle,abort){(Some(h),None)=>h,(_,Some(_))=>Settle::Reject("request failed; flow error policy closed the scope".into()),(None,None)=>Settle::Reject("TransportError: HTTP request failed before a usable response".into())}};
-                            (resolver,value,abort)
-                        }));
+                        let op = SingleOp::Send {
+                            resolver,
+                            shape,
+                            discard,
+                            response_mask,
+                            after,
+                            tx,
+                            attempt,
+                        };
+                        if waiting.is_empty() && single_op.is_none() {
+                            single_op = Some(op);
+                        } else {
+                            promote_single!(single_op);
+                            let mut tmp = Some(op);
+                            promote_single!(tmp);
+                        }
                     }
                 }
             }
-            let state = engine.borrow_mut().flow_state(&promise, &ops);
+            if engine.borrow().flow_is_poisoned() {
+                state = FlowState::Failed(
+                    "flow worker cannot safely resume after invalid asynchronous hook or execution timeout"
+                        .into(),
+                );
+            }
+            // Sequential 1-in-flight fast path: await directly on the stack without boxing,
+            // `FuturesUnordered`, or `tokio::select!`.
+            if let Some(op) = single_op.take() {
+                if matches!(state, FlowState::Pending)
+                    && waiting.is_empty()
+                    && stop.is_none()
+                    && self.browser.is_none()
+                    && pause.is_none()
+                    && ops.drain_deadline.get().is_none()
+                    && ops.ops.borrow().is_empty()
+                {
+                    let (resolver, value, abort) = match op {
+                        SingleOp::Sleep {
+                            resolver,
+                            duration,
+                            skipped,
+                            transaction,
+                        } => {
+                            self.exec_js_sleep(duration, skipped, transaction, outer, resolver)
+                                .await
+                        }
+                        SingleOp::Send {
+                            resolver,
+                            shape,
+                            discard,
+                            response_mask,
+                            after,
+                            tx,
+                            attempt,
+                        } => {
+                            let engine = engine.clone();
+                            let ops = &ops;
+                            pending_operation(move || async move {
+                                self.exec_js_send(
+                                    flow,
+                                    shape,
+                                    discard,
+                                    response_mask,
+                                    after,
+                                    tx,
+                                    outer,
+                                    attempt,
+                                    &engine,
+                                    ops,
+                                    resolver,
+                                )
+                                .await
+                            })
+                            .await
+                        }
+                    };
+                    if self.run_stopped() {
+                        continue;
+                    }
+                    if let Some(abort) = abort {
+                        stop = Some(abort);
+                    }
+                    state = engine.borrow_mut().flow_resume(
+                        &promise,
+                        resolver,
+                        value,
+                        &self.script_call(),
+                        &ops,
+                    );
+                    continue;
+                }
+                let mut tmp = Some(op);
+                promote_single!(tmp);
+            }
             if let FlowState::Failed(error) = &state {
                 if !reported_failure && stop.is_none() {
                     self.diagnose("TypeScript flow", error, failed_of(&failed_txs, &ops));
@@ -1108,9 +1425,13 @@ impl<'p> User<'p> {
             if let Some(abort) = abort {
                 stop = Some(abort);
             }
-            engine
-                .borrow_mut()
-                .flow_resume(resolver, value, &self.script_call(), &ops);
+            state = engine.borrow_mut().flow_resume(
+                &promise,
+                resolver,
+                value,
+                &self.script_call(),
+                &ops,
+            );
         };
         drop(waiting);
         // The iteration ends: its pages' metrics are final, under the transactions they belong

@@ -27,6 +27,7 @@ pub(in crate::script) fn send_callback(
         crate::exec::site_known(site)
     };
     let mut binary_body = None;
+    let mut json_body = None;
     let mut changing = Vec::new();
     let mut keys = Vec::new();
     let options = if let Some(names) = known {
@@ -43,7 +44,15 @@ pub(in crate::script) fn send_callback(
                     .get(scope, key.into())
                     .ok_or_else(|| "cannot read request options".to_owned())
                     .and_then(|value| {
-                        request_json(scope, value, name, &mut Vec::new(), 1, &mut binary_body)
+                        request_json(
+                            scope,
+                            value,
+                            name,
+                            &mut Vec::new(),
+                            1,
+                            &mut binary_body,
+                            &mut json_body,
+                        )
                     });
                 match read {
                     Ok(value) => changing.push(value),
@@ -67,7 +76,15 @@ pub(in crate::script) fn send_callback(
         let converted = if input.is_null_or_undefined() {
             Ok(Some(serde_json::Value::Object(Default::default())))
         } else {
-            request_json(scope, input, "", &mut Vec::new(), 0, &mut binary_body)
+            request_json(
+                scope,
+                input,
+                "",
+                &mut Vec::new(),
+                0,
+                &mut binary_body,
+                &mut json_body,
+            )
         };
         let mut value = match converted {
             Ok(Some(serde_json::Value::Object(fields))) => fields,
@@ -135,7 +152,11 @@ pub(in crate::script) fn send_callback(
         path,
         options,
         binary_body,
-        extracted_only: args.get(9).is_true(),
+        json_body,
+        response_mask: args
+            .get(9)
+            .int32_value(scope)
+            .map_or(15, |v| (v & 15) as u8),
         after,
         tx,
         retry,
@@ -145,6 +166,61 @@ pub(in crate::script) fn send_callback(
         keys,
     });
 }
+/// Serializes a top-level `json` request option directly through V8's native `JSON.stringify`,
+/// avoiding an intermediate `serde_json::Value` tree while preserving V8's exact TypeError /
+/// getter / `toJSON` / `JSON.rawJSON` semantics and lone-surrogate validation.
+fn stringify_json_option(
+    scope: &mut v8::PinScope<'_, '_>,
+    value: v8::Local<'_, v8::Value>,
+) -> Result<Option<Bytes>, String> {
+    v8::tc_scope!(let tc, scope);
+    // Preserve the option key passed to toJSON and let V8 omit unsupported
+    // values. A null prototype keeps user-defined Object.prototype hooks out.
+    let key = v8::String::new(tc, "json").unwrap();
+    let wrapper =
+        v8::Object::with_prototype_and_properties(tc, v8::null(tc).into(), &[key.into()], &[value]);
+    let Some(serialized) = v8::json::stringify(tc, wrapper.into()) else {
+        if tc.has_caught() {
+            tc.rethrow();
+        }
+        return Err("cannot serialize request JSON".into());
+    };
+    let text = serialized.to_rust_string_lossy(tc);
+    if text == "{}" {
+        return Ok(None);
+    }
+    if has_escaped_lone_surrogate(text.as_bytes()) {
+        return Err("invalid Unicode surrogate in request options".into());
+    }
+    let bytes = Bytes::from(text);
+    Ok(Some(bytes.slice(r#"{"json":"#.len()..bytes.len() - 1)))
+}
+
+/// ECMA-262 `JSON.stringify` escapes lone UTF-16 surrogates as `\ud800`..`\udfff` while escaping
+/// literal backslashes as `\\`. Fast-paths to a single `memchr` scan when no backslash exists.
+fn has_escaped_lone_surrogate(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while let Some(rel) = memchr::memchr(b'\\', &bytes[i..]) {
+        let pos = i + rel;
+        if pos + 1 >= bytes.len() {
+            return false;
+        }
+        match bytes[pos + 1] {
+            b'\\' => i = pos + 2,
+            b'u' if pos + 5 < bytes.len()
+                && bytes[pos + 2].eq_ignore_ascii_case(&b'd')
+                && matches!(bytes[pos + 3], b'8'..=b'9' | b'a'..=b'f' | b'A'..=b'F')
+                && bytes[pos + 4].is_ascii_hexdigit()
+                && bytes[pos + 5].is_ascii_hexdigit() =>
+            {
+                return true;
+            }
+            _ => i = pos + 2,
+        }
+    }
+    false
+}
+
 /// Transfer JSON-compatible options directly, preserving getters, toJSON, omissions and
 /// array holes. No JSON text is allocated or parsed on the ordinary request path. `depth` is 0
 /// for the options, 1 for the value of one option and 2 below that.
@@ -155,8 +231,16 @@ fn request_json<'s>(
     stack: &mut Vec<v8::Local<'s, v8::Object>>,
     depth: u8,
     binary_body: &mut Option<Bytes>,
+    json_body: &mut Option<Bytes>,
 ) -> Result<Option<serde_json::Value>, String> {
     use serde_json::Value as J;
+    // Top-level `json` is serialized straight to UTF-8 bytes via V8 `JSON.stringify`.
+    if depth == 1 && key == "json" {
+        *json_body = stringify_json_option(scope, value)?;
+        // Return a sentinel `Null` when present so the options object records that `json`
+        // was set (for `Content-Type: application/json` and `Body::JsonBytes`).
+        return Ok(json_body.is_some().then_some(J::Null));
+    }
     // Only the HTTP body has byte semantics. Nested typed arrays in JSON keep their
     // normal serialization. Snapshot the view before the async request can yield.
     if depth == 1 && key == "body" && value.is_uint8_array() {
@@ -259,8 +343,16 @@ fn request_json<'s>(
                 .get_index(scope, index)
                 .ok_or("cannot read request array")?;
             items.push(
-                request_json(scope, value, &index.to_string(), stack, 2, binary_body)?
-                    .unwrap_or(J::Null),
+                request_json(
+                    scope,
+                    value,
+                    &index.to_string(),
+                    stack,
+                    2,
+                    binary_body,
+                    json_body,
+                )?
+                .unwrap_or(J::Null),
             );
         }
         J::Array(items)
@@ -298,9 +390,15 @@ fn request_json<'s>(
                     }
                 ));
             }
-            if let Some(value) =
-                request_json(scope, child, &key, stack, (depth + 1).min(2), binary_body)?
-            {
+            if let Some(value) = request_json(
+                scope,
+                child,
+                &key,
+                stack,
+                (depth + 1).min(2),
+                binary_body,
+                json_body,
+            )? {
                 fields.insert(key, value);
             }
         }

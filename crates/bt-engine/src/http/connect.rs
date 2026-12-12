@@ -58,7 +58,11 @@ impl Client {
             .await
             .map_err(|e| format!("TLS handshake with {} failed: {e}", origin.host))?;
         info.ssl_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
-        info.tls_version = tls.get_ref().1.protocol_version().map(|v| format!("{v:?}"));
+        info.tls_version = tls
+            .get_ref()
+            .1
+            .protocol_version()
+            .map(crate::lean::tls_version_name);
         let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
         self.net.http2.borrow_mut().insert(origin.clone(), http2);
         if !http2 {
@@ -166,7 +170,7 @@ impl Client {
         let connection = connection?;
         info.connection_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
         // QUIC integrates TLS into connection establishment; no separate SSL phase.
-        info.tls_version = Some("TLSv1_3".into());
+        info.tls_version = Some(std::borrow::Cow::Borrowed("TLSv1_3"));
         info.destination = Some(connection.remote_address());
         if let Some(local) = info.source.as_mut() {
             // Quinn may report no local IP on a client wildcard socket. Ask the OS

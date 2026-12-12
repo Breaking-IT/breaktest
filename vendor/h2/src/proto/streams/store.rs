@@ -11,7 +11,7 @@ use std::ops;
 #[derive(Debug)]
 pub(super) struct Store {
     slab: slab::Slab<Stream>,
-    ids: IndexMap<StreamId, SlabIndex, fnv::FnvBuildHasher>,
+    ids: IndexMap<StreamId, SlabIndex>,
 }
 
 /// "Pointer" to an entry in the store
@@ -82,7 +82,7 @@ impl Store {
     pub fn new() -> Self {
         Store {
             slab: slab::Slab::new(),
-            ids: IndexMap::with_hasher(fnv::FnvBuildHasher::default()),
+            ids: IndexMap::new(),
         }
     }
 

@@ -20,20 +20,20 @@ impl<'p> User<'p> {
         options: Option<Value>,
         keys: Vec<String>,
         changing: Vec<Option<Value>>,
+        mut json_body: Option<bytes::Bytes>,
     ) -> Result<(Rc<Shape>, bool), String> {
         let discards = |o: &Value| o.get("__discard").and_then(Value::as_bool).unwrap_or(false);
         if mode == crate::script::SiteMode::Unprepared {
             let o = options.ok_or("request options are missing")?;
-            return Ok((
-                Rc::new(self.flow_shape(flow, method, path, &o)?),
-                discards(&o),
-            ));
+            let mut shape = self.flow_shape(flow, method, path, &o)?;
+            if let Some(bytes) = json_body {
+                shape.request.body = Body::JsonBytes(bytes);
+            }
+            return Ok((Rc::new(shape), discards(&o)));
         }
         let key = (flow.id, site);
         let Some(o) = options else {
-            let kept = SITE_OPTIONS
-                .with(|c| c.borrow().get(&site).cloned())
-                .ok_or("request call site is not prepared")?;
+            let kept = site_options_get(site).ok_or("request call site is not prepared")?;
             let hit = SITE_SHAPES.with(|c| {
                 c.borrow()
                     .get(&key)
@@ -44,7 +44,11 @@ impl<'p> User<'p> {
                 Some(hit) => hit,
                 None => {
                     // Another flow uses the site, or the method changed: prepare from the kept options.
-                    let shape = Rc::new(self.flow_shape(flow, method, path, &kept.options)?);
+                    let mut prepared = self.flow_shape(flow, method, path, &kept.options)?;
+                    if let Some(bytes) = &kept.fixed_json {
+                        prepared.request.body = Body::JsonBytes(bytes.clone());
+                    }
+                    let shape = Rc::new(prepared);
                     let discard = discards(&kept.options);
                     SiteShape::keep(key, method, path, &shape, discard);
                     (true, shape, discard)
@@ -56,46 +60,63 @@ impl<'p> User<'p> {
             // The same few values come back (a name per page, an address per asset): the
             // requests made for them are kept, the most recent first.
             // A site whose values are new on almost every call (a token, a timestamp) stops
-            // being looked up.
-            let (recent, keep) = SITE_RECENT.with(|c| {
-                let mut c = c.borrow_mut();
-                let site = c.entry(key).or_default();
-                if site.misses > 64 && site.hits * 4 < site.misses {
-                    return (None, false);
-                }
-                let Some(at) = site
-                    .list
-                    .iter()
-                    .position(|(p, values, _)| p == path && *values == changing)
-                else {
-                    site.misses += 1;
-                    return (None, true);
-                };
-                site.hits += 1;
-                if at > 0 {
-                    let hit = site.list.remove(at);
-                    site.list.insert(0, hit);
-                }
-                (Some(site.list[0].2.clone()), true)
-            });
+            // being looked up. Sites with dynamic `json` bypass `SITE_RECENT` because the
+            // payload is passed pre-serialized in `json_body` and go straight to `SITE_POOLS`.
+            let (recent, keep) = if kept.has_json {
+                (None, false)
+            } else {
+                SITE_RECENT.with(|c| {
+                    let mut c = c.borrow_mut();
+                    let site = c.entry(key).or_default();
+                    if site.misses > 64 && site.hits * 4 < site.misses {
+                        return (None, false);
+                    }
+                    let Some(at) = site
+                        .list
+                        .iter()
+                        .position(|(p, values, _)| p == path && *values == changing)
+                    else {
+                        site.misses += 1;
+                        return (None, true);
+                    };
+                    site.hits += 1;
+                    if at > 0 {
+                        let hit = site.list.remove(at);
+                        site.list.insert(0, hit);
+                    }
+                    (Some(site.list[0].2.clone()), true)
+                })
+            };
             if let Some(shape) = recent {
                 return Ok((shape, discard));
             }
             let remember = keep && changing.iter().flatten().all(small);
-            let large_json = kept.keys.iter().zip(&changing).any(|(key, value)| {
-                key == "json" && value.as_ref().is_some_and(|json| !small(json))
-            });
-            if !remember && !large_json {
+            if !remember {
                 // Not kept for later calls: bind a request of the site's pool that no call
                 // in flight holds, instead of copying the whole request every call.
-                if let Some(next) =
-                    self.pooled(flow, key, &shape, path, same_path, &kept, &changing)?
-                {
+                if let Some(next) = self.pooled(
+                    flow,
+                    key,
+                    &shape,
+                    path,
+                    same_path,
+                    &kept,
+                    &changing,
+                    &mut json_body,
+                )? {
                     return Ok((next, discard));
                 }
             }
             let mut next = (*shape).clone();
-            if !self.rebind(flow, &mut next, path, same_path, &kept, &changing)? {
+            if !self.rebind(
+                flow,
+                &mut next,
+                path,
+                same_path,
+                &kept,
+                &changing,
+                &mut json_body,
+            )? {
                 // The options do not have the form they had: prepare this call in full.
                 let mut full = (*kept.options).clone();
                 for (name, value) in kept.keys.iter().zip(&changing) {
@@ -107,10 +128,11 @@ impl<'p> User<'p> {
                         }
                     }
                 }
-                return Ok((
-                    Rc::new(self.flow_shape(flow, method, path, &full)?),
-                    discard,
-                ));
+                let mut fallback = self.flow_shape(flow, method, path, &full)?;
+                if let Some(bytes) = json_body.or_else(|| kept.fixed_json.clone()) {
+                    fallback.request.body = Body::JsonBytes(bytes);
+                }
+                return Ok((Rc::new(fallback), discard));
             }
             let next = Rc::new(next);
             // Values too large to be worth comparing on every call are not kept.
@@ -126,27 +148,27 @@ impl<'p> User<'p> {
             return Ok((next, discard));
         };
         // Cache the JSON body kind, but keep this invocation's value on its own shape.
-        let mut o = o;
-        let json = if keys.iter().any(|key| key == "json") {
-            o.get_mut("json").map(Value::take)
-        } else {
-            None
-        };
-        let mut shape = Rc::new(self.flow_shape(flow, method, path, &o)?);
+        let has_json = keys.iter().any(|key| key == "json");
+        let fixed_json = if has_json { None } else { json_body.clone() };
+        let mut prepared = self.flow_shape(flow, method, path, &o)?;
+        if let Some(bytes) = &fixed_json {
+            prepared.request.body = Body::JsonBytes(bytes.clone());
+        }
+        let mut shape = Rc::new(prepared);
         let discard = discards(&o);
         // Only options that made a valid request are kept: an error is reported on every call.
-        SITE_OPTIONS.with(|c| {
-            c.borrow_mut().insert(
-                site,
-                Rc::new(SiteOptions {
-                    options: Rc::new(o),
-                    keys: keys.into(),
-                }),
-            )
-        });
+        site_options_insert(
+            site,
+            Rc::new(SiteOptions {
+                options: Rc::new(o),
+                keys: keys.into(),
+                has_json,
+                fixed_json,
+            }),
+        );
         SiteShape::keep(key, method, path, &shape, discard);
-        if let Some(json) = json {
-            Rc::make_mut(&mut shape).request.body = Body::Json(json);
+        if has_json && let Some(bytes) = json_body {
+            Rc::make_mut(&mut shape).request.body = Body::JsonBytes(bytes);
         }
         Ok((shape, discard))
     }
@@ -162,6 +184,7 @@ impl<'p> User<'p> {
         same_path: bool,
         kept: &SiteOptions,
         changing: &[Option<Value>],
+        json_body: &mut Option<bytes::Bytes>,
     ) -> Result<Option<Rc<Shape>>, String> {
         SITE_POOLS.with(|pools| {
             let mut pools = pools.borrow_mut();
@@ -196,7 +219,7 @@ impl<'p> User<'p> {
             }
             // Assume the worst until rebind has finished.
             *readdressed = true;
-            if !self.rebind(flow, next, path, same_path, kept, changing)? {
+            if !self.rebind(flow, next, path, same_path, kept, changing, json_body)? {
                 return Ok(None);
             }
             *readdressed = !same_path;
@@ -205,6 +228,7 @@ impl<'p> User<'p> {
     }
     /// Gives a kept request the address and the changed options of this call. False when a
     /// changed option no longer fits the kept request (other header names, another type).
+    #[allow(clippy::too_many_arguments)]
     fn rebind(
         &self,
         flow: &JsFlow,
@@ -213,6 +237,7 @@ impl<'p> User<'p> {
         same_path: bool,
         kept: &SiteOptions,
         changing: &[Option<Value>],
+        json_body: &mut Option<bytes::Bytes>,
     ) -> Result<bool, String> {
         let get = |name: &str| match kept.keys.iter().position(|key| key == name) {
             Some(index) => changing.get(index).and_then(Option::as_ref),
@@ -272,14 +297,21 @@ impl<'p> User<'p> {
                 }
             }
         }
-        if kept.keys.iter().any(|key| key == "json") {
-            let Some(json) = get("json") else {
-                return Ok(false);
-            };
-            if !matches!(shape.request.body, Body::Json(_)) {
+        if kept.has_json {
+            if !matches!(shape.request.body, Body::Json(_) | Body::JsonBytes(_)) {
                 return Ok(false);
             }
-            shape.request.body = Body::Json(json.clone());
+            let Some(bytes) = json_body.take() else {
+                return Ok(false);
+            };
+            shape.request.body = Body::JsonBytes(bytes);
+        } else if kept.fixed_json.is_none() && kept.keys.iter().any(|key| key == "body") {
+            let (Some(Value::String(text)), Body::Text(template)) =
+                (get("body"), &mut shape.request.body)
+            else {
+                return Ok(false);
+            };
+            set_literal(template, text);
         }
         Ok(true)
     }
@@ -319,6 +351,10 @@ struct SiteOptions {
     options: Rc<Value>,
     /// The options that can differ between calls of the site; none when they never change.
     keys: Rc<[String]>,
+    /// True when `keys` contains `"json"` (serialized directly into `json_body`).
+    has_json: bool,
+    /// Pre-serialized JSON bytes when `json` is invariant at this site.
+    fixed_json: Option<bytes::Bytes>,
 }
 struct SiteShape {
     method: String,
@@ -358,23 +394,97 @@ impl Pool {
         }
     }
 }
+#[derive(Default, Clone, Copy)]
+struct FxBuildHasher;
+struct FxHasher(u64);
+impl std::hash::BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+    fn build_hasher(&self) -> Self::Hasher {
+        FxHasher(0)
+    }
+}
+impl std::hash::Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+const DENSE_SITE_LIMIT: usize = 4096;
+
+#[derive(Default)]
+struct SiteOptionsCache {
+    dense: Vec<Option<Rc<SiteOptions>>>,
+    overflow: std::collections::HashMap<u32, Rc<SiteOptions>, FxBuildHasher>,
+}
+
+fn site_options_get(site: u32) -> Option<Rc<SiteOptions>> {
+    SITE_OPTIONS.with(|c| {
+        let c = c.borrow();
+        let idx = site as usize;
+        if idx < DENSE_SITE_LIMIT {
+            c.dense.get(idx).and_then(Option::as_ref).cloned()
+        } else {
+            c.overflow.get(&site).cloned()
+        }
+    })
+}
+
+fn site_options_insert(site: u32, entry: Rc<SiteOptions>) {
+    SITE_OPTIONS.with(|c| {
+        let mut c = c.borrow_mut();
+        let idx = site as usize;
+        if idx < DENSE_SITE_LIMIT {
+            if c.dense.len() <= idx {
+                c.dense.resize(idx + 1, None);
+            }
+            c.dense[idx] = Some(entry);
+        } else {
+            c.overflow.insert(site, entry);
+        }
+    });
+}
+
 thread_local! {
-    static SITE_POOLS: RefCell<std::collections::HashMap<(u64, u32), Pool>> = RefCell::default();
+    static SITE_POOLS: RefCell<std::collections::HashMap<(u64, u32), Pool, FxBuildHasher>> = RefCell::default();
     /// The options a call site was first called with, by the compiler's site number.
-    static SITE_OPTIONS: RefCell<std::collections::HashMap<u32, Rc<SiteOptions>>> = RefCell::default();
+    static SITE_OPTIONS: RefCell<SiteOptionsCache> = RefCell::default();
     /// Requests recently made at a site from values that changed, newest first.
-    static SITE_RECENT: RefCell<std::collections::HashMap<(u64, u32), Recent>> = RefCell::default();
+    static SITE_RECENT: RefCell<std::collections::HashMap<(u64, u32), Recent, FxBuildHasher>> = RefCell::default();
     /// The last request prepared for such a site in a flow.
-    static SITE_SHAPES: RefCell<std::collections::HashMap<(u64, u32), SiteShape>> = RefCell::default();
+    static SITE_SHAPES: RefCell<std::collections::HashMap<(u64, u32), SiteShape, FxBuildHasher>> = RefCell::default();
 }
 /// The options JavaScript still has to send for a call site this worker has prepared:
 /// those that can differ between calls. None for a site it has not seen.
 pub(crate) fn site_known(site: u32) -> Option<Rc<[String]>> {
-    SITE_OPTIONS.with(|c| c.borrow().get(&site).map(|kept| kept.keys.clone()))
+    SITE_OPTIONS.with(|c| {
+        let c = c.borrow();
+        let idx = site as usize;
+        let kept = if idx < DENSE_SITE_LIMIT {
+            c.dense.get(idx).and_then(Option::as_ref)
+        } else {
+            c.overflow.get(&site)
+        };
+        kept.map(|kept| kept.keys.clone())
+    })
 }
 
 pub(super) fn reset() {
-    SITE_OPTIONS.with(|c| c.borrow_mut().clear());
+    SITE_OPTIONS.with(|c| {
+        let mut c = c.borrow_mut();
+        c.dense.clear();
+        c.overflow.clear();
+    });
     SITE_SHAPES.with(|c| c.borrow_mut().clear());
     SITE_RECENT.with(|c| c.borrow_mut().clear());
     SITE_POOLS.with(|c| c.borrow_mut().clear());

@@ -91,7 +91,7 @@ struct HeaderBlock {
     /// The decoded header fields
     fields: HeaderMap,
 
-    /// Precomputed size of all of our header fields, for perf reasons
+    /// Decoded field size carried across CONTINUATION frames. Unused on send.
     field_size: usize,
 
     /// Set to true if decoding went over the max header list size.

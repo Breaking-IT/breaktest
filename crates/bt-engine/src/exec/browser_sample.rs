@@ -319,7 +319,7 @@ impl User<'_> {
                 destination: destination
                     .zip(request.remote_port)
                     .map(|(ip, port)| std::net::SocketAddr::new(ip, port)),
-                tls_version: request.tls_version.clone(),
+                tls_version: request.tls_version.clone().map(std::borrow::Cow::Owned),
             },
             reused: request.reused,
             ttfb_ms: request.ttfb_ms,

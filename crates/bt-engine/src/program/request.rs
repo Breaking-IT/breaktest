@@ -148,6 +148,8 @@ pub enum Body {
     None,
     Text(Tpl),
     Json(serde_json::Value),
+    /// Pre-serialized UTF-8 JSON bytes (e.g. from V8's native `JSON.stringify`).
+    JsonBytes(Bytes),
     Form(Vec<(String, Tpl)>),
     File(Bytes),
     Multipart {

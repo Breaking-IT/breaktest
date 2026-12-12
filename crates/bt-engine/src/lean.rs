@@ -6,6 +6,7 @@
 //! buffers. The HTTP parser keeps bytes of its own
 //! only while a response head is split across reads, and a body only when a request asked for it.
 
+use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
 use std::cell::RefCell;
@@ -186,11 +187,11 @@ impl LeanConn {
         }
     }
 
-    pub fn tls_version(&self) -> Option<String> {
+    pub fn tls_version(&self) -> Option<std::borrow::Cow<'static, str>> {
         self.tls
             .as_ref()
             .and_then(|tls| tls.protocol_version())
-            .map(|v| format!("{v:?}"))
+            .map(tls_version_name)
     }
 
     /// Continue an already negotiated TLS connection without a second handshake.
@@ -283,27 +284,53 @@ impl LeanConn {
         Ok(sent)
     }
 
-    async fn write(&mut self, mut data: &[u8]) -> Result<u64, String> {
+    /// Writes `head` and `body` together so requests with a body avoid an extra TLS record
+    /// and syscall.
+    async fn write_request(&mut self, mut head: &[u8], mut body: &[u8]) -> Result<u64, String> {
         let mut sent = 0;
         if self.tls.is_some() {
-            // rustls buffers what it encrypts; hand it a record's worth at a time.
-            while !data.is_empty() {
-                let tls = self.tls.as_mut().expect("tls");
-                let n = tls
-                    .writer()
-                    .write(&data[..data.len().min(16 * 1024)])
-                    .map_err(|e| e.to_string())?;
-                data = &data[n..];
+            const RECORD: usize = 16 * 1024;
+            while !head.is_empty() || !body.is_empty() {
+                let mut budget = RECORD;
+                {
+                    let tls = self.tls.as_mut().expect("tls");
+                    let mut writer = tls.writer();
+                    if !head.is_empty() {
+                        let take = head.len().min(budget);
+                        let n = writer.write(&head[..take]).map_err(|e| e.to_string())?;
+                        head = &head[n..];
+                        budget -= n;
+                    }
+                    if head.is_empty() && !body.is_empty() && budget > 0 {
+                        let take = body.len().min(budget);
+                        let n = writer.write(&body[..take]).map_err(|e| e.to_string())?;
+                        body = &body[n..];
+                    }
+                }
                 sent += self.flush_tls().await?;
             }
             return Ok(sent);
         }
-        while !data.is_empty() {
-            match self.tcp.try_write(data) {
+        while !head.is_empty() || !body.is_empty() {
+            let result = if !head.is_empty() && !body.is_empty() {
+                self.tcp
+                    .try_write_vectored(&[IoSlice::new(head), IoSlice::new(body)])
+            } else if !head.is_empty() {
+                self.tcp.try_write(head)
+            } else {
+                self.tcp.try_write(body)
+            };
+            match result {
                 Ok(n) => {
                     crate::startup::byte_sent();
-                    data = &data[n..];
                     sent += n as u64;
+                    if n <= head.len() {
+                        head = &head[n..];
+                    } else {
+                        let rem = n - head.len();
+                        head = &[];
+                        body = &body[rem..];
+                    }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     self.tcp.writable().await.map_err(|e| e.to_string())?
@@ -327,14 +354,7 @@ impl LeanConn {
         let reused = self.used;
         self.used = true;
         self.closed = true; // until the response is complete and the connection is known to be reusable
-        let mut sent = match self.write(head).await {
-            Ok(n) => n,
-            Err(e) if reused => return Err(Failure::ReusedConnection(e)),
-            Err(e) => return Err(Failure::Error(e)),
-        };
-        // Part of the body may have arrived before the write failed, and a server that
-        // handles an upload as it comes in may have acted on it: the caller decides.
-        sent += match self.write(body).await {
+        let mut sent = match self.write_request(head, body).await {
             Ok(n) => n,
             Err(e) if reused => return Err(Failure::ReusedConnection(e)),
             Err(e) => return Err(Failure::Error(e)),
@@ -344,7 +364,10 @@ impl LeanConn {
         parser.capture = capture;
         let mut received = 0u64;
         loop {
-            let read = match self.receive(buffers, &mut |plain| parser.feed(plain)).await {
+            let read = match self
+                .receive(buffers, &mut |plain, at| parser.feed_at(plain, at))
+                .await
+            {
                 Ok(read) => read,
                 Err(Received::Io(e)) => {
                     return Err(if reused && received == 0 {
@@ -391,7 +414,7 @@ impl LeanConn {
     pub async fn receive(
         &mut self,
         buffers: &Buffers,
-        feed: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+        feed: &mut dyn FnMut(&[u8], Instant) -> Result<(), String>,
     ) -> Result<Arrived, Received> {
         // The buffer is borrowed inside one poll only and handed back before returning
         // `Pending`, so a waiting connection holds none. `poll_read` clears readiness
@@ -424,7 +447,7 @@ impl LeanConn {
         let at = Instant::now();
         let mut eof = n == 0;
         let fed = match self.tls.as_mut() {
-            None => feed(&net[..n]),
+            None => feed(&net[..n], at),
             Some(tls) => {
                 let mut slice = &net[..n];
                 let mut outcome = Ok(());
@@ -450,7 +473,7 @@ impl LeanConn {
                             }
                             Ok(plain) => {
                                 let consumed = plain.len();
-                                outcome = feed(plain);
+                                outcome = feed(plain, at);
                                 reader.consume(consumed);
                             }
                             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -581,9 +604,14 @@ impl Parser {
         }
     }
 
-    fn feed(&mut self, mut data: &[u8]) -> Result<(), String> {
+    #[cfg(test)]
+    fn feed(&mut self, data: &[u8]) -> Result<(), String> {
+        self.feed_at(data, Instant::now())
+    }
+
+    fn feed_at(&mut self, mut data: &[u8], at: Instant) -> Result<(), String> {
         if self.first_byte.is_none() && !data.is_empty() {
-            self.first_byte = Some(Instant::now());
+            self.first_byte = Some(at);
         }
         while !data.is_empty() {
             match &mut self.framing {
@@ -593,7 +621,7 @@ impl Parser {
                         self.partial.extend_from_slice(data);
                         let joined = std::mem::take(&mut self.partial);
                         return match self.head(&joined)? {
-                            Some(used) => self.feed(&joined[used..]),
+                            Some(used) => self.feed_at(&joined[used..], at),
                             None => {
                                 self.partial = joined;
                                 Ok(())
@@ -722,14 +750,26 @@ impl Parser {
             return Ok(Some(used));
         }
         let mut headers = HeaderMap::with_capacity(response.headers.len());
+        let head_bytes = if response.headers.is_empty() {
+            Bytes::new()
+        } else {
+            Bytes::copy_from_slice(&data[..used])
+        };
+        let base_ptr = data.as_ptr() as usize;
         let mut length = None;
         let mut chunked = false;
         let mut keep_alive = response.version == Some(1);
         for header in response.headers.iter() {
-            let (Ok(name), Ok(value)) = (
-                HeaderName::from_bytes(header.name.as_bytes()),
-                HeaderValue::from_bytes(header.value),
-            ) else {
+            let Ok(name) = HeaderName::from_bytes(header.name.as_bytes()) else {
+                continue;
+            };
+            let val_slice = if header.value.is_empty() {
+                Bytes::new()
+            } else {
+                let offset = header.value.as_ptr() as usize - base_ptr;
+                head_bytes.slice(offset..offset + header.value.len())
+            };
+            let Ok(value) = HeaderValue::from_maybe_shared(val_slice) else {
                 continue;
             };
             if name == http::header::CONTENT_LENGTH {
@@ -739,14 +779,20 @@ impl Parser {
             } else if name == http::header::TRANSFER_ENCODING {
                 chunked = header
                     .value
-                    .to_ascii_lowercase()
                     .windows(7)
-                    .any(|w| w == b"chunked");
+                    .any(|w| w.eq_ignore_ascii_case(b"chunked"));
             } else if name == http::header::CONNECTION {
-                let value = header.value.to_ascii_lowercase();
-                if value.windows(5).any(|w| w == b"close") {
+                if header
+                    .value
+                    .windows(5)
+                    .any(|w| w.eq_ignore_ascii_case(b"close"))
+                {
                     keep_alive = false;
-                } else if value.windows(10).any(|w| w == b"keep-alive") {
+                } else if header
+                    .value
+                    .windows(10)
+                    .any(|w| w.eq_ignore_ascii_case(b"keep-alive"))
+                {
                     keep_alive = true;
                 }
             }
@@ -767,7 +813,15 @@ impl Parser {
         } else {
             match length {
                 Some(0) => Framing::Done,
-                Some(n) => Framing::Length(n),
+                Some(n) => {
+                    if self.want_body {
+                        let cap = (n as usize).min(self.limit);
+                        if cap > 0 {
+                            self.body.reserve(cap);
+                        }
+                    }
+                    Framing::Length(n)
+                }
                 None => {
                     self.keep_alive = false;
                     Framing::UntilClose
@@ -775,6 +829,17 @@ impl Parser {
             }
         };
         Ok(Some(used))
+    }
+}
+
+pub(crate) fn tls_version_name(version: rustls::ProtocolVersion) -> std::borrow::Cow<'static, str> {
+    use std::borrow::Cow;
+    match version {
+        rustls::ProtocolVersion::TLSv1_3 => Cow::Borrowed("TLSv1_3"),
+        rustls::ProtocolVersion::TLSv1_2 => Cow::Borrowed("TLSv1_2"),
+        rustls::ProtocolVersion::TLSv1_1 => Cow::Borrowed("TLSv1_1"),
+        rustls::ProtocolVersion::TLSv1_0 => Cow::Borrowed("TLSv1_0"),
+        other => Cow::Owned(format!("{other:?}")),
     }
 }
 

@@ -112,15 +112,25 @@ pub(crate) const BROWSER_METRICS: &str = include_str!("script/browser-metrics.js
 /// loaded before the glue.
 pub(crate) const BROWSER_STATS: &str = include_str!("script/browser-stats.js");
 
+/// Static lifecycle hooks present on a compiled flow function (`main.__options`).
+#[derive(Clone, Copy, Default)]
+pub struct FlowFlags {
+    pub has_setup: bool,
+    pub has_teardown: bool,
+    pub has_state: bool,
+}
+
 /// One worker thread's JavaScript engine.
 pub struct Engine {
     functions: Vec<v8::Global<v8::Function>>,
+    flow_flags: Vec<FlowFlags>,
     context: v8::Global<v8::Context>,
     host: Rc<host::Host>,
     watch: Arc<runtime::Watch>,
     /// V8's id of the built-in objects' script, to tell its stack frames from the author's.
     prelude: usize,
     isolate: v8::OwnedIsolate,
+    next_response_id: u64,
     flow_poisoned: bool,
     /// Where the lines of the flows' scripts are in the project's sources: the lines before
     /// the bundle (with the engine's own wrapper line) and the table (`bt_plan`'s `lines`).
@@ -220,7 +230,7 @@ impl Engine {
         let cached = runtime.code.get();
         let mut made = Vec::new();
         let mut prelude_id = 0;
-        let (context, functions) = {
+        let (context, functions, flow_flags) = {
             v8::scope!(let scope, &mut isolate);
             let global = v8::ObjectTemplate::new(scope);
             // Each callback must be passed by name: V8 bindings need its concrete type.
@@ -272,6 +282,7 @@ impl Engine {
             native!("__txBegin", flow::tx_begin_callback);
             native!("__txEnd", flow::tx_end_callback);
             native!("__txWait", flow::tx_wait_callback);
+            native!("__txFinish", flow::tx_finish_callback);
             native!("__browserUrlPattern", flow::browser_url_pattern_callback);
             if runtime.browser.is_some() {
                 native!("__browserConnect", flow::browser_connect_callback);
@@ -334,6 +345,7 @@ impl Engine {
                 );
             }
             let mut functions = Vec::with_capacity(sources.len());
+            let mut flow_flags = Vec::with_capacity(sources.len());
             let mut builtins = vec![Source {
                 name: "built-in objects".into(),
                 code: PRELUDE.into(),
@@ -451,24 +463,42 @@ impl Engine {
                     Some(value) if initializing_flow => {
                         let function = v8::Local::<v8::Function>::try_from(value)
                             .map_err(|_| format!("{}: not a script", source.name))?;
+                        let mut flags = FlowFlags::default();
+                        let opts_key = v8::String::new(tc, "__options").unwrap();
+                        if let Some(opts) = function
+                            .get(tc, opts_key.into())
+                            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+                        {
+                            let has_key = |tc: &mut v8::PinScope, name: &str| {
+                                let k = v8::String::new(tc, name).unwrap();
+                                opts.get(tc, k.into())
+                                    .is_some_and(|v| !v.is_null_or_undefined())
+                            };
+                            flags.has_setup = has_key(tc, "setup");
+                            flags.has_teardown = has_key(tc, "teardown");
+                            flags.has_state = has_key(tc, "state");
+                        }
+                        flow_flags.push(flags);
                         functions.push(v8::Global::new(tc, function));
                     }
                     Some(_) => {}
                     None => return Err(format!("{}: unknown initialization failure", source.name)),
                 }
             }
-            (v8::Global::new(tc, context), functions)
+            (v8::Global::new(tc, context), functions, flow_flags)
         };
         if cached.is_none() {
             let _ = runtime.code.set(made);
         }
         Ok(Engine {
             functions,
+            flow_flags,
             context,
             host,
             watch,
             prelude: prelude_id,
             isolate,
+            next_response_id: 0,
             flow_poisoned: false,
             lines: sources.iter().find_map(|s| {
                 bt_plan::typescript::lines::table_of(&s.code)

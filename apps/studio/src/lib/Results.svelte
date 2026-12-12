@@ -18,6 +18,7 @@
   import TimingBar from "./TimingBar.svelte";
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
+  import { NO_RAW_SAMPLES } from "./raw-samples";
   import { ChartWindows, type WindowsState } from "./chart-windows";
   import RunErrors from "./RunErrors.svelte";
   import { errorsOfTypes, nothingPicked } from "./run-errors";
@@ -77,7 +78,7 @@
     held = "",
   }: { savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void;
     /** A load run's charts were zoomed to a time range, or back to the whole run (null): seconds from the run's start, as its saved run counts them. */
-    onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onSamplerRewrite?: (sample: Sample, pattern: string, replacement: string) => void; onAllowBrowserError?:(sample:Sample | BrowserConsoleEvent, match:"url"|"status"|"domain"|"path")=>void; onBlockBrowserRequest?:(sample:Sample | BrowserConsoleEvent, scope:"domain"|"path")=>void; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+    onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./raw-samples").RawSamples>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onSamplerRewrite?: (sample: Sample, pattern: string, replacement: string) => void; onAllowBrowserError?:(sample:Sample | BrowserConsoleEvent, match:"url"|"status"|"domain"|"path")=>void; onBlockBrowserRequest?:(sample:Sample | BrowserConsoleEvent, scope:"domain"|"path")=>void; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     runName?: string;
@@ -739,7 +740,7 @@
         </tbody>
       </table>
       <div bind:this={errorSection} tabindex="-1"><RunErrors runId={resultId ?? null} errors={visibleErrors} zoomed={!!sharedZoom} types={errorTypes} onShowAll={()=>errorTypes=null} message={errorQueryMessage || liveErrorWindow?.message || ((sharedZoom || errorTypes) && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
-      {#if rawRow}<RawScatter score={isScore(rawRow.kind, rawRow.name)} {running} loading={scatterLoading} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
+      {#if rawRow}<RawScatter score={isScore(rawRow.kind, rawRow.name)} {running} loading={scatterLoading} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} samples={rawPoints.get(metricKey(rawRow)) ?? NO_RAW_SAMPLES} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>
   {/if}

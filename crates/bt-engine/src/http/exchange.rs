@@ -63,14 +63,18 @@ impl Client {
             connect = connect.or(response.connect);
             sent += response.sent;
             received += response.received;
-            let redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308);
-            let location = response
-                .headers
-                .get(LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|l| request.url.join(l).ok());
+            let redirect = follow && matches!(response.status, 301 | 302 | 303 | 307 | 308);
+            let location = redirect
+                .then(|| {
+                    response
+                        .headers
+                        .get(LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|l| request.url.join(l).ok())
+                })
+                .flatten();
             match location {
-                Some(next) if follow && redirect => {
+                Some(next) => {
                     if matches!(response.status, 301..=303)
                         && request.method != Method::GET
                         && request.method != Method::HEAD
@@ -132,49 +136,36 @@ impl Client {
             }
             version = Versions::Http11;
         }
-        let origin = Origin {
-            ntlm: ntlm.cloned().map(Arc::new),
-            https: match request.url.scheme() {
-                "https" => true,
-                "http" => false,
-                other => return Err(format!("unsupported URL scheme `{other}`")),
-            },
-            host: request.url.host_str().ok_or("the URL has no host")?.into(),
-            port: request.url.port_or_known_default().unwrap_or(80),
-            version,
-            route: request
-                .route
-                .as_ref()
-                .map_or(0, |r| Arc::as_ptr(r) as usize),
+        let https = match request.url.scheme() {
+            "https" => true,
+            "http" => false,
+            other => return Err(format!("unsupported URL scheme `{other}`")),
         };
-        let gate = {
-            let mut pools = self.idle.borrow_mut();
-            let pool = pools.entry(origin.clone()).or_default();
-            if pool.multiplexed {
-                None
-            } else {
-                Some(
-                    pool.gate
-                        .get_or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)))
-                        .clone(),
-                )
-            }
-        };
+        let host = request.url.host_str().ok_or("the URL has no host")?;
+        let port = request.url.port_or_known_default().unwrap_or(80);
+        let route = request
+            .route
+            .as_ref()
+            .map_or(0, |r| Arc::as_ptr(r) as usize);
+        let (origin, gate) = self.pool_for(https, host, port, version, route, ntlm);
         let mut acquired = None;
         let mut permit = match gate {
-            Some(gate) => {
-                let waiting = Instant::now();
-                let permit = gate
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| "connection pool closed")?;
-                // The same reading ends the wait and starts the timeout below.
-                let now = *acquired.insert(Instant::now());
-                request
-                    .queued
-                    .set(request.queued.get() + now.saturating_duration_since(waiting));
-                Some(permit)
-            }
+            Some(gate) => match gate.clone().try_acquire_owned() {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    let waiting = Instant::now();
+                    let permit = gate
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| "connection pool closed")?;
+                    // The same reading ends the wait and starts the timeout below.
+                    let now = *acquired.insert(Instant::now());
+                    request
+                        .queued
+                        .set(request.queued.get() + now.saturating_duration_since(waiting));
+                    Some(permit)
+                }
+            },
             None => None,
         };
         let now = acquired.unwrap_or_else(Instant::now);
@@ -260,19 +251,21 @@ impl Client {
                 if !reused {
                     let multiplexed =
                         matches!(&conn.transport, Transport::H2(_) | Transport::H3(_));
-                    let mut pools = self.idle.borrow_mut();
-                    let pool = pools.entry(origin.clone()).or_default();
-                    if !pool.negotiated {
-                        pool.negotiated = true;
-                        if !multiplexed && let Some(gate) = &pool.gate {
-                            gate.add_permits(settings.max_connections_per_host.saturating_sub(1));
+                    self.with_pool_or_insert(&origin, |pool| {
+                        if !pool.negotiated {
+                            pool.negotiated = true;
+                            if !multiplexed && let Some(gate) = &pool.gate {
+                                gate.add_permits(
+                                    settings.max_connections_per_host.saturating_sub(1),
+                                );
+                            }
                         }
-                    }
-                    pool.multiplexed = multiplexed;
-                    if let Some(shared) = conn.share() {
-                        pool.connections.push(shared);
-                        reused = true;
-                    }
+                        pool.multiplexed = multiplexed;
+                        if let Some(shared) = conn.share() {
+                            pool.connections.push(shared);
+                            reused = true;
+                        }
+                    });
                 }
                 if matches!(&conn.transport, Transport::H2(_) | Transport::H3(_)) {
                     drop(permit.take());
@@ -281,6 +274,7 @@ impl Client {
                     // Boxed so HTTP/3's large exchange does not size every request.
                     match Box::pin(self.exchange_h3(
                         sender,
+                        &origin,
                         request,
                         mode,
                         connect.map(|_| begin),
@@ -295,39 +289,30 @@ impl Client {
                             }
                             response.connect = connect;
                             response.elapsed += prior;
-                            self.checkin(origin, conn, reused);
+                            self.checkin(&origin, conn, reused);
                             return Ok(response);
                         }
                         Err(_) if connect.is_none() && attempt == 1 => {
                             prior += begin.elapsed();
                             // The connection died while idle: forget it and open a new one.
-                            if let Some(conns) = self.idle.borrow_mut().get_mut(&origin) {
+                            self.with_pool(&origin, |conns| {
                                 conns
                                     .connections
                                     .retain(|c| !matches!(&c.transport, Transport::H3(_)));
-                            }
+                            });
                             continue;
                         }
                         Err(message) => return Err(message),
                     }
                 }
                 if let Transport::Lean(lean) = &mut conn.transport {
-                    let mut headers = self.headers(request, &origin, true, true)?;
-                    let close_after_reply =
-                        headers
-                            .get_all(http::header::CONNECTION)
-                            .iter()
-                            .any(|value| {
-                                value
-                                    .as_bytes()
-                                    .split(|b| *b == b',')
-                                    .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"close"))
-                            });
-                    if ntlm.is_some() {
-                        headers.remove(http::header::CONNECTION);
-                    }
-                    let mut head =
-                        Self::http11_head(request, &origin, settings, &headers, request.body.len());
+                    let (mut head, close_after_reply) = self.write_http11_head(
+                        request,
+                        &origin,
+                        settings,
+                        ntlm.is_some(),
+                        request.body.len(),
+                    )?;
                     let capture = self.capture.get();
                     if connect.is_none() {
                         begin = Instant::now();
@@ -419,7 +404,7 @@ impl Client {
                             }
                             let (status, headers, sent, received) =
                                 (reply.status, reply.headers, reply.sent, reply.received);
-                            self.checkin(origin, conn, reused);
+                            self.checkin(&origin, conn, reused);
                             let wire = reply.head.map(|response| Wire {
                                 protocol: "HTTP/1.1",
                                 request: String::from_utf8_lossy(&head).into_owned(),
@@ -487,14 +472,14 @@ impl Client {
                 {
                     // Dropping the body cancels this stream without closing the shared connection.
                     // 421 explicitly permits retrying even a non-idempotent request (RFC 9110).
-                    self.dedicated.borrow_mut().insert(origin.clone());
-                    if let Some(pool) = self.idle.borrow_mut().get_mut(&origin) {
+                    self.dedicated.borrow_mut().insert((*origin).clone());
+                    self.with_pool(&origin, |pool| {
                         pool.connections.retain(|c| {
                             !c.h2_authority
                                 .as_ref()
                                 .is_some_and(|a| a.host != origin.host)
                         });
-                    }
+                    });
                     prior += begin.elapsed();
                     drop(response);
                     force_dedicated = true;
@@ -506,8 +491,22 @@ impl Client {
                 let mut received: u64 = 20 + header_bytes(&parts.headers);
                 let want_body = mode.keeps(parts.status.as_u16());
                 let limit = mode.limit(&parts.headers);
-                let mut kept = BytesMut::new();
+                let content_len = parts
+                    .headers
+                    .get(http::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .map(|n| n.min(limit));
+                enum BodyAcc {
+                    Empty,
+                    Single(Bytes),
+                    Multi(BytesMut),
+                }
+                let mut kept = BodyAcc::Empty;
+                let mut kept_len = 0usize;
                 let mut encoded = 0u64;
+                let mut unreleased = 0usize;
+                let mut got_data = false;
                 // A successful CONNECT hands the connection to the caller. The HTTP
                 // sampler records the head and closes the tunnel without consuming it.
                 if request.method != Method::CONNECT || parts.status != http::StatusCode::OK {
@@ -517,40 +516,69 @@ impl Client {
                             Err(error) if error.reason() == Some(h2::Reason::NO_ERROR) => break,
                             Err(error) => return Err(error.to_string()),
                         };
-                        last_received = Instant::now();
-                        received += data.len() as u64;
-                        encoded += data.len() as u64;
-                        if want_body && kept.len() < limit {
-                            kept.extend_from_slice(&data[..data.len().min(limit - kept.len())]);
+                        got_data = true;
+                        let n = data.len();
+                        received += n as u64;
+                        encoded += n as u64;
+                        if want_body && kept_len < limit && n > 0 {
+                            let take = n.min(limit - kept_len);
+                            match &mut kept {
+                                BodyAcc::Empty => {
+                                    let chunk = if take == n { data } else { data.slice(..take) };
+                                    kept_len = take;
+                                    kept = BodyAcc::Single(chunk);
+                                }
+                                BodyAcc::Single(first) => {
+                                    let cap = content_len.unwrap_or(0).max(kept_len + take);
+                                    let mut buf = BytesMut::with_capacity(cap);
+                                    buf.extend_from_slice(first);
+                                    buf.extend_from_slice(&data[..take]);
+                                    kept_len += take;
+                                    kept = BodyAcc::Multi(buf);
+                                }
+                                BodyAcc::Multi(buf) => {
+                                    buf.extend_from_slice(&data[..take]);
+                                    kept_len += take;
+                                }
+                            }
                         }
-                        body.flow_control()
-                            .release_capacity(data.len())
-                            .map_err(|e| e.to_string())?;
+                        unreleased += n;
+                        if unreleased >= 256 * 1024 {
+                            body.flow_control()
+                                .release_capacity(unreleased)
+                                .map_err(|e| e.to_string())?;
+                            unreleased = 0;
+                        }
                     }
-                    match body.trailers().await {
-                        Ok(Some(_)) => last_received = Instant::now(),
-                        Ok(None) => {}
-                        Err(error) if error.reason() == Some(h2::Reason::NO_ERROR) => {}
-                        Err(error) => return Err(error.to_string()),
+                    if got_data {
+                        last_received = Instant::now();
+                    }
+                    if !body.is_end_stream() {
+                        match body.trailers().await {
+                            Ok(Some(_)) => last_received = Instant::now(),
+                            Ok(None) => {}
+                            Err(error) if error.reason() == Some(h2::Reason::NO_ERROR) => {}
+                            Err(error) => return Err(error.to_string()),
+                        }
                     }
                 }
                 if !request.is_preflight && self.use_cookies {
                     self.store_cookies(&origin, request.url.path(), &parts.headers);
                 }
                 self.note_alt_svc(&origin, &parts.headers);
-                self.checkin(origin, conn, reused);
+                self.checkin(&origin, conn, reused);
                 let received_in = last_received.saturating_duration_since(begin);
-                let complete = want_body && encoded == kept.len() as u64;
+                let complete = want_body && encoded == kept_len as u64;
+                let kept_bytes = match kept {
+                    BodyAcc::Empty => Bytes::new(),
+                    BodyAcc::Single(b) => b,
+                    BodyAcc::Multi(b) => b.freeze(),
+                };
                 let KeptBody {
                     body,
                     diagnostic,
                     unavailable: body_unavailable,
-                } = mode.body(
-                    parts.status.as_u16(),
-                    &parts.headers,
-                    kept.freeze(),
-                    encoded,
-                )?;
+                } = mode.body(parts.status.as_u16(), &parts.headers, kept_bytes, encoded)?;
                 if self.capture.get() {
                     stats.finish(
                         received_in,
@@ -617,24 +645,14 @@ impl Client {
     async fn exchange_h3(
         &self,
         sender: &mut H3Sender,
+        origin: &Origin,
         request: &Prepared,
         mode: BodyMode,
         begin: Option<Instant>,
         mut stats: ResponseStats,
     ) -> Result<Response, String> {
         use bytes::Buf;
-        let origin = Origin {
-            ntlm: None,
-            https: true,
-            host: request.url.host_str().unwrap_or("").into(),
-            port: request.url.port_or_known_default().unwrap_or(443),
-            version: request.version.unwrap_or(self.tls.versions),
-            route: request
-                .route
-                .as_ref()
-                .map_or(0, |r| Arc::as_ptr(r) as usize),
-        };
-        let headers = self.multiplexed_headers(request, &origin)?;
+        let headers = self.multiplexed_headers(request, origin)?;
         let sent =
             (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len())
                 as u64

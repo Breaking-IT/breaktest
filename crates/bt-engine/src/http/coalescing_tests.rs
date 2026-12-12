@@ -700,3 +700,40 @@ fn h2_receive_queue_preserves_headers_push_data_and_trailers() {
         .unwrap();
     });
 }
+
+#[test]
+fn h2_response_handle_survives_body_drop_and_late_push_access() {
+    run(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (client_io, server_io) = tokio::io::duplex(8192);
+            let request = |path| http::Request::get(path).body(()).unwrap();
+            let server = tokio::spawn(async move {
+                let mut server = h2::server::handshake(server_io).await.unwrap();
+                let (_, mut reply) = server.accept().await.unwrap().unwrap();
+                let mut push = reply.push_request(request("https://test/asset")).unwrap();
+                push.send_response(http::Response::new(()), true).unwrap();
+                reply.send_response(http::Response::new(()), true).unwrap();
+                assert!(server.accept().await.is_none());
+            });
+            let (mut client, connection) = h2::client::handshake(client_io).await.unwrap();
+            let driver = tokio::spawn(connection);
+            let (mut reply, send) = client
+                .send_request(request("https://test/page"), true)
+                .unwrap();
+            let id = reply.stream_id();
+            drop(send);
+            drop((&mut reply).await.unwrap());
+            assert_eq!(reply.stream_id(), id);
+            let mut promises = reply.push_promises();
+            drop((reply, client));
+            let (asset, pushed) = promises.push_promise().await.unwrap().unwrap().into_parts();
+            assert_eq!(asset.uri().path(), "/asset");
+            assert_eq!(pushed.await.unwrap().status(), 200);
+            drop(promises);
+            driver.await.unwrap().unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+    });
+}

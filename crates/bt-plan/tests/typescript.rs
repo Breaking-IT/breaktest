@@ -351,9 +351,12 @@ export const dynamicFlow = flow({}, async vu => {
 });"#,
     );
     let project = typescript::prepare(&f.0).unwrap();
-    // The local snapshot and the unnamed temporary are the only two safe sites.
+    // The local snapshot and the unnamed temporary are extracted-only (mask 8);
+    // mixed reads body + extracted (mask 9); alias, escape, and eval keep full responses (default 15).
     let code = &project.files[0].code;
-    assert_eq!(code.matches("null, true)").count(), 2, "{code}");
+    assert_eq!(code.matches("null, 8)").count(), 2, "{code}");
+    assert_eq!(code.matches("null, 9)").count(), 1, "{code}");
+    assert_eq!(code.matches("null)").count(), 3, "{code}");
 }
 
 #[test]

@@ -135,3 +135,10 @@ impl<'a, 'b> DebugStructExt<'a, 'b> for std::fmt::DebugStruct<'a, 'b> {
         }
     }
 }
+
+fn update_waker(slot: &mut Option<std::task::Waker>, waker: &std::task::Waker) {
+    match slot {
+        Some(current) => current.clone_from(waker),
+        None => *slot = Some(waker.clone()),
+    }
+}

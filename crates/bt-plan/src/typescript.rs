@@ -264,7 +264,7 @@ const EXPECT: &str = include_str!("typescript/expect.js");
 
 const HOST: &str = r#"
 let __btSiteCount = 0;
-const __btSite = (source, discard, mode, changing, extractedOnly = false) => ({id: ++__btSiteCount, source, discard, mode, changing, extractedOnly});
+const __btSite = (source, discard, mode, changing, responseMask = 15) => ({id: ++__btSiteCount, source, discard, mode, changing, responseMask});
 // A generated HTTP callback keeps its response when invoked normally. Only a parallel
 // batch whose result is unused receives the alternate callback and its discard site.
 const __btDiscardBranches = new WeakMap();

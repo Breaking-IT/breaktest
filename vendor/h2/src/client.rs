@@ -236,7 +236,7 @@ pub struct Connection<T, B: Buf = Bytes> {
 #[derive(Debug)]
 #[must_use = "futures do nothing unless polled"]
 pub struct ResponseFuture {
-    inner: Option<proto::OpaqueStreamRef>,
+    inner: proto::OpaqueStreamRef,
     push_promise_consumed: bool,
 }
 
@@ -523,15 +523,14 @@ where
         self.inner
             .send_request(request, end_of_stream, self.pending.as_ref())
             .map_err(Into::into)
-            .map(|(stream, is_full)| {
-                if is_full && stream.is_pending_open() {
-                    // Only prevent sending another request when the request queue
-                    // is not full.
+            .map(|(stream, response_ref, queue_full)| {
+                if queue_full {
+                    // Wait for this queued stream to open before sending another.
                     self.pending = Some(stream.clone_to_opaque());
                 }
 
                 let response = ResponseFuture {
-                    inner: Some(stream.clone_to_opaque()),
+                    inner: response_ref,
                     push_promise_consumed: false,
                 };
 
@@ -1517,13 +1516,9 @@ impl Future for ResponseFuture {
     type Output = Result<Response<RecvStream>, crate::Error>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let inner = self
-            .inner
-            .as_mut()
-            .expect("ResponseFuture polled after completion");
-        let (parts, _) = ready!(inner.poll_response(cx))?.into_parts();
-        let inner = self.inner.take().unwrap();
-        let body = RecvStream::new(FlowControl::new(inner));
+        let (response, body_ref) = ready!(self.inner.poll_response(cx))?;
+        let (parts, _) = response.into_parts();
+        let body = RecvStream::new(FlowControl::new(body_ref));
 
         Poll::Ready(Ok(Response::from_parts(parts, body)))
     }
@@ -1536,11 +1531,7 @@ impl ResponseFuture {
     ///
     /// If the lock on the stream store has been poisoned.
     pub fn stream_id(&self) -> crate::StreamId {
-        let inner = self
-            .inner
-            .as_ref()
-            .expect("ResponseFuture already completed");
-        crate::StreamId::from_internal(inner.stream_id())
+        crate::StreamId::from_internal(self.inner.stream_id())
     }
 
     /// Polls for informational responses (1xx status codes).
@@ -1555,11 +1546,7 @@ impl ResponseFuture {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Response<()>, crate::Error>>> {
-        let inner = self
-            .inner
-            .as_mut()
-            .expect("ResponseFuture already completed");
-        inner.poll_informational(cx).map_err(Into::into)
+        self.inner.poll_informational(cx).map_err(Into::into)
     }
 
     /// Returns a stream of PushPromises
@@ -1573,12 +1560,8 @@ impl ResponseFuture {
             panic!("Reference to push promises stream taken!");
         }
         self.push_promise_consumed = true;
-        let inner = self
-            .inner
-            .as_ref()
-            .expect("ResponseFuture already completed");
         PushPromises {
-            inner: inner.clone(),
+            inner: self.inner.clone(),
         }
     }
 }
@@ -1600,7 +1583,7 @@ impl PushPromises {
             Poll::Ready(Some(Ok((request, response)))) => {
                 let response = PushedResponseFuture {
                     inner: ResponseFuture {
-                        inner: Some(response),
+                        inner: response,
                         push_promise_consumed: false,
                     },
                 };

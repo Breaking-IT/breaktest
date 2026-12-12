@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChartWindows, type WindowsState } from '../src/lib/chart-windows.ts';
 import { LOADING_SAMPLES, NO_SAMPLES, ScatterLoader, type ScatterState } from '../src/lib/scatter-load.ts';
-import type { RawPoint } from '../src/lib/backend.ts';
+import { rawSamples, type RawSamples } from '../src/lib/raw-samples.ts';
 
 /** A request the test answers when it wants to, in any order. */
 function deferred<T>() {
@@ -68,29 +68,29 @@ test('a window shown again after being dropped is asked again', async () => {
 test('the raw scatter says it is loading, keeps the earlier period of its series meanwhile, and drops a stale answer', async () => {
   let state: ScatterState | null = null;
   const scatter = new ScatterLoader((next) => { state = next; });
-  const point = (at: number): RawPoint => [at, 1000, true];
-  const wide = deferred<RawPoint[]>(), narrow = deferred<RawPoint[]>();
+  const points = (...at: number[]): RawSamples => rawSamples(at.map((ms) => [ms, 1000, true]));
+  const wide = deferred<RawSamples>(), narrow = deferred<RawSamples>();
   scatter.select('INVITE', () => wide.promise);
   assert.equal(scatter.state.loading, true);
   assert.equal(scatter.state.message, LOADING_SAMPLES);
-  wide.resolve([point(1), point(2)]);
+  wide.resolve(points(1, 2));
   await settle();
   assert.equal(scatter.state.loading, false);
   assert.equal(scatter.state.points.get('INVITE')?.length, 2);
   // Zoomed in: the period before stays shown while the new one loads.
-  const stale = deferred<RawPoint[]>();
+  const stale = deferred<RawSamples>();
   scatter.select('INVITE', () => stale.promise);
   scatter.select('INVITE', () => narrow.promise);
   assert.equal(scatter.state.loading, true);
   assert.equal(scatter.state.points.get('INVITE')?.length, 2);
-  narrow.resolve([point(2)]);
+  narrow.resolve(points(2));
   await settle();
-  stale.resolve([point(5), point(6), point(7)]);
+  stale.resolve(points(5, 6, 7));
   await settle();
-  assert.deepEqual(scatter.state.points.get('INVITE'), [point(2)]);
+  assert.deepEqual(scatter.state.points.get('INVITE'), points(2));
   assert.equal(state, scatter.state);
   // Another series starts empty; an empty answer says there are none.
-  scatter.select('ACK', () => Promise.resolve([]));
+  scatter.select('ACK', () => Promise.resolve(points()));
   assert.equal(scatter.state.points.size, 0);
   await settle();
   assert.equal(scatter.state.message, NO_SAMPLES);

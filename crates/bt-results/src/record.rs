@@ -216,6 +216,41 @@ impl Serialize for ScatterPoint {
     }
 }
 
+/// The stored samples of a series in a period, by completion time: all of them, or, when
+/// there are more than the chart takes, a subset spread over the whole period that keeps its
+/// errors and the slowest samples of each part of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scatter {
+    pub points: Vec<ScatterPoint>,
+    /// The samples of the series in the period, `points` included.
+    pub total: u64,
+}
+
+impl Scatter {
+    /// The compact form Studio reads (`decodeRawSamples` in its `raw-samples.ts`), in little
+    /// endian: a header of the point count (u32), 4 zero bytes, the earliest completion time
+    /// in milliseconds since 1970 (f64) and `total` (f64); then the completion times as
+    /// milliseconds after the earliest (u32 each), the response times in whole milliseconds,
+    /// as stored (u32 each), and the outcomes (one byte each, 1 for success).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let base = self.points.iter().map(|p| p.at_ms).min().unwrap_or(0);
+        let mut out = Vec::with_capacity(24 + 9 * self.points.len());
+        out.extend_from_slice(&(self.points.len() as u32).to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&(base as f64).to_le_bytes());
+        out.extend_from_slice(&(self.total as f64).to_le_bytes());
+        let clamp = |v: i64| v.clamp(0, u32::MAX.into()) as u32;
+        for p in &self.points {
+            out.extend_from_slice(&clamp(p.at_ms - base).to_le_bytes());
+        }
+        for p in &self.points {
+            out.extend_from_slice(&clamp(p.duration_us / 1000).to_le_bytes());
+        }
+        out.extend(self.points.iter().map(|p| u8::from(p.ok)));
+        out
+    }
+}
+
 /// A run's dashboard: its reporting intervals, summary, final statistics and latest errors, in
 /// the compact form Studio's results view reads (`StoredDashboard` in its `backend.ts`): each
 /// interval row is `[series, count, errors, avgMs, minMs, maxMs]`, `series` indexing `series`.

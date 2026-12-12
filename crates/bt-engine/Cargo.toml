@@ -16,7 +16,6 @@ bt-sink.workspace = true
 bytes.workspace = true
 encoding_rs.workspace = true
 fastrand.workspace = true
-flate2 = { workspace = true, features = ["zlib", "runtime_detection"] }
 h2 = "0.4"
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
@@ -40,7 +39,6 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 serde_json_path.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time", "macros", "sync"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
-tracing = { version = "0.1", default-features = false, features = ["release_max_level_off"] }
 url.workspace = true
 v8 = "152"
 webpki-roots.workspace = true
@@ -56,6 +54,12 @@ chrono.workspace = true
 html-escape = "0.2"
 sha1 = "0.10"
 csv.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+flate2 = { workspace = true, features = ["zlib", "runtime_detection"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+flate2 = { workspace = true, features = ["zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
