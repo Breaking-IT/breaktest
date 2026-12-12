@@ -2,6 +2,8 @@ import { flow } from "breaktest";
 
 export default flow({ name: "SPA session" }, async vu => {
     const page = await vu.page();
+    // A previous grid can still be visible while the next response is in flight.
+    const catalogReady = page.locator('#catalog-grid:not([aria-busy="true"]) .item-card').first();
     const expectedUser = `user-${vu.id}`;
     if (!vu.state.ready) {
         await vu.transaction("SPA Login", async () => {
@@ -13,21 +15,24 @@ export default flow({ name: "SPA session" }, async vu => {
             if (actualUser !== expectedUser) {
                 throw new Error(`Expected user badge ${expectedUser}, got ${actualUser}`);
             }
-            await page.locator("#catalog-grid .item-card").first().waitFor();
+            await catalogReady.waitFor();
         });
         vu.state.ready = true;
     }
 
     await vu.transaction("SPA Browse & Filter", async () => {
         await page.locator('button[data-nav="/catalog"]').click();
-        await page.locator("#catalog-grid .item-card").first().waitFor();
+        await catalogReady.waitFor();
         await page.locator("#category-select").selectOption("Hardware");
+        await catalogReady.waitFor();
         await page.locator("#search-input").fill("Blue");
         await page.locator("#search-btn").click();
         await page.locator("#catalog-status").getByText(/q="Blue"/).waitFor();
         await page.locator("#category-select").selectOption("");
+        await catalogReady.waitFor();
         await page.locator("#search-input").fill("");
         await page.locator("#search-btn").click();
+        await catalogReady.waitFor();
         await page.locator("#next-page").click();
         await page.locator("#catalog-status").getByText(/page 2\//).waitFor();
     });
@@ -49,7 +54,10 @@ export default flow({ name: "SPA session" }, async vu => {
 
     await vu.transaction("SPA Account", async () => {
         await page.locator('button[data-nav="/account"]').click();
-        await page.locator("#account-user").waitFor();
+        const account = await page.locator("#account-user").textContent();
+        if (account !== expectedUser) {
+            throw new Error(`Session cookie selected ${account}, expected ${expectedUser}`);
+        }
         await page.locator("#note-input").fill(`note-${vu.iteration}`);
         await page.locator("#save-note").click();
         await page.locator("#note-msg").getByText("Saved").waitFor();

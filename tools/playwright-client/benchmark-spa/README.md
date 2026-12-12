@@ -9,7 +9,7 @@ Reproducible persistent-document Single Page Application (SPA) workload for benc
   - Session-authenticated endpoints (`GET /api/session`, `POST /api/login`, `GET /api/me`) preserving per-user `HttpOnly` cookies, cart state, and user notes.
   - Client-side `history.pushState` routing across `/`, `/catalog`, `/item/:id`, and `/account` with delegated event listeners and bounded client state.
   - Repeated `fetch` calls (`/api/items`, `/api/items/:id`, `/api/cart`, `/api/notes`), `XMLHttpRequest` (`/api/xhr-summary`), 2s background polling (`/api/poll`), and Server-Sent Events (`/api/events`).
-  - `GET /__stats` returning exact server-side request counts, route counts, and request/response byte totals for deterministic parity verification.
+  - `GET /__stats` returning route counts, estimated request bytes and response payload bytes. The totals exclude the stats endpoint and favicon. SSE bytes include streamed messages.
 - `breaktest.config.ts` & `flows/spa-session.ts`: BreakTest flow executing `SPA Login` once per VU (verifying per-user `#user-badge` isolation) followed by repeating `SPA Browse & Filter`, `SPA Item & Cart`, and `SPA Account` transactions inside the persistent main document.
 
 ## Running
@@ -40,7 +40,7 @@ bt run tools/playwright-client/benchmark-spa --test load --no-db \
   --workers 8 --users 100 --ramp-up 20s --duration 1820s
 ```
 
-Check server-side totals afterward:
+Restart the site for each pass so counts start at zero. Compare completed iterations and per-route counts with server totals from the same run. Poll counts and SSE bytes vary with elapsed time. Treat partial iterations at shutdown separately. For memory retention, compare equal time windows after ramp-up and report browser and generator memory separately.
 
 ```sh
 curl -s http://127.0.0.1:8081/__stats

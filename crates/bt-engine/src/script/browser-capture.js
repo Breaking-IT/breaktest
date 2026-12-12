@@ -65,7 +65,6 @@ globalThis.__btCapture = (() => {
         streams: new Map(),
     });
     const clear = p => { p.requests.clear(); p.early.clear(); p.extras.clear(); p.waiting.clear(); p.preflights.clear(); p.streams.clear(); };
-    const inFlight = p => p.requests.size + p.waiting.size;
     const queue = (map, id) => { let q = map.get(id); if (!q) map.set(id, q = []); return q; };
     const URL_PARTS = /^(https?|wss?):\/\/(?:[^@/?#]*@)?([^/?#]*)([^?#]*)/i;
     // HTTP versions as protocol requests name them.
@@ -91,7 +90,13 @@ globalThis.__btCapture = (() => {
     };
     // Bytes of a base64 text, without decoding it.
     const base64Bytes = s => Math.max(0, Math.floor(s.length * 3 / 4) - (s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0));
-    const postBytes = request => {
+    const postBytes = ({request, extra}) => {
+        // CDP can omit large bodies and file parts. Use the wire length when
+        // available, including for text where JS string length counts UTF-16 units.
+        if (request.hasPostData) {
+            const size = contentLength(extra || request.headers);
+            if (Number.isSafeInteger(size)) return size;
+        }
         if (typeof request.postData === "string") return request.postData.length;
         let n = 0;
         if (request.postDataEntries) for (const e of request.postDataEntries) if (e.bytes) n += base64Bytes(e.bytes);
@@ -332,7 +337,6 @@ globalThis.__btCapture = (() => {
             bytes = Math.max(bytes, Math.max(0, resp.encodedDataLength || 0) + r.decoded);
         }
         const networkFailure = error && !allowsError(r, r.networkError) ? error : undefined;
-        const bodySent = postBytes(r.request) || (r.request.hasPostData ? (contentLength(r.extra || r.request.headers) || 0) : 0);
         r.sample = {
             name: r.name, url: r.url, method: r.method, resourceType: r.type, document: r.document,
             status, protocol: protocolOf(resp && resp.protocol), tlsVersion: tlsOf(resp && resp.securityDetails),
@@ -343,7 +347,7 @@ globalThis.__btCapture = (() => {
             gapMs: Math.max(0, send - setup), waitMs: Math.max(0, ttfb - Math.max(send, setup)),
             receiveMs: Math.max(0, elapsed - ttfb), reused: !!(resp && resp.connectionReused),
             // The request line, headers and body as HTTP/1.1 would send them: an estimate.
-            sent: r.method.length + r.target.length + 12 + headerBytes(r.extra || r.request.headers) + 2 + bodySent,
+            sent: r.method.length + r.target.length + 12 + headerBytes(r.extra || r.request.headers) + 2 + postBytes(r),
             received: bytes, encodedBytes: notModified ? 0 : bodyOnWire(p, r, resp, headers, bytes, compression, error),
             decodedBytes: notModified ? 0 : r.decoded,
             compression,
@@ -646,7 +650,7 @@ globalThis.__btCapture = (() => {
             if (parts.length === 1) bodyBase64 = parts[0];
         }
         const contentType = status !== 304 && resp && resp.mimeType || "";
-        return {request, response, body, bodyBase64, bodySize: postBytes(r.request), contentType};
+        return {request, response, body, bodyBase64, bodySize: postBytes(r), contentType};
     }
     const hopId = (p, id, hop) => p.prefix + id + (hop ? ":" + hop : "");
     // The url of the first frame that has one, from the top of the stack through its parents.
@@ -690,5 +694,5 @@ globalThis.__btCapture = (() => {
             cookiesBlocked: blockedOf(r),
         };
     }
-    return Object.freeze({page, clear, inFlight, feed, details, links, matching, stream, releaseStream, eventStream, streamEvents, EVENTS});
+    return Object.freeze({page, clear, feed, details, links, matching, stream, releaseStream, eventStream, streamEvents, EVENTS});
 })();

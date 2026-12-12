@@ -43,8 +43,6 @@ pub struct Config {
     pub filmstrip: bool,
     /// Reclaim discarded documents between iterations of a managed headless run.
     pub low_memory: bool,
-    /// Browsers were started by bt (`launcher.js`), so internal extensions are available.
-    pub managed: bool,
 }
 
 impl Config {
@@ -73,7 +71,6 @@ impl Config {
             network: None,
             filmstrip: false,
             low_memory: false,
-            managed: false,
         })
     }
 
@@ -134,12 +131,6 @@ impl Config {
         // A context that closes with this iteration needs no explicit collection.
         if self.low_memory && (!single_iteration || settings.reuses_context()) {
             options["lowMemory"] = true.into();
-        }
-        if self.managed {
-            options["sharedCdp"] = true.into();
-            if self.low_memory {
-                options["spaResetReqs"] = 150.into();
-            }
         }
         if let Some(filter) = request_filter(settings) {
             options["filter"] = filter;

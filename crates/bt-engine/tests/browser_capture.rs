@@ -518,6 +518,34 @@ fn filtered(name: &str, events: Option<&str>, block: &[&str], ignore: &[&str]) -
 }
 
 #[test]
+fn post_size_includes_bytes_omitted_from_cdp_even_with_late_headers() {
+    let events = r#"[
+        {"method":"Network.requestWillBeSent","params":{"requestId":"p","timestamp":1,"wallTime":1000,
+            "request":{"url":"https://shop.test/big","method":"POST","hasPostData":true,"headers":{}}}},
+        {"method":"Network.responseReceived","params":{"requestId":"p","hasExtraInfo":true,
+            "response":{"status":200,"headers":{}}}},
+        {"method":"Network.loadingFinished","params":{"requestId":"p","timestamp":2,"encodedDataLength":10}},
+        {"method":"Network.requestWillBeSentExtraInfo","params":{"requestId":"p","headers":{"content-length":"80000"}}},
+        {"method":"Network.responseReceivedExtraInfo","params":{"requestId":"p","statusCode":200,"headers":{}}}
+    ]"#;
+    let result = filtered("", Some(events), &[], &[]);
+    assert_eq!(result["held"], serde_json::json!([0, 0, 0, 0]));
+    let sample = &result["records"][0];
+    let headers = "POST /big HTTP/1.1\r\ncontent-length: 80000\r\n\r\n";
+    assert_eq!(sample["sent"], headers.len() + 80_000);
+    assert_eq!(sample["details"]["bodySize"], 80_000);
+    assert!(sample["details"].get("body").is_none());
+
+    let partial = events.replace(
+        r#""hasPostData":true"#,
+        r#""hasPostData":true,"postData":"é""#,
+    );
+    let result = filtered("", Some(&partial), &[], &[]);
+    assert_eq!(result["records"][0]["sent"], headers.len() + 80_000);
+    assert_eq!(result["records"][0]["details"]["body"], "é");
+}
+
+#[test]
 fn raw_request_headers_can_arrive_after_a_redirect_or_loading_finished() {
     // Both hops use the same id. Delay the raw headers until after the next hop
     // starts and the final response finishes, preserving their own event order.

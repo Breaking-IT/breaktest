@@ -1,8 +1,7 @@
 'use strict';
 // Local SPA test site for long-running headless browser load testing:
 //   node spa-site.js [port] (binds 127.0.0.1, default 8081)
-// Designed with zero app-side memory or listener leaks so browser/Playwright/CDP
-// resource retention can be measured accurately across hundreds of iterations.
+// Keep cart and note history bounded while the same document stays open.
 const http = require('http');
 const crypto = require('crypto');
 
@@ -126,11 +125,8 @@ var state = {
 var rootEl = null;
 var headerEl = null;
 var viewEl = null;
-var footerEl = null;
 var pollTimer = null;
 var eventSource = null;
-var activeAbort = null;
-var sseActive = false;
 var catalogReqId = 0;
 
 function esc(v) {
@@ -190,14 +186,12 @@ function startBackgroundChannels() {
       var el = document.getElementById('sse-status');
       if (el) el.textContent = state.lastSse;
     });
-    sseActive = true;
   }
 }
 
 function stopBackgroundChannels() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-  if (eventSource) { eventSource.close(); eventSource = null; sseActive = false; }
-  if (activeAbort) { activeAbort.abort(); activeAbort = null; }
+  if (eventSource) { eventSource.close(); eventSource = null; }
 }
 
 function renderHeader() {
@@ -319,6 +313,8 @@ function loadCatalog(opts) {
   if (opts && opts.category !== undefined) state.category = opts.category;
   if (opts && opts.page !== undefined) state.page = opts.page;
   var reqId = ++catalogReqId;
+  var grid = document.getElementById('catalog-grid');
+  if (grid) grid.setAttribute('aria-busy', 'true');
   var qs = 'q=' + encodeURIComponent(state.q) +
     '&category=' + encodeURIComponent(state.category) +
     '&page=' + state.page + '&limit=12';
@@ -340,6 +336,7 @@ function loadCatalog(opts) {
           '<span class="muted">' + esc(item.category) + ' — $' + item.price.toFixed(2) + '</span>' +
           '</div>';
       }).join('');
+      gridEl.removeAttribute('aria-busy');
       statusEl.textContent = 'Showing ' + state.items.length + ' of ' + state.total + ' (page ' + state.page + '/' + state.totalPages + ', q="' + state.q + '")';
       if (prevBtn) prevBtn.disabled = state.page <= 1;
       if (nextBtn) nextBtn.disabled = state.page >= state.totalPages;
@@ -363,6 +360,7 @@ function loadItem(id) {
 function loadAccount() {
   state.noteMessage = '';
   return apiJson('/api/me').then(function(me) {
+    state.user = me.username;
     state.cartCount = me.cartCount;
     state.notes = me.notes;
     render();
@@ -387,7 +385,6 @@ function mount() {
   rootEl.innerHTML = '<header id="spa-header"></header><main id="spa-view"></main><footer id="spa-footer" class="muted" style="max-width:1080px;margin:0 auto 24px;padding:0 16px">BreakTest SPA benchmark</footer>';
   headerEl = document.getElementById('spa-header');
   viewEl = document.getElementById('spa-view');
-  footerEl = document.getElementById('spa-footer');
 
   // Single delegated click & submit handlers on rootEl: zero per-render listener leaks.
   rootEl.addEventListener('click', function(ev) {
@@ -646,15 +643,17 @@ const server = http.createServer(async (req, res) => {
       const writeEvent = (evName, payload) => {
         const msg = `event: ${evName}\nid: ${++seq}\ndata: ${payload}\n\n`;
         res.write(msg);
-        stats.totalResponseBytes += Buffer.byteLength(msg);
+        const bytes = Buffer.byteLength(msg);
+        stats.totalResponseBytes += bytes;
+        stats.routes['GET /api/events'].resBytes += bytes;
       };
-      writeEvent('hello', 'connected');
       recordRoute('GET /api/events', hdrBytes, 0);
+      writeEvent('hello', 'connected');
       const timer = setInterval(() => {
-        if (res.writableEnded) return;
+        if (res.writableEnded || res.destroyed || res.writableNeedDrain) return;
         writeEvent('tick', `tick-${seq}`);
       }, 3000);
-      req.on('close', () => {
+      res.once('close', () => {
         clearInterval(timer);
         stats.sseConnectionsActive--;
       });

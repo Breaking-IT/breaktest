@@ -5600,17 +5600,15 @@ fn the_network_option_replaces_the_setting_for_one_run() {
     assert!(output.status.success(), "{}", describe(&output));
 }
 
-/// Long-running SPA iterations trigger periodic `Network.disable`/`enable` resets (>150 non-SSE
-/// requests) while keeping open `EventSource` streams, cookies, `localStorage`, and exact request
-/// capture intact across resets.
+/// Keep the same document, EventSource, cookie and storage through repeated fetches.
 #[test]
-fn spa_network_resets_preserve_sse_cookies_and_counts() {
-    if !browser_installed("spa_network_resets_preserve_sse_cookies_and_counts") {
+fn spa_iterations_preserve_sse_cookies_and_request_counts() {
+    if !browser_installed("spa_iterations_preserve_sse_cookies_and_request_counts") {
         return;
     }
     let port = event_stream_server();
     let site = site();
-    let dir = TestDir::new("browser-spa-reset");
+    let dir = TestDir::new("browser-spa-iterations");
     let plan = project(
         &dir,
         &site,
@@ -5636,7 +5634,7 @@ await vu.transaction('SPA Batch', async () => {{
   const ok = await page.evaluate(async (iter) => {{
     if (!document.cookie.includes('user=alice')) throw new Error('missing cookie: ' + document.cookie);
     if (localStorage.getItem('u') !== 'alice') throw new Error('missing localStorage');
-    if (globalThis.__btEs?.readyState === 2) throw new Error('EventSource closed');
+    if (globalThis.__btEs.readyState !== EventSource.OPEN) throw new Error('EventSource interrupted');
     for (let i = 0; i < 65; i++) {{
       const r = await fetch(`/id/api?iter=${{iter}}&i=${{i}}`, {{ cache: 'no-store' }});
       if (!r.ok) throw new Error('status ' + r.status);
@@ -5653,30 +5651,43 @@ await vu.transaction('SPA Batch', async () => {{
     assert!(output.status.success(), "{}", describe(&output));
     let summary = summary(&output);
     assert_eq!(row(&summary, "SPA Batch"), (4, 0), "{}", describe(&output));
-    assert_eq!(row(&summary, "GET /id/api"), (260, 0), "{}", describe(&output));
-    let server_apis = asked(&site).into_iter().filter(|t| t.starts_with("/id/api?")).count();
+    assert_eq!(
+        row(&summary, "GET /id/api"),
+        (260, 0),
+        "{}",
+        describe(&output)
+    );
+    let server_apis = asked(&site)
+        .into_iter()
+        .filter(|t| t.starts_with("/id/api?"))
+        .count();
     assert_eq!(server_apis, 260, "expected 260 /id/api hits on server");
 }
 
-/// Shared CDP capture preserves request/response accounting for >64 KiB POST payloads, HTTP
-/// redirects, and 500 error responses.
+/// BreakTest's CDP limits must not truncate Playwright's own requests or responses.
 #[test]
-fn shared_cdp_captures_large_post_redirects_and_failures() {
-    if !browser_installed("shared_cdp_captures_large_post_redirects_and_failures") {
+fn capture_preserves_large_playwright_bodies_redirects_and_failures() {
+    if !browser_installed("capture_preserves_large_playwright_bodies_redirects_and_failures") {
         return;
     }
     let site = HttpServer::start(|request| {
-        let (path, _) = request.target.split_once('?').unwrap_or((&request.target, ""));
+        let (path, _) = request
+            .target
+            .split_once('?')
+            .unwrap_or((&request.target, ""));
         match (request.method.as_str(), path) {
             ("GET", "/") => html("<h1>Ready</h1>"),
             ("POST", "/big") => Response::ok(format!("bytes={}", request.body.len())),
+            ("GET", "/large-response") => {
+                Response::ok("y".repeat(1_200_000)).header("Cache-Control", "no-store")
+            }
             ("GET", "/redir") => Response::ok("").status(302).header("Location", "/final"),
             ("GET", "/final") => Response::ok("arrived"),
             ("GET", "/fail") => Response::ok("boom").status(500),
             _ => Response::ok("ok"),
         }
     });
-    let dir = TestDir::new("browser-shared-cdp-capture");
+    let dir = TestDir::new("browser-large-bodies");
     let csv_path = dir.join("samples.csv");
     let plan = project(
         &dir,
@@ -5684,13 +5695,20 @@ fn shared_cdp_captures_large_post_redirects_and_failures() {
         r#"const page = await vu.page();
 await vu.transaction('Ops', async () => {
   await page.goto('/');
-  const res = await page.evaluate(async () => {
-    const big = 'x'.repeat(80000);
-    const p = await fetch('/big', { method: 'POST', body: big }).then(r => r.text());
-    const r = await fetch('/redir').then(r => r.text());
-    const f = await fetch('/fail').then(async r => { await r.text(); return r.status; });
-    return { p, r, f };
-  });
+  const [post, reply, res] = await Promise.all([
+    page.waitForRequest(/\/big$/),
+    page.waitForResponse(/\/large-response$/),
+    page.evaluate(async () => {
+      const big = 'x'.repeat(80000);
+      const p = await fetch('/big', { method: 'POST', body: big }).then(r => r.text());
+      const r = await fetch('/redir').then(r => r.text());
+      const f = await fetch('/fail').then(async r => { await r.text(); return r.status; });
+      await fetch('/large-response').then(r => r.arrayBuffer());
+      return { p, r, f };
+    }),
+  ]);
+  if (post.postData() !== 'x'.repeat(80000)) throw new Error('truncated Playwright POST');
+  if (await reply.text() !== 'y'.repeat(1200000)) throw new Error('truncated Playwright response');
   if (res.p !== 'bytes=80000' || res.r !== 'arrived' || res.f !== 500) {
     throw new Error('unexpected result: ' + JSON.stringify(res));
   }
@@ -5699,30 +5717,67 @@ await vu.transaction('Ops', async () => {
     );
     let output = run(&plan, &["--csv", csv_path.to_str().unwrap()]);
     assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(
+        row(&summary(&output), "Ops"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
     let csv = std::fs::read_to_string(&csv_path).unwrap();
-    let lines: Vec<&str> = csv.lines().collect();
-    let header: Vec<&str> = lines[0].split(',').collect();
+    let mut rows = csv.lines();
+    let header: Vec<&str> = rows.next().unwrap().split(',').collect();
     let col = |name: &str| header.iter().position(|&h| h == name).unwrap();
-    let (kind_i, name_i, code_i, sent_i) =
-        (col("kind"), col("name"), col("response_code"), col("sent_bytes"));
-    let reqs: Vec<Vec<&str>> = lines[1..]
-        .iter()
+    let (kind_i, name_i, code_i, sent_i) = (
+        col("kind"),
+        col("name"),
+        col("response_code"),
+        col("sent_bytes"),
+    );
+    let reqs: Vec<Vec<&str>> = rows
         .map(|l| l.split(',').collect::<Vec<&str>>())
         .filter(|r| r[kind_i] == "request")
         .collect();
-    let big = reqs.iter().find(|r| r[name_i] == "POST /big").expect("POST /big sample");
+    let big = reqs
+        .iter()
+        .find(|r| r[name_i] == "POST /big")
+        .expect("POST /big sample");
     assert!(big[sent_i].parse::<u64>().unwrap() >= 80_000, "{big:?}");
     assert_eq!(big[code_i], "200");
-    assert!(reqs.iter().any(|r| r[name_i] == "GET /redir" && r[code_i] == "302"), "{reqs:?}");
-    assert!(reqs.iter().any(|r| r[name_i] == "GET /final" && r[code_i] == "200"), "{reqs:?}");
-    assert!(reqs.iter().any(|r| r[name_i] == "GET /fail" && r[code_i] == "500"), "{reqs:?}");
+    assert!(
+        reqs.iter()
+            .any(|r| r[name_i] == "GET /redir" && r[code_i] == "302"),
+        "{reqs:?}"
+    );
+    assert!(
+        reqs.iter()
+            .any(|r| r[name_i] == "GET /final" && r[code_i] == "200"),
+        "{reqs:?}"
+    );
+    assert!(
+        reqs.iter()
+            .any(|r| r[name_i] == "GET /fail" && r[code_i] == "500"),
+        "{reqs:?}"
+    );
+
+    // Validation must distinguish the known upload size from a missing CDP body.
+    let output = validate(&plan, &[]);
+    let events = lines(&output);
+    let post = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["name"] == "POST /big")
+        .expect("POST /big validation sample");
+    assert_eq!(post["requestBodySize"], 80_000);
+    assert_eq!(
+        post["requestBodyTruncated"],
+        post["requestBody"]
+            .as_str()
+            .is_none_or(|body| body.len() < 80_000)
+    );
 }
 
-/// Minified/immutable `InjectedScript` + `nodeFast` optimizations preserve Playwright locator
-/// assertions, `evaluate`, and `TargetClosedError` diagnostics.
 #[test]
-fn minified_injected_and_deferred_errors_preserve_locators_and_diagnostics() {
-    if !browser_installed("minified_injected_and_deferred_errors_preserve_locators_and_diagnostics") {
+fn locators_and_evaluation_preserve_closed_page_diagnostics() {
+    if !browser_installed("locators_and_evaluation_preserve_closed_page_diagnostics") {
         return;
     }
     let site = site();
@@ -5738,9 +5793,17 @@ await vu.transaction('Locators', async () => {
   const sum = await page.evaluate(([a, b]) => a + b, [20, 22]);
   if (sum !== 42) throw new Error('bad eval: ' + sum);
 });
-await vu.transaction('Closed', async () => {
+await vu.transaction('Interrupted action', async () => {
   await page.close();
-  await page.locator('h1').textContent();
+  try {
+    await page.locator('h1').textContent();
+  } catch (error) {
+    if (!/closed/i.test(error.message) || !error.stack?.includes('\n    at ')) {
+      throw new Error('incomplete diagnostic: ' + error.stack);
+    }
+    return;
+  }
+  throw new Error('locator succeeded on a closed page');
 });"#,
         "{ flow: main, loops: 1 }",
     );
@@ -5754,13 +5817,10 @@ await vu.transaction('Closed', async () => {
     let output = run(&plan, &[]);
     let summary = summary(&output);
     assert_eq!(row(&summary, "Locators"), (1, 0), "{}", describe(&output));
-    assert_eq!(row(&summary, "Closed"), (1, 1), "{}", describe(&output));
-    let closed_reasons = &summary["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["name"] == "Closed")
-        .unwrap()["reasons"];
-    let msg = format!("{closed_reasons} {}", String::from_utf8_lossy(&output.stdout)).to_lowercase();
-    assert!(msg.contains("closed"), "expected closed error diagnostic, got: {msg}");
+    assert_eq!(
+        row(&summary, "Interrupted action"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
 }

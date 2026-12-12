@@ -476,7 +476,6 @@
         if (ps.metrics && method === "Network.requestWillBeSent") onMetric(s, ps, method, params);
         for (const r of done) {
             if (r.start) emit(s, ps, r, ps.flags);
-            if (!r.document && ps.spaRequests !== undefined) ps.spaRequests++;
             if (r.stream) capture.releaseStream(ps.page, r);
         }
     };
@@ -655,14 +654,12 @@
     };
     // Pages with a CDP session so far: a validation's request ids start with the page's number.
     let capturedPages = 0;
-    const sharedCdpSupport = new WeakMap();
     const capturing = async (s, page, cdp, flags, filter) => {
         const prefix = flags & INSPECT ? `p${++capturedPages}:` : "";
         // A reset can hand the page only to a session with identical capture flags.
         // Avoid crossing into Rust to rebuild the metric mask for every response.
         const inspect = !!(flags & INSPECT);
-        const ps = {cdp, page: capture.page(undefined, filter, prefix, inspect), flags, inspect,
-            spaRequests: s.spaResetReqs ? 0 : undefined};
+        const ps = {cdp, page: capture.page(undefined, filter, prefix, inspect), flags, inspect};
         s.captures.add(ps);
         for (const event of capture.EVENTS) cdp.on(event, params => {
             try { onEvent(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
@@ -679,28 +676,9 @@
                 try { onStream(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
             });
         }
-        const selected = selectedMetrics(flags);
-        const browser = s.browser;
-        const canShare = s.sharedCdp && !inspect && !(flags & FILMSTRIP) && !(filter && filter.block && filter.block.length)
-            && browser && sharedCdpSupport.get(browser) !== false;
-        let shared = false;
-        if (canShare) {
-            const events = selected.length ? [...capture.EVENTS, ...metrics.EVENTS] : capture.EVENTS;
-            const reply = await cdp.send("__bt.attach", {events, ...buffers(flags), maxPostDataSize: 65536}).catch(() => null);
-            if (reply && typeof reply.mainFrameId === "string") {
-                sharedCdpSupport.set(browser, true);
-                shared = true;
-                ps.shared = true;
-                ps.page.mainFrame = reply.mainFrameId;
-            } else {
-                sharedCdpSupport.set(browser, false);
-            }
-        }
-        if (!shared) {
-            // In this order: no request is seen before the main frame is known.
-            ps.page.mainFrame = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
-            await cdp.send("Network.enable", {...buffers(flags), maxPostDataSize: 65536});
-        }
+        // In this order: no request is seen before the main frame is known.
+        ps.page.mainFrame = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
+        await cdp.send("Network.enable", {...buffers(flags), maxPostDataSize: 65536});
         // A validation also keeps the bodies in the browser process. The renderer's copy holds
         // only what the page read, and goes when the page navigates; Chromium falls back to its
         // cache, which has nothing of a `no-store` response. So a response the page never read
@@ -709,6 +687,7 @@
         if (flags & INSPECT) await cdp.send("Network.configureDurableMessages", buffers(flags)).catch(() => {});
         if (filter) await filtering(s, cdp, filter, true);
         if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps), statsOf(s, ps, page)]);
+        const selected = selectedMetrics(flags);
         if (selected.length) await measure(s, ps, selected);
         if (flags & FILMSTRIP) await filmstrip(s, ps, page);
         page.once("close", () => {
@@ -1568,25 +1547,9 @@
             if (s.fetching.size) { await Promise.allSettled([...s.fetching]); flush(s); }
             if ([...s.captures].some(ps => ps.film)) await settleFilm(s);
             // Only between iterations, after any transaction and its page measurements.
-            if (iteration && s.page && !s.crashed && !s.page.isClosed()) {
-                if (s.navigations >= GC_NAVIGATIONS) {
-                    s.navigations = 0;
-                    for (const ps of s.captures) if (ps.spaRequests !== undefined) ps.spaRequests = 0;
-                    await withTimeout(quietly(s, () => s.page.requestGC()), GC_TIMEOUT, "page collection").catch(() => {});
-                } else if (s.spaResetThreshold) {
-                    let ps;
-                    for (const c of s.captures) {
-                        if (c.cdp === s.cdps.get(s.page)) { ps = c; break; }
-                    }
-                    if (ps && ps.shared && ps.spaRequests >= s.spaResetThreshold && capture.inFlight(ps.page) === 0) {
-                        const res = await withTimeout(quietly(s, () => ps.cdp.send("__bt.resetNetwork")), GC_TIMEOUT, "network reset").catch(() => null);
-                        if (res && res.reset) {
-                            ps.spaRequests = 0;
-                            const t = s.targets.get(s.page);
-                            if (t && t.conditioned) await quietly(s, () => condition(s, t)).catch(() => {});
-                        }
-                    }
-                }
+            if (iteration && s.navigations >= GC_NAVIGATIONS && s.page && !s.crashed && !s.page.isClosed()) {
+                s.navigations = 0;
+                await withTimeout(quietly(s, () => s.page.requestGC()), GC_TIMEOUT, "page collection").catch(() => {});
             }
         };
         return run.then(async value => { await wait(); return value; }, async error => { await wait(); throw error; });
@@ -1721,10 +1684,7 @@
         // A history or fragment change fires framenavigated without discarding a
         // document. Count main page loads only, using Playwright's existing events.
         if (s.navigations !== undefined) page.on("domcontentloaded", () => {
-            if (!s.resetting && s.page === page) {
-                s.navigations++;
-                for (const ps of s.captures) if (ps.spaRequests !== undefined) ps.spaRequests = 0;
-            }
+            if (!s.resetting && s.page === page) s.navigations++;
         });
         page.once("crash", () => { if (s.page === page) s.crashed = true; });
         for (const frame of page.frames()) visited(s, frame.url());
@@ -1845,11 +1805,6 @@
         const options = JSON.parse(__browserOptions());
         const made = await own(() => browser.newContext(options.context));
         if (options.lowMemory) s.navigations = 0;
-        s.sharedCdp = !!options.sharedCdp;
-        s.spaResetReqs = options.spaResetReqs || 0;
-        s.spaResetThreshold = s.spaResetReqs
-            ? s.spaResetReqs + (((s.vu?.id || 0) * 19) % Math.max(1, Math.floor(s.spaResetReqs * 0.5)))
-            : 0;
         if (options.timeout !== undefined) made.setDefaultTimeout(options.timeout);
         if (options.navigationTimeout !== undefined) made.setDefaultNavigationTimeout(options.navigationTimeout);
         made.once("close", () => { if (s.context === made) { s.context = null; s.page = null; } });
