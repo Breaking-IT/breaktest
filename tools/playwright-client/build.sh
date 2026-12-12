@@ -49,7 +49,7 @@ git -C "$PW" archive "$commit" tsconfig.json packages/{playwright-core,isomorphi
 cp -R "$HERE/entry.ts" "$HERE/shims" "$WORK/"
 (
   cd "$STAGE"
-  git apply "$HERE/network.patch"
+  git apply "$HERE/network.patch" "$HERE/channels.patch"
   "$ESBUILD" .bt-playwright-client/entry.ts \
     --bundle --format=iife --global-name=client --target=es2022 --platform=neutral \
     --main-fields=module,main --tsconfig=tsconfig.json \
@@ -86,7 +86,7 @@ BODY="$WORK/body.js"
   echo " * file except in compliance with the License. You may obtain a copy of the License at"
   echo " * http://www.apache.org/licenses/LICENSE-2.0, or see tools/playwright-client/LICENSE and"
   echo " * NOTICE in the breaktest repository. Changed for bt: bundled with shims for Node APIs"
-  echo " * (tools/playwright-client/shims), wrapped in a factory and patched for lazy network metadata."
+  echo " * (tools/playwright-client/shims), wrapped in a factory and patched for lazy channel and network metadata."
   echo " */"
   echo "globalThis.__btPlaywrightClient = function (setTimeout, clearTimeout, performance) {"
   cat "$WORK/client.js"

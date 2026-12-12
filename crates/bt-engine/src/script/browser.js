@@ -1698,8 +1698,8 @@
     // removes those the flow added.
     const keepListeners = (s, target) => {
         const kept = new Set();
-        const events = target && target._events;
-        if (!events) return;
+        // Even a target with no listener table yet may acquire flow listeners later.
+        const events = target._events || {};
         for (const type of Object.keys(events)) {
             const list = events[type];
             for (const l of typeof list === "function" ? [list] : list) kept.add(l);

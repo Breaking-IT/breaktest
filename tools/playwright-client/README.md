@@ -16,6 +16,10 @@ committed and embedded in `bt`; building bt needs no Node.
   provisional header indexes when a flow reads them and allocate a response completion
   promise only when a flow waits for it. Keep the protocol and the lifetime of request
   and response handles unchanged. Review this patch when updating Playwright.
+- `channels.patch` defers the child registry, event tables and async listener tracking
+  until the channel needs them. Most requests and responses never use them. When
+  upgrading Playwright, also check session reset in `script/browser.js` for targets
+  with no listeners at creation.
 - `launch-server.js`, `site.js`: a browser server and a small test site for local checks.
 - `benchmark-retention.js`: replay 5,000 navigation request/response pairs through the
   embedded client, keeping every handle live. Compare the JS heap of two bundles in

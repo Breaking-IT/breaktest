@@ -69,3 +69,34 @@ const first = connection._objects.get('response@0');
 assert.equal(first.request().headers().cookie, 'a=b');
 assert.equal(first.headers()['set-cookie'], 'c=d');
 console.log({ count, bytes, bytesPerPair: Math.round(bytes / count) });
+
+// After measuring, exercise a leaf channel that suddenly needs listeners and a child.
+async function checkChannel() {
+  const owner = first.request();
+  assert.deepEqual(owner.eventNames(), []);
+  await owner.removeAllListeners(undefined, { behavior: 'wait' });
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const calls = [];
+  owner.on('test', async () => { await gate; calls.push('done'); });
+  owner.emit('test');
+  const drained = owner.removeAllListeners('test', { behavior: 'wait' }).then(() => calls.push('drained'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, []);
+  release();
+  await drained;
+  assert.deepEqual(calls, ['done', 'drained']);
+  assert.equal(owner.listenerCount('test'), 0);
+
+  assert.deepEqual(owner._debugScopeState().objects, []);
+  connection.dispatch({ guid: owner._guid, method: '__adopt__', params: { guid: first._guid } });
+  assert.equal(owner._debugScopeState().objects[0]._guid, first._guid);
+  connection.dispatch({ guid: owner._guid, method: '__dispose__', params: { reason: 'gc' } });
+  assert.equal(connection._objects.size, objects + 2 * count - 2);
+  assert.equal(first._wasCollected, true);
+  assert.equal(owner._wasCollected, true);
+}
+checkChannel().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

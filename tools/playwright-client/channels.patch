@@ -1,0 +1,114 @@
+--- a/packages/playwright-core/src/client/channelOwner.ts
++++ b/packages/playwright-core/src/client/channelOwner.ts
+@@ -34,7 +34,7 @@
+ export abstract class ChannelOwner<T extends channels.Channel = channels.Channel> extends EventEmitter {
+   readonly _connection: Connection;
+   private _parent: ChannelOwner | undefined;
+-  private _objects = new Map<string, ChannelOwner>();
++  private _objects?: Map<string, ChannelOwner>;
+
+   readonly _type: string;
+   readonly _guid: string;
+@@ -42,7 +42,7 @@
+   readonly _initializer: channels.InitializerTraits<T>;
+   _logger: Logger | undefined;
+   readonly _instrumentation: ClientInstrumentation;
+-  private _eventToSubscriptionMapping: Map<string, string> = new Map();
++  private _eventToSubscriptionMapping?: Map<string, string>;
+   _wasCollected: boolean = false;
+
+   constructor(parent: ChannelOwner | Connection, type: string, guid: string, initializer: channels.InitializerTraits<T>) {
+@@ -57,7 +57,7 @@
+
+     this._connection._objects.set(guid, this);
+     if (this._parent) {
+-      this._parent._objects.set(guid, this);
++      (this._parent._objects ??= new Map()).set(guid, this);
+       this._logger = this._parent._logger;
+     }
+
+@@ -70,7 +70,7 @@
+   }
+
+   private _updateSubscription(event: string | symbol, enabled: boolean) {
+-    const protocolEvent = this._eventToSubscriptionMapping.get(String(event));
++    const protocolEvent = this._eventToSubscriptionMapping?.get(String(event));
+     if (protocolEvent)
+       (this._channel as any).updateSubscription({ event: protocolEvent, enabled }).catch(() => {});
+   }
+@@ -111,8 +111,8 @@
+   }
+
+   _adopt(child: ChannelOwner<any>) {
+-    child._parent!._objects.delete(child._guid);
+-    this._objects.set(child._guid, child);
++    child._parent!._objects!.delete(child._guid);
++    (this._objects ??= new Map()).set(child._guid, child);
+     child._parent = this;
+   }
+
+@@ -129,11 +129,13 @@
+   _dispose(reason: 'gc' | undefined) {
+     // Clean up from parent and connection.
+     if (this._parent)
+-      this._parent._objects.delete(this._guid);
++      this._parent._objects!.delete(this._guid);
+     this._connection._objects.delete(this._guid);
+     this._wasCollected = reason === 'gc';
+
+     // Dispose all children.
++    if (!this._objects)
++      return;
+     for (const object of [...this._objects.values()])
+       object._dispose(reason);
+     this._objects.clear();
+@@ -142,7 +144,7 @@
+   _debugScopeState(): any {
+     return {
+       _guid: this._guid,
+-      objects: Array.from(this._objects.values()).map(o => o._debugScopeState()),
++      objects: this._objects ? Array.from(this._objects.values()).map(o => o._debugScopeState()) : [],
+     };
+   }
+
+--- a/packages/playwright-core/src/client/eventEmitter.ts
++++ b/packages/playwright-core/src/client/eventEmitter.ts
+@@ -37,14 +37,11 @@
+   private _events: EventMap | undefined = undefined;
+   private _eventsCount = 0;
+   private _maxListeners: number | undefined = undefined;
+-  readonly _pendingHandlers = new Map<EventType, Set<Promise<void>>>();
++  private _pendingHandlers?: Map<EventType, Set<Promise<void>>>;
+   private _rejectionHandler: ((error: Error) => void) | undefined;
+
+   constructor() {
+-    if (this._events === undefined || this._events === Object.getPrototypeOf(this)._events) {
+-      this._events = Object.create(null);
+-      this._eventsCount = 0;
+-    }
++    // _addListener creates the event table on first use.
+     this._maxListeners = this._maxListeners || undefined;
+     this.on = this.addListener;
+     this.off = this.removeListener;
+@@ -93,7 +90,7 @@
+       this._handleListenerError(type, error);
+       return;
+     }
+-    let set = this._pendingHandlers.get(type);
++    let set = (this._pendingHandlers ??= new Map()).get(type);
+     if (!set) {
+       set = new Set();
+       this._pendingHandlers.set(type, set);
+@@ -345,10 +342,10 @@
+   private async _waitFor(type?: EventType) {
+     let promises: Promise<void>[] = [];
+     if (type) {
+-      promises = [...(this._pendingHandlers.get(type) || [])];
++      promises = [...(this._pendingHandlers?.get(type) || [])];
+     } else {
+       promises = [];
+-      for (const [, pending] of this._pendingHandlers)
++      for (const [, pending] of this._pendingHandlers ?? [])
+         promises.push(...pending);
+     }
+     await Promise.all(promises);

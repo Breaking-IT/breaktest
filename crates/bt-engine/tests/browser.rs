@@ -1152,11 +1152,14 @@ fn a_new_user_takes_over_the_reset_session_of_the_user_before() {
         if (vu.id > 1) {{
             if (page.url() !== "about:blank") throw new Error("the page is at " + page.url());
             if (page.listenerCount("dialog")) throw new Error("the previous user's listener is left");
+            if (page.mainFrame().listenerCount("custom")) throw new Error("the previous user's frame listener is left");
             if (page._timeoutSettings._defaultTimeout !== undefined) throw new Error("the previous user's timeout is left");
             // What the page of the user before had under way finishes now.
             await emit(end("left" + (vu.id - 1)));
         }}
         page.on("dialog", dialog => dialog.dismiss());
+        // The frame may have no listener table at all when the session is created.
+        page.mainFrame().on("custom", () => {{}});
         page.setDefaultTimeout(1234);
         await page.goto("https://shop.test/cart");
         await vu.transaction("visit", () => emit(request("1", "/visit")));
