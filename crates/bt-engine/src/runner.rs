@@ -241,6 +241,14 @@ fn browser_config(
             })
         };
         let mut launch = launch.clone();
+        let mut browser_workloads = test
+            .workloads
+            .iter()
+            .filter(|w| program.flows.get(&w.flow).is_some_and(|flow| flow.browser))
+            .peekable();
+        launch.early_idle_gc = config.low_memory
+            && browser_workloads.peek().is_some()
+            && browser_workloads.all(|w| w.new_user_each_iteration);
         if let Some(rules) = host_rules {
             launch.args.push(format!("--host-resolver-rules={rules}"));
         }

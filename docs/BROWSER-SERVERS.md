@@ -166,6 +166,15 @@ They set no hard limit on the browser's footprint. Collection can pause page scr
 longer. To compare with Chromium's usual behavior, use `--browser-low-memory=false`
 or `BT_BROWSER_LOW_MEMORY=0`.
 
+If all browser workloads start a new user each iteration (the default), a managed
+headless run also passes `--gc-memory-reducer-start-delay-ms=1500` and
+`--memory-reducer-gc-count=1` in the same V8 flag list. V8 can look for idle
+time sooner and schedule at most one collection per memory reduction cycle.
+This can release discarded documents during think time, before the context closes.
+V8 decides when to collect. The flow keeps its original waits and each fresh user
+still gets a separate context by default. A run with any returning browser users
+keeps the usual V8 idle settings because launch flags affect the entire browser.
+
 After at least three main page loads on `vu.page()`, bt asks Playwright to collect
 garbage at the end of the iteration. The counter advances on `DOMContentLoaded`,
 so changes to the URL within a document do not count. This lets a returning user

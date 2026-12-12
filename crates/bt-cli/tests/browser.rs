@@ -548,20 +548,31 @@ exit 1
     let optimized = serde_json::json!([
         "--js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool"
     ]);
+    let fresh = serde_json::json!([
+        "--js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool,--gc-memory-reducer-start-delay-ms=1500,--memory-reducer-gc-count=1"
+    ]);
     let normal = serde_json::json!([]);
-    assert_eq!(args("run", &[], None), optimized);
+    assert_eq!(args("run", &[], None), fresh);
     assert_eq!(
         args("run", &["--browser-low-memory=false"], Some("1")),
         normal
     );
     assert_eq!(args("run", &[], Some("0")), normal);
-    assert_eq!(args("run", &["--browser-low-memory"], Some("0")), optimized);
+    assert_eq!(args("run", &["--browser-low-memory"], Some("0")), fresh);
     assert_eq!(args("run", &["--headed"], None), normal);
     assert_eq!(args("validate", &[], None), normal);
     assert_eq!(args("serve", &[], None), normal);
     assert_eq!(args("serve", &["--browser-low-memory"], None), optimized);
     assert_eq!(args("serve", &[], Some("1")), optimized);
     assert_eq!(args("serve", &["--headed"], Some("1")), normal);
+    // Browser launch settings apply to the entire server, including mixed tests.
+    for workloads in [
+        "{ flow: main, newUserEachIteration: false }",
+        "{ flow: main }, { flow: main, name: 'returning', newUserEachIteration: false }",
+    ] {
+        project(&dir, &site, "const page = await vu.page();", workloads);
+        assert_eq!(args("run", &[], None), optimized);
+    }
 }
 
 #[cfg(unix)]

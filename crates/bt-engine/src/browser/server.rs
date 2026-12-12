@@ -50,6 +50,8 @@ pub struct Launch {
     pub headed: bool,
     /// Favor lower renderer memory on managed headless runs.
     pub low_memory: bool,
+    /// Let V8 look for idle cleanup sooner in a run of short-lived users.
+    pub early_idle_gc: bool,
     /// Users sharing one browser; a run starts `ceil(browser users / this)` browsers.
     pub users_per_browser: u32,
     /// The address the servers listen on: loopback for a run.
@@ -69,6 +71,7 @@ impl Launch {
             browsers: None,
             headed: false,
             low_memory: false,
+            early_idle_gc: false,
             users_per_browser: 50,
             host: "127.0.0.1".into(),
             port: 0,
@@ -253,9 +256,15 @@ fn spawn(
         // Keep young heaps small, but give allocation-heavy sites more room between
         // collections than V8's optimize-for-size setting. Users already run in parallel.
         // Return freed V8 pages to the OS instead of pooling them in each renderer.
-        args.push(
-            "--js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool".into(),
+        let mut flags = String::from(
+            "--js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool",
         );
+        // Fresh users normally discard their context. Let V8 reclaim discarded
+        // documents during idle time, with at most one GC per reducer cycle.
+        if launch.early_idle_gc {
+            flags.push_str(",--gc-memory-reducer-start-delay-ms=1500,--memory-reducer-gc-count=1");
+        }
+        args.push(flags);
     }
     let config = serde_json::json!({
         "package": launch.package,
