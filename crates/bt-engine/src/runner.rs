@@ -247,6 +247,7 @@ fn browser_config(
         let servers =
             crate::browser::Servers::start(&launch, count, on_exit).map_err(EngineError::Setup)?;
         config.endpoints = servers.endpoints();
+        config.managed = true;
         crate::startup::phase("browsers started");
         managed = Some(ManagedBrowsers { servers, died });
     }

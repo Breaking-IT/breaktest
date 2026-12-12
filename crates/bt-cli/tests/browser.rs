@@ -5599,3 +5599,168 @@ fn the_network_option_replaces_the_setting_for_one_run() {
     let output = validate(&plan, &["--network", r#"{"latency":"400ms"}"#]);
     assert!(output.status.success(), "{}", describe(&output));
 }
+
+/// Long-running SPA iterations trigger periodic `Network.disable`/`enable` resets (>150 non-SSE
+/// requests) while keeping open `EventSource` streams, cookies, `localStorage`, and exact request
+/// capture intact across resets.
+#[test]
+fn spa_network_resets_preserve_sse_cookies_and_counts() {
+    if !browser_installed("spa_network_resets_preserve_sse_cookies_and_counts") {
+        return;
+    }
+    let port = event_stream_server();
+    let site = site();
+    let dir = TestDir::new("browser-spa-reset");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            r#"const page = await vu.page();
+if (!vu.state.ready) {{
+  vu.state.ready = true;
+  await page.goto('/login?u=alice');
+  await page.evaluate(async () => {{
+    await new Promise((resolve, reject) => {{
+      const es = new EventSource('http://127.0.0.1:{port}/es');
+      globalThis.__btEs = es;
+      globalThis.__btEvents = 0;
+      es.addEventListener('price', () => {{
+        globalThis.__btEvents++;
+        if (globalThis.__btEvents === 1) resolve();
+      }});
+      es.onerror = () => reject(new Error('EventSource failed'));
+    }});
+  }});
+}}
+await vu.transaction('SPA Batch', async () => {{
+  const ok = await page.evaluate(async (iter) => {{
+    if (!document.cookie.includes('user=alice')) throw new Error('missing cookie: ' + document.cookie);
+    if (localStorage.getItem('u') !== 'alice') throw new Error('missing localStorage');
+    if (globalThis.__btEs?.readyState === 2) throw new Error('EventSource closed');
+    for (let i = 0; i < 65; i++) {{
+      const r = await fetch(`/id/api?iter=${{iter}}&i=${{i}}`, {{ cache: 'no-store' }});
+      if (!r.ok) throw new Error('status ' + r.status);
+      await r.text();
+    }}
+    return globalThis.__btEvents;
+  }}, vu.iteration);
+  if (ok < 1) throw new Error('no SSE events received');
+}});"#
+        ),
+        "{ flow: main, stages: [{ users: 1 }], loops: 4, newUserEachIteration: false }",
+    );
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = summary(&output);
+    assert_eq!(row(&summary, "SPA Batch"), (4, 0), "{}", describe(&output));
+    assert_eq!(row(&summary, "GET /id/api"), (260, 0), "{}", describe(&output));
+    let server_apis = asked(&site).into_iter().filter(|t| t.starts_with("/id/api?")).count();
+    assert_eq!(server_apis, 260, "expected 260 /id/api hits on server");
+}
+
+/// Shared CDP capture preserves request/response accounting for >64 KiB POST payloads, HTTP
+/// redirects, and 500 error responses.
+#[test]
+fn shared_cdp_captures_large_post_redirects_and_failures() {
+    if !browser_installed("shared_cdp_captures_large_post_redirects_and_failures") {
+        return;
+    }
+    let site = HttpServer::start(|request| {
+        let (path, _) = request.target.split_once('?').unwrap_or((&request.target, ""));
+        match (request.method.as_str(), path) {
+            ("GET", "/") => html("<h1>Ready</h1>"),
+            ("POST", "/big") => Response::ok(format!("bytes={}", request.body.len())),
+            ("GET", "/redir") => Response::ok("").status(302).header("Location", "/final"),
+            ("GET", "/final") => Response::ok("arrived"),
+            ("GET", "/fail") => Response::ok("boom").status(500),
+            _ => Response::ok("ok"),
+        }
+    });
+    let dir = TestDir::new("browser-shared-cdp-capture");
+    let csv_path = dir.join("samples.csv");
+    let plan = project(
+        &dir,
+        &site,
+        r#"const page = await vu.page();
+await vu.transaction('Ops', async () => {
+  await page.goto('/');
+  const res = await page.evaluate(async () => {
+    const big = 'x'.repeat(80000);
+    const p = await fetch('/big', { method: 'POST', body: big }).then(r => r.text());
+    const r = await fetch('/redir').then(r => r.text());
+    const f = await fetch('/fail').then(async r => { await r.text(); return r.status; });
+    return { p, r, f };
+  });
+  if (res.p !== 'bytes=80000' || res.r !== 'arrived' || res.f !== 500) {
+    throw new Error('unexpected result: ' + JSON.stringify(res));
+  }
+});"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let output = run(&plan, &["--csv", csv_path.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let csv = std::fs::read_to_string(&csv_path).unwrap();
+    let lines: Vec<&str> = csv.lines().collect();
+    let header: Vec<&str> = lines[0].split(',').collect();
+    let col = |name: &str| header.iter().position(|&h| h == name).unwrap();
+    let (kind_i, name_i, code_i, sent_i) =
+        (col("kind"), col("name"), col("response_code"), col("sent_bytes"));
+    let reqs: Vec<Vec<&str>> = lines[1..]
+        .iter()
+        .map(|l| l.split(',').collect::<Vec<&str>>())
+        .filter(|r| r[kind_i] == "request")
+        .collect();
+    let big = reqs.iter().find(|r| r[name_i] == "POST /big").expect("POST /big sample");
+    assert!(big[sent_i].parse::<u64>().unwrap() >= 80_000, "{big:?}");
+    assert_eq!(big[code_i], "200");
+    assert!(reqs.iter().any(|r| r[name_i] == "GET /redir" && r[code_i] == "302"), "{reqs:?}");
+    assert!(reqs.iter().any(|r| r[name_i] == "GET /final" && r[code_i] == "200"), "{reqs:?}");
+    assert!(reqs.iter().any(|r| r[name_i] == "GET /fail" && r[code_i] == "500"), "{reqs:?}");
+}
+
+/// Minified/immutable `InjectedScript` + `nodeFast` optimizations preserve Playwright locator
+/// assertions, `evaluate`, and `TargetClosedError` diagnostics.
+#[test]
+fn minified_injected_and_deferred_errors_preserve_locators_and_diagnostics() {
+    if !browser_installed("minified_injected_and_deferred_errors_preserve_locators_and_diagnostics") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-injected-diag");
+    let plan = project(
+        &dir,
+        &site,
+        r#"const page = await vu.page();
+await vu.transaction('Locators', async () => {
+  await page.goto('/todos');
+  await expect(page.getByTestId('todo-title')).toHaveCount(2);
+  await expect(page.locator('#later')).toHaveText('Saved');
+  const sum = await page.evaluate(([a, b]) => a + b, [20, 22]);
+  if (sum !== 42) throw new Error('bad eval: ' + sum);
+});
+await vu.transaction('Closed', async () => {
+  await page.close();
+  await page.locator('h1').textContent();
+});"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let flow = dir.join("flows/main.ts");
+    let source = std::fs::read_to_string(&flow).unwrap();
+    std::fs::write(
+        &flow,
+        source.replace("import { flow }", "import { flow, expect }"),
+    )
+    .unwrap();
+    let output = run(&plan, &[]);
+    let summary = summary(&output);
+    assert_eq!(row(&summary, "Locators"), (1, 0), "{}", describe(&output));
+    assert_eq!(row(&summary, "Closed"), (1, 1), "{}", describe(&output));
+    let closed_reasons = &summary["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Closed")
+        .unwrap()["reasons"];
+    let msg = format!("{closed_reasons} {}", String::from_utf8_lossy(&output.stdout)).to_lowercase();
+    assert!(msg.contains("closed"), "expected closed error diagnostic, got: {msg}");
+}

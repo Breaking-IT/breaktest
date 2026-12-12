@@ -65,6 +65,7 @@ globalThis.__btCapture = (() => {
         streams: new Map(),
     });
     const clear = p => { p.requests.clear(); p.early.clear(); p.extras.clear(); p.waiting.clear(); p.preflights.clear(); p.streams.clear(); };
+    const inFlight = p => p.requests.size + p.waiting.size;
     const queue = (map, id) => { let q = map.get(id); if (!q) map.set(id, q = []); return q; };
     const URL_PARTS = /^(https?|wss?):\/\/(?:[^@/?#]*@)?([^/?#]*)([^?#]*)/i;
     // HTTP versions as protocol requests name them.
@@ -331,6 +332,7 @@ globalThis.__btCapture = (() => {
             bytes = Math.max(bytes, Math.max(0, resp.encodedDataLength || 0) + r.decoded);
         }
         const networkFailure = error && !allowsError(r, r.networkError) ? error : undefined;
+        const bodySent = postBytes(r.request) || (r.request.hasPostData ? (contentLength(r.extra || r.request.headers) || 0) : 0);
         r.sample = {
             name: r.name, url: r.url, method: r.method, resourceType: r.type, document: r.document,
             status, protocol: protocolOf(resp && resp.protocol), tlsVersion: tlsOf(resp && resp.securityDetails),
@@ -341,7 +343,7 @@ globalThis.__btCapture = (() => {
             gapMs: Math.max(0, send - setup), waitMs: Math.max(0, ttfb - Math.max(send, setup)),
             receiveMs: Math.max(0, elapsed - ttfb), reused: !!(resp && resp.connectionReused),
             // The request line, headers and body as HTTP/1.1 would send them: an estimate.
-            sent: r.method.length + r.target.length + 12 + headerBytes(r.extra || r.request.headers) + 2 + postBytes(r.request),
+            sent: r.method.length + r.target.length + 12 + headerBytes(r.extra || r.request.headers) + 2 + bodySent,
             received: bytes, encodedBytes: notModified ? 0 : bodyOnWire(p, r, resp, headers, bytes, compression, error),
             decodedBytes: notModified ? 0 : r.decoded,
             compression,
@@ -688,5 +690,5 @@ globalThis.__btCapture = (() => {
             cookiesBlocked: blockedOf(r),
         };
     }
-    return Object.freeze({page, clear, feed, details, links, matching, stream, releaseStream, eventStream, streamEvents, EVENTS});
+    return Object.freeze({page, clear, inFlight, feed, details, links, matching, stream, releaseStream, eventStream, streamEvents, EVENTS});
 })();
