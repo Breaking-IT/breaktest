@@ -650,7 +650,8 @@ declare module "breaktest" {
         wsClose(options: WsOptions): Promise<Response>;
         /** Send one UDP datagram and optionally wait for a matching response. */
         udpSend(options: UdpSendOptions<S>): Promise<Response>;
-        /** Wait for a matching datagram on a named socket and record the wait as a request. */
+        /** Consume the latest unread datagram or wait for the first match. Sockets with
+         * `on` handlers check up to 64 buffered datagrams in arrival order. */
         udpReceive(options: UdpReceiveOptions): Promise<Response>;
         /** Record a response time in milliseconds under the current transaction, if any.
          * Millisecond precision rounds elapsed time to the nearest millisecond, with ties rounded up. Completion time defaults to now.
