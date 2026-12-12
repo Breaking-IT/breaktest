@@ -252,7 +252,10 @@ fn spawn(
     if launch.low_memory && !launch.headed {
         // Keep young heaps small, but give allocation-heavy sites more room between
         // collections than V8's optimize-for-size setting. Users already run in parallel.
-        args.push("--js-flags=--max-semi-space-size=4,--single-threaded-gc".into());
+        // Return freed V8 pages to the OS instead of pooling them in each renderer.
+        args.push(
+            "--js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool".into(),
+        );
     }
     let config = serde_json::json!({
         "package": launch.package,

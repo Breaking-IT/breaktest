@@ -82,7 +82,11 @@ impl Config {
     /// What the glue starts a user's context with, as JSON: the `newContext` options of the
     /// flow's settings as `context`, its default timeouts in milliseconds, and the throttling
     /// of its pages as `network` (latency in milliseconds, throughput in bytes per second).
-    pub(crate) fn context_options(&self, settings: &BrowserSettings) -> String {
+    pub(crate) fn context_options(
+        &self,
+        settings: &BrowserSettings,
+        single_iteration: bool,
+    ) -> String {
         let mut context = serde_json::to_value(&settings.context)
             .ok()
             .and_then(|value| match value {
@@ -124,7 +128,8 @@ impl Config {
         // gives each page of a context without its own `userAgent` that identity.
         let mut options =
             serde_json::json!({ "context": context, "identity": settings.chrome_identity() });
-        if self.low_memory {
+        // A context that closes with this iteration needs no explicit collection.
+        if self.low_memory && (!single_iteration || settings.reuses_context()) {
             options["lowMemory"] = true.into();
         }
         if let Some(filter) = request_filter(settings) {
@@ -269,10 +274,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_context_that_can_see_another_iteration_needs_collection() {
+        let mut config = Config::new(&[], false).unwrap();
+        config.low_memory = true;
+        let collects = |settings, single_iteration| {
+            let json = config.context_options(&settings, single_iteration);
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["lowMemory"] == true
+        };
+        assert!(!collects(BrowserSettings::default(), true));
+        assert!(collects(BrowserSettings::default(), false));
+        assert!(collects(
+            BrowserSettings {
+                new_user_context: Some(bt_plan::model::NewUserContext::Reset),
+                ..Default::default()
+            },
+            true
+        ));
+    }
+
+    #[test]
     fn the_flows_proxy_is_its_contexts_proxy() {
         let config = Config::new(&[], false).unwrap();
         let options = |settings: &BrowserSettings| -> serde_json::Value {
-            serde_json::from_str(&config.context_options(settings)).unwrap()
+            serde_json::from_str(&config.context_options(settings, false)).unwrap()
         };
         assert!(options(&BrowserSettings::default())["context"]["proxy"].is_null());
         let settings = BrowserSettings {

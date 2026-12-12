@@ -21,6 +21,21 @@ committed and embedded in `bt`; building bt needs no Node.
   upgrading Playwright, also check session reset in `script/browser.js` for targets
   with no listeners at creation.
 - `launch-server.js`, `site.js`: a browser server and a small test site for local checks.
+- `profile-chromium.js` collects detailed Chromium memory dumps of one shop renderer.
+  Start `node tools/playwright-client/site.js 8080` first. Use an absolute path to the
+  pinned Playwright package and set `PLAYWRIGHT_BROWSERS_PATH` if needed. The second
+  argument is the number of shop iterations between collections. Each visits three
+  documents. For example, to compare the previous and current settings, run
+
+    ```sh
+    node tools/playwright-client/profile-chromium.js "$PW" 3 --js-flags=--max-semi-space-size=4,--single-threaded-gc
+    node tools/playwright-client/profile-chromium.js "$PW" 1 --js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool
+    ```
+
+  The probe omits think time and pauses for dumps. Use it to compare allocator
+  counters before and after collection. These counters can overlap, and live malloc
+  allocations are part of the malloc total. Use the separate load benchmark for
+  physical footprint and CPU at scale.
 - `benchmark-retention.js`: replay 5,000 navigation request/response pairs through the
   embedded client, keeping every handle live. Compare the JS heap of two bundles in
   separate Node processes. For end-to-end memory and CPU, use the [shop benchmark](../../docs/BROWSER-SERVERS.md#reproducing-the-comparison).

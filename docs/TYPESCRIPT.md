@@ -1920,8 +1920,9 @@ runs in the next iteration.
 ### Resource use
 
 By default, `bt run` tunes garbage collection in the headless Chromium browsers it starts.
-After at least nine main page loads on `vu.page()`, bt asks Chromium to collect discarded
+After at least three main page loads on `vu.page()`, bt asks Chromium to collect discarded
 documents at the end of the iteration. History changes within a document do not count.
+One-iteration users that discard their context skip this collection.
 Each user keeps an isolated context, the same viewport and the same request capture.
 
 CPU use and page timings can change. To compare with Chromium's usual behavior, repeat the

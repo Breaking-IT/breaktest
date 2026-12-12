@@ -157,39 +157,61 @@ CPU. Measure the site under test before setting capacity rules.
 
 ### Lower memory use in headless Chromium
 
-By default, `bt run` passes `--js-flags=--max-semi-space-size=4,--single-threaded-gc`
+By default, `bt run` passes
+`--js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool`
 to headless Chromium instances it starts. These settings limit the space used for
-short-lived JavaScript objects and reduce parallel work during garbage collection.
+short-lived JavaScript objects, reduce parallel work during garbage collection
+and return freed V8 pages to the OS instead of pooling them in each renderer.
 They set no hard limit on the browser's footprint. Collection can pause page scripts
 longer. To compare with Chromium's usual behavior, use `--browser-low-memory=false`
 or `BT_BROWSER_LOW_MEMORY=0`.
 
-After at least nine main page loads on `vu.page()`, bt asks Playwright to collect
+After at least three main page loads on `vu.page()`, bt asks Playwright to collect
 garbage at the end of the iteration. The counter advances on `DOMContentLoaded`,
 so changes to the URL within a document do not count. This lets a returning user
 release discarded documents while keeping cookies, storage and connections. The
 request happens after transactions finish and can add up to one second to the iteration.
-A failure to collect does not fail the flow.
+There is at most one request per iteration. A failure to collect does not fail the
+flow. A one-iteration user that discards its context skips this step. If the context
+is eligible for reuse with `newUserContext: "reset"`, collection remains enabled.
 
 For `bt validate` and `bt browser serve`, use `--browser-low-memory` or
 `BT_BROWSER_LOW_MEMORY=1` to opt in to the V8 settings alone. With `--browser-endpoint`,
 configure the server. Headed launches ignore the option.
 
-On one macOS arm64 host with Chromium 159, the local shop benchmark below gave
-the following results for returning users. Each case ran separately with a 1280×720
-viewport, five new users per second and 60 seconds at the target count. The table
-averages browser processes including Node, sampled once a second from two seconds
-after ramp-up until the last regular tick. It excludes the load generator and shop.
+The table shows two rounds of the local shop benchmark on one macOS arm64 host
+with Chromium 159. The first compared Chromium's usual GC with collection every
+nine loads. The second compared that configuration with the current default.
+Each case used returning users, a 1280×720 viewport, five new users per second and
+60 seconds at full load. Values are mean physical footprint and CPU cores for
+Chromium and Node, sampled once a second from two seconds after ramp-up.
+They exclude the load generator and shop.
 
-| Users | Usual GC | Low memory | Usual CPU | Low-memory CPU |
-|---:|---:|---:|---:|---:|
-| 50 | 7.28 GB | 3.72 GB | 3.54 cores | 3.65 cores |
-| 100 | 15.12 GB | 7.40 GB | 7.58 cores | 7.82 cores |
+| Users | Settings | Memory | CPU cores | Transactions |
+|---:|---|---:|---:|---:|
+| 50 | Usual GC, first round | 7.28 GB | 3.54 | 2,961 |
+| 50 | Every nine loads, first round | 3.72 GB | 3.65 | 2,931 |
+| 100 | Usual GC, first round | 15.12 GB | 7.58 | 6,047 |
+| 100 | Every nine loads, first round | 7.40 GB | 7.82 | 6,044 |
+| 50 | Every nine loads, second round | 3.79 GB | 3.53 | 2,977 |
+| 50 | Current default, second round | 3.12 GB | 3.62 | 2,971 |
+| 100 | Every nine loads, second round | 7.57 GB | 7.88 | 6,282 |
+| 100 | Current default, second round | 6.36 GB | 7.77 | 6,065 |
 
-All four runs finished with zero errors. With 100 users, the usual settings completed
-6,047 transactions and low-memory mode completed 6,044. These results depend on the
-site and session length. Fresh users that discard their context after each iteration
-can see much smaller savings.
+All listed runs finished with zero errors. The 100-user comparison uses a completed
+run of the previous build. The table excludes attempts stopped by memory pressure.
+The second round saved 16–18% of browser memory. Browser CPU per transaction
+rose about 3% at full load. At 100 users, Products p95 rose from 260 to 522 ms.
+Host load varied during these runs. Check latency on your own workload before
+comparing runs with different GC settings.
+
+Results vary with the site and session length. Fresh users that discard their context
+after each iteration can see much smaller savings.
+
+At 50 users the second round reduced the average renderer footprint from about
+61 MB to 48 MB per user. The GPU process, browser process, network service and
+Playwright server together accounted for another 14 MB per user. For a closer
+look at renderer allocation, use the [Chromium memory probe](../tools/playwright-client/README.md).
 
 #### Reproducing the comparison
 

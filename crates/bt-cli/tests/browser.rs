@@ -545,7 +545,9 @@ exit 1
         let config: Value = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
         config["args"].clone()
     };
-    let optimized = serde_json::json!(["--js-flags=--max-semi-space-size=4,--single-threaded-gc"]);
+    let optimized = serde_json::json!([
+        "--js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool"
+    ]);
     let normal = serde_json::json!([]);
     assert_eq!(args("run", &[], None), optimized);
     assert_eq!(
@@ -1105,10 +1107,13 @@ fn low_memory_collects_between_iterations_and_keeps_the_session() {
     });
   }
   await vu.transaction('Visit', async () => {
-    for (let i = 0; i < 3; i++) await page.goto('/whoami');
+    // The login and two visits reach three loads. Six more in one iteration
+    // should still cause just one collection, after the transaction closes.
+    const loads = [1, 1, 6, 1, 6][vu.state.visits];
+    for (let i = 0; i < loads; i++) await page.goto('/whoami');
     if (await page.locator('#who').textContent() !== 'returning') throw new Error('lost cookie');
     if (await page.evaluate(() => localStorage.getItem('u')) !== 'returning') throw new Error('lost storage');
-    const expected = vu.state.visits++ < 3 ? 0 : 1;
+    const expected = [0, 0, 1, 2, 2][vu.state.visits++];
     if (vu.state.collections !== expected) throw new Error('unexpected collection count ' + vu.state.collections);
   });"#,
         "{ flow: main, loops: 5, newUserEachIteration: false }",

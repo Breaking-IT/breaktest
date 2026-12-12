@@ -97,6 +97,8 @@ impl Wake {
 /// What a user keeps for its browser: its connection, and when the glue's next timer is due.
 pub struct Session {
     config: Arc<super::Config>,
+    /// A one-iteration user can still hand its context on when reset is enabled.
+    pub(crate) single_iteration: bool,
     heartbeat: Heartbeat,
     link: RefCell<Option<Link>>,
     deadline: Cell<Option<Instant>>,
@@ -215,6 +217,7 @@ impl Session {
     pub(crate) fn with_heartbeat(config: Arc<super::Config>, heartbeat: Heartbeat) -> Session {
         Session {
             config,
+            single_iteration: false,
             heartbeat,
             link: RefCell::new(None),
             deadline: Cell::new(None),
@@ -421,7 +424,8 @@ impl Session {
 
     /// What the user's context starts with, as JSON.
     pub fn context_options(&self) -> String {
-        self.config.context_options(&self.settings.borrow())
+        self.config
+            .context_options(&self.settings.borrow(), self.single_iteration)
     }
 
     /// Opens the user's WebSocket to its endpoint. A user connects once; the glue does not

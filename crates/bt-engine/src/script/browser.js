@@ -1530,7 +1530,7 @@
     // Busy renderers can keep several discarded documents. In low-memory mode, spread
     // the cost of a full collection over multiple navigations. A slow or closing page
     // must not hold up the next iteration indefinitely or turn a pass into a failure.
-    const GC_NAVIGATIONS = 9, GC_TIMEOUT = 1000;
+    const GC_NAVIGATIONS = 3, GC_TIMEOUT = 1000;
     // The flow's end waits for body fetches still under way, at most BODY_TIMEOUT, so their
     // samples are recorded in the scope they ran in; before that, at most METRICS_WAIT for a
     // page load's lifecycle metrics or an interaction's entry still to come. A validation's
