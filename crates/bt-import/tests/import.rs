@@ -315,6 +315,32 @@ fn a_breaktest_archive_is_read_like_a_plain_file() {
 }
 
 #[test]
+fn archived_data_keeps_utf8_and_legacy_cp437_names() {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("testplan.jmx", options).unwrap();
+    zip.write_all(&std::fs::read(fixture("classic.jmx")).unwrap())
+        .unwrap();
+    zip.start_file("files/東京.csv", options).unwrap();
+    zip.write_all(b"first").unwrap();
+    // In a CP437 filename, 0x82 represents é.
+    zip.start_file_with_options(options.name(b"files/caf\x82.csv"))
+        .unwrap();
+    zip.write_all(b"second").unwrap();
+
+    let bytes = zip.finish().unwrap().into_inner();
+    let source = bt_import::jmx::read_bytes(&bytes).unwrap();
+    assert_eq!(
+        source.archive,
+        [
+            ("files/東京.csv".to_owned(), b"first".to_vec()),
+            ("files/café.csv".to_owned(), b"second".to_vec()),
+        ]
+    );
+}
+
+#[test]
 fn files_that_are_not_test_plans_are_refused_with_a_reason() {
     let error = bt_import::jmx::read_bytes(b"<html></html>").unwrap_err();
     assert!(

@@ -357,11 +357,13 @@ impl Outer {
         let file = std::fs::File::open(path).map_err(crate::error::io("cannot read", path))?;
         let zip = zip::ZipArchive::new(file)
             .map_err(|e| format!("{} is not a readable ZIP: {e}", path.display()))?;
-        let names = zip
-            .file_names()
-            .filter(|n| !n.ends_with('/'))
-            .map(str::to_owned)
-            .collect();
+        let mut names = Vec::new();
+        for name in zip.file_names() {
+            let name = name.map_err(|e| format!("{}: {e}", path.display()))?;
+            if !name.ends_with('/') {
+                names.push(name.into_owned());
+            }
+        }
         Ok(Outer::Zip {
             zip: Box::new(std::cell::RefCell::new(zip)),
             names,
@@ -448,7 +450,8 @@ impl Files {
                 entry
                     .read_to_end(&mut bytes)
                     .map_err(|e| format!("{config_name}: {e}"))?;
-                config.push((entry.name().to_owned(), bytes));
+                let name = entry.name().map_err(|e| format!("{config_name}: {e}"))?;
+                config.push((name.into_owned(), bytes));
             }
         }
         Ok(Files {

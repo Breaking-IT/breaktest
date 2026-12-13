@@ -157,19 +157,14 @@ impl<'a> RecordingRefs<'a> {
 fn recordings<R: std::io::Read + std::io::Seek>(
     zip: &mut zip::ZipArchive<R>,
     plan: &Element,
+    archive_manifests: &[String],
 ) -> ArchiveRecordings {
     let mut refs = RecordingRefs::default();
     refs.collect(plan, false);
     let mut manifests = refs.manifests.clone();
-    let fallback: Vec<String> = if refs.legacy_ids.is_empty() {
-        Vec::new()
-    } else {
-        zip.file_names()
-            .filter(|p| p.starts_with("recordings/manifests/") && p.ends_with(".json"))
-            .map(str::to_owned)
-            .collect()
-    };
-    manifests.extend(fallback.iter().map(String::as_str));
+    if !refs.legacy_ids.is_empty() {
+        manifests.extend(archive_manifests.iter().map(String::as_str));
+    }
     let mut captures = ArchiveRecordings::default();
     for manifest in manifests {
         let linked = refs.manifests.contains(manifest);
@@ -305,13 +300,16 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, Error> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| format!("not a readable archive: {e}"))?;
     let (mut plan, mut archive) = (None, Vec::new());
-    let paths: Vec<_> = zip
-        .file_names()
-        .filter(|name| {
-            *name == "testplan.jmx" || name.starts_with("files/") && !name.ends_with('/')
-        })
-        .map(str::to_owned)
-        .collect();
+    let mut paths = Vec::new();
+    let mut manifests = Vec::new();
+    for name in zip.file_names() {
+        let name = name.map_err(|e| format!("invalid archive entry name: {e}"))?;
+        if name == "testplan.jmx" || name.starts_with("files/") && !name.ends_with('/') {
+            paths.push(name.into_owned());
+        } else if name.starts_with("recordings/manifests/") && name.ends_with(".json") {
+            manifests.push(name.into_owned());
+        }
+    }
     for name in paths {
         let mut entry = zip.by_name(&name).map_err(|e| format!("{name}: {e}"))?;
         let mut content = Vec::new();
@@ -325,14 +323,14 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, Error> {
         }
     }
     let plan = plan.ok_or_else(|| {
-        if zip.file_names().any(|n| n == "manifest.json") {
+        if zip.index_for_name("manifest.json").is_some() {
             Error::PlanArchive
         } else {
             "the archive has no testplan.jmx".into()
         }
     })?;
     let root = parse(&plan)?;
-    let captures = recordings(&mut zip, &root);
+    let captures = recordings(&mut zip, &root, &manifests);
     Ok(Source {
         root,
         archive,

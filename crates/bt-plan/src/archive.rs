@@ -94,7 +94,10 @@ impl Archive {
             if entry.is_dir() {
                 continue;
             }
-            let name = entry.name().to_owned();
+            let name = entry
+                .name()
+                .map_err(|e| format!("archive entry {index}: {e}"))?
+                .into_owned();
             if entry.is_symlink() {
                 return Err(format!(
                     "archive entry `{name}` is a link; an archive holds files only"
