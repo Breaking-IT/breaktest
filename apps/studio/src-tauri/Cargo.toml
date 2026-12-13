@@ -8,7 +8,7 @@ repository.workspace = true
 license-file.workspace = true
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
 sysinfo = { version = "0.40", default-features = false, features = ["network"] }
@@ -26,8 +26,8 @@ bt-recorder.workspace = true
 bt-results.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2.9"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -36,7 +36,7 @@ libc.workspace = true
 # File › Open Project…: macOS's open panel picks a folder or a packed project in one. The dialog
 # plugin builds on rfd too (its features come from there) but has no such mode.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
-rfd = { version = "0.17", default-features = false }
+rfd = { version = "0.18", default-features = false }
 
 # A run keeps macOS from napping Studio, and with it the engine it started (app_nap.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
