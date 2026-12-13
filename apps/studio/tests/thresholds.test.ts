@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { savedVerdict, failedOnlyThresholds, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
+import { testThresholds } from "../src/lib/test-thresholds.ts";
+import { evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
 import type { Backend, RunDetail, RunRecord, Summary } from "../src/lib/backend.ts";
 
 test("older results retain per-name observations without guessing pooled percentiles", () => {
@@ -60,4 +61,45 @@ test("older stopped runs compare available measurements using the saved operator
   }
   assert.equal(savedVerdict({...rule, observed:null}).reason,"no matching samples");
   assert.equal(savedVerdict({...rule, reason:"a worker failed"}).passed,false);
+});
+
+test("evaluate a previously ungraded run with the matching test’s updated rules", () => {
+  const config = `export default defineProject({tests:{other:{thresholds:[]}, load:{thresholds:[
+    {scope:"request",metric:"p95Ms",lte:20},
+    {scope:"request",metric:"failedCount",eq:0},
+    {scope:"request",name:"Login",transaction:"Visit",metric:"avgMs",gt:10},
+    {scope:"transaction",name:"Missing",metric:"peakRpm",gte:5}
+  ]}}});`;
+  const rules = testThresholds(config, "load")!;
+  assert.equal(rules.length,4);
+  assert.deepEqual(testThresholds(config,"other"),[]);
+  assert.equal(testThresholds(config,"deleted"),null);
+  assert.equal(testThresholds(config.replace("lte:20","lte:limit()"),"load"),null);
+  const rows = [
+    {scope:"request",name:null,count:10,values:{p95Ms:25,failedCount:0}},
+    {scope:"request",name:"Login",transaction:"Visit",count:2,values:{avgMs:11}},
+  ] as const;
+  const results = evaluateThresholds(rules, [...rows]);
+  assert.deepEqual(results.map(r=>[r.observed,r.passed]), [[25,false],[0,true],[11,true],[null,false]]);
+  assert.equal(results[3].reason, "no matching samples");
+  const changed = testThresholds(config.replace("lte:20","lte:25"),"load")!;
+  assert.equal(evaluateThresholds(changed,[...rows])[0].passed,true);
+  assert.equal(evaluateThresholds([{scope:"request",metric:"p99Ms",lt:1}],[...rows])[0].reason,unavailableMetric);
+});
+
+test("named rules override individual limits only for the same bound, and can be reopened", () => {
+  const rules = [
+    {scope:"request",aggregation:"individual",metric:"avgMs",lte:10},
+    {scope:"request",name:"A",metric:"avgMs",lt:30},
+    {scope:"request",name:"B",metric:"avgMs",gt:5},
+  ] as const;
+  const results = evaluateThresholds([...rules], [
+    {scope:"request",name:"A",count:1,values:{avgMs:15}},
+    {scope:"request",name:"B",count:1,values:{avgMs:12}},
+    {scope:"request",name:"B",transaction:"T",count:1,values:{avgMs:13}},
+    {scope:"request",name:"C",count:1,values:{avgMs:9}},
+    {scope:"request",name:null,count:3,values:{avgMs:12}},
+  ]);
+  assert.deepEqual(results.map(r=>[r.name,r.passed]), [["B",false],["C",true],["A",true],["B",true]]);
+  assert.deepEqual(savedRules(results),rules);
 });

@@ -120,9 +120,14 @@ export function storedObservations(record: RunRecord, detail: RunDetail): Observ
   return result;
 }
 
+export function canEvaluate(run: RunRecord): boolean {
+  if (run.error || run.scriptErrors || run.recovered) return false;
+  return run.status === "finished" || run.status === "stopped" ||
+    (run.status === "failed" && !!run.thresholds?.some(t => !t.passed && (!t.reason || t.reason === "no matching samples")));
+}
+
 export async function savedThresholdRuns(api: Backend, project: string, test: string): Promise<RecentRun[]> {
-  const records = (await api.history(project)).filter(r => r.status === "finished" || r.status === "stopped" ||
-    (r.status === "failed" && !r.error && !r.scriptErrors && r.thresholds?.some(t => !t.passed && (!t.reason || t.reason === "no matching samples"))));
+  const records = (await api.history(project)).filter(canEvaluate);
   const chosen = [...records.filter(r => r.test === test).slice(0, 3), ...records.filter(r => r.test !== test).slice(0, 3)];
   const runs: RecentRun[] = [];
   let lastError;
@@ -151,17 +156,82 @@ export function suggestionSamples(rows: Observation[], scope: Rule["scope"]): Ob
   return [...combined, {scope, name: null, individual: true, count: members.length, values}, ...members];
 }
 
-/** `bt run` exits 1 when a threshold fails. Tell that apart from an engine or result failure:
- * the run was saved, nothing else went wrong, and at least one verdict failed. */
-export function savedVerdict(rule: NonNullable<Summary["thresholds"]>[number]) {
-  if (rule.reason !== "run stopped early") return rule;
-  const {observed,limit} = rule;
-  if (observed == null) return {...rule, passed:false, reason:"no matching samples"};
+type Verdict = NonNullable<Summary["thresholds"]>[number];
+
+function verdict(rule: Rule, observed: number | null): Verdict {
+  if (observed == null) return {...rule, observed, passed:false, reason:"no matching samples"};
+  const {limit} = rule;
   const passed = {"<=": observed <= limit, "<": observed < limit, ">=": observed >= limit,
     ">": observed > limit, "==": observed === limit, "!=": observed !== limit}[rule.condition ?? "<="];
-  return {...rule, passed, reason:undefined};
+  return {...rule, observed, passed, reason:undefined};
 }
 
+export function savedVerdict(rule: Verdict) {
+  return rule.reason === "run stopped early" ? verdict(rule, rule.observed) : rule;
+}
+
+/** All Individual verdicts are stored once per matched name. Restore the original rule once. */
+export function savedRules(results: Verdict[]): SourceRule[] {
+  const individual = new Set<string>();
+  const rules: SourceRule[] = [];
+  for (const result of results) {
+    const each = result.aggregation === "individual";
+    const source = writeRule(each ? {...result, name:undefined} : result);
+    if (each) {
+      const key = JSON.stringify(source);
+      if (individual.has(key)) continue;
+      individual.add(key);
+    }
+    rules.push(source);
+  }
+  return rules;
+}
+
+// Match bt-engine's overrides. A named upper bound replaces only an individual upper bound.
+function bound(rule: Rule) {
+  switch (rule.condition ?? "<=") {
+    case "<": case "<=": return "upper";
+    case ">": case ">=": return "lower";
+    default: return "exact";
+  }
+}
+
+export const unavailableMetric = "metric unavailable in this run";
+
+/** Evaluate the saved measurements without pooling percentiles or substituting zeros. */
+export function evaluateThresholds(sources: SourceRule[], observations: Observation[]): Verdict[] {
+  const rules = sources.map(comparisonOf);
+  const target = (rule: Rule | Observation) => JSON.stringify([rule.scope, rule.name, rule.transaction]);
+  const measured = new Map(observations.filter(row => row.count > 0).map(row => [target(row), row]));
+  const overrides = new Set(rules.filter(rule => rule.name && !rule.transaction)
+    .map(rule => JSON.stringify([rule.scope, rule.name, rule.metric, bound(rule)])));
+  const results: Verdict[] = [];
+  function evaluate(rule: Rule, row?: Observation) {
+    const value = row?.values[rule.metric];
+    if (row && (value == null || !Number.isFinite(value))) {
+      results.push({...rule, observed:null, passed:false, reason:unavailableMetric});
+    } else results.push(verdict(rule, value ?? null));
+  }
+  for (const rule of rules) {
+    if (rule.aggregation !== "individual") {
+      evaluate(rule, measured.get(target(rule)));
+      continue;
+    }
+    let matched = false;
+    for (const row of measured.values()) {
+      if (row.scope !== rule.scope || row.name == null || row.transaction) continue;
+      matched = true;
+      if (!overrides.has(JSON.stringify([row.scope, row.name, rule.metric, bound(rule)]))) {
+        evaluate({...rule, name:row.name}, row);
+      }
+    }
+    if (!matched) evaluate(rule);
+  }
+  return results;
+}
+
+/** `bt run` exits 1 when a threshold fails. Tell that apart from an engine or result failure:
+ * the run was saved, nothing else went wrong, and at least one verdict failed. */
 export function failedOnlyThresholds(summary: Summary | null, exitCode: number | null | undefined, saved: boolean): boolean {
   return exitCode === 1 && saved && !!summary && !summary.scriptErrors && !summary.written?.error && !summary.csv?.error
     && !!summary.thresholds?.some(rule => !rule.passed);

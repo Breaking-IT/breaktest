@@ -3364,7 +3364,7 @@
         {/if}
       </main>
     {:else if section==="results" && api && plan}
-      {#key plan}<RunHistory bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} onView={shown=>resultsBrief=shown}/>{/key}
+      {#key plan}<RunHistory config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} onView={shown=>resultsBrief=shown}/>{/key}
     {/if}
     {#snippet chat()}<Assistant bind:this={assistant} path={plan!} {defaultAgent} {section} open={assistantOpen} preview={!isDesktop} sync={syncAgent} onClose={()=>chatOpen[section]=false} undoTurn={undoChatTurn} />{/snippet}
     </ChatDock>
