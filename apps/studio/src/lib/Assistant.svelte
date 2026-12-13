@@ -129,6 +129,9 @@
     if(event.target instanceof Element && event.target.closest("dialog"))return;
     run(action);
   }
+  export async function askAgent(message:string) {
+    return active ? tabs[active]?.submit(message) ?? false : false;
+  }
   /** Translate all of an import: in the tab shown when it can take it, else in a new tab. */
   export async function translateImport(project:string, chosen:string, message:string) {
     if(path!==project)return;

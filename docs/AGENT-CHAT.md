@@ -11,6 +11,35 @@ including headings, emphasis, lists, links, tables and fenced code blocks. Raw H
 is displayed as text and remote images are not loaded. **Stop** terminates the
 active CLI process group; **+** opens another chat in a tab of its own.
 
+## What Ask Agent sends
+
+Ask Agent includes excerpts of the current editor contents, including unsaved edits.
+Password controls hide their displayed value, but source excerpts can still contain
+literal passwords, tokens, or other configuration values. Review the source before
+sending. The element excerpt is limited to 5,600 UTF-16 code units. Code mode includes
+up to 5,000 for the line or selection plus up to 3,200 for context. These are text
+limits, so the byte count depends on the characters.
+
+## Ask about code
+
+In Design → Code, right-click a line or selection and choose **Ask Agent…**, or press
+⌘J / Ctrl+J. Type a question under the code and press Enter to send it, or Escape to
+dismiss it. Studio includes the file, line number or range, selected text or current
+line, and up to two nearby lines on either side. Long excerpts are shortened.
+The answer appears in the active Chat tab. The usual queue and follow-up rules apply,
+and any draft or screenshot in the chat composer stays there.
+
+## Ask about a plan element
+
+Right-click an element in the Plan Explorer or its inspector in Design → UI and
+choose **Ask Agent…**, or press ⌘J / Ctrl+J with the element focused. Use the same
+shortcut in a field to include its label and displayed value.
+Shift-right-click keeps the usual context menu. The prompt shows the element and
+its source location. Expand the location to review the context before sending.
+It can include literal values from the source, the parent flow, and the latest
+validation status and timing for a request. Press Enter to send to the active chat
+or Escape to dismiss.
+
 ## Tabs
 
 A project can have several chats at once, each in a tab at the top of the panel. Every tab is

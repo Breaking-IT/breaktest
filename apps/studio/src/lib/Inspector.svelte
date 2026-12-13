@@ -357,7 +357,7 @@
             edit((next) => setIn(deleteIn(next, [...base, target_kind]), [...base, kind], current));
           }}
         />
-        <input class="grow mono" value={show(get(target_kind))} placeholder={target_kind === "path" ? "/api/…" : "https://…"} onchange={(e) => set(e.currentTarget.value, target_kind)} />
+        <input class="grow mono" aria-label={target_kind === "path" ? "Path" : "URL"} value={show(get(target_kind))} placeholder={target_kind === "path" ? "/api/…" : "https://…"} onchange={(e) => set(e.currentTarget.value, target_kind)} />
       </div>
 
       <div class="request-tabs" role="tablist" aria-label="Request settings">
