@@ -15,6 +15,7 @@ const chartOrder: {key:string; unit?:Unit; title?:string}[] = [
   {key:"request-overview", unit:"ms", title:"Average response time"},
   {key:"transaction-duration"}, {key:"transaction-rate"},
   {key:"request-duration"}, {key:"request-rate"},
+  {key:"action-duration"},
   {key:"custom-duration"}, {key:"custom-score"}, {key:"custom-rate"},
   {key:"network"},
 ];

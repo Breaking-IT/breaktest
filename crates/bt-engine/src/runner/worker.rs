@@ -291,6 +291,7 @@ impl Worker {
                 let recorder = self.recorder.borrow();
                 session.set_details(
                     self.validate && recorder.json,
+                    self.validate,
                     recorder.studio_details || recorder.wants.error_details,
                     recorder.wants.error_details,
                 );

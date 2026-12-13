@@ -17,9 +17,12 @@ pub struct BrowserSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation_timeout: Option<Dur>,
     /// Record every request the browser sends as a request sample, through a Chrome DevTools
-    /// session per page (Chromium only). Default true; false records only transactions.
+    /// session per page (Chromium only). Default true. Disabling capture also disables page metrics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<bool>,
+    /// Record Playwright action timings as custom samples. Defaults to on in validation and off in load tests. Independent of request capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_timings: Option<bool>,
     /// Page metrics to record as custom samples under their transaction: a list of `FCP`,
     /// `LCP`, `CLS`, `INP`, `DOMContentLoaded` and `Load`; `true` for the default set (`LCP`
     /// and `Load`), `false` or `[]` for none. Default `true`. Needs `capture` (the same DevTools session). A flow's
@@ -608,6 +611,7 @@ impl BrowserSettings {
             timeout: self.timeout.or(base.timeout),
             navigation_timeout: self.navigation_timeout.or(base.navigation_timeout),
             capture: self.capture.or(base.capture),
+            action_timings: self.action_timings.or(base.action_timings),
             metrics: self.metrics.clone().or_else(|| base.metrics.clone()),
             screenshots: self.screenshots.over(&base.screenshots),
             context: self.context.over(&base.context),

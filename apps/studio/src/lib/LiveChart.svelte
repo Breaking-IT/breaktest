@@ -539,9 +539,9 @@
     </tr></thead><tbody>
       {#each sortedPairs as [name,pair] (name)}
         <tr class:muted={!visible(name)}><td><button class="series" aria-pressed={visible(name)}
-          title={((pair[0] ?? pair[1])?.description ? (pair[0] ?? pair[1])!.description+" · " : "")+"Click to isolate. Shift-click to toggle. Double-click to show all."}
+          title={((pair[0] ?? pair[1])?.displayName ? name+" · " : "")+((pair[0] ?? pair[1])?.description ? (pair[0] ?? pair[1])!.description+" · " : "")+"Click to isolate. Shift-click to toggle. Double-click to show all."}
           onclick={e=>select(name,e.shiftKey)} ondblclick={()=>choose(null)}>
-          <i style:--series-color={(pair[0] ?? pair[1])?.color}></i><span class="metric-label">{name}</span>
+          <i style:--series-color={(pair[0] ?? pair[1])?.color}></i><span class="metric-label">{(pair[0] ?? pair[1])?.displayName ?? name}</span>
         </button></td>
         {#each stats as stat}{#each [0,1] as side}<td>{formatChartMetric(pair[side]?.[stat],units[0],comparisonDigits?.[side] ?? timingDecimals)}</td>{/each}{/each}</tr>
       {/each}
@@ -553,7 +553,7 @@
         <tr ondblclick={()=>choose(null)} class:muted={!visible(group(row))} onclick={e=>select(row.name,e.shiftKey)}>
           <td><button class="series" aria-pressed={visible(group(row))} title={row.name+(row.description ? " · "+row.description : "")+" · Click to isolate. Shift-click to toggle. Double-click to show all."} aria-label={row.name} onkeydown={e=>{
             if(e.shiftKey && (e.key==="Enter" || e.key===" ")) { e.preventDefault();select(row.name,true); }
-          }}><i class:dashed={row.comparison?.side === 1 && row.unit !== "errors"} style:--series-color={row.color}></i><span class="metric-label">{row.name}</span>{#if units.length>1}<small>({unitLabel(row.unit)})</small>{/if}</button></td>
+          }}><i class:dashed={row.comparison?.side === 1 && row.unit !== "errors"} style:--series-color={row.color}></i><span class="metric-label">{row.displayName ?? row.name}</span>{#if units.length>1}<small>({unitLabel(row.unit)})</small>{/if}</button></td>
           {#if showMin}<td>{row.unit === "errors" ? "" : metric(row.min,row.unit)}</td>{/if}
           {#if showAvg}<td>{row.unit === "errors" ? "" : metric(row.mean,row.unit)}</td>{/if}
           {#if showMax}<td>{row.unit === "errors" ? "" : metric(row.max,row.unit)}</td>{/if}

@@ -8,6 +8,7 @@
   import Filmstrip from "./Filmstrip.svelte";
   import { filmByFlow, frameAt, groupFilm, offsetText, type FilmFrame } from "./filmstrip";
   import Dropdown from "./Dropdown.svelte";
+  import { isBrowserAction, metricLabel } from "./live-chart";
   import { ABORTED_TEXT, groupMarks, isStream, marksByTransaction, phases, sizeText, sizeTitle, splitName, WaterfallBuilder, type Mark, type WaterfallGroup } from "./result-timing";
   import { failed,followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from "./validation-list";
   import { metricsLine, transactionMetrics, type PageMetric } from "./page-metrics";
@@ -272,7 +273,7 @@
         {#if hover?.group === group.id}<i class="film-line" style:left={`${hover.line}px`} style:top={`${hover.lineTop}px`}></i>{/if}
         {#if !collapsed}
           {#each shown(group.requests) as item (item)}
-            {@const [method, head, tail] = splitName(item.name)}
+            {@const [method, head, tail] = splitName(item.kind === "custom" && isBrowserAction(item.name) ? "Action › " + metricLabel(item.kind, item.name) : item.name)}
             {@const browser = item.resourceType != null}
             {@const stream = browser && isStream(item)}
             <button oncontextmenu={(event) => { if (item.kind === "request" && onRequestMenu) { onPick(item, false); onRequestMenu(event, item); } }} class="sample ghost" class:with-diff={hasDiff} class:picked={picked === item} onclick={() => onPick(item, false)} ondblclick={() => { if (!browser) onNavigate(item); }} title={`${item.name}${browser ? ` · ${item.resourceType}` : ""} · ${item.status ? `HTTP ${item.status} · ` : ""}${item.aborted ? "Aborted after its response · " : ""}${ms(item.ms)}${stream ? " · A stream: its time ends at its response, and what it carried came after" : ""}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ""}${browser ? " · Sent by the browser: no source location" : " · Double-click to open in the editor"}`}>

@@ -261,7 +261,7 @@
     const stats = globalThis.__btPageStats;
     delete globalThis.__btPageStats;
     // `__browserCapture()` flags.
-    const CAPTURE = 1, INSPECT = 2, ERROR_DETAILS = 4, METRICS = 16, FILTER = 1024, FILMSTRIP = 2048;
+    const CAPTURE = 1, INSPECT = 2, ERROR_DETAILS = 4, METRICS = 16, FILTER = 1024, FILMSTRIP = 2048, ACTIONS = 4096;
     // The page metrics, one flag each from METRICS on, in this order.
     const METRIC_NAMES = ["FCP", "LCP", "CLS", "INP", "DOMContentLoaded", "Load"];
     const LIFECYCLE_METRICS = ["FCP", "DOMContentLoaded", "Load"];
@@ -607,6 +607,67 @@
     const buffers = flags => flags & INSPECT ? {maxTotalBufferSize: 64 << 20, maxResourceBufferSize: 16 << 20}
         : flags & ERROR_DETAILS ? {maxTotalBufferSize: 8 << 20, maxResourceBufferSize: 1 << 20}
         : {maxTotalBufferSize: 0, maxResourceBufferSize: 0};
+    // Time the public call, including Playwright's own waits. Page and Locator delegate
+    // to Frame. Suppress those nested calls in this async branch only.
+    const actionMethods = [
+        "goto", "reload", "goBack", "goForward", "setContent",
+        "click", "dblclick", "tap", "hover", "fill", "clear", "press", "pressSequentially",
+        "type", "check", "uncheck", "setChecked", "selectOption", "setInputFiles",
+        "focus", "blur", "dragTo", "dragAndDrop", "selectText", "scrollIntoViewIfNeeded",
+        "dispatchEvent", "waitFor", "waitForURL", "waitForLoadState", "waitForNavigation",
+        "waitForSelector", "waitForFunction", "waitForRequest", "waitForResponse", "_expect",
+    ];
+    const timed = new WeakSet();
+    const timeMethods = (object, methods, prefix = "") => {
+        const proto = typeof object === "function" ? object.prototype : Object.getPrototypeOf(object);
+        if (timed.has(proto)) return;
+        timed.add(proto);
+        for (const method of methods) {
+            const original = proto[method];
+            if (typeof original !== "function") continue;
+            proto[method] = function (...args) {
+                const c = flowContextGet();
+                if (internal || !c?.vu || c.root.closed || c.inAction || sessions.get(c.vu)?.resetting ||
+                    !(__browserCapture() & ACTIONS)) return original.apply(this, args);
+                // Only positions cross the bridge. Selectors, URLs and input values may
+                // contain secrets or change with every iteration.
+                let site = "";
+                try {
+                    const stack = new Error().stack;
+                    site = stack.match(/bt-flow\.js:\d+:\d+/g)?.join("\n")
+                        || stack.split("\n")[2]?.match(/<anonymous>:\d+:\d+/)?.[0] || "";
+                } catch (_) {}
+                const assertion = method === "_expect";
+                const name = assertion ? "expect" : prefix + method;
+                const start = __browserNow();
+                const report = ok => {
+                    if (!c.root.closed) __browserAction(c.tx ?? -1, c.attempt?.id ?? -1,
+                        name, site, __browserNow() - start, ok);
+                };
+                let result;
+                flowContextSet({...c, inAction: true});
+                try { result = original.apply(this, args); }
+                catch (error) { report(false); throw error; }
+                finally { flowContextSet(c); }
+                const complete = value => {
+                    report(!assertion || value?.matches !== !!args[1]?.isNot);
+                    return value;
+                };
+                if (typeof result?.then !== "function") return complete(result);
+                return result.then(complete, error => { report(false); throw error; });
+            };
+        }
+    };
+    const timeActions = page => {
+        timeMethods(page, actionMethods);
+        timeMethods(page.mainFrame(), actionMethods);
+        timeMethods(page.locator("body"), actionMethods);
+        timeMethods(client.classes.ElementHandle, actionMethods);
+        timeMethods(page.keyboard, ["down", "up", "insertText", "type", "press"], "keyboard.");
+        timeMethods(page.mouse, ["move", "down", "up", "click", "dblclick", "wheel"], "mouse.");
+        timeMethods(page.touchscreen, ["tap"], "touchscreen.");
+    };
+
     // Attaches a CDP session to a page. A page from `newPage` is attached before `newPage`
     // returns, so none of its requests is missed. A page the page opens itself (a popup) is
     // attached when Playwright reports it: the requests it made before that are not seen.
@@ -617,6 +678,7 @@
         if (attached) return attached;
         attached = (async () => {
             const flags = __browserCapture();
+            if (flags & ACTIONS) timeActions(page);
             const filter = flags & FILTER ? filterOf(s) : undefined;
             // A browser known to have no headless identity needs nothing of it.
             if (identity && identities.get(identityKey(s)) === null) identity = false;

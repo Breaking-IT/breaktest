@@ -118,6 +118,20 @@ impl Engine {
         }
         (result, timeout)
     }
+    /// Map only once per call site. The same step in a loop shares one series.
+    pub(crate) fn action_site(&mut self, stack: String, method: &str) -> (&str, Option<&str>) {
+        let at = self.action_sites.entry(stack).or_insert_with_key(|stack| {
+            self.lines
+                .as_ref()
+                .and_then(|(offset, table)| {
+                    bt_plan::typescript::lines::stack_location(stack, table, *offset)
+                })
+                .unwrap_or_else(|| stack.lines().next().unwrap_or("").trim().to_owned())
+        });
+        let label = self.action_labels.get(&format!("{at}:{method}"));
+        (at, label.map(String::as_str))
+    }
+
     pub fn flow_flags(&self, id: usize) -> crate::script::FlowFlags {
         self.flow_flags.get(id).copied().unwrap_or_default()
     }

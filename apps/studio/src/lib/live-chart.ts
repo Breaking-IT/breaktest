@@ -7,7 +7,7 @@ export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "score" | "VU" | "errors
 export type ThroughputUnit = "KiB/s" | "MiB/s" | "GiB/s" | "Kibit/s" | "Mibit/s" | "Gibit/s";
 export const THROUGHPUT_UNITS: readonly ThroughputUnit[] = ["KiB/s", "MiB/s", "GiB/s", "Kibit/s", "Mibit/s", "Gibit/s"];
 export const isThroughputUnit = (unit: Unit): unit is ThroughputUnit => (THROUGHPUT_UNITS as readonly Unit[]).includes(unit);
-export type Series = { times?:number[]; name: string; description?: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
+export type Series = { times?:number[]; name: string; displayName?: string; description?: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
 
 /** The unit for throughput series measured in KiB/s whose highest value is `peakKiB`: in bytes
  *  or bits, the largest of Ki, Mi and Gi in which that value is at least 1, switching up once
@@ -187,6 +187,21 @@ export function browserNote(ticks: readonly Pick<Tick, "browserResources">[], su
 /** The errors chart's series of the failures no error type counts. */
 export const UNCLASSIFIED = "Unclassified";
 
+/** Reserved custom sample prefix shared with the engine's Playwright call recorder. */
+const ACTION_PREFIX = "Action › ";
+export const isBrowserAction = (name: string) => name.startsWith(ACTION_PREFIX);
+// Keep the full site in series keys, even when two steps have the same selector.
+const seriesName = (kind: string, name: string) =>
+  kind === "custom" && isBrowserAction(name) ? name.slice(ACTION_PREFIX.length) : name;
+export function metricLabel(kind: string, name: string): string {
+  const full = seriesName(kind, name);
+  if (full === name) return name;
+  const site = full.lastIndexOf(" · ");
+  // Older runs and calls without a known target only have a method and site.
+  return site > full.indexOf(" · ") && /\.[cm]?[jt]s:\d+$/.test(full)
+    ? full.slice(0, site) : full;
+}
+
 /** The key of a chart of page-metric times: this, then the transaction (or page). */
 export const PAGE_TIMES = "page-times:";
 
@@ -194,8 +209,8 @@ export const PAGE_TIMES = "page-times:";
  * raw points of it go. A page metric's time is in its transaction's page-metrics chart. */
 export function timeSeries(view: { charts: { key: string; series: Series[] }[] }, kind: string, name: string): Series | undefined {
   const page = kind === "custom" ? pageMetricOf(name) : null;
-  const key = page ? PAGE_TIMES + page.context : ({ request: "request-duration", transaction: "transaction-duration", custom: "custom-duration" } as Record<string, string>)[kind];
-  return view.charts.find(c => c.key === key)?.series.find(s => s.name === (page ? page.metric : name));
+  const key = kind === "custom" && isBrowserAction(name) ? "action-duration" : page ? PAGE_TIMES + page.context : ({ request: "request-duration", transaction: "transaction-duration", custom: "custom-duration" } as Record<string, string>)[kind];
+  return view.charts.find(c => c.key === key)?.series.find(s => s.name === (page ? page.metric : seriesName(kind, name)));
 }
 
 export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-1)?.metricsPrecision, start = 0, minimumWidth = 1,
@@ -269,7 +284,8 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   // Page metrics of browser flows have charts of their own, one per transaction (or page);
   // the flow's own custom samples keep theirs. Scores (CLS, held times 1000) get a chart of
   // their own, as scores.
-  const own = [...names.custom].filter(n => !pageMetricOf(n));
+  const actions = [...names.custom].filter(isBrowserAction).sort();
+  const own = [...names.custom].filter(n => !pageMetricOf(n) && !isBrowserAction(n));
   const custom = own.filter(n => !isScore("custom", n)).sort();
   const scores = own.filter(n => isScore("custom", n)).sort();
   const score = (name: string): Series => {
@@ -334,6 +350,9 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     { key: "request-rate", legendLabel: "Request", title: "RPS per request", series: requests.map(n=>rates(n)) },
     { key: "transaction-duration", legendLabel: "Transaction", title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
     { key: "transaction-rate", legendLabel: "Transaction", title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },
+    ...(actions.length ? [
+      { key: "action-duration", legendLabel: "Action", title: "Browser action timings", series: actions.map(n => ({ ...times(n, "custom"), name: seriesName("custom", n), displayName: metricLabel("custom", n) })) },
+    ] : []),
     ...(custom.length ? [
       { key: "custom-duration", legendLabel: "Sample", title: "Custom sample response time", series: custom.map(n => times(n, "custom")) },
     ] : []),

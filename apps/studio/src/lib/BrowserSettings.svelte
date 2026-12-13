@@ -262,8 +262,11 @@
     </BrowserRow>
 
     <h4>Recording</h4>
-    <BrowserRow label="Record requests" {...rowProps(["capture"])} hint="Every request the page sends is a request sample. Off, only transactions are recorded, and no page metrics.">
+    <BrowserRow label="Record requests" {...rowProps(["capture"])} hint="Every request the page sends is a request sample. Turning this off also disables page metrics.">
       {@render tri(["capture"], "Record requests")}
+    </BrowserRow>
+    <BrowserRow label="Record Playwright action timings" {...rowProps(["actionTimings"])} hint="Time browser actions, waits and web assertions as custom samples. Defaults to on in validation and off in load tests.">
+      {@render tri(["actionTimings"], "Record Playwright action timings")}
     </BrowserRow>
     <BrowserRow label="Page metrics" {...rowProps(["metrics"])} replaced>
       <div class="checks" role="group" aria-label="Page metrics">

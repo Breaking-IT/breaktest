@@ -313,6 +313,7 @@ impl<'p> User<'p> {
             let recorder = self.recorder.borrow();
             session.set_details(
                 self.verbose && recorder.json,
+                self.verbose,
                 recorder.studio_details || recorder.wants.error_details,
                 recorder.wants.error_details,
             );
@@ -825,6 +826,68 @@ impl<'p> User<'p> {
                                 Some(attempt) => attempt.clone().sync_scope(record),
                                 None => record(),
                             }
+                        }
+                    }
+                    Op::BrowserAction {
+                        tx,
+                        retry,
+                        name,
+                        site,
+                        elapsed,
+                        ok,
+                    } => {
+                        if dropped_attempts.contains(&retry) {
+                            continue;
+                        }
+                        let parent = txs
+                            .get(tx as usize)
+                            .and_then(Option::as_deref)
+                            .or_else(|| ended_txs.get(&tx).map(Rc::as_ref))
+                            .or(outer);
+                        let mut label = format!("Action › {name}");
+                        let mut js = engine.borrow_mut();
+                        let (at, target) = js.action_site(site, &name);
+                        if let Some(target) = target {
+                            label.push_str(" · ");
+                            label.push_str(target);
+                        }
+                        if !at.is_empty() {
+                            label.push_str(" · ");
+                            label.push_str(at);
+                        }
+                        // Give Studio a structured location, without putting source text
+                        // or runtime arguments in the event or the stored result.
+                        let source = if self.verbose {
+                            at.rsplit_once(':').and_then(|(file, line)| {
+                                let line = line.parse::<u32>().ok()?;
+                                Some([
+                                    "@action".to_owned(),
+                                    file.to_owned(),
+                                    line.to_string(),
+                                    name,
+                                ])
+                            })
+                        } else {
+                            None
+                        };
+                        drop(js);
+                        // Observations only. Playwright's rejection still goes to the script,
+                        // which may catch it. Never add nested network time to sumSamples twice.
+                        let record = || {
+                            self.recorder.borrow_mut().record(&Sample {
+                                elapsed,
+                                ok,
+                                browser: true,
+                                source_path: source.as_ref().map(|path| path.as_slice()),
+                                flow: self.validation_flow,
+                                error: (!ok).then_some("Playwright action failed"),
+                                ..Sample::new(Kind::Custom, &label).in_transaction(parent)
+                            })
+                        };
+                        if let Some((attempt, ..)) = attempts.get(&retry) {
+                            attempt.clone().sync_scope(record);
+                        } else {
+                            record();
                         }
                     }
                     Op::BrowserMetrics { records } => self.record_page_metrics(

@@ -182,6 +182,7 @@ export function defaultText(path: Path, context: { baseUrl?: unknown; timeout?: 
     case "timeout": return "30s, Playwright's";
     case "navigationTimeout": return typeof context.timeout === "string" && !isCode(context.timeout) ? `${context.timeout}, the action timeout` : "30s, Playwright's";
     case "capture": case "screenshots.onError": case "context.javaScriptEnabled": return "On";
+    case "actionTimings": return "On in validation, off in load tests";
     case "metrics": return DEFAULT_METRICS.join(", ");
     case "screenshots.type": return "webp";
     case "screenshots.quality": return "80 for WebP, Chromium's for JPEG";

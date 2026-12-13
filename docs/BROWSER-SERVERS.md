@@ -198,6 +198,9 @@ memory, the page cache) that decide when a host runs out.
   the score itself to 0). A CSV file has the same rows (`kind` `custom`, `elapsed_us`/`elapsed_ms`
   likewise scaled). They count toward no request count, rate or byte total. Which are recorded is
   `browser.metrics` (default `LCP` and `Load`; see [Page metrics](TYPESCRIPT.md#page-metrics)).
+- **Playwright action timings** use `requests_raw` with code `CUSTOM`, the enclosing transaction
+  when present and names such as `Action › click · Button "Login" · flows/login.ts:12`. Set `browser.actionTimings`
+  to record them in a load test. See [Playwright action timings](TYPESCRIPT.md#playwright-action-timings).
 - **Screenshots** go to `browser_screenshots` (`time, run_id, screenshot_hash, mime_type, data`),
   written ahead of their error row, with the same time. `data` is the image in base64;
   `screenshot_hash` is the lowercase hex SHA-256 of that base64 text. A screenshot over 7 MiB
@@ -205,8 +208,8 @@ memory, the page cache) that decide when a host runs out.
   exceed the store's usual 4 MiB decoded bound, up to 8 MiB.
 - **Settings.** `browser.screenshots` in a profile or a flow's overrides: `onError` (default true;
   false takes none), `type` (`webp`, the default at quality 80, `jpeg` or `png`) and `quality` (WebP and JPEG, 1–100). A run
-  takes a screenshot only when it has a place to store it. `browser.capture: false` records
-  transactions only, no request samples and no page metrics. `browser.metrics`: a list of page
+  takes a screenshot only when it has a place to store it. `browser.capture: false` disables
+  request samples and page metrics. Action timings are independent. `browser.metrics`: a list of page
   metric names, `true` (the default set) or `false`.
 - **Blocked and ignored requests** (`browser.block`, `browser.ignore`; see
   [Blocking and ignoring requests](TYPESCRIPT.md#blocking-and-ignoring-requests)) produce no

@@ -155,6 +155,18 @@ pub fn comment(before: usize, table: &str) -> String {
     format!("//# sourceURL={SCRIPT_URL}\n{MARKER}{before}:{table}\n")
 }
 
+/// Static selector descriptions embedded by the module compiler. No runtime values.
+pub fn action_labels(script: &str) -> std::collections::HashMap<String, String> {
+    script
+        .lines()
+        .filter_map(|line| {
+            let json = line.strip_prefix("//# btActionLabels=")?;
+            serde_json::from_str::<std::collections::HashMap<String, String>>(json).ok()
+        })
+        .flatten()
+        .collect()
+}
+
 /// The table at the end of a flow's script, if it has one, and how many lines of the script
 /// come before its bundle.
 pub fn table_of(script: &str) -> Option<(usize, &str)> {

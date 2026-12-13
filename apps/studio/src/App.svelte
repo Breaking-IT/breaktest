@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { SvelteMap } from "svelte/reactivity";
+  import { actionCall, actionLocation } from "./lib/action-source";
   import { isFindShortcut, openLocalFind } from "./lib/local-find";
   import { sharedCrosshair, setSharedCrosshair } from "./lib/chart-crosshair";
   import { DEFAULT_CA_DAYS, loadRecorderSettings, saveRecorderSettings } from "./lib/recorder-settings";
@@ -315,6 +317,36 @@
     }
   }
 
+  // Keep the source local to the inspector. Detached validation requests the same
+  // detail on demand, without adding project text to the result stream.
+  const actionFiles = new SvelteMap<string, string | null>();
+  const actionReads = new Map<string, Promise<void>>();
+  const actionAt = (sample: Sample) => actionLocation(sample, plan ? nameOf(plan) : "", savedFiles);
+  function loadActionFile(sample: Sample) {
+    const at = actionAt(sample);
+    if (!at || !api || !plan || actionFiles.has(at.file)) return;
+    const { file } = at;
+    let read = actionReads.get(file);
+    if (!read) {
+      const source = file === activeFile ? Promise.resolve(savedText) : api.readFile(absOf(file), false);
+      read = source.catch(() => null).then(value => {
+        if (actionReads.get(file) === read) actionFiles.set(file, value);
+      });
+      actionReads.set(file, read);
+    }
+    return read;
+  }
+  const validationDetails = {
+    get(sample: Sample) {
+      const at = actionAt(sample);
+      if (!at) return sample;
+      const source = actionFiles.get(at.file);
+      if (source === undefined) return null;
+      return { ...sample, actionCode: source && actionCall(source, at.line, at.method) };
+    },
+    want: loadActionFile,
+  };
+
   const responseDiffs = new ValidationDiffs();
   onDestroy(() => responseDiffs.reset());
   function dispatch(action: Action) {
@@ -342,7 +374,11 @@
     applyAction(validation, action);
     validationPick = pickAfter(validationPick, action, run, validation.run);
     // A new run is of the plan as it is now.
-    if (validation.run !== run || action.type === "reset") editsAtRun = planEdits;
+    if (validation.run !== run || action.type === "reset" || action.type === "clear") {
+      editsAtRun = planEdits;
+      actionFiles.clear();
+      actionReads.clear();
+    }
     // The detached window gets the results as light rows: their bodies stay here.
     if (replicaLive && host.session !== null) void validationLink?.send(publisher.actions(host.session, [action]));
     if (api && plan && (action.type === "events" || action.type === "replace")) {
@@ -350,6 +386,7 @@
       const items: { index: number; sample: Sample }[] = [];
       for (let index = before; index < validation.samples.length; index++) {
         const sample = validation.samples[index];
+        if ("kind" in sample && sample.sourcePath?.[0] === "@action") void loadActionFile(sample);
         if ("kind" in sample && sample.kind === "request" && sample.rec) items.push({ index, sample });
       }
       responseDiffs.add(api, project, items, values => {
@@ -542,7 +579,10 @@
         // The whole result, which the detached window has only the light row of.
         const item = command.run === validation.run ? validation.samples[command.index] : undefined;
         const sample = item && !("flow" in item) ? ($state.snapshot(item) as Sample) : null;
-        void validationLink?.send({ kind: "details", run: command.run, index: command.index, sample });
+        const reply = () => validationLink?.send({ kind: "details", run: command.run, index: command.index, sample: sample && validationDetails.get(sample) });
+        const pending = sample && loadActionFile(sample);
+        if (pending) void pending.then(reply);
+        else void reply();
         break;
       }
       case "edit": {
@@ -2722,6 +2762,27 @@
   }
 
   async function navigateSample(sample: Sample) {
+    const at = actionAt(sample);
+    if (at) {
+      const seq = ++selectSeq;
+      pendingLine = null;
+      try {
+        await switchFile(at.file, seq);
+        if (seq !== selectSeq || activeFile !== at.file) return;
+        const original = actionFiles.get(at.file);
+        if (original && original !== text && actionCall(original, at.line, at.method) !== actionCall(text, at.line, at.method)) {
+          message = "The action moved or changed. Validate again to update its location.";
+          return;
+        }
+        filePreview = null;
+        selected = flatten(fileTree).find(({node}) => node.kind === "file" && node.file === sample.sourcePath?.[1])?.node ?? null;
+        section = "design";
+        view = "code";
+        await tick();
+        if (seq === selectSeq) codeEditor?.goToLine(at.line);
+      } catch (error) { message = String(error); }
+      return;
+    }
     if (sample.sourcePath?.[0] !== "@ts") return;
     try {
       const file = sample.sourcePath[1] === plan?.split(/[\\/]/).at(-1) ? "" : sample.sourcePath[1];
@@ -3533,7 +3594,7 @@
 {/if}
 {#if validationOpen && !validationDetached && path}
   <ValidationPanel onClose={closeValidation} onFocus={preselectTarget}>
-    <ValidationView bind:this={validationView} state={validation} api={api ?? null} send={handleCommand} initialPick={pickIn(validation, validationPick)} onRequestEdit={editFromPanel} search={searchValidation}>
+    <ValidationView bind:this={validationView} state={validation} details={validationDetails} api={api ?? null} send={handleCommand} initialPick={pickIn(validation, validationPick)} onRequestEdit={editFromPanel} search={searchValidation}>
       {#snippet controls()}
         <span title={canDetach ? "Move the validation into a window of its own" : "A window of its own needs the desktop app: the browser preview has only this panel"}><button onclick={detach} disabled={!canDetach}>Detach</button></span>
         <button class="ghost" onclick={closeValidation} aria-label="Hide the validation window" title="Hide (Esc). Validate reopens this window.">×</button>

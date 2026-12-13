@@ -5186,6 +5186,86 @@ fn browser_settings(plan: &Path, settings: &str) {
     std::fs::write(plan, set).unwrap();
 }
 
+#[test]
+fn action_timings_follow_validation_and_load_defaults_and_overrides() {
+    if !browser_installed("action_timings_follow_validation_and_load_defaults_and_overrides") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-action-timings");
+    let plan = project(
+        &dir,
+        &site,
+        r#"
+    const page = await vu.page();
+    await page.setContent('<button>Login</button><input>');
+    await page.locator('input').fill('secret');
+    await page.getByText('Login').click();
+    await expect(page.getByText('Login')).toBeVisible();
+    await page.waitForTimeout(1);
+    "#,
+        "{ flow: main, stages: [{ users: 1 }], loops: 1 }",
+    );
+    let flow = dir.join("flows/main.ts");
+    let source = std::fs::read_to_string(&flow)
+        .unwrap()
+        .replace("import { flow }", "import { flow, expect }");
+    std::fs::write(&flow, &source).unwrap();
+    let check = |output: Output, enabled: bool| {
+        assert!(output.status.success(), "{}", describe(&output));
+        let report = summary(&output);
+        let actions: Vec<_> = report["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "custom")
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(actions.len(), if enabled { 4 } else { 0 }, "{report}");
+        if enabled {
+            for (method, line) in [
+                ("setContent", 5),
+                ("fill · input", 6),
+                ("click · Text \"Login\"", 7),
+                ("expect · Text \"Login\"", 8),
+            ] {
+                assert!(
+                    actions.contains(&format!("Action › {method} · flows/main.ts:{line}").as_str()),
+                    "{report}"
+                );
+            }
+        }
+        assert_eq!(report["requests"], 0);
+    };
+    let validation = validate(&plan, &[]);
+    assert!(
+        lines(&validation).iter().any(|event| event["sourcePath"]
+            == serde_json::json!(["@action", "flows/main.ts", "7", "click"])),
+        "{}",
+        describe(&validation)
+    );
+    check(validation, true);
+    check(run(&plan, &[]), false);
+    for enabled in [false, true] {
+        std::fs::write(
+            &flow,
+            source.replace(
+                "name: 'main'",
+                &format!("name: 'main', overrides: {{browser: {{actionTimings: {enabled}}}}}"),
+            ),
+        )
+        .unwrap();
+        check(
+            if enabled {
+                run(&plan, &[])
+            } else {
+                validate(&plan, &[])
+            },
+            enabled,
+        );
+    }
+}
+
 /// `timed(page, path)`: how many milliseconds a fetch of `path` takes the page, body included.
 const TIMED: &str = r#"  const timed = (page, path) => page.evaluate(async path => {
     const start = performance.now();

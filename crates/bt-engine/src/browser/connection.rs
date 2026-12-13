@@ -196,11 +196,14 @@ const ERROR_SHOTS: u8 = 8;
 /// `bt_plan::model::PAGE_METRICS` order (FCP, LCP, CLS, INP, DOMContentLoaded, Load).
 pub const METRICS: u16 = 16;
 /// `__browserCapture()`: the flow has `block` or `ignore` patterns; with `capture: false` the
-/// only flag.
+/// only DevTools flag.
 pub const FILTER: u16 = 1024;
 /// `__browserCapture()`: a validation that shows every exchange ([`INSPECT`]) with
 /// `--filmstrip` captures its pages' frames.
 pub const FILMSTRIP: u16 = 2048;
+/// Playwright calls are timed in the client, even without DevTools.
+const ACTIONS: u16 = 4096;
+const VALIDATION: u8 = 16;
 /// JPEG quality of the screenshot of each transaction in a validation run.
 const SHOW_QUALITY: u8 = 70;
 /// WebP quality of the screenshot of a failed transaction in a run, unless the settings say
@@ -337,11 +340,18 @@ impl Session {
 
     /// What the run keeps of each request beyond its sample; `stored`: a sink stores error
     /// details.
-    pub(crate) fn set_details(&self, inspect: bool, error_details: bool, stored: bool) {
+    pub(crate) fn set_details(
+        &self,
+        inspect: bool,
+        validation: bool,
+        error_details: bool,
+        stored: bool,
+    ) {
         self.details.set(
             if inspect { INSPECT } else { 0 }
                 | if error_details { ERROR_DETAILS } else { 0 }
-                | if stored { ERROR_SHOTS } else { 0 },
+                | if stored { ERROR_SHOTS } else { 0 }
+                | if validation { VALIDATION } else { 0 },
         );
     }
 
@@ -380,9 +390,9 @@ impl Session {
 
     /// What the glue records of the browser's requests: [`CAPTURE`], [`INSPECT`] and
     /// [`ERROR_DETAILS`] flags, a flag per page metric from [`METRICS`] on, [`FILTER`] and
-    /// [`FILMSTRIP`]; with
+    /// [`FILMSTRIP`] and [`ACTIONS`]; with
     /// `capture: false`, whose pages have no DevTools session to measure them with, only
-    /// [`FILTER`] when there are `block` patterns.
+    /// blocking and action timings remain available.
     pub fn capture_flags(&self) -> u16 {
         let settings = self.settings.borrow();
         let filter =
@@ -391,13 +401,22 @@ impl Session {
             } else {
                 FILTER
             };
+        let actions = if settings
+            .action_timings
+            .unwrap_or(self.details.get() & VALIDATION != 0)
+        {
+            ACTIONS
+        } else {
+            0
+        };
         if settings.capture == Some(false) {
-            // Nothing is recorded, so nothing is ignored: only blocking is left.
-            return if settings.block_patterns().is_empty() {
-                0
-            } else {
-                FILTER
-            };
+            // No requests are recorded, so ignore patterns do not apply.
+            return actions
+                | if settings.block_patterns().is_empty() {
+                    0
+                } else {
+                    FILTER
+                };
         }
         let selected = match &settings.metrics {
             Some(metrics) => metrics.selected(),
@@ -417,6 +436,7 @@ impl Session {
             | metrics
             | filter
             | filmstrip
+            | actions
     }
 
     /// What the user's context starts with, as JSON.

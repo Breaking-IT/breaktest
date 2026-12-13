@@ -1446,7 +1446,7 @@ itself (a popup, `target=_blank`) is followed from when Playwright reports it, s
 requests can be missed. Requests of out-of-process iframes and of workers, which Chromium runs
 as their own targets, are not seen. A request still under way when its iteration ends is
 recorded, without a transaction, if it finishes in a later iteration of the same user.
-`browser: { capture: false }` turns this off: the results then hold the transactions only.
+`browser: { capture: false }` disables request capture and page metrics. Transactions and action timings remain available.
 
 ### Blocking and ignoring requests
 
@@ -1618,6 +1618,37 @@ errors the flow catches to the results and the diagnostics. `page.screenshot()` 
 still works as in Playwright and returns the image's bytes; it is a call of the flow like any
 other and counts toward its transaction's time.
 
+### Playwright action timings
+
+Validation records action timings by default. To include them in a load test, turn on
+**Record Playwright action timings** in Studio’s browser settings or set
+`browser: { actionTimings: true }` on a profile. A flow can override the profile with
+`overrides: { browser: { actionTimings: false } }`. An explicit setting applies to both modes.
+
+Each supported Playwright call produces a custom sample, even outside a transaction.
+For example, `await page.getByText("Login").click()` on line 12 of `flows/login.ts` produces
+`Action › click · Text "Login" · flows/login.ts:12`. Studio shows `click · Text "Login"`
+in the chart and table. Hover to see the file and line. The engine reads the selector
+from the script, so a dynamic selector keeps the same name across iterations. Input
+values and URL query strings stay out of the label. Use a static description to override
+the selector, for example `await page.locator("#cart").describe("Add to cart").click()`.
+When the selector is unknown, the file and line remain visible.
+Use separate lines for repeated calls to the same method if you want distinct series.
+Studio shows the samples in the validation waterfall and the **Browser action timings**
+chart during a run. Select an action in validation to see the original TypeScript call.
+Double-click the row to open the source file at that line. Reserve the `Action › ` prefix for these samples.
+
+Timing starts when the call begins and ends when its promise settles, including automatic
+waits. It covers navigations, clicks, form input, keyboard, mouse and touch actions,
+explicit waits such as `waitForURL` and locator `waitFor`, and web assertions on pages and
+locators. Creating locators, ordinary JavaScript, `vu.sleep` and `page.waitForTimeout`
+produce no action samples. A click can finish before the page is ready. To measure
+readiness, follow it with a wait or assertion and wrap both calls in a transaction.
+
+An action belongs to the transaction active at invocation. It contributes no request
+count, bytes or time to a `sumSamples` transaction. A rejected call or failed assertion
+marks its sample failed. The script can still catch the error as usual.
+
 ### Page metrics
 
 Each full page load (a navigation of the main frame to a new document, its redirects included)
@@ -1779,6 +1810,7 @@ a `browserLongFrame` event as Chromium reports it, which is after the frame was 
 | `timeout` | default limit of page actions such as `click` and `fill` (Playwright's 30 s) |
 | `navigationTimeout` | default limit of `goto`, `reload` and similar (`timeout` when unset) |
 | `capture` | record every request the browser sends as a request sample (default `true`; see [Browser requests](#browser-requests)) |
+| `actionTimings` | record [Playwright action timings](#playwright-action-timings) as custom samples (default on for validation, off for load tests) |
 | `metrics` | page metrics to record: a list of `FCP`, `LCP`, `CLS`, `INP`, `DOMContentLoaded`, `Load`, `true` for the default set (`LCP` and `Load`) or `false` (see [Page metrics](#page-metrics)) |
 | `screenshots` | `{ onError, type, quality }`: the screenshot of a failed transaction (see [Failed transactions and screenshots](#failed-transactions-and-screenshots)). `onError` (default `true`) takes it, `type` is `"webp"` (default, lossy at quality 80), `"jpeg"` or `"png"`, `quality` (1 to 100) is for `"webp"` and `"jpeg"` only (`"webp"` at 100 is lossless: about three times the size of 80 and slow to take) |
 | `block` | patterns of requests the browser does not send (see [Blocking and ignoring requests](#blocking-and-ignoring-requests)) |

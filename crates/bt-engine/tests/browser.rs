@@ -202,6 +202,9 @@ fn image(kind: &str) -> Vec<u8> {
 /// Calls the stand-in answers with an empty result: those a new user's reset makes, and the
 /// context settings the flows of these tests change.
 const DONE: &[&str] = &[
+    "fill",
+    "waitForSelector",
+    "waitForTimeout",
     "clearCookies",
     "updateSubscription",
     "setExtraHTTPHeaders",
@@ -3842,4 +3845,52 @@ fn validation_events_count_blocked_and_ignored_requests_per_transaction() {
         ],
         "{text}"
     );
+}
+
+#[test]
+fn action_timings_are_opt_in_and_keep_the_callers_transaction() {
+    let dir = bt_test_support::TestDir::new("browser-actions");
+    for enabled in [false, true] {
+        let server = server(None);
+        let mut settings = json!({"capture":false});
+        if enabled {
+            settings["actionTimings"] = true.into();
+        }
+        let loaded = plan(
+            &dir,
+            r##"
+            const page = await vu.page();
+            await page.goto("https://shop.test/login?q=private");
+            const input = page.getByLabel("hidden");
+            await vu.transaction("login", async () => {
+                await input.fill("secret");
+                await page.waitForTimeout(1);
+                await input.waitFor();
+                await page.locator("#fail").click().catch(() => {});
+            });
+        "##,
+            json!({"browser":true,"overrides":{"browser":settings}}),
+            json!({"flow":"main", "loops":1}),
+        );
+        let (summary, rows) = run_csv(&dir, &loaded, &server);
+        assert_eq!(summary.script_errors, 0, "{rows:?}");
+        let actions: Vec<_> = rows.iter().filter(|r| r.0 == "custom").collect();
+        assert_eq!(actions.len(), if enabled { 4 } else { 0 }, "{rows:?}");
+        if enabled {
+            for (row, method) in actions.iter().zip(["goto", "fill", "waitFor", "click"]) {
+                assert!(
+                    row.1.starts_with(&format!("Action › {method} · ")),
+                    "{rows:?}"
+                );
+                assert!(
+                    !["private", "secret", "hidden", "#fail"]
+                        .iter()
+                        .any(|s| row.1.contains(s))
+                );
+                assert_eq!(row.2, if method == "goto" { "" } else { "login" });
+                assert_eq!(row.3, method != "click");
+            }
+        }
+        assert!(rows.iter().any(|r| r.0 == "transaction" && r.3));
+    }
 }

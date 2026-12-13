@@ -74,6 +74,8 @@ export type Sample = {
   responseStats?: ResponseStats | null;
   type: "sample";
   sourcePath?: string[] | null;
+  /** Resolved by Studio only for the selected validation detail. */
+  actionCode?: string | null;
   kind: "request" | "transaction" | "custom";
   endMs?: number;
   latencyMs?: number;

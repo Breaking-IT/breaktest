@@ -50,7 +50,7 @@ pub struct Sample<'a> {
     /// What a validation run's event of a page metric shows (`pageMetric`): its value in its
     /// own unit, and for LCP the element and URL.
     pub page_metric: Option<&'a serde_json::Value>,
-    /// A request the user's browser sent: when it failed, it failed only itself, so a
+    /// A browser request or action. Its sample can fail independently, so a
     /// validation's verdict leaves it out (`Summary::browser_errors`).
     pub browser: bool,
 }
@@ -324,7 +324,7 @@ pub struct Progress {
     pub(crate) text_workers: Option<std::sync::Mutex<Vec<WorkerTotals>>>,
     pub requests: AtomicU64,
     pub errors: AtomicU64,
-    /// Of `errors`, the failed requests of browsers ([`Sample::browser`]).
+    /// Of `errors`, failed browser requests and actions ([`Sample::browser`]).
     pub browser_errors: AtomicU64,
     pub users: AtomicI64,
     pub max_users: AtomicI64,
@@ -1192,8 +1192,8 @@ pub struct Summary {
     pub(crate) event_rows: Option<Vec<serde_json::Value>>,
     pub(crate) requests: u64,
     pub(crate) errors: u64,
-    /// Of `errors`, the failed requests of browsers: request-level errors that fail no
-    /// transaction, flow or validation.
+    /// Of `errors`, failed browser requests and actions. Only uncaught errors from the
+    /// script itself should fail validation.
     pub browser_errors: u64,
     pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
