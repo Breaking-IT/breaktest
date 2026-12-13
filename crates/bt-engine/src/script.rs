@@ -135,6 +135,8 @@ pub struct Engine {
     /// Where the lines of the flows' scripts are in the project's sources: the lines before
     /// the bundle (with the engine's own wrapper line) and the table (`bt_plan`'s `lines`).
     lines: Option<(usize, String)>,
+    action_labels: std::collections::HashMap<String, String>,
+    action_sites: std::collections::HashMap<String, String>,
 }
 
 /// The exception as text, with the line in the author's script. An error thrown inside a
@@ -302,6 +304,7 @@ impl Engine {
                 native!("__browserShots", flow::browser_shots_callback);
                 native!("__browserTxEnd", flow::browser_tx_end_callback);
                 native!("__browserMark", flow::browser_mark_callback);
+                native!("__browserAction", flow::browser_action_callback);
                 native!("__browserMetrics", flow::browser_metrics_callback);
                 native!("__browserConsole", flow::browser_console_callback);
                 native!("__browserSocket", flow::browser_socket_callback);
@@ -500,6 +503,12 @@ impl Engine {
             isolate,
             next_response_id: 0,
             flow_poisoned: false,
+            action_labels: sources
+                .iter()
+                .find(|s| s.code.contains("//# btActionLabels="))
+                .map(|s| bt_plan::typescript::lines::action_labels(&s.code))
+                .unwrap_or_default(),
+            action_sites: Default::default(),
             lines: sources.iter().find_map(|s| {
                 bt_plan::typescript::lines::table_of(&s.code)
                     .map(|(before, table)| (before + 1, table.to_owned()))

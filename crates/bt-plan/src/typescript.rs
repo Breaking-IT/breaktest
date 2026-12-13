@@ -20,6 +20,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod actions;
 mod bindings;
 mod declarations;
 mod diagnostics;

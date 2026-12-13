@@ -32,6 +32,7 @@
   import { consoleCounts, destinationText, relatedConsole, transactionConsole } from "./browser-console";
   import { ABORTED_TEXT, phases, WaterfallBuilder } from "./result-timing";
   // The waterfall line of each timed page metric, for the inspector's legend.
+  import { isBrowserAction, metricLabel } from "./live-chart";
   import { isScore, pageMetricOf, scoreText, transactionMetrics, type PageMetric } from "./page-metrics";
   import RecordedView from "./RecordedView.svelte";
   import CompareView from "./CompareView.svelte";
@@ -357,7 +358,7 @@
   let errorSection=$state<HTMLElement>();
   let granularity = $state(0);
   let selectedSeries = $state.raw<MetricRow|null>(null);
-  const metricKey=(r:MetricRow)=>JSON.stringify([r.kind,r.name,r.parent]);
+  const metricKey=(r:MetricRow & { seriesName?: string })=>JSON.stringify([r.kind,r.seriesName ?? r.name,r.parent]);
   const rawKey=$derived(selectedSeries ? metricKey(selectedSeries) : null);
   $effect(() => {
     if (history || savedRun || !running || !rawKey || !onScatter) return;
@@ -371,7 +372,12 @@
     const range = key ? zooms[key] ?? sharedZoom ?? undefined : undefined;
     untrack(() => select(key, range));
   });
-  const rawRow=$derived(selectedSeries && (table.find(r=>metricKey(r)===rawKey) ?? selectedSeries));
+  const rawRow = $derived.by(() => {
+    if (!selectedSeries) return null;
+    const row = table.find(r => metricKey(r) === rawKey) ?? selectedSeries;
+    // Keep the source location in the sample and zoom keys even when labels coincide.
+    return { ...row, seriesName: row.name, name: metricLabel(row.kind, row.name) };
+  });
 
   const latestValues = $derived(latestRequestValues(ticks));
   const historyInterval = $derived(history?.intervalSeconds ?? 1);
@@ -594,12 +600,20 @@
           <p class="dim pad">Loading what was sent and received…</p>
         {:else if detail?.kind === "custom"}
           <h4>{detail.name}</h4>
+          {#if isBrowserAction(detail.name)}
+            {#if detail.actionCode}
+              <pre class="action-code"><code>{detail.actionCode}</code></pre>
+            {:else if detail.sourcePath?.[0] === "@action"}
+              <p class="dim">Source unavailable. Validate again to refresh the action.</p>
+            {/if}
+            <p class="timing-note dim">Time until the Playwright call completed, including automatic waits.</p>
+          {/if}
           <table class="response-stats"><tbody>
             <tr><th scope="row">Result</th><td>{detail.ok ? "Successful" : "Failed"}{detail.status ? " · " + detail.status : ""}</td></tr>
             {#if detail.error}<tr><th scope="row">Error</th><td>{detail.error}</td></tr>{/if}
             {#if isScore(detail.kind, detail.name)}<tr><th scope="row">Score</th><td>{scoreText(detail.ms)}</td></tr>
             {:else}<tr><th scope="row">Response time</th><td>{ms(detail.ms)}</td></tr>{/if}
-            {#if detail.latencyMs != null}<tr><th scope="row">Latency</th><td>{ms(detail.latencyMs)}</td></tr>{/if}
+            {#if !isBrowserAction(detail.name) && detail.latencyMs != null}<tr><th scope="row">Latency</th><td>{ms(detail.latencyMs)}</td></tr>{/if}
             {#if detail.connectMs != null}<tr><th scope="row">Connect time</th><td>{ms(detail.connectMs)}</td></tr>{/if}
             {#if detail.sent || detail.received}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent)} sent · {bytes(detail.received)} received</td></tr>{/if}
             {#if detail.endMs != null}<tr><th scope="row">Completion time</th><td>{new Date(detail.endMs).toISOString()}</td></tr>{/if}
@@ -725,7 +739,7 @@
             <tr class="metric-row" onclick={()=>{if(running || history || savedRun)selectedSeries=row}}>
               <td class:child-row={row.kind!=="transaction" && row.parent!=null}>
                 {#if row.kind==="transaction"}<button class="ghost metric-toggle" aria-label={"Toggle requests in "+row.name} aria-expanded={expanded.includes(row.name)} onclick={e=>{e.stopPropagation();expanded=expanded.includes(row.name)?expanded.filter(n=>n!==row.name):[...expanded,row.name];}}>{expanded.includes(row.name)?"▾":"▸"}</button>{/if}
-                <button class="metric-name" disabled={!running && !history && !savedRun} title={page ? `Page metric ${page.metric} of ${page.context} · Show individual values` : "Show individual response times"}>{page && page.context === row.parent ? page.metric : row.name}</button>{#if isScore(row.kind, row.name)}<span class="dim unit" title="A unitless score, not milliseconds">score</span>{/if}
+                <button class="metric-name" disabled={!running && !history && !savedRun} title={page ? `Page metric ${page.metric} of ${page.context} · Show individual values` : row.kind === "custom" && isBrowserAction(row.name) ? row.name + " · Show individual response times" : "Show individual response times"}>{page && page.context === row.parent ? page.metric : metricLabel(row.kind, row.name)}</button>{#if isScore(row.kind, row.name)}<span class="dim unit" title="A unitless score, not milliseconds">score</span>{/if}
               </td>
               <td class="num">{(row.count - row.errors).toLocaleString()}</td>
               <td class="num failure-count" class:bad={row.errors > 0}>{row.errors.toLocaleString()}</td>
@@ -920,6 +934,8 @@
     border-radius: 6px;
     padding: 8px 10px;
   }
+
+  pre.action-code { word-break: normal; overflow-wrap: anywhere; user-select: text; }
 
   pre.error {
     color: var(--bad);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
+import { metricLabel, timeSeries, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs, refineComparisonRun } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -149,6 +149,20 @@ test("a run shorter than a second plots the final partial interval once", () => 
   assert.deepEqual(graph.times,[0,0.3]);
   assert.deepEqual(graph.charts[1].series[1].values,[null,15]);
   assert.equal(graph.charts[1].series[1].avg,15);
+});
+
+test("browser actions have a separate chart and leave request totals alone", () => {
+  const first = tick(1, 1, 10);
+  const name = "Action › click · flows/login.ts:7";
+  first.rows.push({kind:"custom", name, count:2, avgMs:42, maxMs:50, errors:0});
+  const view = runSeries([first]);
+  assert.deepEqual(view.charts[1].series.map(s => s.values), [[1], [10]]);
+  assert.deepEqual(timeSeries(view, "custom", name)?.values, [42]);
+  assert.equal(view.charts.find(c => c.key === "action-duration")?.series[0].name, "click · flows/login.ts:7");
+  assert.equal(metricLabel("custom", name), "click · flows/login.ts:7");
+  assert.equal(metricLabel("request", name), name);
+  assert.equal(metricLabel("transaction", name), name);
+  assert.ok(!view.charts.some(c => c.key.startsWith("custom-")));
 });
 
 test("custom timings have their own series even with the same request name", () => {
@@ -363,4 +377,20 @@ test("a comparison notes the side whose browser ran elsewhere", async () => {
   assert.equal(comparisonBrowserNote([a, b]), undefined);
   b.summary.browserResources = "external";
   assert.match(comparisonBrowserNote([a, b])!, /^Test B: browser ran elsewhere/);
+});
+
+test("action titles hide the site but raw timings retain distinct keys for duplicate selectors", () => {
+  const title = 'click · Button "Login"';
+  const names = [7, 12].map(line => `Action › ${title} · flows/login.ts:${line}`);
+  const first = tick(1, 1, 10);
+  names.forEach((name, i) => first.rows.push({kind:"custom", name, count:1, avgMs:20+i, maxMs:20+i, errors:0}));
+  const view = runSeries([first]);
+  for (const [i, name] of names.entries()) {
+    const series = timeSeries(view, "custom", name);
+    assert.equal(series?.displayName, title);
+    assert.equal(metricLabel("custom", name), title);
+    assert.deepEqual(series?.values, [20+i]);
+    assert.ok(series?.name.endsWith(i ? "login.ts:12" : "login.ts:7"));
+  }
+  assert.equal(metricLabel("custom", "Action › click · Add product to cart · flows/shop.ts:42"), "click · Add product to cart");
 });

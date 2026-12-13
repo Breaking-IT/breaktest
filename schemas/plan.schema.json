@@ -863,7 +863,14 @@
           ]
         },
         "capture": {
-          "description": "Record every request the browser sends as a request sample, through a Chrome DevTools\nsession per page (Chromium only). Default true; false records only transactions.",
+          "description": "Record every request the browser sends as a request sample, through a Chrome DevTools\nsession per page (Chromium only). Default true. Disabling capture also disables page metrics.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "actionTimings": {
+          "description": "Record Playwright action timings as custom samples. Defaults to on in validation and off in load tests. Independent of request capture.",
           "type": [
             "boolean",
             "null"

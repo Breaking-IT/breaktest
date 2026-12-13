@@ -56,6 +56,7 @@ pub(super) fn transpile(
     let mut scanner = Scan {
         constants: module_constants(&parsed.program),
         sites: vec![],
+        action_labels: Default::default(),
         receivers,
         discarded_calls: std::collections::HashSet::new(),
         parallel_requests: Default::default(),
@@ -126,12 +127,13 @@ pub(super) fn transpile(
                 .to_string(),
         ));
     }
-    let result = Codegen::new()
+    let mut result = Codegen::new()
         .with_options(CodegenOptions {
             source_map_path: Some(PathBuf::from(module)),
             ..Default::default()
         })
         .build(&program);
+    scanner.action_labels.append(&mut result.code);
     Ok((
         result.code,
         result.map.map(|m| m.to_json_string()).unwrap_or_default(),
@@ -451,6 +453,7 @@ fn response_uses(
 struct Scan<'s> {
     constants: std::collections::HashSet<String>,
     sites: Vec<String>,
+    action_labels: super::actions::Labels,
     discarded_calls: std::collections::HashSet<(u32, u32)>,
     parallel_requests: std::collections::HashSet<(u32, u32)>,
     response_uses: std::collections::HashMap<(u32, u32), ResponseUse>,
@@ -659,6 +662,19 @@ impl<'a> Visit<'a> for Scan<'_> {
                 self.error =
                     Some("Top-level await is not supported; keep async work inside a flow".into())
             }
+            AstKind::VariableDeclaration(decl) if decl.kind.is_const() => {
+                for binding in &decl.declarations {
+                    if let (Some(symbol), Some(init)) = (
+                        binding
+                            .id
+                            .get_binding_identifier()
+                            .and_then(|id| id.symbol_id.get()),
+                        binding.init.as_ref(),
+                    ) {
+                        self.action_labels.bind(symbol, init, self.source);
+                    }
+                }
+            }
             AstKind::VariableDeclarator(binding)
                 if binding.id.get_binding_identifier().is_none()
                     && binding
@@ -678,6 +694,8 @@ impl<'a> Visit<'a> for Scan<'_> {
                 let span = call.span;
                 let (line, column) =
                     line_column(self.source, &self.line_starts, span.start as usize);
+                self.action_labels
+                    .record(call, self.source, &self.receivers, self.module, line);
                 self.calls.push(SourceCall {
                     id: format!("{}:{}:{}", self.source_hash, span.start, span.end),
                     start_byte: span.start,

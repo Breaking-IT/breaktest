@@ -218,9 +218,7 @@ pub(in crate::script) fn browser_read_file_callback(
     }
 }
 
-/// `__browserCapture()`: what the glue records of the browser's requests, as flags
-/// (`CAPTURE`, `INSPECT`, `ERROR_DETAILS` and `METRICS` of `browser/connection.rs`); 0 with
-/// `capture: false`.
+/// Flags for browser capture, filtering and action timings (see `Session::capture_flags`).
 pub(in crate::script) fn browser_capture_callback(
     scope: &mut v8::PinScope,
     _: v8::FunctionCallbackArguments,
@@ -302,6 +300,24 @@ pub(in crate::script) fn browser_mark_callback(
             index,
             name,
             epoch_ms,
+        });
+    }
+}
+
+pub(in crate::script) fn browser_action_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    if let Some(ops) = ops(scope) {
+        let ms = args.get(4).number_value(scope).unwrap_or_default();
+        ops.ops.borrow_mut().push(Op::BrowserAction {
+            tx: args.get(0).int32_value(scope).unwrap_or(-1),
+            retry: args.get(1).int32_value(scope).unwrap_or(-1),
+            name: host::arg(scope, &args, 2),
+            site: host::arg(scope, &args, 3),
+            elapsed: Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default(),
+            ok: args.get(5).boolean_value(scope),
         });
     }
 }

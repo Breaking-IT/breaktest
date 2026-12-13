@@ -43,7 +43,7 @@ impl<'s> Bindings<'s> {
         }
         this
     }
-    fn symbol(&self, expr: &Expression<'_>) -> Option<SymbolId> {
+    pub(super) fn symbol(&self, expr: &Expression<'_>) -> Option<SymbolId> {
         match expr.get_inner_expression() {
             Expression::Identifier(id) => id
                 .reference_id
