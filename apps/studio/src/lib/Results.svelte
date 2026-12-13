@@ -739,7 +739,7 @@
           {/each}
         </tbody>
       </table>
-      <div bind:this={errorSection} tabindex="-1"><RunErrors runId={resultId ?? null} errors={visibleErrors} zoomed={!!sharedZoom} types={errorTypes} onShowAll={()=>errorTypes=null} message={errorQueryMessage || liveErrorWindow?.message || ((sharedZoom || errorTypes) && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
+      <div bind:this={errorSection} tabindex="-1"><RunErrors {precision} runId={resultId ?? null} errors={visibleErrors} zoomed={!!sharedZoom} types={errorTypes} onShowAll={()=>errorTypes=null} message={errorQueryMessage || liveErrorWindow?.message || ((sharedZoom || errorTypes) && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
       {#if rawRow}<RawScatter score={isScore(rawRow.kind, rawRow.name)} {running} loading={scatterLoading} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} samples={rawPoints.get(metricKey(rawRow)) ?? NO_RAW_SAMPLES} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>

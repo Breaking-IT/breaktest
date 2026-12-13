@@ -882,13 +882,6 @@ fn execute(
                     summary.requests(),
                     summary.errors()
                 ));
-                for ((kind, name), stats) in &summary.entries {
-                    if *kind == bt_engine::Kind::Request {
-                        for (reason, count) in &stats.reasons {
-                            record(format_args!("[error] {name}: {reason} (×{count})"));
-                        }
-                    }
-                }
                 if summary.dropped_arrivals > 0 {
                     record(format_args!(
                         "[warn] {} arrivals dropped at the user limit",

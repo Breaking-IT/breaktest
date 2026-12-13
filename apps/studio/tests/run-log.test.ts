@@ -8,10 +8,19 @@ test("script output, CLI warnings and structured diagnostics keep their severity
     ["Info", "Info", "Warning", "Warning", "Error", "Error"]);
 });
 
-test("the final summary logs dropped work", () => {
-  const lines = eventLogLines({ type: "summary", seconds: 1, requests: 2, errors: 0, droppedArrivals: 3, rows: [], startupMs: null });
-  assert.deepEqual(lines.map(logLevel), ["Info", "Warning"]);
-  assert.match(lines[1], /3 arrivals/);
+test("HTTP failures and failed checks stay out of the engine log, including at completion", () => {
+  const request = {
+    type: "sample", kind: "request", name: "/logo.svg", ok: false, status: 429, ms: 30,
+    transaction: null, sent: 0, received: 0, url: null, requestHeaders: null, responseHeaders: null, responseBody: null,
+  } as const;
+  assert.deepEqual(eventLogLines({ ...request, error: "status 429" }), []);
+  assert.deepEqual(eventLogLines({ ...request, status: 200, error: "expected status 201" }), []);
+  const lines = eventLogLines({
+    type: "summary", seconds: 1, requests: 30, errors: 30, droppedArrivals: 3, startupMs: null,
+    rows: [{ kind: "request", name: request.name, count: 30, errors: 30, avgMs: 30, maxMs: 30,
+      p50Ms: null, p95Ms: null, p99Ms: null, perSecond: 30, reasons: { "status 429": 29, "expected status 201": 1 } }],
+  });
+  assert.deepEqual(lines, ["[info] 30 requests completed, 30 failed", "[warn] 3 arrivals dropped at the user limit"]);
 });
 
 test("local timestamps retain milliseconds and preserve severity filtering", () => {
