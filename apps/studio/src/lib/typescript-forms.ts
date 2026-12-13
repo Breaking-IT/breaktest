@@ -208,7 +208,13 @@ function isHeaderSet(root: ts.SourceFile, name: string, project: readonly string
 /** Expand referenced header objects for display without executing project code. */
 export async function inheritedHeaders(text: string, file: string, names: string[], files: string[], read: (file: string) => Promise<string>) {
   const modules = new Map([[file, Promise.resolve(source(text))]]);
-  async function resolve(path: string, name: string, seen: string[]): Promise<Map<string,string>> {
+  // Only inspect a direct object return. Display expressions as written, never call a helper.
+  function returned(body?: ts.ConciseBody) {
+    if (!body || !ts.isBlock(body)) return body;
+    const statement = body.statements[0];
+    return body.statements.length === 1 && ts.isReturnStatement(statement) ? statement.expression : undefined;
+  }
+  async function resolve(path: string, name: string, seen: string[], call = false): Promise<Map<string,string>> {
     const result = new Map<string,string>();
     const key = path + ":" + name;
     if (seen.includes(key)) return result;
@@ -222,27 +228,32 @@ export async function inheritedHeaders(text: string, file: string, names: string
         if (!imported) continue;
         const relative = new URL(stmt.moduleSpecifier.text, new URL(path, "https://project.invalid/")).pathname.slice(1);
         const target = [relative,relative+".ts",relative+"/index.ts",relative.replace(/\.js$/, ".ts")].find(f=>files.includes(f));
-        if (target) return resolve(target, imported.propertyName?.text ?? name, parents);
+        if (target) return resolve(target, imported.propertyName?.text ?? name, parents, call);
       }
-      if (!ts.isVariableStatement(stmt)) continue;
-      for (const decl of stmt.declarationList.declarations) {
-        if (!ts.isIdentifier(decl.name) || decl.name.text !== name || !decl.initializer) continue;
-        const obj = ts.isAsExpression(decl.initializer) ? decl.initializer.expression : decl.initializer;
-        if (!ts.isObjectLiteralExpression(obj)) continue;
-        for (const item of obj.properties) {
-          if (ts.isSpreadAssignment(item) && ts.isIdentifier(item.expression)) {
-            for (const [k,v] of await resolve(path,item.expression.text,parents)) result.set(k,v);
-          } else if (ts.isPropertyAssignment(item)) {
-            const k = keyOf(item.name);
-            if (k != null) result.set(k,ts.isStringLiteralLike(item.initializer) ? item.initializer.text : item.initializer.getText(root));
-          }
+      let obj: ts.Expression | undefined;
+      if (call && ts.isFunctionDeclaration(stmt) && stmt.name?.text === name) obj = returned(stmt.body);
+      if (ts.isVariableStatement(stmt)) {
+        const init = stmt.declarationList.declarations.find(d => ts.isIdentifier(d.name) && d.name.text === name)?.initializer;
+        if (init) obj = call && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) ? returned(init.body) : init;
+      }
+      while (obj && (ts.isAsExpression(obj) || ts.isParenthesizedExpression(obj))) obj = obj.expression;
+      if (!obj || !ts.isObjectLiteralExpression(obj)) continue;
+      for (const item of obj.properties) {
+        if (ts.isSpreadAssignment(item) && ts.isIdentifier(item.expression)) {
+          for (const [k,v] of await resolve(path,item.expression.text,parents)) result.set(k,v);
+        } else if (ts.isPropertyAssignment(item)) {
+          const k = keyOf(item.name);
+          if (k != null) result.set(k,ts.isStringLiteralLike(item.initializer) ? item.initializer.text : item.initializer.getText(root));
         }
-        return result;
       }
+      return result;
     }
     return result;
   }
-  return Object.fromEntries(await Promise.all(names.map(async name => [name, Array.from(await resolve(file,name,[]))] as const)));
+  return Object.fromEntries(await Promise.all(names.map(async name => {
+    const call = /^([\w$]+)\s*\(/.exec(name);
+    return [name, Array.from(await resolve(file,call?.[1] ?? name,[],!!call))] as const;
+  })));
 }
 
 /** The options object of a request as plan fields. */
@@ -266,13 +277,17 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
     try {
       // `headers: common`: one shared header set, as `{ ...common }` is.
       if (key === "headers" && ts.isIdentifier(p.initializer) && isHeaderSet(root, p.initializer.text, headerSets)) { fields.useHeaders = [p.initializer.text]; continue; }
+      if (key === "headers" && ts.isCallExpression(p.initializer)) { fields.useHeaders = [p.initializer.getText(root)]; continue; }
       if (key === "headers" && ts.isObjectLiteralExpression(p.initializer)) {
         // Shared header sets are spread first: `{ ...common, accept: "x" }`.
         const sets: string[] = [];
         const rest: { [key: string]: Value } = {};
         let ownSeen = false;
         for (const h of p.initializer.properties) {
-          if (ts.isSpreadAssignment(h) && ts.isIdentifier(h.expression) && !ownSeen) { sets.push(h.expression.text); continue; }
+          if (ts.isSpreadAssignment(h) && !ownSeen && (ts.isIdentifier(h.expression) || ts.isCallExpression(h.expression))) {
+            sets.push(h.expression.getText(root));
+            continue;
+          }
           const name = h.name && keyOf(h.name);
           if (name == null || !ts.isPropertyAssignment(h)) throw new Code();
           ownSeen = true; rest[name] = toValue(root, h.initializer, codes);
@@ -330,8 +345,9 @@ function headerSetAt(text: string, node: OutlineNode): { name: string; object: t
   return { name, root, object, sets, own };
 }
 /** Headers as the recorder writes them: the sets spread first, then the names, always quoted. */
-function headersText(sets: string[], own: { [key: string]: Value }, indent: string, codes: Map<string, string>): string {
-  for (const set of sets) if (!identifier(String(set))) throw new Error(`\`${set}\` is not a name of a header set in this file.`);
+function headersText(sets: string[], own: { [key: string]: Value }, indent: string, codes: Map<string, string>, original: Value = []): string {
+  // Preserve existing helper calls verbatim. Newly selected sets must be identifiers.
+  for (const set of sets) if (!identifier(String(set)) && !(Array.isArray(original) && original.includes(set))) throw new Error(`\`${set}\` is not a name of a header set in this file.`);
   const items = [...sets.map((set) => `...${set}`), ...Object.entries(own ?? {}).map(([k, v]) => `${JSON.stringify(k)}: ${expression(v, indent + "    ", codes)}`)];
   const line = `{ ${items.join(", ")} }`;
   return !items.length ? "{}" : line.length <= 100 && !line.includes("\n") ? line : `{\n${items.map((i) => indent + "    " + i).join(",\n")},\n${indent}}`;
@@ -835,7 +851,7 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     const text = (key: string, value: Value, inner: string): string => {
       if (key !== "headers") return expression(value, inner, codes);
       const { sets, own } = value as unknown as { sets: string[]; own: { [key: string]: Value } };
-      return headersText(sets, own, inner, codes);
+      return headersText(sets, own, inner, codes, before.useHeaders);
     };
     if (changed.length && !options) {
       const inner = indent + "    ";

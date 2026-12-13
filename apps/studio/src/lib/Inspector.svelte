@@ -12,6 +12,7 @@
   import type { Backend } from "./backend";
   import DelayEditor from "./DelayEditor.svelte";
   import HeaderTable from "./HeaderTable.svelte";
+  import { requestHeaders } from "./header-edit";
   import HeaderGroups from "./HeaderGroups.svelte";
   import type { OutlineNode } from "./backend";
   import RecordedMessage from "./RecordedMessage.svelte";
@@ -169,9 +170,10 @@
     const parent = (event.currentTarget as HTMLElement).parentElement;
     queueMicrotask(() => parent?.querySelector<HTMLButtonElement>(`[aria-selected="true"]`)?.focus());
   }
+  const headers = $derived(requestHeaders(get("useHeaders"), inherited, get("headers")));
   function tabCount(tab: string): number {
     if (tab === "Parameters") return entries("query").length;
-    if (tab === "Headers") return entries("headers").length;
+    if (tab === "Headers") return headers.count;
     if (tab === "Assertions") return count("assert");
     if (tab === "Extractors") return entries("extract").length;
     return 0;
@@ -368,8 +370,8 @@
         {#if !entries("query").length}<p class="empty-hint">Add parameters to append to the request URL. Use the Body tab for form fields or JSON.</p>{/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Headers" aria-labelledby="request-tab-Headers" hidden={requestTab !== "Headers"}>
-      <HeaderGroups {inherited} {data} requestPath={base} available={headerSets} onEdit={onEdit}/>
-      <HeaderTable {data} path={[...base,"headers"]} title="Request headers" onEdit={onEdit}/>
+      <HeaderGroups used={headers.groups} {data} requestPath={base} available={headerSets} onEdit={onEdit}/>
+      <HeaderTable {data} path={[...base,"headers"]} title="Request headers" inherited={headers.rows} groups={headers.groups} {onEdit}/>
 
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Body" aria-labelledby="request-tab-Body" hidden={requestTab !== "Body"}>

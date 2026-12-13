@@ -28,3 +28,28 @@ export function editHeader(data: unknown, path: (string | number)[], action: Hea
   else next = setIn(next, [...path, action.name], action.value);
   return next;
 }
+
+export type InheritedHeader = { name:string; value:string; source:string; overriddenBy?:string };
+
+/** Preserve spread order and retain shadowed values so their origin is still visible. */
+export function requestHeaders(sets: unknown, inherited: Record<string,[string,string][]>, own: unknown) {
+  const groups = Array.isArray(sets) ? sets.map(String) : [];
+  const rows: InheritedHeader[] = [];
+  const latest = new Map<string, InheritedHeader>();
+  for (const source of groups) {
+    for (const [name, value] of Object.hasOwn(inherited, source) ? inherited[source] : []) {
+      const row = {name, value, source};
+      const key = name.toLowerCase();
+      const previous = latest.get(key);
+      if (previous) previous.overriddenBy = source;
+      latest.set(key, row);
+      rows.push(row);
+    }
+  }
+  const names = isObject(own) ? Object.keys(own) : [];
+  for (const name of names) {
+    const previous = latest.get(name.toLowerCase());
+    if (previous) previous.overriddenBy = "Request";
+  }
+  return {groups, rows, count: names.length + rows.filter(row => !row.overriddenBy).length};
+}

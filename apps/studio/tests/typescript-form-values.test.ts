@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { typescriptOutline } from "../src/lib/typescript-plan.ts";
-import { applyForm, formModel, type FormProject } from "../src/lib/typescript-forms.ts";
+import { requestHeaders } from "../src/lib/header-edit.ts";
+import { inheritedHeaders, applyForm, formModel, type FormProject } from "../src/lib/typescript-forms.ts";
 
 const all = (nodes: any[]): any[] => nodes.flatMap((n) => [n, ...all(n.children)]);
 const pick = (text: string, label: string) => all(typescriptOutline(text).outline).find((n) => n.label === label);
@@ -91,4 +92,36 @@ test("parallel: no concurrency is no limit; the option is written only when set"
   const more = flowOf(`await vu.parallel([() => vu.get("/a")], { concurrency: 2, other: 1 });`);
   assert.match(edit(more, "Parallel", (p) => { delete p.maxConcurrency; }), /\], \{ other: 1 \}\);/);
   assert.throws(() => edit(text, "Parallel", (p) => { p.maxConcurrency = 0; }), /at least 1/);
+});
+
+test("the header table combines shared, helper and local headers without flattening the source", async () => {
+  const text = `import { auth as makeAuth } from "../shared/headers";\n` + flowOf(
+    'await vu.get("/a", {name:"A", headers:{...common, ...makeAuth(vu), "X-Mode":"local"}});');
+  const data = fields(text, "A");
+  const shared = 'export function auth(user) { return {"x-mode":"shared", token:user.vars.token}; }';
+  const values = await inheritedHeaders(text, "flows/main.ts", data.useHeaders, ["shared/headers.ts"], async () => shared);
+  const view = requestHeaders(data.useHeaders, values, data.headers);
+  assert.deepEqual(view.groups, ["common", "makeAuth(vu)"]);
+  assert.deepEqual(view.rows, [
+    {source:"common", name:"user-agent", value:"bt"},
+    {source:"makeAuth(vu)", name:"x-mode", value:"shared", overriddenBy:"Request"},
+    {source:"makeAuth(vu)", name:"token", value:"user.vars.token"},
+  ]);
+  assert.equal(view.count, 3);
+  const next = edit(text, "A", r => { r.headers["X-Mode"] = "new"; });
+  assert.match(next, /\.\.\.common, \.\.\.makeAuth\(vu\), "X-Mode": "new"/);
+  assert.deepEqual(fields(next,"A").useHeaders, data.useHeaders);
+  const direct = flowOf('await vu.get("/a", {name:"A", headers: makeAuth(vu)});');
+  assert.match(edit(direct, "A", r => {r.headers = {local:"value"};}), /\.\.\.makeAuth\(vu\), "local": "value"/);
+});
+
+test("reordering sets changes the active header case-insensitively and unresolved sets stay visible", () => {
+  const inherited: Record<string,[string,string][]> = {a:[["Accept","a"]], b:[["accept","b"]]};
+  for (const groups of [["a","b","missing"],["b","a","missing"]]) {
+    const view = requestHeaders(groups,inherited,undefined);
+    assert.deepEqual(view.groups,groups);
+    assert.equal(view.count,1);
+    assert.equal(view.rows[0].overriddenBy,groups[1]);
+    assert.equal(view.rows[1].value,groups[1]);
+  }
 });
