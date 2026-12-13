@@ -81,7 +81,7 @@ ureq = "3"
 url = "2"
 webpki-roots = "1"
 yawc = "0.5"
-zip = { version = "2", default-features = false }
+zip = { version = "9.4.1", default-features = false }
 zstd = "0.13"
 
 [workspace.lints.rust]

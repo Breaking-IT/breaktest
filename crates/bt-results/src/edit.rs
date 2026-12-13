@@ -999,7 +999,7 @@ mod tests {
         super::super::export_many(root, &ids, &file).unwrap();
         let mut zip = zip::ZipArchive::new(File::open(&file).unwrap()).unwrap();
         assert_eq!(zip.len(), 3);
-        assert_eq!(zip.by_index(0).unwrap().name(), "results.json");
+        assert_eq!(zip.by_index(0).unwrap().name().unwrap(), "results.json");
         drop(zip);
         let fresh = tempfile::tempdir().unwrap();
         let records = super::super::import_all(fresh.path(), &file).unwrap();

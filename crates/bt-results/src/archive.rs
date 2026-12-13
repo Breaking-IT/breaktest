@@ -263,7 +263,7 @@ pub(super) fn import(root: &Path, file: File, expected_id: Option<&str>) -> Resu
     }
     let marker = metadata(&mut zip, "data/bundle.json")?;
     let entries = inventory(&marker, id)?;
-    let has_log = zip.file_names().any(|name| name == bt_sink::RUN_LOG_FILE);
+    let has_log = zip.index_for_name(bt_sink::RUN_LOG_FILE).is_some();
     if zip.len() != entries.len() + 3 + usize::from(has_log) {
         return Err("Unexpected files in result archive".into());
     }
