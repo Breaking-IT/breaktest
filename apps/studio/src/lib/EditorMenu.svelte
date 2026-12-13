@@ -2,7 +2,7 @@
   // The code editor's right-click menu: the clipboard, Select All, Beautify and Unbeautify (back
   // to one line). Each of those two is greyed out, with the reason under it, where it would not
   // change anything.
-  let { x, y, selected, readonly, beautify, unbeautify, onCut, onCopy, onPaste, onSelectAll, onBeautify, onUnbeautify, onClose }: {
+  let { x, y, selected, readonly, beautify, unbeautify, onAsk, onCut, onCopy, onPaste, onSelectAll, onBeautify, onUnbeautify, onClose }: {
     x: number; y: number;
     /** Whether text is selected (Cut and Copy need some). */
     selected: boolean;
@@ -11,6 +11,7 @@
     beautify: { what: string } | { reason: string };
     /** What Unbeautify would put on one line, or why it would not. */
     unbeautify: { what: string } | { reason: string };
+    onAsk?: () => void;
     onCut: () => void; onCopy: () => void; onPaste: () => void; onSelectAll: () => void; onBeautify: () => void; onUnbeautify: () => void;
     onClose: () => void;
   } = $props();
@@ -22,7 +23,7 @@
 
   // Kept inside the window.
   const left = $derived(Math.max(8, Math.min(x, (typeof window === "undefined" ? 1200 : window.innerWidth) - 290)));
-  const top = $derived(Math.max(8, Math.min(y, (typeof window === "undefined" ? 800 : window.innerHeight) - 260)));
+  const top = $derived(Math.max(8, Math.min(y, (typeof window === "undefined" ? 800 : window.innerHeight) - (onAsk ? 310 : 260))));
 
   $effect(() => {
     const away = (event: PointerEvent) => { if (box && !box.contains(event.target as Node)) onClose(); };
@@ -47,6 +48,10 @@
 
 <div class="editor-menu" bind:this={box} style:left={`${left}px`} style:top={`${top}px`} role="presentation" oncontextmenu={(event) => event.preventDefault()}>
   <div role="menu" tabindex="-1" aria-label="Editor" onkeydown={menuKeys}>
+    {#if onAsk}
+      <button role="menuitem" onclick={run(onAsk)}>Ask Agent…<kbd>{key("J")}</kbd></button>
+      <hr />
+    {/if}
     <button role="menuitem" onclick={run(onCut)} disabled={!selected || readonly}>Cut<kbd>{key("X")}</kbd></button>
     <button role="menuitem" onclick={run(onCopy)} disabled={!selected}>Copy<kbd>{key("C")}</kbd></button>
     <button role="menuitem" onclick={run(onPaste)} disabled={readonly}>Paste<kbd>{key("V")}</kbd></button>

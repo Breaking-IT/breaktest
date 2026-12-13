@@ -192,13 +192,18 @@
   }
   /** The composer's message: a turn of its own when the agent is idle; while it works, into the
    * running turn where the CLI reads messages then, else into the queue. */
-  async function submit(){
-    const text=draft, attachment=screenshot;
-    if((!text.trim() && !attachment)||loading||(preview && !demo)||!agents.length)return;
-    if(mode==='send'){await send(text, attachment, true);return;}
-    draft='';screenshot=null;follow=true;error='';
-    if(mode==='turn' && await followUp(text))return;
+  export async function submit(inline?:string):Promise<boolean>{
+    // Inline requests leave the composer's draft and screenshot untouched.
+    const composerRequest=inline===undefined;
+    const text=inline ?? draft, attachment=composerRequest ? screenshot : null;
+    if((!text.trim() && !attachment)||loading||(preview && !demo)||!agents.length)return false;
+    const route=delivery({busy, followUp:takesFollowUps(agent), queued:queue.length, screenshot:!!attachment});
+    if(route==='send')return send(text, attachment, composerRequest);
+    if(composerRequest){draft='';screenshot=null;}
+    follow=true;error='';
+    if(route==='turn' && await followUp(text))return true;
     queue=[...queue, {id:`queued-${++queueId}`, text, screenshot:attachment}];
+    return true;
   }
   async function followUp(text:string):Promise<boolean>{
     if(preview)return demo?.followUp(text) ?? false;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { askShortcut } from "./element-agent";
   import { isMatchKind, matchKindFor, matchLabels, streamLabels } from "./stream-steps";
   // The plan as a tree, in sections: tests, profiles, shared (header sets and transactions),
   // flows, files. The tree takes the keyboard: the arrow keys move a cursor over the visible
@@ -13,7 +14,7 @@
   import { outlineView, hasSteps, CODE_ROW, type OutlineMode } from "./outline-view";
 
 
-  let { manifestFile, onValidate, onFolder, onNewFile, onRename, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; /** New file in a folder of the project (relative to it, empty for its top). */ onNewFile?:(folder:string)=>void; /** Rename a file or folder of the Files section. */ onRename?:(node:OutlineNode)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { onAsk, manifestFile, onValidate, onFolder, onNewFile, onRename, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onAsk?:(node:OutlineNode,x:number,y:number)=>void; manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; /** New file in a folder of the project (relative to it, empty for its top). */ onNewFile?:(folder:string)=>void; /** Rename a file or folder of the Files section. */ onRename?:(node:OutlineNode)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   // The steps view puts the samplers forward and keeps code quiet; the code view shows every
   // statement (outline-view.ts). The choice is kept for the next start.
   let mode = $state<OutlineMode>(readMode());
@@ -323,6 +324,14 @@
   function onTreeKey(event: KeyboardEvent) {
     // Keys of something inside the tree (a field) are its own.
     if (event.target !== treeElement) return;
+    if (askShortcut(event) && onAsk) {
+      const node = rows[rowAt.get(cursor) ?? -1]?.node;
+      if (!node || !("source" in node)) return;
+      event.preventDefault();
+      const bounds = document.getElementById(domId(cursor))?.querySelector(".item")?.getBoundingClientRect();
+      if (!event.repeat && bounds) onAsk(node, bounds.left + 12, bounds.bottom);
+      return;
+    }
     // Undo and redo of plan edits work here as in the editor.
     const history = undoKey(event);
     if (history) {
@@ -433,6 +442,9 @@
   <button class="menu-backdrop" aria-label="Close add menu" onclick={() => menu = null} oncontextmenu={(event) => { event.preventDefault(); menu = null; }}></button>
   <div class="add-menu" class:wide={functionsOpen} bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:--menu-left="{menu.x}px" style:--menu-top="{menu.y}px">
     <strong>{menu.node?.label ?? "Plan"}</strong>
+    {#if onAsk && menu.node && "source" in menu.node}
+      <button onclick={(e)=>{if(menu?.node)onAsk?.(menu.node,e.clientX || menu.x,e.clientY || menu.y);menu=null;}}>Ask Agent…<kbd>{navigator.platform.includes("Mac") ? "⌘J" : "Ctrl+J"}</kbd></button>
+    {/if}
     {#if onValidate && (menu.node?.kind==="flow" || menuSection==="flows")}
       <button disabled={!current} onclick={()=>{onValidate?.(menu?.node?.detail || "all-sequential");menu=null;}}>Validate</button>
     {/if}

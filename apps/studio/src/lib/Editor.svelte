@@ -25,12 +25,13 @@
   import { newlineIndent, tabIndent } from "./tab-indent";
   import { switchFile } from "./editor-files";
   import { beautify, unbeautify } from "./beautify";
+  import { askAtSelection, dismissAgent, inlineAgent, type AskAgent } from "./inline-agent";
   import EditorMenu from "./EditorMenu.svelte";
 
   // `project` (optional) lets the language service see the other files of a project.
   // `file` names the document: each file keeps its own editor state and undo history.
   // `readonly`: the text is shown, not edited (the preview of a file too large to edit).
-  let { text, diagnostics, onChange, onPointerEdit, project, file = "", readonly = false }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; onPointerEdit?:()=>void; project?: EditorProject; file?: string; readonly?: boolean } = $props();
+  let { text, diagnostics, onChange, onAsk, onPointerEdit, project, file = "", readonly = false }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; onAsk?: AskAgent; onPointerEdit?:()=>void; project?: EditorProject; file?: string; readonly?: boolean } = $props();
 
   let host: HTMLDivElement;
   let view: EditorView | undefined;
@@ -96,7 +97,7 @@
       state: EditorState.create({
         doc: text,
         extensions: [
-          basicSetup, search({top:true}),
+          basicSetup, inlineAgent, search({top:true}),
           language.of(syntaxFor()),
           assist.of(assistFor()),
           indentUnit.of("  "), idPreference.of(showRequestIds.of(idsShown)),
@@ -106,7 +107,7 @@
           syntaxHighlighting(colours),
           readOnly.of(EditorState.readOnly.of(readonly)),
           // The app's own shortcuts win over the editor's for these keys.
-          keymap.of([{ key: "Mod-Enter", run: () => true }, { key: "Shift-Alt-f", run: () => { beautifyNow(); return true; } }]),
+          keymap.of([{ key: "Meta-j", run: askHere }, { key: "Ctrl-j", run: askHere }, { key: "Mod-Enter", run: () => true }, { key: "Shift-Alt-f", run: () => { beautifyNow(); return true; } }]),
           Prec.highest(EditorView.domEventHandlers({ mousedown(event, editor) {
             onPointerEdit?.();
             if (event.button === 2) { rightClick(event, editor); return true; }
@@ -160,6 +161,7 @@
     const target = file;
     if (target !== shownFile) {
       // Another file: its own state and history come back, with what changed in it meanwhile.
+      dismissAgent(view);
       const next = switchFile(states, shownFile, view.state, target, text, fresh);
       shownFile = target;
       view.setState(next.state);
@@ -277,6 +279,11 @@
     const { from, to } = view.state.selection.main;
     return (oneLine ? unbeautify : beautify)(view.state.doc.toString(), from, to, isTypeScript(file));
   }
+  function askHere() {
+    if (!view || !onAsk || readonly) return false;
+    askAtSelection(view, file, onAsk);
+    return true;
+  }
   function openMenu(event: MouseEvent) {
     event.preventDefault();
     if (!view) return;
@@ -361,12 +368,19 @@
   </div>
   <div class="editor" bind:this={host}></div>
 </div>
-{#if menu}<EditorMenu {...menu} {readonly} onCut={() => clipboard("cut")} onCopy={() => clipboard("copy")} onPaste={paste} onSelectAll={selectAll} onBeautify={() => beautifyNow()} onUnbeautify={() => beautifyNow(true)} onClose={closeMenu} />{/if}
+{#if menu}<EditorMenu {...menu} onAsk={onAsk && !readonly ? askHere : undefined} {readonly} onCut={() => clipboard("cut")} onCopy={() => clipboard("copy")} onPaste={paste} onSelectAll={selectAll} onBeautify={() => beautifyNow()} onUnbeautify={() => beautifyNow(true)} onClose={closeMenu} />{/if}
 
 <style>
   /* Keep CodeMirror’s sticky panels inside the editor’s stacking context. */
   .code-editor { isolation: isolate; height: 100%; display: flex; flex-direction: column; min-height: 0; }
   .editor { container-type:inline-size; }
+  .editor :global(.inline-agent) {
+    display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:6px; padding:9px;
+    box-sizing:border-box; width:min(520px, 100cqi - 80px); border:1px solid var(--accent);
+    background:var(--raised); border-radius:7px; font:13px var(--sans); white-space:normal;
+  }
+  .editor :global(.inline-agent label) { grid-column:1/-1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+  .editor :global(.inline-agent input) { min-width:0; width:100%; }
   .editor :global(.cm-panel.cm-search) {
     display:grid; align-items:center; justify-content:start;
     grid-template-columns:minmax(110px, 260px) repeat(6,max-content);

@@ -35,6 +35,8 @@
   import { flagKeys, flagMarks, newFlag, stepFlag, explorerOrder, matchesRecording, pattern, isRecordedField, type FlagRecording, type FlagSet } from "./lib/plan-flags";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
+  import ElementAgent from "./lib/ElementAgent.svelte";
+  import { askShortcut, elementReference, inspectorField } from "./lib/element-agent";
   import ChatDock from "./lib/ChatDock.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { BridgeTexts, RESEND } from "./lib/bridge-texts";
@@ -616,6 +618,19 @@
     syncFromDisk(true);
     await diskSyncing;
     return state;
+  }
+  const inspectedNode = $derived(selected && (selected.file ?? "") === activeFile ? selected : null);
+  let elementAgent = $state<ReturnType<typeof ElementAgent>>();
+  async function referenceElement(node: OutlineNode, field: string) {
+    const file = node.file ?? "";
+    const trail = flatten(checked.outline).find(entry => nodeKey(entry.node) === nodeKey(node))?.trail ?? "";
+    const source = await editorProject!.read(file);
+    return elementReference(node as TypeScriptNode, file || nameOf(plan!), source, trail,
+      field, validation.stale ? [] : validation.samples);
+  }
+  async function askAgent(prompt: string) {
+    chatOpen.design = true;
+    return assistant?.askAgent(prompt) ?? false;
   }
   async function syncAgent() {
     if (!isDesktop || !path) return;
@@ -3126,6 +3141,14 @@
     // A key can come from something that is no element (the window, the document).
     const origin = event.target instanceof Element ? event.target : null;
     if (origin?.closest(".agent-chat, dialog")) return;
+    if (askShortcut(event) && section === "design" && !textView && inspectedNode && "source" in inspectedNode &&
+        (origin === document.body || origin?.closest(".typescript-inspector"))) {
+      event.preventDefault();
+      const bounds = origin === document.body ? null : origin?.getBoundingClientRect();
+      if (!event.repeat) elementAgent?.open(inspectedNode, bounds?.left ?? innerWidth / 3,
+        bounds?.bottom ?? innerHeight / 3, inspectorField(origin));
+      return;
+    }
     const command = event.metaKey || event.ctrlKey;
     const typing = !!origin?.closest("input, select, textarea, .cm-editor, .dropdown");
     if (command && !textView && !event.defaultPrevented && (origin?.closest(".typescript-inspector") || origin === document.body) && (event.key.toLowerCase()==="z" || (event.ctrlKey && event.key.toLowerCase()==="y"))) {
@@ -3316,10 +3339,11 @@
       {#if message}<p class="bad" role="alert">{message}</p>{/if}
     </main>
   {:else}
+    {#key plan}<ElementAgent bind:this={elementAgent} reference={referenceElement} ask={askAgent} />{/key}
     <ChatDock bind:this={chatDock} open={assistantOpen} left={outlineRight}>
     <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight onReset={()=>chatDock?.reset()} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -3332,9 +3356,9 @@
           </div>
         {/if}
         <div class="pane" class:hidden={!textView || previewShown}>
-          <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
+          <Editor bind:this={codeEditor} onAsk={askAgent} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
         </div>
-        {#if !textView}<div class="pane"><TypeScriptInspector browserUse={checked.browser} onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
+        {#if !textView}<div class="pane" role="group" aria-label="Plan element inspector" oncontextmenu={event=>elementAgent?.inspector(event, inspectedNode)}><TypeScriptInspector browserUse={checked.browser} onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={inspectedNode} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
     </Workspace></div>
     {#if section==="run"}
@@ -3719,7 +3743,7 @@
     <div class="sheet">
       <h3>Keyboard shortcuts</h3>
       <dl>
-        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / Code", `${mod}E`], ["Save", `${mod}S`], ["Save all", `${mod}⌥S`], ["Save as", `${mod}⇧S`], ["Open plan", `${mod}O`], ["Import", `${mod}I`], ["Import JMX", `${mod}⇧I`], ["Go to Definition", "F12"], ["Find in code", `${mod}F`], ["This list", "?"]] as [what, keys]}
+        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Ask Agent about code or a plan element", `${mod}J`], ["Switch UI / Code", `${mod}E`], ["Save", `${mod}S`], ["Save all", `${mod}⌥S`], ["Save as", `${mod}⇧S`], ["Open plan", `${mod}O`], ["Import", `${mod}I`], ["Import JMX", `${mod}⇧I`], ["Go to Definition", "F12"], ["Find in code", `${mod}F`], ["This list", "?"]] as [what, keys]}
           <dt>{what}</dt>
           <dd><kbd>{keys}</kbd></dd>
         {/each}
