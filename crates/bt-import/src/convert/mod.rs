@@ -55,6 +55,8 @@ pub(crate) struct HttpDefaults {
 /// What applies to the samplers below a point in the tree.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Scope {
+    /// Named sockets read by enabled UDP Receivers within this thread group.
+    udp_receivers: std::collections::BTreeSet<String>,
     pub request_settings: Map<String, Value>,
     pub headers: Vec<(String, String)>,
     pub data_steps: Vec<Value>,
@@ -657,6 +659,7 @@ impl<'a> Converter<'a> {
         let global_clear_cookies = self.clear_iteration_cookies;
         for ((element, path), (_, id)) in blocks.iter().zip(self.fragment_ids.clone()) {
             let old = std::mem::replace(&mut self.path, path.clone());
+            global.udp_receivers = self.udp_receivers(element);
             let steps = self.walk(&element.children, &global);
             self.record(element, Outcome::Converted);
             self.path = old;
@@ -679,6 +682,7 @@ impl<'a> Converter<'a> {
             self.clear_iteration_cookies = global_clear_cookies;
             self.path.push(group.name.clone());
             self.at_group_top = true;
+            global.udp_receivers = self.udp_receivers(group);
             let steps = self.walk(&group.children, &global);
             let mut all = Vec::new();
             fn mentions(e: &Element, needle: &str) -> bool {

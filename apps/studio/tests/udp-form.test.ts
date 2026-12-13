@@ -22,7 +22,7 @@ test("the DNS sampler exposes all send settings and preserves computed fields wh
     payload: buildAQuery(domain, id),
   }`);
   const f = form(src);
-  assert.deepEqual(f.fields.map(f => f.key).sort(), ["bindAddress","bindPort","closeSocket","host","match","name","payload","port","report","response","socketId","timeout","waitForResponse"]);
+  assert.deepEqual(f.fields.map(f => f.key).sort(), ["bindAddress","bindPort","closeSocket","host","match","name","payload","port","receiveBufferSize","report","response","socketId","timeout","waitForResponse"]);
   for (const key of ["host", "port", "payload"]) assert.equal(f.field(key).mode, "expression");
   const edited = f.set("port", "number", "5353");
   assert.equal(edited, src.replace("Number(vu.vars.dnsPort || 53)", "5353"));
@@ -36,6 +36,16 @@ test("the DNS sampler exposes all send settings and preserves computed fields wh
     assert.throws(() => f.set("bindAddress", "text", bad), /IPv4 or IPv6/);
   for (const ip of ["192.0.2.10", "::1", "fe80::1", "::ffff:192.0.2.10"])
     assert.equal(form(f.set("bindAddress", "text", " " + ip + " ")).field("bindAddress").input, ip);
+});
+
+test("receive buffer size is a bounded datagram count on named sends", () => {
+  const field = "receiveBufferSize";
+  const f = form(flow("udpSend", `{ socketId: "feed", payload: "subscribe" }`));
+  for (const bad of ["0", "1.5", "65"]) assert.throws(() => f.set(field, "number", bad));
+  const edited = form(f.set(field, "number", "64"));
+  assert.equal(edited.field(field).code, "64");
+  assert.equal(edited.field("socketId").required, true);
+  assert.equal(form(edited.set(field, "number")).field(field).code, undefined);
 });
 
 test("receiver supports binary and text matching, timeout failure, and reset", () => {

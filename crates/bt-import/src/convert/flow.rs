@@ -939,8 +939,8 @@ impl Converter<'_> {
     }
 }
 
-impl Converter<'_> {
-    fn module_call(&mut self, element: &Element, scope: &Scope) -> Vec<Value> {
+impl<'a> Converter<'a> {
+    pub(super) fn module_candidates(&self, element: &Element) -> Vec<(Vec<String>, &'a Element)> {
         let path: Vec<String> = element
             .list("ModuleController.node_path")
             .iter()
@@ -952,12 +952,15 @@ impl Converter<'_> {
                 }
             })
             .collect();
-        let candidates: Vec<_> = self
-            .module_targets
+        self.module_targets
             .iter()
             .filter(|(p, _)| !path.is_empty() && (path.ends_with(p) || p.ends_with(&path)))
             .cloned()
-            .collect();
+            .collect()
+    }
+
+    fn module_call(&mut self, element: &Element, scope: &Scope) -> Vec<Value> {
+        let candidates = self.module_candidates(element);
         let [(target_path, target)] = candidates.as_slice() else {
             self.record(
                 element,

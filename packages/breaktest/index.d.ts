@@ -455,6 +455,10 @@ declare module "breaktest" {
         /** Omit handlers for a regular UDP send. */
         on?: undefined;
     }) & {
+        /** Unread datagrams to keep for udpReceive on a named socket (1–64).
+         * Defaults to 1, or 64 with on handlers. Drops the oldest on overflow.
+         * Set when opening the socket. Later sends may omit it or repeat the same value. */
+        receiveBufferSize?: number;
         /** One datagram, including a possible empty payload. */
         payload: UdpData;
         /** Receive a reply after sending. Defaults to true. */
@@ -650,7 +654,8 @@ declare module "breaktest" {
         wsClose(options: WsOptions): Promise<Response>;
         /** Send one UDP datagram and optionally wait for a matching response. */
         udpSend(options: UdpSendOptions<S>): Promise<Response>;
-        /** Wait for a matching datagram on a named socket and record the wait as a request. */
+        /** Check buffered datagrams in arrival order, then wait for the first match.
+         * Discards nonmatches and consumes the matching datagram once. */
         udpReceive(options: UdpReceiveOptions): Promise<Response>;
         /** Record a response time in milliseconds under the current transaction, if any.
          * Millisecond precision rounds elapsed time to the nearest millisecond, with ties rounded up. Completion time defaults to now.

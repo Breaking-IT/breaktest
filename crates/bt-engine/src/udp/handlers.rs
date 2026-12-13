@@ -1,8 +1,8 @@
 //! Fan out datagrams from one named socket. The foreground sampler and each
-//! callback have independent inboxes. Only sockets with handlers need a reader.
-use super::{Connected, refusal};
+//! callback have independent, bounded inboxes.
+use super::{Connected, MAX_BUFFER_PACKETS, buffer_limit, refusal};
 use crate::websocket::Pattern;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures_util::future::LocalBoxFuture;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -40,6 +40,8 @@ impl Filter {
 
 #[derive(Default)]
 struct Queue {
+    #[cfg(test)]
+    received: u64,
     packets: VecDeque<Bytes>,
     overflow: bool,
     closed: bool,
@@ -50,13 +52,7 @@ struct Queue {
 struct Inbox {
     queue: RefCell<Queue>,
     ready: Notify,
-    /// Behave like a full socket buffer: drop the oldest datagram instead of
-    /// failing the next consumer, which may be waiting for an unrelated reply.
-    lossy: bool,
 }
-
-/// 64 full UDP datagrams fit below 4 MiB.
-const QUEUE_PACKETS: usize = 64;
 
 impl Inbox {
     fn push(&self, data: &Bytes) {
@@ -64,16 +60,63 @@ impl Inbox {
         if q.overflow || q.closed {
             return;
         }
-        if q.packets.len() == QUEUE_PACKETS && self.lossy {
-            q.packets.pop_front();
-            q.packets.push_back(data.clone());
-        } else if q.packets.len() == QUEUE_PACKETS {
+        if q.packets.len() == MAX_BUFFER_PACKETS {
             q.packets.clear();
             q.overflow = true;
         } else {
             q.packets.push_back(data.clone());
         }
         self.ready.notify_one();
+    }
+
+    /// Keep a FIFO for delayed receives. An active receive owns the first
+    /// matching packet until it is polled, even if the FIFO overflows.
+    fn push_buffered(
+        &self,
+        packet: &[u8],
+        shared: Option<Bytes>,
+        matcher: Option<&[u8]>,
+        limit: usize,
+    ) {
+        let mut q = self.queue.borrow_mut();
+        #[cfg(test)]
+        {
+            q.received += 1;
+        }
+        if let Some(needle) = matcher
+            && q.packets.is_empty()
+        {
+            if memchr::memmem::find(packet, needle).is_some() {
+                q.packets
+                    .push_back(shared.unwrap_or_else(|| Bytes::copy_from_slice(packet)));
+                self.ready.notify_one();
+            }
+            return;
+        }
+        let reserved = usize::from(matcher.is_some());
+        let oldest = if q.packets.len() == limit + reserved {
+            q.packets.remove(reserved)
+        } else {
+            None
+        };
+        // Share storage with callbacks, or recycle the evicted packet's buffer.
+        let data = shared.unwrap_or_else(|| {
+            let mut buffer = oldest
+                .and_then(|old| old.try_into_mut().ok())
+                .filter(|buffer| buffer.capacity() >= packet.len())
+                .unwrap_or_else(|| BytesMut::with_capacity(packet.len()));
+            buffer.clear();
+            buffer.extend_from_slice(packet);
+            buffer.freeze()
+        });
+        q.packets.push_back(data);
+        debug_assert!(q.packets.len() <= limit + reserved);
+    }
+
+    fn trim(&self, limit: usize) {
+        let mut q = self.queue.borrow_mut();
+        let older = q.packets.len().saturating_sub(limit);
+        q.packets.drain(..older);
     }
 
     fn fail(&self, error: io::Error) {
@@ -112,31 +155,78 @@ impl Inbox {
     }
 }
 
-pub(super) struct Dispatch {
+pub(super) struct Handlers {
     pub generation: u64,
-    foreground: Inbox,
-    waiting_for_reply: Cell<bool>,
-    handlers: Vec<(Filter, Inbox)>,
+    entries: Vec<(Filter, Inbox)>,
 }
 
-impl Dispatch {
+impl Handlers {
     pub fn new(patterns: &[Pattern], generation: u64) -> io::Result<Rc<Self>> {
         if patterns.len() > 16 {
             return Err(io::Error::other("at most 16 UDP Match handlers per socket"));
         }
-        let handlers = patterns
+        let entries = patterns
             .iter()
             .map(|p| Ok((Filter::new(p)?, Inbox::default())))
             .collect::<io::Result<_>>()?;
         Ok(Rc::new(Self {
             generation,
-            foreground: Inbox {
-                lossy: true,
-                ..Inbox::default()
-            },
-            waiting_for_reply: Cell::new(false),
-            handlers,
+            entries,
         }))
+    }
+
+    pub async fn next_match(&self, index: usize) -> io::Result<Option<Bytes>> {
+        let (_, queue) = self
+            .entries
+            .get(index)
+            .ok_or_else(|| io::Error::other("unknown UDP Match handler"))?;
+        queue.next().await
+    }
+}
+
+pub(super) struct Dispatch {
+    foreground: Inbox,
+    receive_buffer_size: Option<usize>,
+    waiting_for_reply: Cell<bool>,
+    matcher: RefCell<Option<Vec<u8>>>,
+    handlers: RefCell<Option<Rc<Handlers>>>,
+}
+
+impl Dispatch {
+    fn limit(&self) -> usize {
+        buffer_limit(self.receive_buffer_size, self.handlers.borrow().is_some())
+    }
+
+    pub fn handlers(&self) -> Option<Rc<Handlers>> {
+        self.handlers.borrow().clone()
+    }
+
+    pub fn register(&self, handlers: Rc<Handlers>) {
+        self.handlers.replace(Some(handlers));
+    }
+
+    pub fn unregister(&self) {
+        if let Some(handlers) = self.handlers.take() {
+            for (_, inbox) in &handlers.entries {
+                inbox.close();
+            }
+        }
+        self.foreground.trim(self.limit());
+    }
+
+    #[cfg(test)]
+    pub fn buffered(&self) -> usize {
+        self.foreground.queue.borrow().packets.len()
+    }
+
+    #[cfg(test)]
+    pub fn received(&self) -> u64 {
+        self.foreground.queue.borrow().received
+    }
+
+    #[cfg(test)]
+    pub fn latest(&self) -> Option<Bytes> {
+        self.foreground.queue.borrow().packets.back().cloned()
     }
 
     /// The reader stopped on a socket error, or the socket was closed.
@@ -149,21 +239,16 @@ impl Dispatch {
         self.foreground.queue.borrow_mut().packets.clear();
     }
 
-    pub async fn next_match(&self, index: usize) -> io::Result<Option<Bytes>> {
-        let (_, queue) = self
-            .handlers
-            .get(index)
-            .ok_or_else(|| io::Error::other("unknown UDP Match handler"))?;
-        queue.next().await
-    }
-
     pub async fn receive(&self, needle: &[u8], reply: bool) -> io::Result<Bytes> {
         // Only a refusal during this send's reply wait belongs to the send.
         struct Reset<'a>(&'a Dispatch);
         impl Drop for Reset<'_> {
             fn drop(&mut self) {
                 self.0.waiting_for_reply.set(false);
-                // The caller can cancel after the reader signalled a refusal.
+                // Cancellation can leave a reserved match or a refusal behind.
+                if self.0.matcher.take().is_some() {
+                    self.0.foreground.trim(self.0.limit());
+                }
                 let mut queue = self.0.foreground.queue.borrow_mut();
                 if queue.error.as_ref().is_some_and(refusal) {
                     queue.error.take();
@@ -173,34 +258,53 @@ impl Dispatch {
         self.waiting_for_reply.set(reply);
         let _reset = Reset(self);
         let finder = memchr::memmem::Finder::new(needle);
-        while let Some(data) = self.foreground.next().await? {
-            if finder.find(&data).is_some() {
-                return Ok(data);
+        // Drain nonmatches before installing the matcher. There is no await
+        // between checking the backlog and arming the reader.
+        while let Some(packet) = self.foreground.queue.borrow_mut().packets.pop_front() {
+            if finder.find(&packet).is_some() {
+                return Ok(packet);
             }
         }
-        Err(io::Error::other("UDP socket closed"))
+        self.matcher.replace(Some(needle.to_vec()));
+        self.foreground
+            .next()
+            .await?
+            .ok_or_else(|| io::Error::other("UDP socket closed"))
     }
 
-    fn push(&self, packet: &Bytes) {
-        self.foreground.push(packet);
-        for (filter, inbox) in &self.handlers {
-            if filter.accepts(packet) {
-                inbox.push(packet);
+    fn push(&self, packet: &[u8]) {
+        let shared = self.handlers.borrow().as_ref().map(|handlers| {
+            let data = Bytes::copy_from_slice(packet);
+            for (filter, inbox) in &handlers.entries {
+                if filter.accepts(packet) {
+                    inbox.push(&data);
+                }
             }
-        }
+            data
+        });
+        self.foreground.push_buffered(
+            packet,
+            shared,
+            self.matcher.borrow().as_deref(),
+            self.limit(),
+        );
     }
 
     fn close(&self) {
         self.foreground.close();
-        for (_, inbox) in &self.handlers {
-            inbox.close();
+        if let Some(handlers) = self.handlers.borrow().as_ref() {
+            for (_, inbox) in &handlers.entries {
+                inbox.close();
+            }
         }
     }
 
     /// The reader hit a socket error: report it to every consumer once, then close.
     fn stop(&self, error: io::Error) {
-        for (_, inbox) in &self.handlers {
-            inbox.fail(io::Error::new(error.kind(), error.to_string()));
+        if let Some(handlers) = self.handlers.borrow().as_ref() {
+            for (_, inbox) in &handlers.entries {
+                inbox.fail(io::Error::new(error.kind(), error.to_string()));
+            }
         }
         self.foreground.fail(error);
         self.close();
@@ -226,7 +330,14 @@ impl Drop for Reader {
 }
 
 impl Listening {
-    pub fn new(connection: &Rc<Connected>, dispatch: Rc<Dispatch>) -> Self {
+    pub fn new(connection: &Rc<Connected>, receive_buffer_size: Option<usize>) -> Self {
+        let dispatch = Rc::new(Dispatch {
+            foreground: Inbox::default(),
+            receive_buffer_size,
+            waiting_for_reply: Cell::new(false),
+            matcher: RefCell::default(),
+            handlers: RefCell::default(),
+        });
         let mut listening = Self {
             dispatch,
             reader: None,
@@ -251,8 +362,16 @@ impl Listening {
         let dispatch = self.dispatch.clone();
         let future: LocalBoxFuture<'static, ()> = Box::pin(async move {
             loop {
-                match conn.receive(b"", None, true, false).await {
-                    Ok(packet) => dispatch.push(&packet.body.expect("reader retains the datagram")),
+                // A continuously readable socket must leave time for other VUs and deadlines.
+                tokio::task::consume_budget().await;
+                let result = conn
+                    .receive(None, false, |packet| {
+                        dispatch.push(packet);
+                        Some(())
+                    })
+                    .await;
+                match result {
+                    Ok(()) => {}
                     Err(e) if refusal(&e) => {
                         conn.refused.set(true);
                         if dispatch.waiting_for_reply.get() {

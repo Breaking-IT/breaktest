@@ -500,6 +500,21 @@ const update = await vu.udpReceive({
 const packet = update.takeBytes();
 ```
 
+Named UDP sockets read incoming datagrams continuously. By default an idle socket keeps only the **latest unread datagram**. To collect several replies later, set `receiveBufferSize` on the opening `udpSend`. It counts **datagrams** from 1 to 64. When full, the buffer drops the oldest unread datagram. Later sends on the same socket may omit the setting or repeat the same value.
+
+```ts
+await vu.udpSend({
+  socketId: "conversation", host: "127.0.0.1", port: 9000,
+  payload: "start", waitForResponse: false, receiveBufferSize: 64,
+});
+const first = await vu.udpReceive({ socketId: "conversation" });
+const second = await vu.udpReceive({ socketId: "conversation", closeSocket: true });
+```
+
+`udpReceive` checks buffered datagrams in arrival order, discards nonmatches and consumes the first match once. If none match, it waits for the next match. A `udpSend` that waits for a reply skips previously buffered datagrams.
+
+When importing JMeter scripts, BreakTest sets `receiveBufferSize: 64` on sends whose socket ID matches an enabled UDP Receiver in the same thread group. This preserves the order of up to 64 pending replies. JMeter’s `udp.receive_buffer_size` property controls an individual packet’s byte limit and is unrelated to this count.
+
 To react to each matching datagram, right-click **UDP Send** in Studio and choose **Add UDP Match**. Register the handlers on a named socket when sending the subscription. Each handler receives matching packets in arrival order, including packets also matched by a foreground receive. Waiting for the next callback has no deadline and records no sample.
 
 ```ts
@@ -513,7 +528,7 @@ await vu.udpSend({
 });
 ```
 
-A string matches a UTF-8 byte sequence, a `Uint8Array` matches a byte sequence, `{ exact }` matches the entire datagram, and `{ regex }` matches UTF-8 text. An open socket keeps its original handlers when reused. Closing the socket stops delivery. Each socket accepts up to 16 handlers, each with room for 64 datagrams. A handler queue that overflows is cleared and reports an error to its handler. Explicit receives on the socket keep the 64 most recent datagrams, like a socket buffer, and a send that waits for a reply skips datagrams that arrived before it. If reading the socket fails, each handler receives the error once and stops. Later operations report socket errors individually, and a new `on` registers handlers again.
+A string matches a UTF-8 byte sequence, a `Uint8Array` matches a byte sequence, `{ exact }` matches the entire datagram, and `{ regex }` matches UTF-8 text. An open socket keeps its original handlers when reused. Closing the socket stops delivery. Each socket accepts up to 16 handlers, each with room for 64 datagrams. A handler queue that overflows is cleared and reports an error to its handler. On sockets with handlers, the separate `udpReceive` buffer defaults to 64 datagrams. An explicit `receiveBufferSize` changes only that buffer. Each handler retains its own queue. If reading the socket fails, each handler receives the error once and stops. Later operations report socket errors individually, and a new `on` registers handlers again.
 
 - **Sending** accepts a hostname or IP and port. A hostname with several addresses starts at the first. While that address refuses datagrams and has never answered, the next operation with exclusive use of the socket tries the next address. This includes a send-only operation on an idle socket. A send that retries on the new address counts the bytes written to both addresses. If switching addresses fails, an ephemeral-port socket keeps its original endpoint. A fixed-port socket must release its port before rebinding. If that rebind fails or is cancelled, supply the host and port again on the next send to reopen the ID. Datagrams sent before the move are lost, so prefer an IP address when only one address family is served. Strings encode as UTF-8. An `ArrayBuffer`, typed array, or `DataView` supplies the exact bytes of the buffer or view. Hex byte literals work directly, as in the matcher above.
 - **Sockets** belong to one VU across setup, iterations and teardown. Later sends can reuse just the ID. Repeating endpoint or bind settings checks them against the open socket. Each socket serves one receive at a time. A send with `waitForResponse: false` can write to an already-open socket while a receiver waits. Unnamed sends use a fresh socket. Set `bindAddress` to a local IP and optionally `bindPort` to choose the source port. The default bind uses a wildcard address and an ephemeral port. A VU can have up to 64 named sockets open or opening at once. Closing a socket, or cancelling or failing an open, releases its slot.

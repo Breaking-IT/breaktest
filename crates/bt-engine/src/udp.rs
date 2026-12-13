@@ -1,11 +1,13 @@
 //! Connected UDP sockets owned by a single virtual user.
 mod handlers;
+#[cfg(test)]
+mod stress;
 
 use crate::websocket::Pattern;
 use crate::{http::DnsCache, settings::HttpSettings};
 use bt_plan::{duration::Dur, model::ReportPolicy};
 use bytes::Bytes;
-use handlers::{Dispatch, Listening};
+use handlers::{Dispatch, Handlers, Listening};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
@@ -21,6 +23,12 @@ const MAX_V6: usize = 65_527;
 /// Named sockets one VU may hold open. Sockets live until the VU ends, so a script
 /// that keeps opening new IDs fails here instead of exhausting the process's descriptors.
 const MAX_OPEN: usize = 64;
+/// At most 4 MiB of unread payloads per queue, even with full IPv6 datagrams.
+const MAX_BUFFER_PACKETS: usize = 64;
+
+fn buffer_limit(configured: Option<usize>, has_handlers: bool) -> usize {
+    configured.unwrap_or(if has_handlers { MAX_BUFFER_PACKETS } else { 1 })
+}
 
 #[derive(serde::Deserialize)]
 #[serde(from = "Options")]
@@ -34,6 +42,7 @@ pub struct Operation {
     port: Option<u16>,
     bind_address: Option<IpAddr>,
     bind_port: Option<u16>,
+    receive_buffer_size: Option<usize>,
     timeout: Option<Duration>,
     wait_for_response: Option<bool>,
     response: ResponseBody,
@@ -62,6 +71,7 @@ struct Options {
     port: Option<serde_json::Value>,
     bind_address: Option<serde_json::Value>,
     bind_port: Option<serde_json::Value>,
+    receive_buffer_size: Option<serde_json::Value>,
     timeout: Option<serde_json::Value>,
     wait_for_response: Option<bool>,
     #[serde(default)]
@@ -97,6 +107,19 @@ impl From<Options> for Operation {
                 )));
             }
         }
+        let receive_buffer_size = o.receive_buffer_size.and_then(|value| {
+            let size = value
+                .as_u64()
+                .filter(|n| (1..=MAX_BUFFER_PACKETS as u64).contains(n));
+            if size.is_none() {
+                checked(Err(format!(
+                    "receiveBufferSize must be an integer from 1 to {MAX_BUFFER_PACKETS}, got {value}"
+                )));
+            } else if o.socket_id.is_none() {
+                checked(Err("receiveBufferSize requires a socketId".into()));
+            }
+            size.map(|n| n as usize)
+        });
         let bind_address = o.bind_address.and_then(|value| {
             let ip = value.as_str().and_then(|text| text.parse().ok());
             if ip.is_none() {
@@ -125,6 +148,7 @@ impl From<Options> for Operation {
             port,
             bind_address,
             bind_port,
+            receive_buffer_size,
             timeout,
             wait_for_response: o.wait_for_response,
             response: o.response,
@@ -343,14 +367,6 @@ impl Connected {
         dispatch: Option<&Dispatch>,
     ) -> io::Result<Option<Datagram>> {
         let result = async {
-            // Handlers keep the socket read, so earlier datagrams wait in the queue.
-            // None of them can be the reply to the payload about to be sent.
-            if let Some(dispatch) = dispatch
-                && op.payload.is_some()
-                && op.wait_for_response != Some(false)
-            {
-                dispatch.discard_pending();
-            }
             if let Some(payload) = &op.payload {
                 transfer.sent += timeout_at(end, self.send(payload))
                     .await
@@ -358,6 +374,11 @@ impl Connected {
                 crate::startup::byte_sent();
                 if op.wait_for_response == Some(false) {
                     return Ok(None);
+                }
+                // The local reader may have buffered more packets while the send
+                // waited for writability. None can answer this request.
+                if let Some(dispatch) = dispatch {
+                    dispatch.discard_pending();
                 }
             }
             // A refusal that arrives while only receiving belongs to an earlier send:
@@ -375,14 +396,15 @@ impl Connected {
                     body: keep_body.then_some(body),
                 }));
             }
+            let finder = memchr::memmem::Finder::new(op.matcher.as_deref().unwrap_or_default());
             timeout_at(
                 end,
-                self.receive(
-                    op.matcher.as_deref().unwrap_or_default(),
-                    Some(end),
-                    keep_body,
-                    patient,
-                ),
+                self.receive(Some(end), patient, |data| {
+                    finder.find(data).map(|_| Datagram {
+                        size: data.len(),
+                        body: keep_body.then(|| Bytes::copy_from_slice(data)),
+                    })
+                }),
             )
             .await
             .map_err(|_| self.timed_out())?
@@ -413,34 +435,28 @@ impl Connected {
         self.socket.send(payload).await
     }
 
-    async fn receive(
+    /// Inspect each packet in the worker's scratch buffer. The consumer can
+    /// skip it or reuse its own storage without allocating on every read.
+    async fn receive<T>(
         &self,
-        matcher: &[u8],
         deadline: Option<Instant>,
-        keep_body: bool,
         patient: bool,
-    ) -> io::Result<Datagram> {
-        // One scratch buffer per worker. Copy only the matching datagram, and never
-        // hold the scratch borrow across an await or retain 64 KiB per waiting VU.
+        mut consume: impl FnMut(&[u8]) -> Option<T>,
+    ) -> io::Result<T> {
         thread_local! { static BUFFER: RefCell<Box<[u8]>> = RefCell::new(vec![0; MAX_V6].into_boxed_slice()); }
-        let finder = memchr::memmem::Finder::new(matcher);
         loop {
             use tokio::io::Interest;
             let ready = self
                 .socket
                 .ready(Interest::READABLE | Interest::ERROR)
                 .await?;
-            let packet: io::Result<Option<Datagram>> = if ready.is_readable() {
+            let packet: io::Result<Option<T>> = if ready.is_readable() {
                 BUFFER.with(|buffer| {
                     let mut buffer = buffer.borrow_mut();
                     let count = self.socket.try_recv(&mut buffer)?;
                     self.answered.set(true);
                     self.refused.set(false);
-                    let data = &buffer[..count];
-                    Ok(finder.find(data).map(|_| Datagram {
-                        size: count,
-                        body: keep_body.then(|| Bytes::copy_from_slice(data)),
-                    }))
+                    Ok(consume(&buffer[..count]))
                 })
             } else {
                 // Linux can signal a connected UDP refusal with EPOLLERR alone.
@@ -453,7 +469,7 @@ impl Connected {
                 })
             };
             match packet {
-                Ok(Some(bytes)) => return Ok(bytes),
+                Ok(Some(value)) => return Ok(value),
                 Ok(None) if deadline.is_some_and(|end| Instant::now() >= end) => {
                     return Err(self.timed_out());
                 }
@@ -512,6 +528,14 @@ struct Slot {
     operation: Mutex<()>,
     connected: RefCell<Option<Rc<Connected>>>,
     listening: RefCell<Option<Listening>>,
+    // Keep the opening setting through reader restarts and address fallback.
+    receive_buffer_size: Cell<Option<usize>>,
+}
+
+impl Slot {
+    fn handlers(&self) -> Option<Rc<Handlers>> {
+        self.listening.borrow().as_ref()?.dispatch.handlers()
+    }
 }
 
 #[derive(Default)]
@@ -534,8 +558,12 @@ struct Lease<'a> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        if self.close || self.registering || self.rebinding_fixed_port {
+        if self.close || self.rebinding_fixed_port {
             self.slot.listening.borrow_mut().take();
+        } else if self.registering
+            && let Some(listener) = self.slot.listening.borrow().as_ref()
+        {
+            listener.dispatch.unregister();
         }
         if self.close {
             self.slot.connected.borrow_mut().take();
@@ -568,13 +596,9 @@ impl Sockets {
         generation: u64,
         handler: usize,
     ) -> io::Result<Option<Bytes>> {
-        let dispatch = self
-            .0
-            .borrow()
-            .get(id)
-            .and_then(|slot| slot.listening.borrow().as_ref().map(|l| l.dispatch.clone()));
-        match dispatch {
-            Some(d) if d.generation == generation => d.next_match(handler).await,
+        let handlers = self.0.borrow().get(id).and_then(|slot| slot.handlers());
+        match handlers {
+            Some(h) if h.generation == generation => h.next_match(handler).await,
             _ => Ok(None),
         }
     }
@@ -649,9 +673,7 @@ impl Sockets {
             rebinding_fixed_port: false,
             previous: None,
         };
-        // A reader that stopped on a socket error leaves a closed dispatch behind. Drop it,
-        // so later operations see socket errors one at a time, as without handlers, and a
-        // new `on` can register again.
+        // A later operation restarts a failed reader and can register new handlers.
         if lease
             .slot
             .listening
@@ -669,7 +691,7 @@ impl Sockets {
         let late = |what| io::Error::new(io::ErrorKind::TimedOut, what);
         let can_share = op.send_only()
             && !op.close_socket
-            && (op.handlers.is_empty() || lease.slot.listening.borrow().is_some())
+            && (op.handlers.is_empty() || lease.slot.handlers().is_some())
             && lease.slot.connected.borrow().is_some();
         let exclusive = if can_share {
             // An idle sender owns the socket and may advance past a refused peer.
@@ -684,8 +706,8 @@ impl Sockets {
                     })?,
             )
         };
-        let registration = if !op.handlers.is_empty() && lease.slot.listening.borrow().is_none() {
-            Some(Dispatch::new(
+        let registration = if !op.handlers.is_empty() && lease.slot.handlers().is_none() {
+            Some(Handlers::new(
                 &op.handlers,
                 op.generation.expect("validated generation"),
             )?)
@@ -696,6 +718,17 @@ impl Sockets {
         let mut connection = match existing {
             Some(connection) => {
                 connection.check(op)?;
+                if let Some(size) = op.receive_buffer_size {
+                    let current = buffer_limit(
+                        lease.slot.receive_buffer_size.get(),
+                        registration.is_some() || lease.slot.handlers().is_some(),
+                    );
+                    if size != current {
+                        return Err(io::Error::other(format!(
+                            "UDP socket already has receiveBufferSize {current}, got {size}"
+                        )));
+                    }
+                }
                 connection
             }
             None => {
@@ -703,24 +736,25 @@ impl Sockets {
                     .await
                     .map_err(|_| late("UDP socket could not be opened before the timeout"))??;
                 let opened = Rc::new(opened);
+                lease.slot.receive_buffer_size.set(op.receive_buffer_size);
                 lease.slot.connected.replace(Some(opened.clone()));
                 opened
             }
         };
         lease.close = op.close_socket;
-        if let Some(dispatch) = registration {
-            lease
-                .slot
-                .listening
-                .replace(Some(Listening::new(&connection, dispatch)));
-            lease.registering = true;
-        }
-        let dispatch = lease
-            .slot
-            .listening
-            .borrow()
-            .as_ref()
-            .map(|l| l.dispatch.clone());
+        let dispatch = if id.is_some() {
+            let mut listening = lease.slot.listening.borrow_mut();
+            let listener = listening.get_or_insert_with(|| {
+                Listening::new(&connection, lease.slot.receive_buffer_size.get())
+            });
+            if let Some(handlers) = registration {
+                listener.dispatch.register(handlers);
+                lease.registering = true;
+            }
+            Some(listener.dispatch.clone())
+        } else {
+            None
+        };
         loop {
             connection.clear_stale_error();
             // Only an exclusive operation replaces the socket other operations share.
@@ -788,7 +822,7 @@ impl Sockets {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn full_size_ipv4_and_ipv6_datagrams() {
         for (ip, max) in [("127.0.0.1", MAX_V4), ("::1", MAX_V6)] {
             let ip: IpAddr = ip.parse().unwrap();
@@ -837,6 +871,158 @@ mod tests {
         let mut op: Operation = serde_json::from_value(options).unwrap();
         op.payload = payload.map(|text| text.as_bytes().to_vec());
         op
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn idle_reader_keeps_only_the_latest_and_protects_an_active_match() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let sockets = Sockets::default();
+        let mut transfer = Transfer::default();
+        let open = operation(
+            serde_json::json!({"socketId":"s", "host":"127.0.0.1",
+                "port":server.local_addr().unwrap().port(), "waitForResponse":false}),
+            Some("open"),
+        );
+        sockets.exchange(&open, &mut transfer, false).await.unwrap();
+        let (_, client) = server.recv_from(&mut [0; 4]).await.unwrap();
+        let reader = sockets.0.borrow()["s"]
+            .listening
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .dispatch
+            .clone();
+        // Synchronize on the reader, without consuming anything or relying on sleeps.
+        let drained = async |last: u8| {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while reader.latest().as_deref() != Some(&[last][..]) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("socket was not drained");
+        };
+        for n in 0..=127 {
+            server.send_to(&[n], client).await.unwrap();
+            if n % 16 == 15 {
+                drained(n).await;
+            }
+        }
+        let receive = operation(serde_json::json!({"socketId":"s","timeout":"100ms"}), None);
+        let last = sockets
+            .exchange(&receive, &mut transfer, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(last.body.unwrap()[..], [127]);
+        assert!(reader.latest().is_none());
+
+        // Discard a nonmatching buffered packet, then leave the receive unpolled
+        // while more packets arrive after its first match.
+        server.send_to(&[9], client).await.unwrap();
+        drained(9).await;
+        let mut matching = operation(serde_json::json!({"socketId":"s","timeout":"2s"}), None);
+        matching.matcher = Some(vec![1]);
+        {
+            let mut wait = std::pin::pin!(sockets.exchange(&matching, &mut transfer, false));
+            assert!(futures_util::poll!(&mut wait).is_pending());
+            for data in [&[0][..], &[1, 2], &[1, 3], &[4]] {
+                server.send_to(data, client).await.unwrap();
+            }
+            drained(4).await;
+            assert_eq!(wait.await.unwrap().unwrap().body.unwrap()[..], [1, 2]);
+        }
+        let last = sockets
+            .exchange(&receive, &mut transfer, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(last.body.unwrap()[..], [4]);
+
+        // Cancelling a signalled receive releases its reservation.
+        {
+            let mut wait = std::pin::pin!(sockets.exchange(&matching, &mut transfer, false));
+            assert!(futures_util::poll!(&mut wait).is_pending());
+            server.send_to(&[1], client).await.unwrap();
+            server.send_to(&[5], client).await.unwrap();
+            drained(5).await;
+        }
+        let last = sockets
+            .exchange(&receive, &mut transfer, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(last.body.unwrap()[..], [5]);
+        let error = sockets
+            .exchange(&receive, &mut transfer, false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn buffered_receives_drop_oldest_and_consume_matches_in_order() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for handlers in [false, true] {
+            let sockets = Sockets::default();
+            let mut transfer = Transfer::default();
+            let mut options = serde_json::json!({"socketId":"s", "host":"127.0.0.1",
+                "port":server.local_addr().unwrap().port(), "waitForResponse":false,
+                "receiveBufferSize":4});
+            if handlers {
+                options["generation"] = 1.into();
+                options["handlers"] = serde_json::json!([{"contains":"update"}]);
+            }
+            let open = operation(options, Some("open"));
+            sockets.exchange(&open, &mut transfer, false).await.unwrap();
+            let (_, client) = server.recv_from(&mut [0; 4]).await.unwrap();
+            let reader = sockets.0.borrow()["s"]
+                .listening
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .dispatch
+                .clone();
+            for message in ["update0", "update1", "noise", "update2", "update3"] {
+                server.send_to(message.as_bytes(), client).await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while reader.received() < 5 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(reader.buffered(), 4);
+            if handlers {
+                assert_eq!(
+                    sockets.next_match("s", 1, 0).await.unwrap().unwrap(),
+                    "update0"
+                );
+            }
+            // A conflicting send must leave the buffered replies intact.
+            let conflict = operation(
+                serde_json::json!({"socketId":"s","receiveBufferSize":2}),
+                Some("bad"),
+            );
+            let error = sockets
+                .exchange(&conflict, &mut transfer, false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("receiveBufferSize"));
+            let mut receive =
+                operation(serde_json::json!({"socketId":"s","timeout":"100ms"}), None);
+            for expected in ["update1", "update2", "update3"] {
+                let packet = sockets
+                    .exchange(&receive, &mut transfer, false)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(packet.body.unwrap(), expected);
+                receive.matcher = Some(b"update".to_vec());
+            }
+            assert_eq!(reader.buffered(), 0);
+        }
     }
 
     #[tokio::test]
@@ -908,7 +1094,7 @@ mod tests {
                     .fail_reader(io::Error::other("injected socket error"));
                 let error = sockets.next_match("s", 1, 0).await.unwrap_err();
                 assert_eq!(error.to_string(), "injected socket error");
-                // Without the dead reader, a receive reads the socket directly again.
+                // The next receive restarts the reader without the failed handlers.
                 server.send_to(b"reply", client).await.unwrap();
                 let receive = operation(serde_json::json!({"socketId":"s", "timeout":"2s"}), None);
                 let reply = sockets
@@ -1039,7 +1225,7 @@ mod tests {
         sockets
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_refusing_address_gives_way_to_the_hosts_next_address() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let live = server.local_addr().unwrap();
@@ -1067,7 +1253,7 @@ mod tests {
         assert_eq!(transfer.sent, 2 * "hello".len());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn send_only_on_an_idle_socket_advances_after_a_refusal() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let live = server.local_addr().unwrap();
@@ -1108,7 +1294,7 @@ mod tests {
         assert_eq!(&buffer[..received], b"hello");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn failed_ephemeral_fallback_preserves_the_named_socket_and_its_port() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let peer = server.local_addr().unwrap();
@@ -1147,7 +1333,7 @@ mod tests {
         assert_eq!(from.port(), original_port);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_shared_sender_leaves_the_fixed_port_with_its_receiver() {
         let first = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let next = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -1201,7 +1387,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn send_only_times_out_when_the_socket_stays_unwritable() {
         use std::io::Write;
         use std::os::fd::OwnedFd;
@@ -1249,7 +1435,7 @@ mod tests {
         assert_eq!(transfer.sent, 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn an_earlier_refusal_does_not_fail_a_later_receive_but_fails_its_own_send() {
         let connected = Connected::connect("host".into(), None, 0, vec![closed_port().await])
             .await
@@ -1294,7 +1480,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_busy_socket_holds_an_operation_no_longer_than_its_timeout() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let connected =
@@ -1327,7 +1513,7 @@ mod tests {
         assert_eq!(second.sent, 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_vu_holds_a_bounded_number_of_named_sockets() {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let port = server.local_addr().unwrap().port();
@@ -1422,6 +1608,22 @@ mod tests {
     #[tokio::test]
     async fn unusable_option_values_fail_the_operation_and_name_the_value() {
         for (options, part) in [
+            (
+                serde_json::json!({"socketId":"s","receiveBufferSize":0}),
+                "receiveBufferSize",
+            ),
+            (
+                serde_json::json!({"socketId":"s","receiveBufferSize":1.5}),
+                "receiveBufferSize",
+            ),
+            (
+                serde_json::json!({"socketId":"s","receiveBufferSize":65}),
+                "receiveBufferSize",
+            ),
+            (
+                serde_json::json!({"receiveBufferSize":1}),
+                "requires a socketId",
+            ),
             (
                 serde_json::json!({"host": "127.0.0.1", "port": "NaN"}),
                 "port must be an integer from 1 to 65535, got \"NaN\"",

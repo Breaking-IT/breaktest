@@ -17,6 +17,7 @@ const settings: Setting[] = [
   { key: "bindPort", label: "Local bind port", section: "Endpoint", type: "port", only: "udpSend", hint: "Ephemeral" },
   { key: "payload", label: "Payload", section: "Datagram", type: "data", only: "udpSend" },
   { key: "waitForResponse", label: "Wait for response", section: "Response", type: "boolean", only: "udpSend", hint: "Yes" },
+  { key: "receiveBufferSize", label: "Receive buffer (datagrams)", section: "Response", type: "integer", only: "udpSend", hint: "1 (64 with handlers)", help: "Keep 1 to 64 unread datagrams on a named socket. When full, the oldest is dropped. Set this when opening the socket." },
   { key: "response", label: "Response body", section: "Response", type: "string", hint: "Keep" },
   { key: "timeout", label: "Response timeout", section: "Response", type: "string", hint: "60s" },
   { key: "match", label: "Response contains", section: "Response", type: "data", hint: "Any datagram" },
@@ -127,6 +128,8 @@ function patternMode(key: string, format: Setting["matchFormats"]): Mode | undef
 
 export function udpFields(text: string, node: OutlineNode): UdpField[] {
   const { root, arg } = optionsOf(text, node);
+  const needsSocketId = node.kind === "udpReceive" || isStreamKind(node.kind)
+    || (node.kind === "udpSend" && (!!member(arg, "on").prop || !!member(arg, "receiveBufferSize").prop));
   return settingsFor(node.kind).filter(s => !s.only || s.only === node.kind).map(s => {
     const { inherited, value } = member(arg, s.key);
     let mode: Mode = s.type==="code" ? "expression" : s.type === "boolean" ? "boolean" : (s.type === "port" || s.type === "integer") ? "number" : "text";
@@ -148,7 +151,10 @@ export function udpFields(text: string, node: OutlineNode): UdpField[] {
       else if (mode === "boolean" && (code === "true" || code === "false")) input = code;
       else { mode = "expression"; input = code!; }
     }
-    return { ...s, input, mode, inherited, code, required: (isMatchKind(node.kind) && s.key === "match") || (s.key === "payload" && ["wsSend","udpSend"].includes(node.kind)) || s.key === "url" || ((node.kind === "udpReceive" || isStreamKind(node.kind) || (node.kind === "udpSend" && !!member(arg, "on").prop)) && s.key === "socketId") };
+    const required = (isMatchKind(node.kind) && s.key === "match")
+      || (s.key === "payload" && ["wsSend","udpSend"].includes(node.kind))
+      || s.key === "url" || (s.key === "socketId" && needsSocketId);
+    return { ...s, input, mode, inherited, code, required };
   });
 }
 
@@ -195,6 +201,7 @@ function serialize(field: UdpField, mode: Mode, input: string): string | undefin
   if (mode === "number") {
     if (field.type === "integer") {
       if (!/^\d+$/.test(input) || !Number.isSafeInteger(Number(input)) || Number(input)<1) throw new Error("Enter a positive whole number.");
+      if (field.key === "receiveBufferSize" && Number(input) > 64) throw new Error("Enter a receive buffer size from 1 to 64.");
       return String(Number(input));
     }
     const min = field.key === "port" ? 1 : 0;

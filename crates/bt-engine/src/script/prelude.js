@@ -431,6 +431,7 @@ function udpSendOperation(vu, {payload, match, ...options}, bodyUse) {
     // the sample fails with it.
     if (options.port !== undefined && !Number.isFinite(options.port)) options.port = String(options.port);
     if (options.bindPort !== undefined && !Number.isFinite(options.bindPort)) options.bindPort = String(options.bindPort);
+    if (options.receiveBufferSize !== undefined && !Number.isFinite(options.receiveBufferSize)) options.receiveBufferSize = String(options.receiveBufferSize);
     if (bodyUse === "metadata" && options.response === undefined) options.response = "discard";
     return flowTrack(c, __udp(JSON.stringify(options), payload, match, c.tx, retryId(c), bodyUse === "readOnce"));
 }
