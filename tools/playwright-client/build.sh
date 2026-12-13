@@ -39,15 +39,17 @@ grep -q "\"$PLAYWRIGHT_VERSION\"" "$REPO/crates/bt-engine/src/browser/version.rs
   exit 1
 }
 
-# esbuild names each source file in a comment, relative to the output: building inside the
-# checkout keeps those paths free of this machine's folders.
-WORK="$PW/.bt-playwright-client"
-rm -rf "$WORK"
-mkdir -p "$WORK"
-trap 'rm -rf "$WORK"' EXIT
+# Patch a private copy of the pinned client. Keep the upstream checkout clean and
+# the paths in esbuild's source comments independent of the build machine.
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+WORK="$STAGE/.bt-playwright-client"
+mkdir "$WORK"
+git -C "$PW" archive "$commit" tsconfig.json packages/{playwright-core,isomorphic,protocol,utils} | tar -x -C "$STAGE"
 cp -R "$HERE/entry.ts" "$HERE/shims" "$WORK/"
 (
-  cd "$PW"
+  cd "$STAGE"
+  git apply "$HERE/network.patch" "$HERE/channels.patch"
   "$ESBUILD" .bt-playwright-client/entry.ts \
     --bundle --format=iife --global-name=client --target=es2022 --platform=neutral \
     --main-fields=module,main --tsconfig=tsconfig.json \
@@ -84,7 +86,7 @@ BODY="$WORK/body.js"
   echo " * file except in compliance with the License. You may obtain a copy of the License at"
   echo " * http://www.apache.org/licenses/LICENSE-2.0, or see tools/playwright-client/LICENSE and"
   echo " * NOTICE in the breaktest repository. Changed for bt: bundled with shims for Node APIs"
-  echo " * (tools/playwright-client/shims) and wrapped in a factory function."
+  echo " * (tools/playwright-client/shims), wrapped in a factory and patched for lazy channel and network metadata."
   echo " */"
   echo "globalThis.__btPlaywrightClient = function (setTimeout, clearTimeout, performance) {"
   cat "$WORK/client.js"

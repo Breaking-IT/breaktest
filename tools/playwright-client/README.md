@@ -12,7 +12,38 @@ committed and embedded in `bt`; building bt needs no Node.
   platform layer of its own: `build.sh` swaps these in by alias.
 - `build.sh`: bundles a Playwright checkout at the pinned release (see the variables at its top)
   with the pinned esbuild, and wraps it in a factory so its timers stay private.
+- `network.patch`: applied only to a temporary copy of the pinned client. Build the
+  provisional header indexes when a flow reads them and allocate a response completion
+  promise only when a flow waits for it. Keep the protocol and the lifetime of request
+  and response handles unchanged. Review this patch when updating Playwright.
+- `channels.patch` defers the child registry, event tables and async listener tracking
+  until the channel needs them. Most requests and responses never use them. When
+  upgrading Playwright, also check session reset in `script/browser.js` for targets
+  with no listeners at creation.
 - `launch-server.js`, `site.js`: a browser server and a small test site for local checks.
+- `profile-chromium.js` collects detailed Chromium memory dumps of one shop renderer.
+  Start `node tools/playwright-client/site.js 8080` first. Use an absolute path to the
+  pinned Playwright package and set `PLAYWRIGHT_BROWSERS_PATH` if needed. The second
+  argument is the number of shop iterations between collections. Each visits three
+  documents. For example, to compare the previous and current settings, run
+
+    ```sh
+    node tools/playwright-client/profile-chromium.js "$PW" 3 --js-flags=--max-semi-space-size=4,--single-threaded-gc
+    node tools/playwright-client/profile-chromium.js "$PW" 1 --js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool
+    ```
+
+  The probe omits think time and pauses for dumps. Use it to compare allocator
+  counters before and after collection. These counters can overlap, and live malloc
+  allocations are part of the malloc total. Use the separate load benchmark for
+  physical footprint and CPU at scale.
+- `benchmark-retention.js`: replay 5,000 navigation request/response pairs through the
+  embedded client, keeping every handle live. Compare the JS heap of two bundles in
+  separate Node processes. For end-to-end memory and CPU, use the [shop benchmark](../../docs/BROWSER-SERVERS.md#reproducing-the-comparison).
+
+    ```sh
+    node --expose-gc tools/playwright-client/benchmark-retention.js /path/to/previous-bundle.js
+    node --expose-gc tools/playwright-client/benchmark-retention.js
+    ```
 
 To rebuild after changing the version (also in `crates/bt-engine/src/browser/version.rs`):
 

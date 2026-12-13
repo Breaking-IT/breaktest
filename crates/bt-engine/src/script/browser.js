@@ -31,6 +31,8 @@
         }
         sessions.set(vu, s = {
             vu, conn: null, browser: null, context: null, page: null, closed: undefined,
+            // Main-frame navigations of vu.page() since the last low-memory collection.
+            navigations: undefined,
             pending: Object.create(null), timers: new Map(), pumpRoot: null, waiting: false,
             // Request capture: open transactions and attempts, pages with a CDP session,
             // finished records not yet handed to the engine, body fetches under way, and the
@@ -435,6 +437,13 @@
         if (frame) (frame.pending || (frame.pending = new Set())).add(fetch);
     }
     const onEvent = (s, ps, method, params) => {
+        // Data chunks never complete a request. Count the bytes and pass any
+        // streamed content on in the same listener, without a records array.
+        if (method === "Network.dataReceived") {
+            capture.feed(ps.page, method, params);
+            if (ps.streams?.size) onStream(s, ps, method, params);
+            return;
+        }
         const done = [];
         const started = capture.feed(ps.page, method, params, done);
         if (started) {
@@ -444,8 +453,10 @@
             started.allowedErrors = browserErrorRulesFor(s.vu.vars, started.url);
             // Chromium's wall clock beside its monotonic one, and the page's latest main
             // document: what a page-load mark is placed and counted by.
-            if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
-            if (started.document) ps.document = started.start;
+            if (ps.inspect) {
+                if (params.wallTime > 0) ps.wall = params.wallTime - params.timestamp;
+                if (started.document) ps.document = started.start;
+            }
             // The old document's last reading: its renderer process may go with it.
             if (started.document && ps.stats) statsRead(s, ps);
             if (started.document && ps.film) filmNavigates(s, ps, params.wallTime > 0 ? params.wallTime * 1000 : Date.now());
@@ -463,9 +474,9 @@
             if (!capture.stream(ps.page, params.requestId)) ps.streams.delete(params.requestId);
         }
         if (ps.metrics && method === "Network.requestWillBeSent") onMetric(s, ps, method, params);
-        if (done.length) {
-            const flags = __browserCapture();
-            for (const r of done) if (r.start) emit(s, ps, r, flags);
+        for (const r of done) {
+            if (r.start) emit(s, ps, r, ps.flags);
+            if (r.stream) capture.releaseStream(ps.page, r);
         }
     };
 
@@ -522,7 +533,7 @@
     // from its request on (`streamEarly`); its body stays available as any other's. What came
     // before that took effect (a server that answers at once, or a fetch that did not ask for
     // a stream) is not shown, and a warning says so.
-    const STREAM_EVENTS = ["Network.eventSourceMessageReceived", "Network.dataReceived"];
+    const STREAM_EVENTS = ["Network.eventSourceMessageReceived"];
     const ASKS_FOR_STREAM = /text\/event-stream/i;
     const streamEarly = (ps, e) => {
         if ((e.type !== "Fetch" && e.type !== "XHR") || e.redirectResponse) return;
@@ -536,6 +547,7 @@
     const follow = (s, ps, id) => {
         const r = capture.stream(ps.page, id);
         if (!r || !r.start || r.start.vu !== s.vu || r.ignored !== undefined || ps.streams.has(id)) return;
+        const name = r.name;
         const st = {key: capture.links(ps.page, r).requestId, events: 0};
         ps.streams.set(id, st);
         if (r.type === "eventsource") return;
@@ -549,14 +561,14 @@
             reply => {
                 const pending = st.pending;
                 st.pending = undefined;
-                if (!reply.bufferedData && st.missed) log.warn(`browser: the events of ${r.name} in its first ${st.missed} bytes are not shown: they came before bt could read them`);
+                if (!reply.bufferedData && st.missed) log.warn(`browser: the events of ${name} in its first ${st.missed} bytes are not shown: they came before bt could read them`);
                 read(s, ps, st, reply.bufferedData, undefined);
                 for (const [data, timestamp] of pending) read(s, ps, st, data, timestamp);
             },
             error => {
                 st.pending = undefined;
                 if (ps.streams.get(id) !== st) return;
-                log.warn(`browser: the events of ${r.name} are not shown: ${firstLine(error)}`);
+                log.warn(`browser: the events of ${name} are not shown: ${firstLine(error)}`);
                 streamEvent(s, ps, st, {dropped: true}, undefined);
             });
     };
@@ -706,7 +718,10 @@
     let capturedPages = 0;
     const capturing = async (s, page, cdp, flags, filter) => {
         const prefix = flags & INSPECT ? `p${++capturedPages}:` : "";
-        const ps = {cdp, page: capture.page(undefined, filter, prefix), inspect: !!(flags & INSPECT)};
+        // A reset can hand the page only to a session with identical capture flags.
+        // Avoid crossing into Rust to rebuild the metric mask for every response.
+        const inspect = !!(flags & INSPECT);
+        const ps = {cdp, page: capture.page(undefined, filter, prefix, inspect), flags, inspect};
         s.captures.add(ps);
         for (const event of capture.EVENTS) cdp.on(event, params => {
             try { onEvent(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
@@ -734,7 +749,8 @@
         if (flags & INSPECT) await cdp.send("Network.configureDurableMessages", buffers(flags)).catch(() => {});
         if (filter) await filtering(s, cdp, filter, true);
         if (flags & INSPECT) await Promise.all([marks(s, ps), consoleOf(s, ps), statsOf(s, ps, page)]);
-        if (selectedMetrics(flags).length) await measure(s, ps);
+        const selected = selectedMetrics(flags);
+        if (selected.length) await measure(s, ps, selected);
         if (flags & FILMSTRIP) await filmstrip(s, ps, page);
         page.once("close", () => {
             s.captures.delete(ps);
@@ -1423,11 +1439,10 @@
     // FCP, DOMContentLoaded and Load together; the performance timeline LCP and CLS, one entry
     // type each; the interaction script INP. A run records the selected metrics; a validation
     // also shows what a mechanism that is on gives for nothing (all three lifecycle times).
-    const measure = async (s, ps) => {
-        const flags = __browserCapture(), selected = selectedMetrics(flags);
+    const measure = async (s, ps, selected) => {
         const lifecycle = selected.some(m => LIFECYCLE_METRICS.includes(m));
         const types = [selected.includes("LCP") && "largest-contentful-paint", selected.includes("CLS") && "layout-shift"].filter(Boolean);
-        ps.shown = new Set(flags & INSPECT && lifecycle ? [...selected, ...LIFECYCLE_METRICS] : selected);
+        ps.shown = new Set(ps.inspect && lifecycle ? [...selected, ...LIFECYCLE_METRICS] : selected);
         ps.metrics = metrics.page(ps.page.mainFrame);
         // While the session is reset for a new user, its page loads are no one's.
         ps.metrics.owner = () => s.resetting ? NO_ONE : owner(s) || outside(s);
@@ -1437,15 +1452,18 @@
         });
         s.metricPages.add(ps);
         const calls = [];
-        // The Page domain says when a document commits (`frameNavigated`): every metric needs it.
-        calls.push(ps.cdp.send("Page.enable"));
+        // Every metric needs frameNavigated. In a validation marks and consoleOf
+        // have already enabled Page and Runtime on this same CDP session.
+        if (!ps.inspect) calls.push(ps.cdp.send("Page.enable"));
         if (lifecycle) calls.push(ps.cdp.send("Page.setLifecycleEventsEnabled", {enabled: true}));
         if (types.length) calls.push(ps.cdp.send("PerformanceTimeline.enable", {eventTypes: types}));
-        if (selected.includes("INP")) calls.push(
-            ps.cdp.send("Runtime.enable"),
-            ps.cdp.send("Runtime.addBinding", {name: metrics.BINDING, executionContextName: metrics.WORLD}),
-            ps.cdp.send("Page.addScriptToEvaluateOnNewDocument", {source: metrics.SCRIPT, worldName: metrics.WORLD, runImmediately: true}),
-        );
+        if (selected.includes("INP")) {
+            if (!ps.inspect) calls.push(ps.cdp.send("Runtime.enable"));
+            calls.push(
+                ps.cdp.send("Runtime.addBinding", {name: metrics.BINDING, executionContextName: metrics.WORLD}),
+                ps.cdp.send("Page.addScriptToEvaluateOnNewDocument", {source: metrics.SCRIPT, worldName: metrics.WORLD, runImmediately: true}),
+            );
+        }
         await Promise.all(calls);
     };
     const onMetric = (s, ps, method, params) => {
@@ -1454,7 +1472,7 @@
         // An interaction's announcement; page stats' calls of their own binding are none.
         if (method === "Runtime.bindingCalled" && params.name === metrics.BINDING && metrics.outstanding(ps.metrics)) s.announced = __browserNow();
         // A validation names the largest contentful element, while it is still there.
-        if (method === "PerformanceTimeline.timelineEventAdded" && __browserCapture() & INSPECT) describe(ps, params.event);
+        if (method === "PerformanceTimeline.timelineEventAdded" && ps.inspect) describe(ps, params.event);
         if (out.length) send(s, ps, out);
     };
     const describe = (ps, e) => {
@@ -1571,12 +1589,16 @@
             return made;
         };
     };
+    // Busy renderers can keep several discarded documents. In low-memory mode, spread
+    // the cost of a full collection over multiple navigations. A slow or closing page
+    // must not hold up the next iteration indefinitely or turn a pass into a failure.
+    const GC_NAVIGATIONS = 3, GC_TIMEOUT = 1000;
     // The flow's end waits for body fetches still under way, at most BODY_TIMEOUT, so their
     // samples are recorded in the scope they ran in; before that, at most METRICS_WAIT for a
     // page load's lifecycle metrics or an interaction's entry still to come. A validation's
     // long frames come after their frame was presented: the last transaction's are waited
     // for first (`browser-stats.js`'s FLUSH), at most LONG_FRAME_SETTLE.
-    const settle = (vu, run) => {
+    const settle = (vu, run, iteration) => {
         const s = sessions.get(vu);
         if (!s) return run;
         const wait = async () => {
@@ -1586,6 +1608,11 @@
             if (s.metricPages.size && pendingMetrics(s)) await settleMetrics(s, METRICS_WAIT, true);
             if (s.fetching.size) { await Promise.allSettled([...s.fetching]); flush(s); }
             if ([...s.captures].some(ps => ps.film)) await settleFilm(s);
+            // Only between iterations, after any transaction and its page measurements.
+            if (iteration && s.navigations >= GC_NAVIGATIONS && s.page && !s.crashed && !s.page.isClosed()) {
+                s.navigations = 0;
+                await withTimeout(quietly(s, () => s.page.requestGC()), GC_TIMEOUT, "page collection").catch(() => {});
+            }
         };
         return run.then(async value => { await wait(); return value; }, async error => { await wait(); throw error; });
     };
@@ -1716,6 +1743,11 @@
         taintOn(s, page, PAGE_TAINTS, "page");
         taintAll(s, page.coverage, "coverage");
         taintAll(s, page.screencast, "screencast", ["stop", "hideActions", "hideOverlays"]);
+        // A history or fragment change fires framenavigated without discarding a
+        // document. Count main page loads only, using Playwright's existing events.
+        if (s.navigations !== undefined) page.on("domcontentloaded", () => {
+            if (!s.resetting && s.page === page) s.navigations++;
+        });
         page.once("crash", () => { if (s.page === page) s.crashed = true; });
         for (const frame of page.frames()) visited(s, frame.url());
     };
@@ -1728,8 +1760,8 @@
     // removes those the flow added.
     const keepListeners = (s, target) => {
         const kept = new Set();
-        const events = target && target._events;
-        if (!events) return;
+        // Even a target with no listener table yet may acquire flow listeners later.
+        const events = target._events || {};
         for (const type of Object.keys(events)) {
             const list = events[type];
             for (const l of typeof list === "function" ? [list] : list) kept.add(l);
@@ -1834,6 +1866,7 @@
         const browser = await connect(s);
         const options = JSON.parse(__browserOptions());
         const made = await own(() => browser.newContext(options.context));
+        if (options.lowMemory) s.navigations = 0;
         if (options.timeout !== undefined) made.setDefaultTimeout(options.timeout);
         if (options.navigationTimeout !== undefined) made.setDefaultNavigationTimeout(options.navigationTimeout);
         made.once("close", () => { if (s.context === made) { s.context = null; s.page = null; } });
@@ -1849,6 +1882,7 @@
         const made = await (await context(s)).newPage();
         if (s.page) { s.own.delete(s.page); s.own.delete(s.page.mainFrame()); }
         s.page = made;
+        if (s.navigations !== undefined) s.navigations = 0;
         s.crashed = false;
         watchPage(s, made);
         keepListeners(s, made);

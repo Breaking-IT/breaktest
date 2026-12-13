@@ -50,8 +50,8 @@
 // stylesheet that referenced it (`parser`), the script at the top of the stack that sent it
 // (`script`); and `cookies`, those Chromium sent with it (`requestWillBeSentExtraInfo`).
 globalThis.__btCapture = (() => {
-    const page = (mainFrame, filter, prefix = "") => ({
-        mainFrame, origin: "", prefix, requests: new Map(), early: new Map(),
+    const page = (mainFrame, filter, prefix = "", inspect = true) => ({
+        mainFrame, origin: "", prefix, inspect, requests: new Map(), early: new Map(),
         // Chromium's wall clock minus its monotonic one, from the latest event that has both.
         offset: undefined,
         ignore: filter && filter.ignore && filter.ignore.length ? filter.ignore : undefined,
@@ -90,7 +90,13 @@ globalThis.__btCapture = (() => {
     };
     // Bytes of a base64 text, without decoding it.
     const base64Bytes = s => Math.max(0, Math.floor(s.length * 3 / 4) - (s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0));
-    const postBytes = request => {
+    const postBytes = ({request, extra}) => {
+        // CDP can omit large bodies and file parts. Use the wire length when
+        // available, including for text where JS string length counts UTF-16 units.
+        if (request.hasPostData) {
+            const size = contentLength(extra || request.headers);
+            if (Number.isSafeInteger(size)) return size;
+        }
         if (typeof request.postData === "string") return request.postData.length;
         let n = 0;
         if (request.postDataEntries) for (const e of request.postDataEntries) if (e.bytes) n += base64Bytes(e.bytes);
@@ -160,6 +166,9 @@ globalThis.__btCapture = (() => {
         let ignored = p.ignore && matching(p.ignore, url);
         if (ignored !== undefined && p.block && matching(p.block, url) !== undefined) ignored = undefined;
         const query = url.length > parts[0].length && url[parts[0].length] === "?" ? url.slice(parts[0].length).split("#")[0] : "";
+        // Only a validation displays cookie details and script stacks. Error
+        // samples can still need to know whether a request was a preflight.
+        const initiator = e.initiator;
         const r = {
             id: e.requestId, url, method: request.method, type, document, ignored, blocked: undefined,
             name: request.method + " " + (origin === p.origin ? path : host + path),
@@ -167,14 +176,17 @@ globalThis.__btCapture = (() => {
             response: undefined, responseExtra: undefined, awaiting: false, cache: undefined,
             decoded: 0, wire: 0, aborted: false, sample: undefined, start: undefined, stream: false,
             hop: previous ? previous.hop + 1 : 0, redirected: !!(previous && e.redirectResponse),
-            initiator: e.initiator, serves: undefined, cookies: undefined, loader: e.loaderId,
+            initiator: p.inspect || initiator?.type === "preflight" ? initiator : undefined,
+            serves: undefined, cookies: undefined, loader: e.loaderId,
         };
         const extra = p.early.get(e.requestId);
         if (extra) { r.extra = extra.headers; r.cookies = extra.associatedCookies; p.early.delete(e.requestId); }
         // A CORS preflight starts before the request it is sent for, under an id of its own.
-        const initiator = e.initiator;
         if (initiator && initiator.type === "preflight" && initiator.requestId) {
-            p.preflights.set(initiator.requestId, r);
+            // The request may fail long after its preflight. Keep only the result
+            // needed to explain that failure, never the preflight's flow scope.
+            r.preflight = {};
+            p.preflights.set(initiator.requestId, r.preflight);
             // The hop it is for: the one under way without a response, else the next to start.
             const served = p.requests.get(initiator.requestId);
             r.serves = served ? (served.response ? served.hop + 1 : served.hop) : 0;
@@ -254,8 +266,8 @@ globalThis.__btCapture = (() => {
             if (parts) text += ` · ${parts[2].replace(/:\d+$/, "")} did not resolve`;
         }
         // The preflight sent for it, when it has ended: what it got.
-        const pre = p.preflights.get(r.id), s = pre && pre.sample;
-        if (s) text += s.error && !s.status ? ` · its preflight failed: ${s.error.split(" · ")[0]}` : ` · preflight ${pre.method} ${s.status}`;
+        const pre = p.preflights.get(r.id);
+        if (pre?.message) text += pre.message;
         return text;
     };
 
@@ -335,13 +347,15 @@ globalThis.__btCapture = (() => {
             gapMs: Math.max(0, send - setup), waitMs: Math.max(0, ttfb - Math.max(send, setup)),
             receiveMs: Math.max(0, elapsed - ttfb), reused: !!(resp && resp.connectionReused),
             // The request line, headers and body as HTTP/1.1 would send them: an estimate.
-            sent: r.method.length + r.target.length + 12 + headerBytes(r.extra || r.request.headers) + 2 + postBytes(r.request),
+            sent: r.method.length + r.target.length + 12 + headerBytes(r.extra || r.request.headers) + 2 + postBytes(r),
             received: bytes, encodedBytes: notModified ? 0 : bodyOnWire(p, r, resp, headers, bytes, compression, error),
             decodedBytes: notModified ? 0 : r.decoded,
             compression,
             aborted: r.aborted || undefined,
             error: networkFailure || (status >= 400 && !allowsError(r, status) ? "status " + status : undefined),
         };
+        if (r.preflight) r.preflight.message = r.sample.error && !status
+            ? ` · its preflight failed: ${r.sample.error.split(" · ")[0]}` : ` · preflight ${r.method} ${status}`;
         done.push(r);
     }
     // A WebSocket's handshake ends: answered (`101` or another status, which fails it) or with
@@ -413,11 +427,13 @@ globalThis.__btCapture = (() => {
             return begin(p, e, previous);
         },
         "Network.requestWillBeSentExtraInfo"(p, e) {
-            // Raw headers (cookies included) arrive before or after their request; a redirect
-            // has one per hop.
-            const r = p.requests.get(e.requestId);
-            if (r && !r.extra) { r.extra = e.headers; r.cookies = e.associatedCookies; }
-            else p.early.set(e.requestId, e);
+            // A fast response can finish before either raw header event arrives.
+            // Match waiting hops first, even if a redirect has already reused the id.
+            const waiting = p.waiting.get(e.requestId);
+            const r = waiting?.find(w => !w.r.extra)?.r || p.requests.get(e.requestId);
+            const associatedCookies = p.inspect ? e.associatedCookies : undefined;
+            if (r && !r.extra) { r.extra = e.headers; r.cookies = associatedCookies; }
+            else p.early.set(e.requestId, {headers: e.headers, associatedCookies});
         },
         // A WebSocket: its handshake is the record, from its creation (what it belongs to) to
         // the handshake's response, or to the error or close that came instead.
@@ -549,6 +565,12 @@ globalThis.__btCapture = (() => {
 
     // A recorded event stream while its request runs.
     const stream = (p, id) => p.streams.get(id);
+    // After the handshake was emitted and the stream listener attached, only its
+    // id is needed to recognise a later end. A handshake awaiting raw headers
+    // still has its record until it is emitted.
+    const releaseStream = (p, r) => {
+        if (p.streams.get(r.id) === r) p.streams.set(r.id, true);
+    };
 
     // ---- the events of an event stream's body, as an EventSource reads them ----
     // `eventStream()` keeps what a body read so far leaves open; `streamEvents(s, text)` takes
@@ -628,7 +650,7 @@ globalThis.__btCapture = (() => {
             if (parts.length === 1) bodyBase64 = parts[0];
         }
         const contentType = status !== 304 && resp && resp.mimeType || "";
-        return {request, response, body, bodyBase64, bodySize: postBytes(r.request), contentType};
+        return {request, response, body, bodyBase64, bodySize: postBytes(r), contentType};
     }
     const hopId = (p, id, hop) => p.prefix + id + (hop ? ":" + hop : "");
     // The url of the first frame that has one, from the top of the stack through its parents.
@@ -672,5 +694,5 @@ globalThis.__btCapture = (() => {
             cookiesBlocked: blockedOf(r),
         };
     }
-    return Object.freeze({page, clear, feed, details, links, matching, stream, eventStream, streamEvents, EVENTS});
+    return Object.freeze({page, clear, feed, details, links, matching, stream, releaseStream, eventStream, streamEvents, EVENTS});
 })();

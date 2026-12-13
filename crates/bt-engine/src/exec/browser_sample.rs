@@ -521,13 +521,15 @@ impl User<'_> {
             shown.insert("responseBodyUnavailable".into(), why.as_str().into());
         }
         shown.insert("responseBodyTruncated".into(), truncated.into());
+        let mut binary_size = 0;
         let sent_body = if let Some(text) = &request.request_body {
             Some(cut(text, limit).0.to_owned())
         } else if let Some(encoded) = &request.request_body_base64 {
             let bytes = base64.decode(encoded).unwrap_or_default();
             match String::from_utf8(bytes) {
                 Ok(text) => Some(cut(&text, limit).0.to_owned()),
-                Err(_) => {
+                Err(error) => {
+                    binary_size = error.as_bytes().len();
                     shown.insert("requestBodyBase64".into(), encoded.as_str().into());
                     None
                 }
@@ -537,10 +539,11 @@ impl User<'_> {
         };
         if request.request_body_size > 0 {
             shown.insert("requestBodySize".into(), request.request_body_size.into());
-            // Chromium hands the page's request body to DevTools up to 64 KiB.
+            // CDP may return only the inline parts of an upload.
+            let shown_bytes = sent_body.as_ref().map_or(binary_size, String::len);
             shown.insert(
                 "requestBodyTruncated".into(),
-                (sent_body.is_none() && !shown.contains_key("requestBodyBase64")).into(),
+                ((shown_bytes as u64) < request.request_body_size).into(),
             );
         }
         if shows {

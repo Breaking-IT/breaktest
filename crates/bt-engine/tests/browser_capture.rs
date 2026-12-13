@@ -45,6 +45,32 @@ fn translate() -> Value {
     serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap()
 }
 
+#[test]
+fn load_capture_keeps_every_sample_and_error_detail_without_validation_metadata() {
+    let driver = format!(
+        r#"(() => {{
+            const read = (f, inspect) => {{
+                const p = __btCapture.page(f.mainFrame, undefined, "", inspect);
+                const done = [];
+                for (const e of f.events)
+                    __btCapture.feed(p, e.method, e.params, e.method === "Network.dataReceived" ? undefined : done);
+                if (!inspect && done.some(r => r.cookies || (r.initiator && r.initiator.type !== "preflight")))
+                    throw new Error("validation metadata retained");
+                return done.map(r => [r.sample, __btCapture.details(r)]);
+            }};
+            const out = {{}};
+            for (const [name, f] of Object.entries({EVENTS}))
+                out[name] = [read(f, true), read(f, false)];
+            return JSON.stringify(out);
+        }})()"#
+    );
+    let source = format!("{}\n{driver}", bt_engine::testing::BROWSER_CAPTURE);
+    let out: Value = serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap();
+    for (name, pair) in out.as_object().unwrap() {
+        assert_eq!(pair[0], pair[1], "{name}");
+    }
+}
+
 fn records<'a>(all: &'a Value, sequence: &str) -> &'a Vec<Value> {
     all[sequence]["records"].as_array().unwrap()
 }
@@ -492,6 +518,66 @@ fn filtered(name: &str, events: Option<&str>, block: &[&str], ignore: &[&str]) -
 }
 
 #[test]
+fn post_size_includes_bytes_omitted_from_cdp_even_with_late_headers() {
+    let events = r#"[
+        {"method":"Network.requestWillBeSent","params":{"requestId":"p","timestamp":1,"wallTime":1000,
+            "request":{"url":"https://shop.test/big","method":"POST","hasPostData":true,"headers":{}}}},
+        {"method":"Network.responseReceived","params":{"requestId":"p","hasExtraInfo":true,
+            "response":{"status":200,"headers":{}}}},
+        {"method":"Network.loadingFinished","params":{"requestId":"p","timestamp":2,"encodedDataLength":10}},
+        {"method":"Network.requestWillBeSentExtraInfo","params":{"requestId":"p","headers":{"content-length":"80000"}}},
+        {"method":"Network.responseReceivedExtraInfo","params":{"requestId":"p","statusCode":200,"headers":{}}}
+    ]"#;
+    let result = filtered("", Some(events), &[], &[]);
+    assert_eq!(result["held"], serde_json::json!([0, 0, 0, 0]));
+    let sample = &result["records"][0];
+    let headers = "POST /big HTTP/1.1\r\ncontent-length: 80000\r\n\r\n";
+    assert_eq!(sample["sent"], headers.len() + 80_000);
+    assert_eq!(sample["details"]["bodySize"], 80_000);
+    assert!(sample["details"].get("body").is_none());
+
+    let partial = events.replace(
+        r#""hasPostData":true"#,
+        r#""hasPostData":true,"postData":"é""#,
+    );
+    let result = filtered("", Some(&partial), &[], &[]);
+    assert_eq!(result["records"][0]["sent"], headers.len() + 80_000);
+    assert_eq!(result["records"][0]["details"]["body"], "é");
+}
+
+#[test]
+fn raw_request_headers_can_arrive_after_a_redirect_or_loading_finished() {
+    // Both hops use the same id. Delay the raw headers until after the next hop
+    // starts and the final response finishes, preserving their own event order.
+    let fixtures: Value = serde_json::from_str(EVENTS).unwrap();
+    let events = fixtures["redirect"]["events"].as_array().unwrap();
+    let id = &events[0]["params"]["requestId"];
+    let hops: Vec<_> = events
+        .iter()
+        .filter(|e| &e["params"]["requestId"] == id)
+        .collect();
+    let replay = |events: &[&Value]| {
+        let json = serde_json::to_string(events).unwrap();
+        filtered("", Some(&json), &[], &[])
+    };
+    let expected = replay(&hops);
+    assert_eq!(expected["records"].as_array().unwrap().len(), 2);
+    assert_eq!(expected["held"], serde_json::json!([0, 0, 0, 0]));
+    let mut during_redirect = hops.clone();
+    assert_eq!(hops[1]["method"], "Network.requestWillBeSentExtraInfo");
+    assert_eq!(hops[2]["method"], "Network.requestWillBeSent");
+    during_redirect.swap(1, 2);
+    assert_eq!(replay(&during_redirect), expected);
+
+    let (mut delayed, extra): (Vec<_>, Vec<_>) = hops
+        .into_iter()
+        .partition(|e| !e["method"].as_str().unwrap().ends_with("ExtraInfo"));
+    assert_eq!(extra.len(), 4);
+    delayed.extend(extra);
+    assert_eq!(replay(&delayed), expected);
+}
+
+#[test]
 fn ignored_subresources_give_no_record_and_leave_nothing_behind() {
     let all = translate();
     let every = names(records(&all, "journey"));
@@ -921,7 +1007,13 @@ fn an_event_stream_is_a_record_at_its_response_and_its_end_is_none() {
                 for (const e of f.events) {{
                     const before = done.length;
                     __btCapture.feed(page, e.method, e.params, done);
-                    for (const r of done.slice(before)) followed[r.id] = {{pushedAt: e.method, stream: __btCapture.stream(page, r.id) === r}};
+                    for (const r of done.slice(before)) {{
+                        followed[r.id] = {{pushedAt: e.method, stream: __btCapture.stream(page, r.id) === r}};
+                        if (r.stream) {{
+                            __btCapture.releaseStream(page, r);
+                            if (__btCapture.stream(page, r.id) === r) throw new Error("handshake retained");
+                        }}
+                    }}
                 }}
                 out[name] = {{
                     open: page.requests.size, streams: page.streams.size, waiting: page.waiting.size,

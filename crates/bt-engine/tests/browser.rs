@@ -1155,11 +1155,14 @@ fn a_new_user_takes_over_the_reset_session_of_the_user_before() {
         if (vu.id > 1) {{
             if (page.url() !== "about:blank") throw new Error("the page is at " + page.url());
             if (page.listenerCount("dialog")) throw new Error("the previous user's listener is left");
+            if (page.mainFrame().listenerCount("custom")) throw new Error("the previous user's frame listener is left");
             if (page._timeoutSettings._defaultTimeout !== undefined) throw new Error("the previous user's timeout is left");
             // What the page of the user before had under way finishes now.
             await emit(end("left" + (vu.id - 1)));
         }}
         page.on("dialog", dialog => dialog.dismiss());
+        // The frame may have no listener table at all when the session is created.
+        page.mainFrame().on("custom", () => {{}});
         page.setDefaultTimeout(1234);
         await page.goto("https://shop.test/cart");
         await vu.transaction("visit", () => emit(request("1", "/visit")));
@@ -2183,13 +2186,13 @@ fn validation_events_mark_the_page_loads_of_their_transaction() {
                 .browser_endpoint(&server.url),
         )
         .unwrap();
-        // Once for the marks, once for the page metrics.
+        // The marks and page metrics share one Page subscription.
         let enabled = server
             .methods("send")
             .iter()
             .filter(|m| m["params"]["method"] == "Page.enable")
             .count();
-        assert_eq!(enabled, 2);
+        assert_eq!(enabled, 1);
         return;
     }
     let events = child_output("validation_events_mark_the_page_loads_of_their_transaction");
@@ -2513,6 +2516,11 @@ fn page_stats_and_the_inp_script_keep_to_their_own_binding() {
         )
         .unwrap();
         assert_eq!(summary.script_errors, 0);
+        // The console and INP share Runtime on the same session.
+        let sent = sent_methods(&server);
+        for domain in ["Network.enable", "Page.enable", "Runtime.enable"] {
+            assert_eq!(sent.iter().filter(|m| *m == domain).count(), 1, "{sent:?}");
+        }
         let mut bindings: Vec<String> = sent_params(&server, "Runtime.addBinding")
             .iter()
             .map(|p| {

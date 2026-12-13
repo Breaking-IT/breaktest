@@ -235,6 +235,13 @@ impl Worker {
     /// A user of `slot`; `done`: the iterations the slot ran before it.
     fn user(&self, workload: &Workload, index: usize, slot: &SlotLease, done: u64) -> User<'_> {
         let mut user = self.create_user(&workload.flow, None, index);
+        if let Some(session) = user.browser.as_mut() {
+            session.single_iteration = workload.new_user_each_iteration
+                || matches!(
+                    workload.shape,
+                    Shape::Open { .. } | Shape::Closed { loops: Some(1), .. }
+                );
+        }
         if let Some(state) = user.script.as_mut() {
             state.workload = workload.name.clone();
             state.slot = slot.number();

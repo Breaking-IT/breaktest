@@ -213,10 +213,8 @@ struct Target {
     #[arg(long, hide = true, conflicts_with = "verify_tls")]
     #[allow(dead_code)]
     insecure: bool,
-    /// Browser flows: show the browser's window (full Chromium) instead of running the
-    /// headless shell. Needs `bt browser install` without --headless-only.
-    #[arg(long)]
-    headed: bool,
+    #[command(flatten)]
+    browser: super::browser::LaunchOptions,
     /// Browser flows: users that share one browser. A run starts one browser for every this
     /// many browser users at its peak; a validation starts one.
     #[arg(long, value_name = "N", default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
@@ -642,7 +640,7 @@ fn execute(
     let mut browser_launch = None;
     if let Some(id) = browser_flow(&program, target.test.as_deref(), flow.as_deref()) {
         if browser_endpoints.is_empty() {
-            match super::browser::launch(target.headed, target.users_per_browser) {
+            match target.browser.launch(target.users_per_browser, !validate) {
                 Ok(launch) => browser_launch = Some(launch),
                 Err(message) => {
                     eprintln!(
@@ -652,10 +650,17 @@ fn execute(
                     return ExitCode::FAILURE;
                 }
             }
-        } else if target.headed {
-            eprintln!(
-                "warning: --headed has no effect with --browser-endpoint: the browser server decides"
-            );
+        } else {
+            if target.browser.headed {
+                eprintln!(
+                    "warning: --headed has no effect with --browser-endpoint: the browser server decides"
+                );
+            }
+            if target.browser.low_memory == Some(true) {
+                eprintln!(
+                    "warning: --browser-low-memory has no effect with --browser-endpoint: set it on the browser server"
+                );
+            }
         }
     } else {
         if let Some(size) = target.viewport {

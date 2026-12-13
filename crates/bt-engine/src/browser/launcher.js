@@ -53,25 +53,67 @@ setInterval(() => {
   if (gone) shutdown(0);
 }, 1000);
 
+// Playwright 1.65.1 copies the first message of every Chromium pipe chunk
+// through Buffer.concat, even when it arrived whole. Decode complete messages
+// in place. Keep one immediate per message so microtasks still run between them.
+function decodeWholeMessages(pipe) {
+  const dispatch = pipe._dispatch;
+  if (typeof dispatch !== 'function' || !Array.isArray(pipe._pendingBuffers)) return;
+  pipe._dispatch = function(buffer) {
+    if (this._pendingBuffers.length) {
+      // Let Playwright reassemble fragments, including split UTF-8 characters.
+      dispatch.call(this, buffer);
+      // A zero-length trailing slice would retain the whole chunk.
+      if (this._pendingBuffers.length === 1 && this._pendingBuffers[0].length === 0)
+        this._pendingBuffers.length = 0;
+      return;
+    }
+    let start = 0;
+    while (start < buffer.length) {
+      const end = buffer.indexOf(0, start);
+      if (end === -1) {
+        this._pendingBuffers.push(buffer.subarray(start));
+        return;
+      }
+      const message = buffer.toString('utf8', start, end);
+      setImmediate(() => {
+        if (this.onmessage) this.onmessage.call(null, JSON.parse(message));
+      });
+      start = end + 1;
+    }
+  };
+}
+
 (async () => {
   const { chromium } = require(config.package);
   // Full Chrome can report domain reliability in the background. The headless shell
   // has no such service and can play media through a synthetic audio output device.
   const args = [config.headed ? '--disable-domain-reliability' : '--disable-audio-output', ...(config.args || [])];
+  const path = require('node:path');
+  const chromiumPrototype = () => {
+    const { server: core } = require(path.join(config.package, 'lib/coreBundle.js'));
+    return Object.getPrototypeOf(core.createPlaywright({ sdkLanguage: 'javascript', isServer: true }).chromium);
+  };
   if (config.headed) {
     // launchServer has no Chromium preference option. Seed the temporary profile in
     // pinned Playwright's preparation hook, before Chrome opens it. Playwright owns cleanup.
-    const path = require('node:path');
     const fs = require('node:fs/promises');
-    const { server: core } = require(path.join(config.package, 'lib/coreBundle.js'));
-    const browserType = core.createPlaywright({ sdkLanguage: 'javascript', isServer: true }).chromium;
-    const prototype = Object.getPrototypeOf(browserType);
+    const prototype = chromiumPrototype();
     const prepare = prototype.prepareUserDataDir;
     prototype.prepareUserDataDir = async function(options, userDataDir) {
       await prepare.call(this, options, userDataDir);
       const profile = path.join(userDataDir, 'Default');
       await fs.mkdir(profile, { recursive: true });
       await fs.writeFile(path.join(profile, 'Preferences'), JSON.stringify({ translate: { enabled: false } }));
+    };
+  } else if (require(path.join(config.package, 'package.json')).version === '1.65.1') {
+    // Limit this internal hook to the one headless pipe in this launcher.
+    const prototype = chromiumPrototype();
+    const connect = prototype.connectToTransport;
+    prototype.connectToTransport = function(transport, ...args) {
+      prototype.connectToTransport = connect;
+      decodeWholeMessages(transport);
+      return connect.call(this, transport, ...args);
     };
   }
   // Headless runs Playwright's default headless build, the headless shell; headed full Chromium.

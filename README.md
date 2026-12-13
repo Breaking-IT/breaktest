@@ -17,6 +17,10 @@ Closed-model workloads now start a fresh virtual user on each iteration by defau
 This resets cookies, connections and the per-user iteration counter and can change benchmark timings.
 Set `newUserEachIteration: false` on the flow or workload to preserve returning-user behavior.
 
+Managed headless `bt run` sessions now use less memory by default. Garbage collection can
+change CPU use and page timings. To compare against earlier results, pass
+`--browser-low-memory=false` or set `BT_BROWSER_LOW_MEMORY=0`.
+
 ## Install
 
 Installers for macOS (`.pkg`), Windows (setup `.exe`) and Linux (`.deb`, `.rpm`, Arch) put
@@ -133,7 +137,9 @@ Common options of `validate` and `run`: `--param NAME=VALUE` and `--param-file f
 browser flows too; see below),
 `--headed` (browser flows show their window, with full Chromium), `--viewport WxH` (the page
 size of every browser flow of the run, over its settings), `--users-per-browser N`
-(users sharing one browser bt starts, default 50), `--browser-endpoint ws://…` (Playwright
+(users sharing one browser bt starts, default 50), `--browser-low-memory=false` (turn off
+[headless memory savings](docs/TYPESCRIPT.md#resource-use) to compare page timings),
+`--browser-endpoint ws://…` (Playwright
 browser servers elsewhere instead, which bt does not start; repeat it or give a comma list, or
 set `BT_BROWSER_ENDPOINT`),
 `--csv`, `--events`, `--control`, `--db-url`.

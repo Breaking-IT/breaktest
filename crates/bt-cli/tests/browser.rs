@@ -466,17 +466,7 @@ fn a_viewport_option_is_checked_and_says_when_it_has_no_effect() {
 }
 
 #[cfg(unix)]
-#[test]
-fn a_browser_flow_names_a_missing_node_and_full_chromium_for_headed() {
-    let site = HttpServer::ok();
-    let dir = TestDir::new("browser-preflight-node");
-    let plan = project(
-        &dir,
-        &site,
-        "const page = await vu.page();",
-        "{ flow: main, loops: 1 }",
-    );
-    // An install with only the headless shell.
+fn mock_headless_install(dir: &TestDir) -> PathBuf {
     let root = dir.join("install");
     let package = root.join(format!("playwright-{}/package", bt_engine::PLAYWRIGHT));
     std::fs::create_dir_all(&package).unwrap();
@@ -496,6 +486,107 @@ fn a_browser_flow_names_a_missing_node_and_full_chromium_for_headed() {
     let shell = root.join("ms-playwright/chromium_headless_shell-1");
     std::fs::create_dir_all(&shell).unwrap();
     std::fs::write(shell.join("INSTALLATION_COMPLETE"), "").unwrap();
+    root
+}
+
+#[cfg(unix)]
+#[test]
+fn low_memory_defaults_to_managed_headless_runs_only() {
+    let dir = TestDir::new("browser-low-memory");
+    let root = mock_headless_install(&dir);
+    let node = dir.join("node");
+    // Record the launcher's config, then stop before a browser is needed.
+    bt_test_support::write_script(
+        &node,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo v22.0.0; exit 0; fi
+printf '%s' "$3" > "$CONFIG"
+echo '{"error":"recorded config"}'
+exit 1
+"#,
+    );
+    let site = HttpServer::ok();
+    let plan = project(
+        &dir,
+        &site,
+        "const page = await vu.page();",
+        "{ flow: main, loops: 1 }",
+    );
+    let args = |mode: &str, options: &[&str], env: Option<&str>| {
+        let config = dir.join("config.json");
+        let mut command = bt();
+        command.env_remove("BT_BROWSER_LOW_MEMORY");
+        if let Some(value) = env {
+            command.env("BT_BROWSER_LOW_MEMORY", value);
+        }
+        command.env_remove("BT_BROWSER_ENDPOINT");
+        match mode {
+            "serve" => command.args(["browser", "serve"]),
+            "run" => command
+                .arg("run")
+                .arg(&plan)
+                .args(["--test", "load", "--no-db"]),
+            "validate" => command.arg("validate").arg(&plan),
+            _ => unreachable!(),
+        };
+        let output = command
+            .args(options)
+            .env("BT_BROWSER_DIR", &root)
+            .env("BT_NODE", &node)
+            .env("BT_CHROMIUM_EXECUTABLE", &node)
+            .env("CONFIG", &config)
+            .output()
+            .unwrap();
+        assert!(
+            describe(&output).contains("recorded config"),
+            "{}",
+            describe(&output)
+        );
+        let config: Value = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
+        config["args"].clone()
+    };
+    let optimized = serde_json::json!([
+        "--js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool"
+    ]);
+    let fresh = serde_json::json!([
+        "--js-flags=--max-semi-space-size=4,--single-threaded-gc,--no-memory-pool,--gc-memory-reducer-start-delay-ms=1500,--memory-reducer-gc-count=1"
+    ]);
+    let normal = serde_json::json!([]);
+    assert_eq!(args("run", &[], None), fresh);
+    assert_eq!(
+        args("run", &["--browser-low-memory=false"], Some("1")),
+        normal
+    );
+    assert_eq!(args("run", &[], Some("0")), normal);
+    assert_eq!(args("run", &["--browser-low-memory"], Some("0")), fresh);
+    assert_eq!(args("run", &["--headed"], None), normal);
+    assert_eq!(args("validate", &[], None), normal);
+    assert_eq!(args("serve", &[], None), normal);
+    assert_eq!(args("serve", &["--browser-low-memory"], None), optimized);
+    assert_eq!(args("serve", &[], Some("1")), optimized);
+    assert_eq!(args("serve", &["--headed"], Some("1")), normal);
+    // Browser launch settings apply to the entire server, including mixed tests.
+    for workloads in [
+        "{ flow: main, newUserEachIteration: false }",
+        "{ flow: main }, { flow: main, name: 'returning', newUserEachIteration: false }",
+    ] {
+        project(&dir, &site, "const page = await vu.page();", workloads);
+        assert_eq!(args("run", &[], None), optimized);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_browser_flow_names_a_missing_node_and_full_chromium_for_headed() {
+    let site = HttpServer::ok();
+    let dir = TestDir::new("browser-preflight-node");
+    let plan = project(
+        &dir,
+        &site,
+        "const page = await vu.page();",
+        "{ flow: main, loops: 1 }",
+    );
+    let root = mock_headless_install(&dir);
     let validate = |envs: &[(&str, &Path)], extra: &[&str]| {
         let output = bt()
             .arg("validate")
@@ -833,8 +924,8 @@ fn a_validation_and_a_run_drive_the_browser_bt_starts() {
     );
     assert_eq!(row(&summary(&output), "Home document"), (2, 0));
     assert_eq!(row(&summary(&output), "GET /"), (0, 0));
-    // Two users per browser: two browsers for two users at one.
-    let output = run(&plan, &["--users-per-browser", "1"]);
+    // One user per browser, both launched with the headless memory option.
+    let output = run(&plan, &["--users-per-browser", "1", "--browser-low-memory"]);
     assert!(output.status.success(), "{}", describe(&output));
     assert!(
         lines(&output)
@@ -940,6 +1031,109 @@ fn users_have_their_own_cookies_and_storage() {
         .collect();
     assert_eq!(cookies.len(), 2);
     assert_ne!(cookies[0], cookies[1]);
+}
+
+#[test]
+fn response_handles_keep_headers_timing_redirects_and_completion_across_iterations() {
+    if !browser_installed(
+        "response_handles_keep_headers_timing_redirects_and_completion_across_iterations",
+    ) {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-retained-response");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  if (!vu.state.saved) {
+    await page.setExtraHTTPHeaders({ 'X-Test-Header': 'original' });
+    const waiting = [];
+    page.once('response', response => {
+      waiting.push(response.finished(), response.finished());
+    });
+    const first = await page.goto('/whoami');
+    if (waiting.length !== 2 || (await Promise.all(waiting)).some(v => v !== null))
+      throw new Error('an early completion waiter failed');
+    if (await first.finished() !== null) throw new Error('repeat completion failed');
+    vu.state.saved = await page.goto('/hop');
+    await page.setExtraHTTPHeaders({ 'X-Test-Header': 'changed' });
+    for (let i = 0; i < 10; i++) await page.goto('/whoami');
+  } else {
+    await vu.transaction('Read retained response', async () => {
+      const response = vu.state.saved, request = response.request();
+      const from = request.redirectedFrom();
+      if (!from || !from.url().endsWith('/hop') || from.redirectedTo() !== request)
+        throw new Error('redirect chain lost');
+      if (await request.response() !== response || await response.finished() !== null)
+        throw new Error('response identity or completion lost');
+      if (request.headers()['x-test-header'] !== 'original' ||
+          (await request.allHeaders())['x-test-header'] !== 'original' ||
+          !response.headers()['content-type'].includes('text/html') ||
+          !(await response.headerValue('content-type')).includes('text/html'))
+        throw new Error('retained headers changed');
+      if (request.timing().responseEnd < 0) throw new Error('missing timing');
+    });
+  }"#,
+        "{ flow: main, loops: 2, newUserEachIteration: false }",
+    );
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let result = summary(&output);
+    assert_eq!(
+        row(&result, "Read retained response"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(row(&result, "GET /whoami"), (11, 0));
+    assert_eq!(row(&result, "GET /hop"), (1, 0));
+    assert_eq!(row(&result, "GET /shop"), (1, 0));
+}
+
+#[test]
+fn low_memory_collects_between_iterations_and_keeps_the_session() {
+    if !browser_installed("low_memory_collects_between_iterations_and_keeps_the_session") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-collect");
+    let plan = project(
+        &dir,
+        &site,
+        r#"  const page = await vu.page();
+  if (!vu.state.visits) {
+    vu.state.visits = 0;
+    vu.state.collections = 0;
+    const collect = page.requestGC.bind(page);
+    page.requestGC = async () => {
+      await collect();
+      vu.state.collections++;
+      throw new Error('an optional collection failed');
+    };
+    await page.goto('/login?u=returning');
+    // Same-document navigations should not cause an early collection.
+    await page.evaluate(() => {
+      for (let i = 0; i < 10; i++) history.pushState({}, '', '#' + i);
+    });
+  }
+  await vu.transaction('Visit', async () => {
+    // The login and two visits reach three loads. Six more in one iteration
+    // should still cause just one collection, after the transaction closes.
+    const loads = [1, 1, 6, 1, 6][vu.state.visits];
+    for (let i = 0; i < loads; i++) await page.goto('/whoami');
+    if (await page.locator('#who').textContent() !== 'returning') throw new Error('lost cookie');
+    if (await page.evaluate(() => localStorage.getItem('u')) !== 'returning') throw new Error('lost storage');
+    const expected = [0, 0, 1, 2, 2][vu.state.visits++];
+    if (vu.state.collections !== expected) throw new Error('unexpected collection count ' + vu.state.collections);
+  });"#,
+        "{ flow: main, loops: 5, newUserEachIteration: false }",
+    );
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let result = summary(&output);
+    assert_eq!(row(&result, "Visit"), (5, 0), "{}", describe(&output));
+    assert_eq!(row(&result, "GET /whoami"), (15, 0));
 }
 
 #[test]
@@ -3015,10 +3209,17 @@ fn a_run_measures_the_browsers_bt_starts_and_not_one_elsewhere() {
     .unwrap();
     let served: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"));
     let endpoint = served["endpoints"][0].as_str().unwrap().to_owned();
-    let output = run(&plan, &["--browser-endpoint", &endpoint]);
+    let output = run(
+        &plan,
+        &["--browser-endpoint", &endpoint, "--browser-low-memory"],
+    );
     drop(serve.stdin.take());
     let _ = serve.wait();
     assert!(output.status.success(), "{}", describe(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--browser-low-memory has no effect with --browser-endpoint")
+    );
     let ticks = resource_ticks(&output);
     assert!(!ticks.is_empty(), "{}", describe(&output));
     for tick in &ticks {
@@ -5488,4 +5689,233 @@ fn the_network_option_replaces_the_setting_for_one_run() {
     let plan = project(&dir, &site, &flow("slow"), "{ flow: main, loops: 1 }");
     let output = validate(&plan, &["--network", r#"{"latency":"400ms"}"#]);
     assert!(output.status.success(), "{}", describe(&output));
+}
+
+/// Keep the same document, EventSource, cookie and storage through repeated fetches.
+#[test]
+fn spa_iterations_preserve_sse_cookies_and_request_counts() {
+    if !browser_installed("spa_iterations_preserve_sse_cookies_and_request_counts") {
+        return;
+    }
+    let port = event_stream_server();
+    let site = site();
+    let dir = TestDir::new("browser-spa-iterations");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            r#"const page = await vu.page();
+if (!vu.state.ready) {{
+  vu.state.ready = true;
+  await page.goto('/login?u=alice');
+  await page.evaluate(async () => {{
+    await new Promise((resolve, reject) => {{
+      const es = new EventSource('http://127.0.0.1:{port}/es');
+      globalThis.__btEs = es;
+      globalThis.__btEvents = 0;
+      es.addEventListener('price', () => {{
+        globalThis.__btEvents++;
+        if (globalThis.__btEvents === 1) resolve();
+      }});
+      es.onerror = () => reject(new Error('EventSource failed'));
+    }});
+  }});
+}}
+await vu.transaction('SPA Batch', async () => {{
+  const ok = await page.evaluate(async (iter) => {{
+    if (!document.cookie.includes('user=alice')) throw new Error('missing cookie: ' + document.cookie);
+    if (localStorage.getItem('u') !== 'alice') throw new Error('missing localStorage');
+    if (globalThis.__btEs.readyState !== EventSource.OPEN) throw new Error('EventSource interrupted');
+    for (let i = 0; i < 65; i++) {{
+      const r = await fetch(`/id/api?iter=${{iter}}&i=${{i}}`, {{ cache: 'no-store' }});
+      if (!r.ok) throw new Error('status ' + r.status);
+      await r.text();
+    }}
+    return globalThis.__btEvents;
+  }}, vu.iteration);
+  if (ok < 1) throw new Error('no SSE events received');
+}});"#
+        ),
+        "{ flow: main, stages: [{ users: 1 }], loops: 4, newUserEachIteration: false }",
+    );
+    let output = run(&plan, &[]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = summary(&output);
+    assert_eq!(row(&summary, "SPA Batch"), (4, 0), "{}", describe(&output));
+    assert_eq!(
+        row(&summary, "GET /id/api"),
+        (260, 0),
+        "{}",
+        describe(&output)
+    );
+    let server_apis = asked(&site)
+        .into_iter()
+        .filter(|t| t.starts_with("/id/api?"))
+        .count();
+    assert_eq!(server_apis, 260, "expected 260 /id/api hits on server");
+}
+
+/// BreakTest's CDP limits must not truncate Playwright's own requests or responses.
+#[test]
+fn capture_preserves_large_playwright_bodies_redirects_and_failures() {
+    if !browser_installed("capture_preserves_large_playwright_bodies_redirects_and_failures") {
+        return;
+    }
+    let site = HttpServer::start(|request| {
+        let (path, _) = request
+            .target
+            .split_once('?')
+            .unwrap_or((&request.target, ""));
+        match (request.method.as_str(), path) {
+            ("GET", "/") => html("<h1>Ready</h1>"),
+            ("POST", "/big") => Response::ok(format!("bytes={}", request.body.len())),
+            ("GET", "/large-response") => {
+                Response::ok("y".repeat(1_200_000)).header("Cache-Control", "no-store")
+            }
+            ("GET", "/redir") => Response::ok("").status(302).header("Location", "/final"),
+            ("GET", "/final") => Response::ok("arrived"),
+            ("GET", "/fail") => Response::ok("boom").status(500),
+            _ => Response::ok("ok"),
+        }
+    });
+    let dir = TestDir::new("browser-large-bodies");
+    let csv_path = dir.join("samples.csv");
+    let plan = project(
+        &dir,
+        &site,
+        r#"const page = await vu.page();
+await vu.transaction('Ops', async () => {
+  await page.goto('/');
+  const [post, reply, res] = await Promise.all([
+    page.waitForRequest(/\/big$/),
+    page.waitForResponse(/\/large-response$/),
+    page.evaluate(async () => {
+      const big = 'x'.repeat(80000);
+      const p = await fetch('/big', { method: 'POST', body: big }).then(r => r.text());
+      const r = await fetch('/redir').then(r => r.text());
+      const f = await fetch('/fail').then(async r => { await r.text(); return r.status; });
+      await fetch('/large-response').then(r => r.arrayBuffer());
+      return { p, r, f };
+    }),
+  ]);
+  if (post.postData() !== 'x'.repeat(80000)) throw new Error('truncated Playwright POST');
+  if (await reply.text() !== 'y'.repeat(1200000)) throw new Error('truncated Playwright response');
+  if (res.p !== 'bytes=80000' || res.r !== 'arrived' || res.f !== 500) {
+    throw new Error('unexpected result: ' + JSON.stringify(res));
+  }
+});"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let output = run(&plan, &["--csv", csv_path.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(
+        row(&summary(&output), "Ops"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
+    let csv = std::fs::read_to_string(&csv_path).unwrap();
+    let mut rows = csv.lines();
+    let header: Vec<&str> = rows.next().unwrap().split(',').collect();
+    let col = |name: &str| header.iter().position(|&h| h == name).unwrap();
+    let (kind_i, name_i, code_i, sent_i) = (
+        col("kind"),
+        col("name"),
+        col("response_code"),
+        col("sent_bytes"),
+    );
+    let reqs: Vec<Vec<&str>> = rows
+        .map(|l| l.split(',').collect::<Vec<&str>>())
+        .filter(|r| r[kind_i] == "request")
+        .collect();
+    let big = reqs
+        .iter()
+        .find(|r| r[name_i] == "POST /big")
+        .expect("POST /big sample");
+    assert!(big[sent_i].parse::<u64>().unwrap() >= 80_000, "{big:?}");
+    assert_eq!(big[code_i], "200");
+    assert!(
+        reqs.iter()
+            .any(|r| r[name_i] == "GET /redir" && r[code_i] == "302"),
+        "{reqs:?}"
+    );
+    assert!(
+        reqs.iter()
+            .any(|r| r[name_i] == "GET /final" && r[code_i] == "200"),
+        "{reqs:?}"
+    );
+    assert!(
+        reqs.iter()
+            .any(|r| r[name_i] == "GET /fail" && r[code_i] == "500"),
+        "{reqs:?}"
+    );
+
+    // Validation must distinguish the known upload size from a missing CDP body.
+    let output = validate(&plan, &[]);
+    let events = lines(&output);
+    let post = events
+        .iter()
+        .find(|e| e["type"] == "sample" && e["name"] == "POST /big")
+        .expect("POST /big validation sample");
+    assert_eq!(post["requestBodySize"], 80_000);
+    assert_eq!(
+        post["requestBodyTruncated"],
+        post["requestBody"]
+            .as_str()
+            .is_none_or(|body| body.len() < 80_000)
+    );
+}
+
+#[test]
+fn locators_and_evaluation_preserve_closed_page_diagnostics() {
+    if !browser_installed("locators_and_evaluation_preserve_closed_page_diagnostics") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-injected-diag");
+    let plan = project(
+        &dir,
+        &site,
+        r#"const page = await vu.page();
+await vu.transaction('Locators', async () => {
+  await page.goto('/todos');
+  await expect(page.getByTestId('todo-title')).toHaveCount(2);
+  await expect(page.locator('#later')).toHaveText('Saved');
+  const sum = await page.evaluate(([a, b]) => a + b, [20, 22]);
+  if (sum !== 42) throw new Error('bad eval: ' + sum);
+  // Interleave small replies with a result spanning several Chromium pipe reads.
+  const values = ['before', 'é漢🚀'.repeat(32000), 'after'];
+  const replies = await Promise.all(values.map(value => page.evaluate(x => x, value)));
+  if (replies.some((v, i) => v !== values[i])) throw new Error('damaged evaluation result');
+});
+await vu.transaction('Interrupted action', async () => {
+  await page.close();
+  try {
+    await page.locator('h1').textContent();
+  } catch (error) {
+    if (!/closed/i.test(error.message) || !error.stack?.includes('\n    at ')) {
+      throw new Error('incomplete diagnostic: ' + error.stack);
+    }
+    return;
+  }
+  throw new Error('locator succeeded on a closed page');
+});"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let flow = dir.join("flows/main.ts");
+    let source = std::fs::read_to_string(&flow).unwrap();
+    std::fs::write(
+        &flow,
+        source.replace("import { flow }", "import { flow, expect }"),
+    )
+    .unwrap();
+    let output = run(&plan, &[]);
+    let summary = summary(&output);
+    assert_eq!(row(&summary, "Locators"), (1, 0), "{}", describe(&output));
+    assert_eq!(
+        row(&summary, "Interrupted action"),
+        (1, 0),
+        "{}",
+        describe(&output)
+    );
 }

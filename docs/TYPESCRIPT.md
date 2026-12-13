@@ -1966,6 +1966,23 @@ runs in the next iteration.
 
 ### Resource use
 
+By default, `bt run` tunes garbage collection in the headless Chromium browsers it starts.
+After at least three main page loads on `vu.page()`, bt asks Chromium to collect discarded
+documents at the end of the iteration. History changes within a document do not count.
+One-iteration users that discard their context skip this collection. When all browser
+workloads use `newUserEachIteration: true` (the default), V8 checks for idle time
+sooner and can reclaim memory while the user is still on the site.
+Each user keeps an isolated context, the same viewport and the same request capture.
+
+CPU use and page timings can change. To compare with Chromium's usual behavior, repeat the
+same workload with `bt run my-test --test load --browser-low-memory=false` or set
+`BT_BROWSER_LOW_MEMORY=0`. The [browser sizing guide](BROWSER-SERVERS.md#lower-memory-use-in-headless-chromium)
+gives measurements and a local benchmark.
+
+Headed runs ignore the option. For `bt validate` and `bt browser serve`, the default is off.
+Pass `--browser-low-memory` or set `BT_BROWSER_LOW_MEMORY=1` on either command to enable
+only the Chromium settings. When using `--browser-endpoint`, configure the server itself.
+
 Nearly all CPU and memory of a browser test is the browser, not bt. A smaller `viewport`
 lowers both. Returning users (`newUserEachIteration: false`) cost less CPU per iteration,
 because the context and its cache are reused. `newUserContext: "reset"` lets new users take

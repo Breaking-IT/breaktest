@@ -2,7 +2,6 @@
 mod install;
 
 use super::{Format, failed};
-pub(crate) use install::launch;
 use install::{CHROMIUM, Folder, HEADLESS_SHELL, Layout, Source, State};
 use std::path::Path;
 use std::process::ExitCode;
@@ -62,9 +61,44 @@ struct Serve {
     /// Browser servers to run; give their endpoints as a comma list.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=256))]
     count: u32,
-    /// Full Chromium with a window, instead of the headless shell.
+    #[command(flatten)]
+    browser: LaunchOptions,
+}
+
+/// Options shared by run, validate and browser serve when starting Chromium.
+#[derive(clap::Args)]
+pub(super) struct LaunchOptions {
+    /// Show the browser's window (full Chromium) instead of running the headless shell.
+    /// Needs `bt browser install` without --headless-only.
     #[arg(long)]
-    headed: bool,
+    pub headed: bool,
+    /// Reduce JavaScript memory use in headless Chromium. On for managed runs, off for
+    /// validate and browser serve. Use --browser-low-memory=false for Chromium's usual GC.
+    /// Can change CPU use and page timings.
+    #[arg(
+        long = "browser-low-memory",
+        env = "BT_BROWSER_LOW_MEMORY",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    pub low_memory: Option<bool>,
+}
+
+impl LaunchOptions {
+    pub fn launch(
+        &self,
+        users_per_browser: u32,
+        default_low_memory: bool,
+    ) -> Result<bt_engine::BrowserLaunch, String> {
+        let mut launch = install::launch(self.headed, users_per_browser)?;
+        if self.headed && self.low_memory == Some(true) {
+            eprintln!("warning: --browser-low-memory has no effect with --headed");
+        }
+        launch.low_memory = !self.headed && self.low_memory.unwrap_or(default_low_memory);
+        Ok(launch)
+    }
 }
 
 impl Browser {
@@ -671,7 +705,7 @@ fn probe() -> Result<f64, String> {
 
 impl Serve {
     fn run(self, format: Format) -> ExitCode {
-        let mut launch = match install::launch(self.headed, 1) {
+        let mut launch = match self.browser.launch(1, false) {
             Ok(launch) => launch,
             Err(message) => return failed(format!("error: {message}")),
         };

@@ -1,7 +1,7 @@
 // Playwright 1.65.1 client for bt's browser flows. Generated; do not edit.
 // Built by tools/playwright-client/build.sh from microsoft/playwright@bbd948344ea9a60bf1e6f125c02ca99b2b51593b
 // with esbuild 0.28.1.
-// sha256 of the rest of this file: 30e726939a2aec877fc884f88600e2d18cd2b3ce39facfdbe1ee199c44a80287
+// sha256 of the rest of this file: a5adc6e77e4b649d5610f3301a3a2ffdc779c3ee4f7b9a0166a11b58049396ea
 /*
  * Playwright 1.65.1
  * Copyright (c) Microsoft Corporation.
@@ -10,7 +10,7 @@
  * file except in compliance with the License. You may obtain a copy of the License at
  * http://www.apache.org/licenses/LICENSE-2.0, or see tools/playwright-client/LICENSE and
  * NOTICE in the breaktest repository. Changed for bt: bundled with shims for Node APIs
- * (tools/playwright-client/shims) and wrapped in a factory function.
+ * (tools/playwright-client/shims), wrapped in a factory and patched for lazy channel and network metadata.
  */
 globalThis.__btPlaywrightClient = function (setTimeout, clearTimeout, performance) {
 "use strict";
@@ -3747,11 +3747,6 @@ ${lines.join("\n")}`;
       this._events = void 0;
       this._eventsCount = 0;
       this._maxListeners = void 0;
-      this._pendingHandlers = /* @__PURE__ */ new Map();
-      if (this._events === void 0 || this._events === Object.getPrototypeOf(this)._events) {
-        this._events = /* @__PURE__ */ Object.create(null);
-        this._eventsCount = 0;
-      }
       this._maxListeners = this._maxListeners || void 0;
       this.on = this.addListener;
       this.off = this.removeListener;
@@ -3794,7 +3789,7 @@ ${lines.join("\n")}`;
         this._handleListenerError(type, error);
         return;
       }
-      let set = this._pendingHandlers.get(type);
+      let set = (this._pendingHandlers ??= /* @__PURE__ */ new Map()).get(type);
       if (!set) {
         set = /* @__PURE__ */ new Set();
         this._pendingHandlers.set(type, set);
@@ -3991,10 +3986,10 @@ ${lines.join("\n")}`;
     async _waitFor(type) {
       let promises2 = [];
       if (type) {
-        promises2 = [...this._pendingHandlers.get(type) || []];
+        promises2 = [...this._pendingHandlers?.get(type) || []];
       } else {
         promises2 = [];
-        for (const [, pending] of this._pendingHandlers)
+        for (const [, pending] of this._pendingHandlers ?? [])
           promises2.push(...pending);
       }
       await Promise.all(promises2);
@@ -4717,8 +4712,6 @@ ${lines.join("\n")}`;
     constructor(parent, type, guid, initializer) {
       const connection = parent instanceof _ChannelOwner ? parent._connection : parent;
       super();
-      this._objects = /* @__PURE__ */ new Map();
-      this._eventToSubscriptionMapping = /* @__PURE__ */ new Map();
       this._wasCollected = false;
       this.setMaxListeners(0);
       this._connection = connection;
@@ -4728,7 +4721,7 @@ ${lines.join("\n")}`;
       this._instrumentation = this._connection._instrumentation;
       this._connection._objects.set(guid, this);
       if (this._parent) {
-        this._parent._objects.set(guid, this);
+        (this._parent._objects ??= /* @__PURE__ */ new Map()).set(guid, this);
         this._logger = this._parent._logger;
       }
       this._channel = this._createChannel(new EventEmitter2());
@@ -4738,7 +4731,7 @@ ${lines.join("\n")}`;
       this._eventToSubscriptionMapping = mapping;
     }
     _updateSubscription(event, enabled) {
-      const protocolEvent = this._eventToSubscriptionMapping.get(String(event));
+      const protocolEvent = this._eventToSubscriptionMapping?.get(String(event));
       if (protocolEvent)
         this._channel.updateSubscription({ event: protocolEvent, enabled }).catch(() => {
         });
@@ -4775,7 +4768,7 @@ ${lines.join("\n")}`;
     }
     _adopt(child) {
       child._parent._objects.delete(child._guid);
-      this._objects.set(child._guid, child);
+      (this._objects ??= /* @__PURE__ */ new Map()).set(child._guid, child);
       child._parent = this;
     }
     _parentOfType(type) {
@@ -4792,6 +4785,8 @@ ${lines.join("\n")}`;
         this._parent._objects.delete(this._guid);
       this._connection._objects.delete(this._guid);
       this._wasCollected = reason === "gc";
+      if (!this._objects)
+        return;
       for (const object of [...this._objects.values()])
         object._dispose(reason);
       this._objects.clear();
@@ -4799,7 +4794,7 @@ ${lines.join("\n")}`;
     _debugScopeState() {
       return {
         _guid: this._guid,
-        objects: Array.from(this._objects.values()).map((o) => o._debugScopeState())
+        objects: this._objects ? Array.from(this._objects.values()).map((o) => o._debugScopeState()) : []
       };
     }
     _validatorToWireContext() {
@@ -9984,7 +9979,6 @@ ${headers.join("\n")}`;
       this._redirectedFrom = _Request.fromNullable(initializer.redirectedFrom);
       if (this._redirectedFrom)
         this._redirectedFrom._redirectedTo = this;
-      this._provisionalHeaders = new RawHeaders(initializer.headers);
       this._timing = {
         startTime: 0,
         domainLookupStart: -1,
@@ -10042,7 +10036,7 @@ ${headers.join("\n")}`;
     headers() {
       if (this._fallbackOverrides.headers)
         return RawHeaders._fromHeadersObjectLossy(this._fallbackOverrides.headers).headers();
-      return this._provisionalHeaders.headers();
+      return (this._provisionalHeaders ??= new RawHeaders(this._initializer.headers)).headers();
     }
     async _actualHeaders() {
       if (this._fallbackOverrides.headers)
@@ -10432,8 +10426,7 @@ ${headers.join("\n")}`;
   var Response = class _Response extends ChannelOwner {
     constructor(parent, type, guid, initializer) {
       super(parent, type, guid, initializer);
-      this._finishedPromise = new ManualPromise();
-      this._provisionalHeaders = new RawHeaders(initializer.headers);
+      this._finished = false;
       this._request = Request.from(this._initializer.request);
       this._request._response = this;
       Object.assign(this._request._timing, this._initializer.timing);
@@ -10463,7 +10456,7 @@ ${headers.join("\n")}`;
      * @deprecated
      */
     headers() {
-      return this._provisionalHeaders.headers();
+      return (this._provisionalHeaders ??= new RawHeaders(this._initializer.headers)).headers();
     }
     async _actualHeaders() {
       if (!this._actualHeadersPromise) {
@@ -10485,8 +10478,16 @@ ${headers.join("\n")}`;
     async headerValues(name) {
       return (await this._actualHeaders()).getAll(name);
     }
+    _markFinished() {
+      this._finished = true;
+      this._finishedPromise?.resolve(null);
+      this._finishedPromise = void 0;
+    }
     async finished() {
-      return await this.request()._targetClosedScope().race(this._finishedPromise);
+      const done = this._finishedPromise ?? new ManualPromise();
+      if (this._finished) done.resolve(null);
+      else this._finishedPromise = done;
+      return await this.request()._targetClosedScope().race(done);
     }
     async body() {
       return (await this._channel.body({}, kNoTimeout)).binary;
@@ -12675,7 +12676,7 @@ ${value}`;
       if (page)
         page.emit(Events.Page.RequestFinished, request);
       if (response)
-        response._finishedPromise.resolve(null);
+        response._markFinished();
     }
     async _onRoute(route) {
       route._context = this;
