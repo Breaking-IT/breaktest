@@ -4,7 +4,9 @@
   // last validation response), and a guided builder beside that response. Picking a part of
   // the response fills the builder in; every change of the builder is tested at once. Writing
   // goes through the caller (the form's own edit paths), only when the user adds or saves.
-  import { untrack } from "svelte";
+  import { getContext, untrack } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
+  import { extractionHint, extractionLabel, extractionProblem, extractorReports, slowExtraction, timedExtractor, type ExtractorReports, type TimedPreview, type ExtractionTime } from "./extractor-timing";
   import Dropdown from "./Dropdown.svelte";
   import ResponsePick from "./ResponsePick.svelte";
   import {
@@ -12,7 +14,7 @@
     emptyAssertDraft, emptyExtractDraft, expressionFor, extractProblem, extractorFromDraft, fixDraft, isText, proposeAssertion, proposeExtractor,
     type AssertDraft, type ExtractDraft, type PickedPart,
   } from "./rule-builder";
-  import { defaultStatusProblem, describeCheck, describeExtractor, listUse, previewCheck, previewExtractor, splitHeader, type Assertion, type Extractor, type Place, type PreviewResponse } from "./rule-preview";
+  import { defaultStatusProblem, describeCheck, describeExtractor, listUse, previewCheck, splitHeader, type Assertion, type Extractor, type Place, type PreviewResponse } from "./rule-preview";
   import { variableReference, type LiteralAccess } from "./literal-use";
 
   let {
@@ -56,7 +58,55 @@
   const aProblem = $derived(kind === "assert" && open ? assertProblem(adraft) : null);
   const xProblem = $derived(kind === "extract" && open ? extractProblem(xdraft, taken) : null);
   const aPreview = $derived(kind === "assert" && open && response && !aProblem ? previewCheck(assertionFromDraft(adraft), response) : null);
-  const xPreview = $derived(kind === "extract" && open && response && !xProblem ? previewExtractor(xdraft.name || "value", extractorFromDraft(xdraft), response) : null);
+  const savedName = $derived(open?.name ?? null);
+  /** The builder shows the extractor as it is written (both read the same way). */
+  const savedUnchanged = $derived.by(() => {
+    const stored = savedName ? extractors.find(([n]) => n === savedName) : undefined;
+    return !!stored && savedName === xdraft.name && JSON.stringify(extractorFromDraft(draftFromExtractor(stored[0], stored[1]))) === JSON.stringify(extractorFromDraft(xdraft));
+  });
+
+  const reports = getContext<ExtractorReports | undefined>(extractorReports);
+  const times = new SvelteMap<TimedPreview, ExtractionTime>();
+  const timeFor = (p?: TimedPreview | null) => p && times.get(p);
+  function schedule(previews: (TimedPreview | null)[], delay: number) {
+    // Give the editor a chance to paint between extractors and cancel superseded drafts.
+    const queue = previews.filter(p => p?.measure);
+    let timer: ReturnType<typeof setTimeout>;
+    function next() {
+      const p = queue.shift();
+      if (p?.measure) times.set(p, { us: p.measure() });
+      if (queue.length) timer = setTimeout(next, 0);
+    }
+    if (queue.length) timer = setTimeout(next, delay);
+    return () => {
+      clearTimeout(timer);
+      for (const p of previews) if (p) times.delete(p);
+    };
+  }
+  const previews = $derived(extractors.map(([name, item]) =>
+    response ? timedExtractor(name, item as Extractor, response) : null));
+  const draftRule = $derived(kind === "extract" && open && !savedUnchanged ? extractorFromDraft(xdraft) : null);
+  const draftPreview = $derived(draftRule && response && !xProblem
+    ? timedExtractor(xdraft.name || "value", draftRule, response) : null);
+  const xPreview = $derived(savedUnchanged ? previews[names.indexOf(xdraft.name)] : draftPreview);
+  $effect(() => schedule(previews, 0));
+  $effect(() => draftPreview ? schedule([draftPreview], 80) : undefined);
+
+  // Problems belong to saved rules. Unsaved changes only affect the editor.
+  const warnings = $derived.by(() => {
+    const request = reports?.request;
+    return previews.map((preview, i) => {
+      const time = timeFor(preview);
+      return request && time && slowExtraction(time)
+        ? extractionProblem(request.node, request.file, names[i], time) : null;
+    });
+  });
+  $effect(() => {
+    if (kind !== "extract" || !reports?.request || !response) return;
+    const { node } = reports.request;
+    const problems = warnings.filter(p => p !== null);
+    untrack(() => reports.report(node, problems));
+  });
   const marks = $derived.by((): { place: Place; cls: "chosen" | "match" | "tested" }[] => {
     if (aPreview) return aPreview.conds.flatMap((c) => (c.place ? [{ place: c.place, cls: "tested" as const }] : []));
     if (xPreview) return xPreview.found.slice(0, 500).flatMap((f, i) => (f.place ? [{ place: f.place, cls: i === xPreview.chosen || (xPreview.which === "all") ? "chosen" as const : "match" as const }] : []));
@@ -70,13 +120,6 @@
   const literal = $derived(searchOverride ?? extracted ?? "");
   const uses = $derived(literal && literals ? literals.find(literal) : []);
   const useCount = $derived(uses.reduce((n, u) => n + u.count, 0));
-  const savedName = $derived(open?.name ?? null);
-  /** The builder shows the extractor as it is written (both read the same way). */
-  const savedUnchanged = $derived.by(() => {
-    const stored = savedName ? extractors.find(([n]) => n === savedName) : undefined;
-    return !!stored && savedName === xdraft.name && JSON.stringify(extractorFromDraft(draftFromExtractor(stored[0], stored[1]))) === JSON.stringify(extractorFromDraft(xdraft));
-  });
-
   function focusBuilder() { queueMicrotask(() => builder?.querySelector<HTMLElement>("[data-first]")?.focus()); }
   function newRule() {
     notice = null; lastPick = null; searchOverride = null; listIndex = 0;
@@ -92,6 +135,7 @@
     adraft = draft; open = { index, name: null }; focusBuilder();
   }
   function editExtractor(name: string) {
+    if (open?.name === name) { focusBuilder(); return; }
     const found = extractors.find(([n]) => n === name);
     if (!found) return;
     notice = null; lastPick = null; searchOverride = null; listIndex = 0;
@@ -166,6 +210,15 @@
   const matchLabel = (which: ExtractDraft["which"], n: string) => which === "n" ? `match ${n}` : which;
 </script>
 
+{#snippet timing(p: TimedPreview, slow: boolean)}
+  {@const time = timeFor(p)}
+  {#if time}
+    <span class="timing mono" class:unknown={slow} title="Estimated time per extraction in this editor preview">{extractionLabel(time)}</span>
+  {:else if p.measure}
+    <span class="timing mono">Measuring…</span>
+  {/if}
+{/snippet}
+
 <div class="rules">
   <div class="side">
     <div class="source" role="group" aria-label="Response tested against">
@@ -197,14 +250,20 @@
       </ul>
     {:else}
       <ul class="list" aria-label="Extractors">
-        {#each extractors as [name, item]}
-          {@const p = response ? previewExtractor(name, item as Extractor, response) : null}
+        {#each extractors as [name, item], i}
+          {@const editing = open?.name === name && draftRule}
+          {@const p = editing ? draftPreview : previews[i]}
+          {@const time = timeFor(p)}
+          {@const problem = !editing && warnings[i]}
+          {@const slow = time && slowExtraction(time) && !(problem && reports?.hidden(problem))}
           <li class:active={open?.name === name}>
             <button class="row" onclick={() => editExtractor(name)} title="Edit in the builder">
               {#if p}<span class="badge {p.error || p.problem ? 'fail' : p.unavailable ? 'unknown' : 'pass'}">{p.error || p.problem ? "✕" : p.unavailable ? "?" : "✓"}</span>{/if}
-              <span class="words">{describeExtractor(name, item as Extractor)}</span>
+              <span class="words">{editing ? describeExtractor(xdraft.name, editing) : describeExtractor(name, item as Extractor)}</span>
               {#if p?.list}<span class="actual mono">= [{p.list.length} value{p.list.length === 1 ? "" : "s"}]{p.usedDefault ? " (default)" : ""}</span>{:else if p?.value !== null && p?.value !== undefined}<span class="actual mono">= {short(p.value, 50)}{p.usedDefault ? " (default)" : ""}</span>{:else if p?.problem || p?.error}<span class="actual bad">{short(p.error ?? p.problem ?? "")}</span>{/if}
+              {#if p}{@render timing(p, !!slow)}{/if}
             </button>
+            {#if slow}<p class="warn" role="status">This extractor took over 1 ms. {extractionHint}</p>{/if}
           </li>
         {:else}<li class="empty dim">No extractors yet. Pick a value in the response to make one.</li>{/each}
       </ul>
@@ -288,7 +347,14 @@
         </div>
         <div class="step"><span class="label">How</span><Dropdown aria-label="Extractor kind" value={xdraft.kind} options={EXTRACT_KINDS} onchange={setKind} /></div>
         {#if xdraft.kind === "regex"}
-          <div class="step"><span class="label">Regex</span><input class="mono grow" bind:value={xdraft.expression} spellcheck="false" aria-label="Regular expression" /></div>
+          <div class="step">
+            <span class="label">Regex</span>
+            <input class="mono grow" bind:value={xdraft.expression} spellcheck="false" aria-label="Regular expression" />
+            {#if xPreview}
+              {@const time = timeFor(xPreview)}
+              {@render timing(xPreview, !!time && slowExtraction(time))}
+            {/if}
+          </div>
           <div class="step"><span class="label">Value</span>
             <label class="check"><input type="checkbox" bind:checked={xdraft.useTemplate} /> template</label>
             {#if xdraft.useTemplate}<input class="mono" bind:value={xdraft.template} placeholder="$1$-$2$" aria-label="Template" />{:else}<span class="dim">group</span><input class="mono small" bind:value={xdraft.group} aria-label="Group" />{/if}
@@ -318,6 +384,11 @@
             {#if xPreview.error}<strong class="fail">Invalid</strong> {xPreview.error}
             {:else if xPreview.unavailable}<strong class="unknown">Not previewed</strong> {xPreview.unavailable}
             {:else}
+              {#if !savedUnchanged}
+                {@const time = timeFor(xPreview)}
+                {#if xdraft.kind !== "regex"}{@render timing(xPreview, !!time && slowExtraction(time))}{/if}
+                {#if !open.name && time && slowExtraction(time)}<p class="warn">This extractor took over 1 ms. {extractionHint}</p>{/if}
+              {/if}
               {#if xPreview.list !== null}
                 {@const use = listUse(xdraft.name || "value")}
                 <div><span class="dim">{xdraft.name || "value"} =</span> <span class="dim">a list of {xPreview.list.length} value{xPreview.list.length === 1 ? "" : "s"}{xPreview.usedDefault ? " (the default)" : ""}</span></div>
@@ -367,7 +438,9 @@
   .row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; width: 100%; text-align: left; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 12px; }
   .row:hover { background: var(--raised); }
   .words { flex: 1 1 200px; overflow-wrap: anywhere; }
-  .actual { font-size: 11px; overflow-wrap: anywhere; }
+  .actual { font-size: 11px; overflow-wrap: anywhere; flex: 0 1 auto; min-width: 0; max-width: 45%; }
+  .timing { font-size: 11px; white-space: nowrap; margin: 0 0 0 auto; color: var(--dim); }
+  .timing.unknown { color: var(--warn); }
   .empty { padding: 10px; border: 1px dashed var(--line); border-radius: 6px; font-size: 12px; }
   .badge { display: inline-block; min-width: 16px; text-align: center; border-radius: 8px; font-size: 11px; font-weight: 700; }
   .pass { color: var(--ok); }

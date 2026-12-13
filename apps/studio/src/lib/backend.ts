@@ -264,6 +264,7 @@ export type RunOptions = {runName:string; description:string};
 export type ScatterSeries = [kind:string,name:string,parent:string|null];
 export type RunStats = {count:number;errors:number;min:number|null;avg:number|null;p50:number|null;p75:number|null;p90:number|null;p95:number|null;p99:number|null;max:number|null;maxRpm?:number};
 export type HistoryEdit =
+  | {action:"thresholds"; id:string; trimOriginUs?:number; seconds?:number; results:NonNullable<Summary["thresholds"]>}
   | {action:"rename"; id:string; name:string; description:string}
   | {action:"trim"; id:string; start:number; end:number; copy:boolean}
   | {action:"clear"; id:string; raw:boolean; errors:boolean}

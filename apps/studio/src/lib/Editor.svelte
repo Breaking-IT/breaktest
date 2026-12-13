@@ -73,10 +73,14 @@
     ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "color-mix(in srgb, var(--select) 45%, transparent)" },
     "&.cm-focused": { outline: "none" },
     ".cm-cursor": { borderLeftColor: "var(--accent)" },
-    // CodeMirror's own selection colours (light lavender when focused) are scoped to its
-    // light/dark mode, which this theme does not set, and outrank a plain `.cm-selectionBackground`.
-    // Match their selectors so the theme's colour wins in every Studio theme.
-    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, & > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, ::selection": { backgroundColor: "var(--select)" },
+    // Keep the green highlight on the selection. CodeMirror draws it below the
+    // text, so the active-line tint would otherwise dim the selected range.
+    "&:has(.cm-selectionBackground) .cm-activeLine": { backgroundColor: "transparent" },
+    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, & > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, ::selection": {
+      backgroundColor: "light-dark(color-mix(in srgb, var(--ok) 45%, var(--panel)), #99ff7780)",
+    },
+    ".cm-content ::selection": { color: "#091409" },
+    ".cm-selectionMatch": { backgroundColor: "color-mix(in srgb, var(--select) 78%, var(--panel))" },
     ".cm-tooltip": { backgroundColor: "var(--raised)", border: "1px solid var(--line)", color: "var(--text)", borderRadius: "6px" },
     ".cm-foldPlaceholder": { backgroundColor: "var(--select)", color: "var(--accent)", border: "1px solid var(--line)", fontFamily: "var(--mono)", padding: "0 6px", marginLeft: "6px", cursor: "pointer" },
     ".cm-panels": { backgroundColor: "var(--raised)", color: "var(--text)" },

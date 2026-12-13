@@ -2,11 +2,11 @@
   import DiffView from "./DiffView.svelte";
   import {compareDocuments} from "./compare-document";
   import type {Recorded} from "./recorded";
-  import type {Backend,RunError,Screenshot} from "./backend";
+  import type {Backend,MetricsPrecision,RunError,Screenshot} from "./backend";
   import ScreenshotView from "./ScreenshotView.svelte";
-  import {isTransactionError,millisText,reasonLine,storedScreenshot,typesText} from "./run-errors";
+  import {connectTime,isTransactionError,millisText,reasonLine,storedScreenshot,typesText} from "./run-errors";
   // `types`: the errors chart's series the list is narrowed to (null: all); `onShowAll` clears them.
-  let {errors,api,plan,runId=null,zoomed=false,message="",types=null,onShowAll}:{zoomed?:boolean;message?:string;errors:RunError[];api:Backend|null;plan:string|null;runId?:string|null;types?:string[]|null;onShowAll?:()=>void}=$props();
+  let {errors,precision,api,plan,runId=null,zoomed=false,message="",types=null,onShowAll}:{zoomed?:boolean;message?:string;errors:RunError[];precision:MetricsPrecision;api:Backend|null;plan:string|null;runId?:string|null;types?:string[]|null;onShowAll?:()=>void}=$props();
   let picked=$state.raw<RunError>();
   import {prettyJson} from "./format-body";
   import {headerValue} from "./recorded";
@@ -73,6 +73,7 @@
       <aside><h4>Error details</h4><dl><dt>Code</dt><dd>{current.errorType || "—"}</dd><dt>Reason</dt><dd>{reasonLine(current) || "—"}</dd><dt>Transaction</dt><dd>{current.name}</dd><dt>Page</dt><dd>{current.url || "—"}</dd>
       <dt>Timestamp</dt><dd>{new Date(current.endMs).toLocaleDateString()} {clock(current.endMs)}</dd></dl></aside>
       {:else}
+      {@const connectMs = connectTime(current, precision)}
       <article>
         <div class="toolbar">
           <div class="views" role="group" aria-label="Message view">
@@ -92,7 +93,7 @@
         {/if}
       </article>
       <aside><h4>Error details</h4><dl><dt>Code</dt><dd>{current.status || current.errorType || "—"}</dd><dt>Reason</dt><dd>{current.error || "—"}</dd><dt>Path / URL</dt><dd>{current.url || "—"}</dd><dt>Name</dt><dd>{current.name}</dd><dt>Response time</dt><dd>{millisText(current.ms)}</dd>
-      {#if (current.responseStats?.connectionMs ?? current.connectMs)!=null}<dt>Connect time</dt><dd>{(current.responseStats?.connectionMs ?? current.connectMs)?.toLocaleString()} ms</dd>{/if}
+      {#if connectMs != null}<dt>Connect time</dt><dd>{millisText(connectMs)}</dd>{/if}
       <dt>Transaction</dt><dd>{current.transaction || "—"}</dd><dt>Timestamp</dt><dd>{new Date(current.endMs).toLocaleDateString()} {clock(current.endMs)}</dd></dl></aside>
       {/if}
     </div>

@@ -4,13 +4,14 @@
   import type { OutlineNode } from "./backend";
   import ThresholdGrid from "./ThresholdGrid.svelte";
   import { scriptSampleNames, type RecentRun, comparisonOf, writeRule, type SourceRule, metricLabels, recentThresholdRuns, type Metric, type RecentRuns, type Rule } from "./thresholds";
-  let { outline, rules, test, change }: { outline: OutlineNode[]; rules: SourceRule[]; test: string; change: (rules: SourceRule[]) => void } = $props();
+  let { outline, rules, test, change, reference }: { reference?: RecentRun; outline: OutlineNode[]; rules: SourceRule[]; test: string; change: (rules: SourceRule[]) => void } = $props();
   const recent = getContext<RecentRuns>(recentThresholdRuns);
   let runs = $state.raw<RecentRun[]>([]);
   let loading = $state(false), historyError = $state(""), refresh = $state(0);
   let gridOpen = $state(false);
   $effect(() => {
     void refresh;
+    if (reference) { runs = [reference]; return; }
     const pending = recent(test);
     let current = true;
     loading = true; historyError = ""; runs = [];
@@ -59,7 +60,7 @@
           if (target !== "custom") patch(i, {transaction: undefined, name: target.startsWith("name:") ? target.slice(5) : undefined, aggregation: target === "individual" ? "individual" : undefined});
         }} />
       {#if customIndex === i}
-        <input aria-label="Exact sample name" placeholder="Exact sample name" value={rule.name ?? ""} onchange={e => {
+        <input aria-label="Exact sample name" required pattern=".*\S.*" placeholder="Exact sample name" value={rule.name ?? ""} onchange={e => {
           if (e.currentTarget.value.trim()) { patch(i, {name: e.currentTarget.value, aggregation: undefined}); customIndex = -1; }
         }} />
       {/if}
@@ -75,7 +76,7 @@
   <button onclick={() => change([...rules, { scope: "request", metric: "p95Ms", lte: 500 }])}>Add threshold</button>
   <button onclick={() => gridOpen = true}>Open threshold grid…</button>
   {#if gridOpen}
-    <ThresholdGrid {runs} {names} {test} {rules} {loading} {historyError} retry={() => refresh++} {change} close={() => gridOpen = false} />
+    <ThresholdGrid fixed={!!reference} {runs} {names} {test} {rules} {loading} {historyError} retry={() => refresh++} {change} close={() => gridOpen = false} />
   {/if}
 </fieldset>
 

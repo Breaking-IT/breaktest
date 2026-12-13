@@ -87,6 +87,7 @@
   import { menuDispatcher, recentTarget } from "./lib/app-menu";
   import Backdrop from "./lib/Backdrop.svelte";
   import Problems from "./lib/Problems.svelte";
+  import { extractorReports, type ExtractorReports } from "./lib/extractor-timing";
   import { problemKey, readIgnoredProblems, storeIgnoredProblems } from "./lib/problems";
   import { projectLabel, readRecentPlans, storeRecentPlans, type RecentPlan } from "./lib/recent-plans";
   import type { EditorProject } from "./lib/ts-editor";
@@ -1346,13 +1347,30 @@
   let problemsOpen = $state(false);
   let lastProblem = $state<string | null>(null);
   let ignoredKeys = $state<string[]>([]);
+  let dismissed = $state<string[]>([]);
+  let confirmed = $state<string[]>([]);
+  let previewProblems = $state.raw<Record<string, Diagnostic[]>>({});
+  setContext<ExtractorReports>(extractorReports, {
+    get request() {
+      return selected?.kind === "request" && plan ? { node: selected, file: absOf(selected.file ?? "") } : null;
+    },
+    report(node, problems) {
+      const key = nodeKey(node);
+      if (problems.length || previewProblems[key]?.length) previewProblems = { ...previewProblems, [key]: problems };
+    },
+    hidden: problem => ignoredSet.has(problemKey(problem)),
+  });
+
   $effect(() => {
     ignoredKeys = plan ? readIgnoredProblems(plan) : [];
+    dismissed = [];
+    confirmed = [];
+    previewProblems = {};
     lastProblem = null;
     problemsOpen = false;
   });
-  const ignoredSet = $derived(new Set(ignoredKeys));
-  const projectProblems = $derived([...new Map(checked.diagnostics.map(problem => [problemKey(problem), problem])).values()]);
+  const ignoredSet = $derived(new Set([...ignoredKeys, ...dismissed]));
+  const projectProblems = $derived([...new Map([...checked.diagnostics, ...Object.values(previewProblems).flat()].map(problem => [problemKey(problem), problem])).values()]);
   const visibleProblems = $derived(projectProblems.filter(problem => !ignoredSet.has(problemKey(problem))));
   const ignoredProblems = $derived(projectProblems.filter(problem => ignoredSet.has(problemKey(problem))));
   const activeDiagnostics = $derived(visibleProblems.filter(d => d.file === path));
@@ -1385,6 +1403,7 @@
   }
   function projectTextChanged() {
     flags = []; revision++; planEdits++;
+    previewProblems = {};
     checkRound++;
     clearTimeout(checkTimer);
     checkTimer = setTimeout(recheck, 120);
@@ -3042,9 +3061,14 @@
     await showEdit(after,null);
   }
 
-  function ignoreProblem(problem: Diagnostic, ignore: boolean) {
+  function ignoreProblem(problem: Diagnostic, ignore: boolean, accept = false) {
     if (!plan) return;
     const key = problemKey(problem);
+    dismissed = dismissed.filter(k => k !== key);
+    if (ignore && !accept && problem.code === "slow-extractor") {
+      dismissed.push(key);
+      return;
+    }
     const keys = new Set(ignoredKeys);
     if (ignore) keys.add(key);
     else keys.delete(key);
@@ -3364,7 +3388,7 @@
         {/if}
       </main>
     {:else if section==="results" && api && plan}
-      {#key plan}<RunHistory bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} onView={shown=>resultsBrief=shown}/>{/key}
+      {#key plan}<RunHistory config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} onView={shown=>resultsBrief=shown}/>{/key}
     {/if}
     {#snippet chat()}<Assistant bind:this={assistant} path={plan!} {defaultAgent} {section} open={assistantOpen} preview={!isDesktop} sync={syncAgent} onClose={()=>chatOpen[section]=false} undoTurn={undoChatTurn} />{/snippet}
     </ChatDock>
@@ -3396,7 +3420,10 @@
 {/if}
 
 {#if problemsOpen && plan}
-  <Problems active={visibleProblems} ignored={ignoredProblems} last={lastProblem} fileLabel={file => fileOf(file) || file.split(/[\\/]/).at(-1) || fileName}
+  <Problems {confirmed} accepted={ignoredKeys} onConfirm={problem => {
+      const key = problemKey(problem);
+      confirmed = confirmed.includes(key) ? confirmed.filter(k => k !== key) : [...confirmed, key];
+    }} onAccept={problem => ignoreProblem(problem, true, true)} active={visibleProblems} ignored={ignoredProblems} last={lastProblem} fileLabel={file => fileOf(file) || file.split(/[\\/]/).at(-1) || fileName}
     onGo={goToProblem} onIgnore={problem => ignoreProblem(problem, true)} onRestore={problem => ignoreProblem(problem, false)} onClose={() => problemsOpen = false} />
 {/if}
 

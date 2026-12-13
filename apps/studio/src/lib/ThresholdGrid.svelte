@@ -4,7 +4,8 @@
   import { scriptSampleNames, comparisonOf, metricLabels, suggestedLimit, suggestionSamples, writeRule, type Metric, type RecentRun, type Rule, type SourceRule } from "./thresholds";
 
   type Scope = Rule["scope"];
-  let { runs, names, test, rules, loading, historyError, retry, change, close }: {
+  let { runs, names, test, rules, loading, historyError, retry, change, close, fixed = false }: {
+    fixed?: boolean;
     runs: RecentRun[]; names: ReturnType<typeof scriptSampleNames>; test: string; rules: SourceRule[];
     loading: boolean; historyError: string; retry: () => void; change: (rules: SourceRule[]) => void; close: () => void;
   } = $props();
@@ -82,11 +83,11 @@
       <button type="button" aria-label="Close threshold grid" onclick={close}>×</button>
     </header>
     <div class="controls">
-      <label>Reference run <Dropdown aria-label="Reference run" value={reference ? runKey(reference) : ""} onchange={value => selectedRun = value} disabled={!runs.length}
+      <label>Reference run <Dropdown aria-label="Reference run" value={reference ? runKey(reference) : ""} onchange={value => selectedRun = value} disabled={fixed || !runs.length}
         placeholder={loading ? "Loading runs…" : "No saved run with samples"}
         options={runs.map(run => ({value:runKey(run), label:(run.name ?? test) + " · " + new Date(run.at).toLocaleString() + (run.stopped ? " · Stopped" : "")}))} /></label>
       <label>Headroom (%) <input type="number" min="0" max="100" step="any" required bind:value={margin} /></label>
-      <button type="button" disabled={loading} onclick={retry}>Refresh runs</button>
+      {#if !fixed}<button type="button" disabled={loading} onclick={retry}>Refresh runs</button>{/if}
     </div>
     {#if historyError}<p role="alert">{historyError}</p>{/if}
     <div class="scroll">

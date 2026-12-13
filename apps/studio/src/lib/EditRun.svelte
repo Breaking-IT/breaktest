@@ -1,9 +1,10 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import EvaluateRun from "./EvaluateRun.svelte";
   import type { Backend, HistoryEdit, RunRecord } from "./backend";
 
-  let {api, plan, runs, deleting, onClose, onSaved}: {
-    api: Backend; plan: string; runs: RunRecord[]; deleting: boolean;
+  let {api, plan, config, runs, deleting, onClose, onSaved}: {
+    api: Backend; plan: string; config?: string; runs: RunRecord[]; deleting: boolean;
     onClose: () => void; onSaved: (message: string) => void;
   } = $props();
   const run = $derived(runs[0]);
@@ -14,7 +15,7 @@
   let end = $state<number | undefined>(untrack(() => duration == null ? undefined : Math.floor(duration * 1e6) / 1e6));
   const validRange = $derived(start != null && end != null && start >= 0 && end > start && (duration == null || end <= duration));
   let raw = $state(false), errors = $state(false);
-  let tab = $state<"details" | "trim" | "clear">("details");
+  let tab = $state<"details" | "trim" | "clear" | "thresholds">("details");
   type Choice = { edit: HistoryEdit; title: string; description: string; success: string };
   function deletion(): Choice {
     const count = runs.length, label = count === 1 ? "run" : count + " runs";
@@ -55,8 +56,8 @@
   }
 </script>
 
-<dialog use:show aria-labelledby="edit-run-title" oncancel={e=>{e.preventDefault();close();}}>
-  <header><h2 id="edit-run-title">{pending?.title ?? "Edit test"}</h2><button aria-label="Close" disabled={busy} onclick={close}>×</button></header>
+<dialog use:show class:wide={tab === "thresholds"} aria-labelledby="edit-run-title" oncancel={e=>{e.preventDefault();close();}}>
+  <header><h2 id="edit-run-title">{pending?.title ?? (tab === "thresholds" ? "Evaluate thresholds" : "Edit test")}</h2><button aria-label="Close" disabled={busy} onclick={close}>×</button></header>
   {#if pending}
     <p>{pending.description}</p>
     {#if pending.edit.action === "delete"}<ul>{#each runs as item}<li>{item.name} <small>{new Date(item.startedMs).toLocaleString()}</small></li>{/each}</ul>{/if}
@@ -66,6 +67,7 @@
     <p class="context">{run.test || run.name} · {new Date(run.startedMs).toLocaleString()}</p>
     <nav aria-label="Run settings">
       {#if tab === "details"}
+        <button disabled={busy || !run.totals} onclick={()=>{tab="thresholds";error="";}}>{run.thresholds?.length ? "Re-evaluate thresholds…" : "Evaluate thresholds…"}</button>
         <button disabled={busy || !run.totals} onclick={exportRun}>Export result…</button>
         <button disabled={busy || !run.totals} onclick={()=>{tab="trim";error="";}}>Trim</button>
         <button disabled={busy || !run.totals} onclick={()=>{tab="clear";error="";}}>Clear data</button>
@@ -80,6 +82,8 @@
         <footer><button type="button" class="danger left" disabled={busy} onclick={()=>pending=deletion()}>Delete run…</button>
           <button type="button" disabled={busy} onclick={close}>Cancel</button><button class="primary" disabled={busy || !name.trim()}>Save changes</button></footer>
       </form>
+    {:else if tab === "thresholds"}
+      <EvaluateRun {api} {plan} {config} {run} {busy} {apply}/>
     {:else if tab === "trim"}
       {#if run.rawCleared}<p>Trimming requires the original raw requests, which were cleared.</p>
       {:else}
@@ -103,10 +107,11 @@
   function show(el: HTMLDialogElement) { el.showModal(); }
 </script>
 <style>
-  dialog{width:min(440px,90vw);box-sizing:border-box;padding:20px;border:1px solid var(--line);border-radius:9px;color:var(--text);background:var(--panel)}
+  dialog{width:min(540px,90vw);box-sizing:border-box;padding:20px;border:1px solid var(--line);border-radius:9px;color:var(--text);background:var(--panel)}
   dialog::backdrop{background:#0008} header,footer,nav,.range,.check{display:flex;align-items:center;gap:8px}
   header{justify-content:space-between} h2{font-size:18px;margin:0} header button{font-size:18px;line-height:1}
-  nav{border-bottom:1px solid var(--line);padding-bottom:10px;margin:12px 0}
+  dialog.wide{width:min(870px,94vw);max-height:90vh;overflow:auto}
+  nav{flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:10px;margin:12px 0}
   label{display:grid;gap:5px;margin:10px 0} input:not([type=checkbox]),textarea{box-sizing:border-box;width:100%}
   .range label{flex:1;min-width:0}.context,small{color:var(--dim)}ul{max-height:26vh;overflow:auto;padding-left:20px}li{overflow-wrap:anywhere;margin:5px 0}
   footer{justify-content:flex-end;margin-top:18px}.left{margin-right:auto}.danger,[role=alert]{color:var(--bad,#d64848)}

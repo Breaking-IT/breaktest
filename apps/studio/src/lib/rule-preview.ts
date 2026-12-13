@@ -75,14 +75,14 @@ export function responseFromSample(sample: { status: number; ms: number; receive
 type SampleLike = Parameters<typeof responseFromSample>[0] & { kind?: string; rec?: string | null; sourcePath?: string[] | null };
 /** The last response of a request in a validation run's results: by its `id`, by its place in
  * a TypeScript file (`span`, UTF-8 offsets as the engine gives them) or by its path in a plan. */
-export function lastSampleFor(items: readonly unknown[], match: { id?: string; path?: string[]; span?: { start: number; end: number } }): SampleLike | null {
+export function lastSampleFor(items: readonly unknown[], match: { id?: string; path?: string[]; span?: { start: number; end: number; file?: string } }): SampleLike | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const s = items[i] as SampleLike | null;
     if (!s || typeof s !== "object" || s.kind !== "request" || typeof s.status !== "number") continue;
     if (match.id) { if (s.rec === match.id) return s; continue; }
     const at = s.sourcePath;
     if (!at) continue;
-    if (match.span && at[0] === "@ts" && Number(at[2]) === match.span.start && Number(at[3]) === match.span.end) return s;
+    if (match.span && at[0] === "@ts" && (!match.span.file || at[1] === match.span.file) && Number(at[2]) === match.span.start && Number(at[3]) === match.span.end) return s;
     if (match.path && at.length === match.path.length && at.every((part, j) => part === match.path![j])) return s;
   }
   return null;
@@ -277,7 +277,7 @@ function domValues(e: Extractor, kind: "css" | "xpath", text: string): { found: 
 }
 
 /** What the extractor `name` takes from `response`, as the engine would. */
-export function previewExtractor(name: string, e: Extractor, response: PreviewResponse): ExtractPreview {
+export function previewExtractor(name: string, e: Extractor, response: PreviewResponse, compileRegex = engineRegex): ExtractPreview {
   const kind = extractorKind(e), input = extractorInput(e), take = which(e);
   const base: ExtractPreview = { found: [], which: take, chosen: null, value: null, list: null, usedDefault: false, problem: null, error: null, unavailable: null, notes: [] };
   const what = `${kind === "whole" ? "a value" : kind === "boundary" ? `boundaries \`${e.boundary?.left ?? ""}\` … \`${e.boundary?.right ?? ""}\`` : `${kind === "jsonpath" ? "JSONPath" : kind === "css" ? "CSS selector" : kind === "xpath" ? "XPath" : kind} \`${e[kind as "regex"]}\``} in ${describeInput(input) === "body" ? "the body" : `the ${describeInput(input)}`}`;
@@ -297,7 +297,7 @@ export function previewExtractor(name: string, e: Extractor, response: PreviewRe
     if ("missing" in source) return { ...base, unavailable: source.missing };
     const text = source.text;
     if (kind === "regex") {
-      const compiled = engineRegex(e.regex!, text);
+      const compiled = compileRegex(e.regex!, text);
       base.notes.push(...compiled.notes);
       if (compiled.error) return { ...base, error: `\`${e.regex}\` is not a valid regular expression: ${compiled.error}` };
       if (!compiled.regex) return { ...base, unavailable: compiled.unsupported };

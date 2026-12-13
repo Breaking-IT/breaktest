@@ -977,7 +977,14 @@ impl Recorder {
             )
             .into();
             error["rec"] = sample.recording_id.into();
-            error["connectMs"] = sample.connect.map(|d| d.as_secs_f64() * 1000.).into();
+            // Stored connect times truncate to milliseconds, unlike rounded response times.
+            error["connectMs"] = sample
+                .connect
+                .map(|d| match self.precision {
+                    MetricsPrecision::Milliseconds => d.as_millis() as f64,
+                    MetricsPrecision::Microseconds => crate::http::millis(d),
+                })
+                .into();
             error["endMs"] = end_ms().into();
             if self.recent_errors.len() == 20 {
                 self.recent_errors.pop_front();
@@ -1504,6 +1511,35 @@ impl fmt::Display for Summary {
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+
+    #[test]
+    fn recent_error_connect_time_uses_run_precision_without_changing_diagnostics() {
+        let mut stats = crate::http::ResponseStats::default();
+        stats.connection.connection_ms = Some(7.019);
+        for (precision, expected) in [
+            (MetricsPrecision::Milliseconds, 9.0),
+            (MetricsPrecision::Microseconds, 9.875),
+        ] {
+            let mut recorder = Recorder::new(Default::default(), false, precision);
+            recorder.studio_details = true;
+            recorder.record(&Sample {
+                response_stats: Some(&stats),
+                connect: Some(Duration::from_micros(9_875)),
+                ..Sample::failed_request("request", "failed")
+            });
+            let error = &recorder.recent_errors[0];
+            assert_eq!(error["connectMs"].as_f64(), Some(expected));
+            assert_eq!(error["responseStats"]["connectionMs"], 7.019);
+
+            recorder.record(&Sample {
+                connect: Some(Duration::ZERO),
+                ..Sample::failed_request("zero", "failed")
+            });
+            recorder.record(&Sample::failed_request("missing", "failed"));
+            assert_eq!(recorder.recent_errors[1]["connectMs"].as_f64(), Some(0.0));
+            assert!(recorder.recent_errors[2]["connectMs"].is_null());
+        }
+    }
 
     #[test]
     fn peak_rpm_merges_seconds_before_selecting_a_rolling_window() {

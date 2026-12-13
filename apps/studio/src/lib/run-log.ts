@@ -17,19 +17,14 @@ export function logLevel(line: string): LogLevel {
   return "Info";
 }
 
-/** Keep the severity supplied by structured events when displaying them alongside stderr. */
+/** Keep diagnostics alongside stderr. Failed samples and their reasons belong in results. */
 export function eventLogLines(event: EngineEvent): string[] {
   switch (event.type) {
     case "diagnostic": return [`[${event.severity}] ${event.name}: ${event.message}`];
     case "phase": return [`[info] ${event.message}`];
-    case "sample": return event.ok || event.kind !== "request" ? [] : [`[error] ${event.name}: ${event.error || `HTTP ${event.status}`}`];
     case "summary": {
       const lines = [`[info] ${event.requests} requests completed, ${event.errors} failed`];
       if (event.droppedArrivals) lines.push(`[warn] ${event.droppedArrivals} arrivals dropped at the user limit`);
-      for (const row of event.rows) {
-        if (row.kind !== "request") continue;
-        for (const [reason, count] of Object.entries(row.reasons ?? {})) lines.push(`[error] ${row.name}: ${reason} (×${count})`);
-      }
       return lines;
     }
     default: return [];

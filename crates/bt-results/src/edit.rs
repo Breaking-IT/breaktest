@@ -13,6 +13,14 @@ pub enum Edit {
         name: String,
         description: String,
     },
+    /// Studio's evaluation of the saved measurements, in the engine's verdict format.
+    #[serde(rename_all = "camelCase")]
+    Thresholds {
+        id: String,
+        trim_origin_us: Option<i64>,
+        seconds: Option<f64>,
+        results: Vec<Value>,
+    },
     /// Keeps only the samples between `start` and `end` (seconds from the run start), in a
     /// copy of the run when `copy`.
     Trim {
@@ -352,6 +360,63 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             }
             row["name"] = json!(name.trim());
             row["description"] = json!(description);
+            publish_record(root, &id, &row)?;
+        }
+        Edit::Thresholds {
+            id,
+            trim_origin_us,
+            seconds,
+            results,
+        } => {
+            let _catalog = lock_catalog(root)?;
+            let mut row = stored_record(root, &id)?;
+            let threshold_failure = row["thresholds"].as_array().is_some_and(|rules| {
+                rules.iter().any(|r| {
+                    r["passed"] == false
+                        && (r["reason"].is_null() || r["reason"] == "no matching samples")
+                })
+            });
+            let stopped = row["status"] == "stopped";
+            if !row["totals"].is_object()
+                || row["recovered"] == true
+                || !row["error"].is_null()
+                || row["scriptErrors"].as_u64().unwrap_or(0) > 0
+                || !(stopped
+                    || row["status"] == "finished"
+                    || (row["status"] == "failed" && threshold_failure))
+            {
+                return Err(
+                    "Cannot evaluate an incomplete run or a run with execution errors".into(),
+                );
+            }
+            if row["trimOriginUs"].as_i64() != trim_origin_us
+                || row["seconds"]
+                    .as_f64()
+                    .zip(seconds)
+                    .is_some_and(|(a, b)| (a - b).abs() > 0.0000005)
+            {
+                return Err("Run duration changed. Reopen the run to evaluate it again.".into());
+            }
+            if results.is_empty()
+                || results.iter().any(|r| {
+                    !r["passed"].is_boolean()
+                        || !r["limit"].is_number()
+                        || !r["metric"].is_string()
+                        || !matches!(r["scope"].as_str(), Some("transaction" | "request"))
+                        || !(r["observed"].is_number()
+                            || (r["passed"] == false && r["reason"] == "no matching samples"))
+                })
+            {
+                return Err("Invalid threshold results".into());
+            }
+            if !stopped {
+                row["status"] = if results.iter().any(|r| r["passed"] == false) {
+                    json!("failed")
+                } else {
+                    json!("finished")
+                };
+            }
+            row["thresholds"] = Value::Array(results);
             publish_record(root, &id, &row)?;
         }
         Edit::Delete { ids } => {
@@ -891,6 +956,51 @@ mod tests {
             thresholds_failed: false,
         };
         run.finish(&Ok(outcome), false).unwrap();
+    }
+
+    #[test]
+    fn thresholds_can_be_added_and_replaced_without_changing_samples() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let live = start(root);
+        let id = live.0.id().to_owned();
+        let evaluate = |limit: u32| {
+            act(
+                root,
+                json!({"action":"thresholds","id":id,"seconds":1.0,
+                "results":[{"scope":"request","metric":"p95Ms","condition":"<=",
+                    "limit":limit,"observed":2,"passed":2 <= limit}]}),
+            )
+        };
+        assert!(evaluate(1).is_err());
+        finish(live);
+        let dashboard = || -> Value {
+            serde_json::from_str(super::super::dashboard(root, &id).unwrap().json()).unwrap()
+        };
+        let before = dashboard();
+        assert!(before["summary"]["thresholds"].is_null());
+        for (limit, status) in [(1, "failed"), (3, "finished")] {
+            evaluate(limit).unwrap();
+            let after = dashboard();
+            let list = super::super::list(root).unwrap();
+            assert_eq!(list[0].status().as_str(), status);
+            assert_eq!(
+                after["summary"]["thresholds"],
+                *list[0].get("thresholds").unwrap()
+            );
+            assert_eq!(after["summary"]["thresholds"][0]["passed"], limit >= 2);
+            assert_eq!(before["ticks"], after["ticks"]);
+            assert_eq!(before["finalStatistics"], after["finalStatistics"]);
+        }
+        let mut row = stored_record(root, &id).unwrap();
+        row["status"] = json!("stopped");
+        atomic_json(&root.join(&id).join("run.json"), &row).unwrap();
+        evaluate(1).unwrap();
+        assert_eq!(stored_record(root, &id).unwrap()["status"], "stopped");
+        row["status"] = json!("failed");
+        row["scriptErrors"] = json!(1);
+        atomic_json(&root.join(&id).join("run.json"), &row).unwrap();
+        assert!(evaluate(3).is_err());
     }
 
     #[test]

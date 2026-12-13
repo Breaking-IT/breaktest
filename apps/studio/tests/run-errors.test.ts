@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { errorSeries, errorsOfTypes, imageSize, isTransactionError, millisText, nothingPicked, reasonLine, storedScreenshot, typesText } from '../src/lib/run-errors.ts';
+import { connectTime, errorSeries, errorsOfTypes, imageSize, isTransactionError, millisText, nothingPicked, reasonLine, storedScreenshot, typesText } from '../src/lib/run-errors.ts';
 import { runSeries } from '../src/lib/live-chart.ts';
 import type { RunError } from '../src/lib/backend.ts';
 
@@ -31,6 +31,28 @@ test('an error without a time shows a dash, not a crash', () => {
   assert.equal(millisText(failedStep.ms), '—');
   assert.equal(millisText(undefined), '—');
   assert.equal(millisText(12.5), `${(12.5).toLocaleString()} ms`);
+});
+
+test('live errors prefer the connection phase and display it at the run precision', () => {
+  const responseStats = {
+    dnsMs: 1, connectionMs: 7.019, sslMs: 2, reused: false, ttfbMs: 20, receiveMs: 10, totalMs: 30,
+    source: null, destination: null, tlsVersion: null, encodedBytes: null, decodedBytes: null, compression: null,
+  };
+  const error = { ...failedRequest, ms: 30, connectMs: 10.019, responseStats };
+  assert.equal(millisText(connectTime(error)), '7 ms');
+  assert.equal(millisText(connectTime(error, 'microseconds')), `${(7.019).toLocaleString()} ms`);
+  assert.equal(connectTime({ ...error, responseStats: { ...responseStats, connectionMs: 7.999 } }, 'milliseconds'), 7);
+  assert.equal(connectTime({ ...error, responseStats: { ...responseStats, connectionMs: 0 } }), 0);
+  assert.equal(connectTime({ ...error, responseStats: { ...responseStats, connectionMs: null } }), 10);
+});
+
+test('connect time fallback truncates whole milliseconds and distinguishes zero from missing', () => {
+  const error = { ...failedRequest, connectMs: 0.875 };
+  assert.equal(millisText(connectTime(error)), '0 ms');
+  assert.equal(connectTime(error, 'microseconds'), 0.875);
+  assert.equal(connectTime({ ...failedRequest, connectMs: 0 }), 0);
+  assert.equal(connectTime(failedRequest), null);
+  assert.equal(connectTime({ ...failedRequest, connectMs: undefined }), null);
 });
 
 test('a stored screenshot gets its size from its header', () => {

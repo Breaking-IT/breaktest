@@ -13,7 +13,7 @@
   import { briefOf, comparableRun as comparable, dashboardDigest, editableRun as editable, runLine, runLines, until, type ResultsBrief, type TimeRange } from "./chat-view";
   // `onView`: what the tab shows changed (the list, a run and the range its charts are zoomed
   // to, a comparison), for the chat.
-  let {api, plan, tests, revision, onView}: {api:Backend; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
+  let {api, plan, config, tests, revision, onView}: {api:Backend; config?:string; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
   let transferring = $state(false), exporting = $state(false), transferError = $state("");
   // One imported result opens; several are listed, with a note of any file that failed.
   async function importRun() {
@@ -354,7 +354,7 @@
     {:catch e}<p class="bad">{String(e)}</p>{/await}
   {/if}
 </main>
-{#if editing.length}<EditRun {api} {plan} runs={editing} {deleting} onClose={()=>editing=[]} onSaved={saved}/>{/if}
+{#if editing.length}<EditRun {api} {plan} {config} runs={editing} {deleting} onClose={()=>editing=[]} onSaved={saved}/>{/if}
 <style>
   .actions {display:flex;gap:8px}
   .sort-header {padding:0;min-height:0;border:0;background:transparent;color:inherit;font:inherit;font-weight:inherit;text-align:inherit;cursor:pointer;white-space:nowrap}

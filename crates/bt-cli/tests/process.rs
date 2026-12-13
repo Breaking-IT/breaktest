@@ -1584,6 +1584,8 @@ fn validation_events_carry_the_variables_after_each_request_and_what_it_changed(
     };
     let long = || ("long".to_owned(), "é".repeat(2048), false);
     assert_eq!(requests[0]["rec"], "ka1");
+    // Extractor timing is confined to the editor preview.
+    assert!(requests.iter().all(|r| r.get("extractorUs").is_none()));
     // The profile's variables are there and unchanged by the request; a long value is cut.
     assert_eq!(
         variables(requests[0]),
@@ -2692,6 +2694,7 @@ fn run_metrics_and_earlier_errors_survive_the_live_detail_limit() {
         dir.path(),
         server.address(),
         r#"
+        logs.info("Starting the flow");
         await vu.get("/", {name: "Early", check: {status: 200}});
         await vu.sleep("250ms");
         for (let i = 0; i < 24; i++) vu.sample("Late", 10, false);
@@ -2751,6 +2754,19 @@ fn run_metrics_and_earlier_errors_survive_the_live_detail_limit() {
         ticks.iter().map(|t| &t["errorTypes"]).collect::<Vec<_>>()
     );
     let root = dir.path().join("results");
+    // Keep the flow's own logs, but leave request and check failures in the results.
+    let log = bt_results::log_page(&root, &id, 0).unwrap();
+    let lines = log["lines"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.as_str().unwrap().contains("[info] Starting the flow"))
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.as_str().unwrap().contains("[error] Early:"))
+    );
     let data: serde_json::Value =
         serde_json::from_str(bt_results::dashboard(&root, &id).unwrap().json()).unwrap();
     let saved = data["ticks"].as_array().unwrap();

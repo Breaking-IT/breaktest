@@ -2,7 +2,7 @@
 // transaction, which the results store keeps without a code or times, with its error, its page
 // URL and the hash of its screenshot (bt-results' `latest_errors`).
 
-import type { RunError, Screenshot } from "./backend.ts";
+import type { MetricsPrecision, RunError, Screenshot } from "./backend.ts";
 import { UNCLASSIFIED } from "./live-chart.ts";
 
 /** A failed browser transaction, not a request. */
@@ -40,6 +40,13 @@ export function reasonLine(error: Pick<RunError, "error">): string {
 /** A time in milliseconds as the details show it, `—` when there is none (a transaction's). */
 export function millisText(ms: number | null | undefined): string {
   return typeof ms === "number" && Number.isFinite(ms) ? `${ms.toLocaleString()} ms` : "—";
+}
+
+/** Live connection diagnostics keep their full precision. Truncate like stored connect times. */
+export function connectTime(error: RunError, precision: MetricsPrecision = "milliseconds"): number | null {
+  const ms = error.responseStats?.connectionMs ?? error.connectMs;
+  if (ms == null || !Number.isFinite(ms)) return null;
+  return precision === "microseconds" ? ms : Math.trunc(ms);
 }
 
 /** Width and height of a PNG, JPEG or WebP image from its first bytes. */
