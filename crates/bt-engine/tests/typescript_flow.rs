@@ -2001,8 +2001,10 @@ fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
             setup: async vu => {
                 const payload = "héllo " + vu.id;
                 const sent = await vu.udpSend({host:"datagram.test", port:PORT, bindAddress:"127.0.0.1",
-                    socketId:"same", payload, waitForResponse:false});
+                    socketId:"same", payload, waitForResponse:false, receiveBufferSize:64});
                 if (!sent.ok || sent.status !== 204) throw Error("send");
+                const ping = await vu.udpReceive({socketId:"same", timeout:"1s"});
+                if (ping.text() !== "ping") throw Error("missing first datagram");
                 const reply = await vu.udpReceive({socketId:"same", match:"éll", timeout:"1s"});
                 if (reply.text() !== payload) throw Error("text reply belongs to another VU");
             }
@@ -2229,12 +2231,13 @@ fn udp_option_values_from_test_data_fail_the_sample_not_the_script() {
         const nan = await vu.udpSend({...endpoint, port:Number(vu.vars.missing), name:"No port"});
         const bind = await vu.udpSend({...endpoint, port:9, bindAddress:"localhost", name:"Bad bind"});
         const wait = await vu.udpSend({...endpoint, port:9, timeout:"later", name:"Bad timeout"});
-        if (nan.ok || bind.ok || wait.ok) throw Error("unusable option accepted");
+        const buffer = await vu.udpSend({...endpoint, port:9, socketId:"s", receiveBufferSize:NaN, name:"Bad buffer"});
+        if (nan.ok || bind.ok || wait.ok || buffer.ok) throw Error("unusable option accepted");
     "#;
     let s = run(&js(code));
     assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
-    assert_eq!(s.errors(), 3, "{:?}", reasons(&s));
-    for name in ["No port", "Bad bind", "Bad timeout"] {
+    assert_eq!(s.errors(), 4, "{:?}", reasons(&s));
+    for name in ["No port", "Bad bind", "Bad timeout", "Bad buffer"] {
         assert_eq!(s.entries[&(Kind::Request, name.into())].errors, 1);
     }
     assert!(

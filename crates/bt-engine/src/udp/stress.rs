@@ -1,5 +1,6 @@
 //! Run in isolation with `cargo test -p bt-engine --lib udp::stress -- --ignored --nocapture`.
 //! Set BT_UDP_SECONDS for duration and BT_UDP_PER_MS for rate (zero runs unpaced).
+//! BT_UDP_BUFFER sets the number of unread datagrams. Omit it to test the default.
 //! The PID and endpoint allow independent RSS and kernel queue sampling.
 use super::*;
 
@@ -8,13 +9,17 @@ use super::*;
 async fn continuous_stream_without_receives() {
     let seconds: u64 = std::env::var("BT_UDP_SECONDS").map_or(60, |v| v.parse().unwrap());
     let per_ms: u64 = std::env::var("BT_UDP_PER_MS").map_or(20, |v| v.parse().unwrap());
+    let capacity = std::env::var("BT_UDP_BUFFER")
+        .ok()
+        .map(|value| value.parse::<usize>().unwrap());
     let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let mut op: Operation = serde_json::from_value(serde_json::json!({
         "socketId": "stream", "host": "127.0.0.1", "port": peer.local_addr().unwrap().port(),
-        "waitForResponse": false
+        "waitForResponse": false, "receiveBufferSize": capacity
     }))
     .unwrap();
     op.payload = Some(b"open".to_vec());
+    let capacity = capacity.unwrap_or(1);
     let sockets = Sockets::default();
     sockets
         .exchange(&op, &mut Transfer::default(), false)
@@ -25,7 +30,7 @@ async fn continuous_stream_without_receives() {
     let slot = sockets.0.borrow()["stream"].clone();
     let reader = slot.listening.borrow().as_ref().unwrap().dispatch.clone();
     println!(
-        "pid={} client={client} peer={} seconds={seconds} per_ms={per_ms}",
+        "pid={} client={client} peer={} seconds={seconds} per_ms={per_ms} capacity={capacity}",
         std::process::id(),
         peer.local_addr().unwrap()
     );
@@ -54,7 +59,9 @@ async fn continuous_stream_without_receives() {
         let count = reader.received();
         let last = reader.latest().unwrap();
         let sequence = u64::from_be_bytes(last[..8].try_into().unwrap());
-        println!("second={second} drained={count} latest={sequence}");
+        let buffered = reader.buffered();
+        assert_eq!(buffered, capacity.min(count as usize));
+        println!("second={second} drained={count} latest={sequence} buffered={buffered}");
         assert!(!reader.is_closed());
         assert!(count > previous, "reader stopped draining");
         previous = count;
@@ -62,7 +69,12 @@ async fn continuous_stream_without_receives() {
     let sent = sender.join().unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     let drained = reader.received();
-    println!("sent={sent} drained={drained} lost={}", sent - drained);
+    let buffered = reader.buffered();
+    assert_eq!(buffered, capacity.min(drained as usize));
+    println!(
+        "sent={sent} drained={drained} lost={} buffered={buffered}",
+        sent - drained
+    );
     let connection = slot.connected.borrow().clone().unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(20), connection.socket.peek(&mut [0]))

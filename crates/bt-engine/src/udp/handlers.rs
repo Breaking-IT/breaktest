@@ -1,7 +1,6 @@
 //! Fan out datagrams from one named socket. The foreground sampler and each
-//! callback have independent inboxes. Without callbacks only the latest idle
-//! datagram is kept for a future receive.
-use super::{Connected, refusal};
+//! callback have independent, bounded inboxes.
+use super::{Connected, MAX_BUFFER_PACKETS, buffer_limit, refusal};
 use crate::websocket::Pattern;
 use bytes::{Bytes, BytesMut};
 use futures_util::future::LocalBoxFuture;
@@ -53,13 +52,7 @@ struct Queue {
 struct Inbox {
     queue: RefCell<Queue>,
     ready: Notify,
-    /// Behave like a full socket buffer: drop the oldest datagram instead of
-    /// failing the next consumer, which may be waiting for an unrelated reply.
-    lossy: bool,
 }
-
-/// 64 full UDP datagrams fit below 4 MiB.
-const QUEUE_PACKETS: usize = 64;
 
 impl Inbox {
     fn push(&self, data: &Bytes) {
@@ -67,10 +60,7 @@ impl Inbox {
         if q.overflow || q.closed {
             return;
         }
-        if q.packets.len() == QUEUE_PACKETS && self.lossy {
-            q.packets.pop_front();
-            q.packets.push_back(data.clone());
-        } else if q.packets.len() == QUEUE_PACKETS {
+        if q.packets.len() == MAX_BUFFER_PACKETS {
             q.packets.clear();
             q.overflow = true;
         } else {
@@ -79,42 +69,53 @@ impl Inbox {
         self.ready.notify_one();
     }
 
-    /// Without handlers the queue is one replaceable datagram, plus the first
-    /// match reserved for an active receive until its future is polled again.
-    fn push_latest(&self, packet: &[u8], matcher: Option<&[u8]>) {
+    /// Keep a FIFO for delayed receives. An active receive owns the first
+    /// matching packet until it is polled, even if the FIFO overflows.
+    fn push_buffered(
+        &self,
+        packet: &[u8],
+        shared: Option<Bytes>,
+        matcher: Option<&[u8]>,
+        limit: usize,
+    ) {
         let mut q = self.queue.borrow_mut();
         #[cfg(test)]
         {
             q.received += 1;
-            assert!(q.packets.len() <= if matcher.is_some() { 2 } else { 1 });
         }
         if let Some(needle) = matcher
             && q.packets.is_empty()
         {
             if memchr::memmem::find(packet, needle).is_some() {
-                q.packets.push_back(Bytes::copy_from_slice(packet));
+                q.packets
+                    .push_back(shared.unwrap_or_else(|| Bytes::copy_from_slice(packet)));
                 self.ready.notify_one();
             }
             return;
         }
-
-        // Leave the reserved match at the front. Reuse the replaceable
-        // packet's allocation on streams of unsolicited updates.
         let reserved = usize::from(matcher.is_some());
-        let mut buffer = q
-            .packets
-            .remove(reserved)
-            .and_then(|old| old.try_into_mut().ok())
-            .filter(|buffer| buffer.capacity() >= packet.len())
-            .unwrap_or_else(|| BytesMut::with_capacity(packet.len()));
-        buffer.clear();
-        buffer.extend_from_slice(packet);
-        q.packets.push_back(buffer.freeze());
+        let oldest = if q.packets.len() == limit + reserved {
+            q.packets.remove(reserved)
+        } else {
+            None
+        };
+        // Share storage with callbacks, or recycle the evicted packet's buffer.
+        let data = shared.unwrap_or_else(|| {
+            let mut buffer = oldest
+                .and_then(|old| old.try_into_mut().ok())
+                .filter(|buffer| buffer.capacity() >= packet.len())
+                .unwrap_or_else(|| BytesMut::with_capacity(packet.len()));
+            buffer.clear();
+            buffer.extend_from_slice(packet);
+            buffer.freeze()
+        });
+        q.packets.push_back(data);
+        debug_assert!(q.packets.len() <= limit + reserved);
     }
 
-    fn keep_latest(&self) {
+    fn trim(&self, limit: usize) {
         let mut q = self.queue.borrow_mut();
-        let older = q.packets.len().saturating_sub(1);
+        let older = q.packets.len().saturating_sub(limit);
         q.packets.drain(..older);
     }
 
@@ -185,12 +186,17 @@ impl Handlers {
 
 pub(super) struct Dispatch {
     foreground: Inbox,
+    receive_buffer_size: Option<usize>,
     waiting_for_reply: Cell<bool>,
     matcher: RefCell<Option<Vec<u8>>>,
     handlers: RefCell<Option<Rc<Handlers>>>,
 }
 
 impl Dispatch {
+    fn limit(&self) -> usize {
+        buffer_limit(self.receive_buffer_size, self.handlers.borrow().is_some())
+    }
+
     pub fn handlers(&self) -> Option<Rc<Handlers>> {
         self.handlers.borrow().clone()
     }
@@ -205,7 +211,12 @@ impl Dispatch {
                 inbox.close();
             }
         }
-        self.foreground.keep_latest();
+        self.foreground.trim(self.limit());
+    }
+
+    #[cfg(test)]
+    pub fn buffered(&self) -> usize {
+        self.foreground.queue.borrow().packets.len()
     }
 
     #[cfg(test)]
@@ -236,7 +247,7 @@ impl Dispatch {
                 self.0.waiting_for_reply.set(false);
                 // Cancellation can leave a reserved match or a refusal behind.
                 if self.0.matcher.take().is_some() {
-                    self.0.foreground.keep_latest();
+                    self.0.foreground.trim(self.0.limit());
                 }
                 let mut queue = self.0.foreground.queue.borrow_mut();
                 if queue.error.as_ref().is_some_and(refusal) {
@@ -247,40 +258,36 @@ impl Dispatch {
         self.waiting_for_reply.set(reply);
         let _reset = Reset(self);
         let finder = memchr::memmem::Finder::new(needle);
-        if self.handlers.borrow().is_none() {
-            if let Some(packet) = self.foreground.queue.borrow_mut().packets.pop_front()
-                && finder.find(&packet).is_some()
-            {
+        // Drain nonmatches before installing the matcher. There is no await
+        // between checking the backlog and arming the reader.
+        while let Some(packet) = self.foreground.queue.borrow_mut().packets.pop_front() {
+            if finder.find(&packet).is_some() {
                 return Ok(packet);
             }
-            self.matcher.replace(Some(needle.to_vec()));
-            return self
-                .foreground
-                .next()
-                .await?
-                .ok_or_else(|| io::Error::other("UDP socket closed"));
         }
-        while let Some(data) = self.foreground.next().await? {
-            if finder.find(&data).is_some() {
-                return Ok(data);
-            }
-        }
-        Err(io::Error::other("UDP socket closed"))
+        self.matcher.replace(Some(needle.to_vec()));
+        self.foreground
+            .next()
+            .await?
+            .ok_or_else(|| io::Error::other("UDP socket closed"))
     }
 
     fn push(&self, packet: &[u8]) {
-        if let Some(handlers) = self.handlers.borrow().as_ref() {
-            let packet = Bytes::copy_from_slice(packet);
-            self.foreground.push(&packet);
+        let shared = self.handlers.borrow().as_ref().map(|handlers| {
+            let data = Bytes::copy_from_slice(packet);
             for (filter, inbox) in &handlers.entries {
-                if filter.accepts(&packet) {
-                    inbox.push(&packet);
+                if filter.accepts(packet) {
+                    inbox.push(&data);
                 }
             }
-        } else {
-            self.foreground
-                .push_latest(packet, self.matcher.borrow().as_deref());
-        }
+            data
+        });
+        self.foreground.push_buffered(
+            packet,
+            shared,
+            self.matcher.borrow().as_deref(),
+            self.limit(),
+        );
     }
 
     fn close(&self) {
@@ -323,12 +330,10 @@ impl Drop for Reader {
 }
 
 impl Listening {
-    pub fn new(connection: &Rc<Connected>) -> Self {
+    pub fn new(connection: &Rc<Connected>, receive_buffer_size: Option<usize>) -> Self {
         let dispatch = Rc::new(Dispatch {
-            foreground: Inbox {
-                lossy: true,
-                ..Inbox::default()
-            },
+            foreground: Inbox::default(),
+            receive_buffer_size,
             waiting_for_reply: Cell::new(false),
             matcher: RefCell::default(),
             handlers: RefCell::default(),

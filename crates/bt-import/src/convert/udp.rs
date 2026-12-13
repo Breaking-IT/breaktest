@@ -2,11 +2,37 @@
 use super::*;
 
 impl Converter<'_> {
+    /// A receiver may be nested or called through a module after the socket opens.
+    /// Scan first so the opening send already has room for a burst of replies.
+    pub(super) fn udp_receivers(&self, root: &Element) -> std::collections::BTreeSet<String> {
+        let mut ids = std::collections::BTreeSet::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut pending = vec![root];
+        while let Some(element) = pending.pop() {
+            if !element.enabled {
+                continue;
+            }
+            if element.class == "UDPReceiverSampler"
+                && let Some(id) = element.given("socket_id")
+            {
+                ids.insert(id.trim().to_owned());
+            }
+            if element.class == "ModuleController"
+                && let [(path, target)] = self.module_candidates(element).as_slice()
+                && visited.insert(path.clone())
+            {
+                pending.push(*target);
+            }
+            pending.extend(&element.children);
+        }
+        ids
+    }
+
     pub(super) fn udp(&mut self, element: &Element, outer: &Scope) -> Vec<Value> {
         let receive = element.class == "UDPReceiverSampler";
         let host = element.given("hostname");
         let port = element.given("port");
-        let socket = element.given("socket_id");
+        let socket = element.given("socket_id").map(str::trim);
         let codec = element.text("encodeclass").rsplit('.').next().unwrap_or("");
         let hex = matches!(codec, "HexStringUDPDecoder" | "HexStringUDPTrafficCodec");
         let mut scope = outer.clone();
@@ -41,6 +67,9 @@ impl Converter<'_> {
         let mut options = json!({"name": text(&element.name)});
         if let Some(id) = socket {
             options["socketId"] = text(id).into();
+            if !receive && scope.udp_receivers.contains(id) {
+                options["receiveBufferSize"] = 64.into();
+            }
         }
         if let Some(timeout) = millis(element.given("timeout").unwrap_or("1000")) {
             options["timeout"] = timeout.into();

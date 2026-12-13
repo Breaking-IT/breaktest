@@ -23,6 +23,12 @@ const MAX_V6: usize = 65_527;
 /// Named sockets one VU may hold open. Sockets live until the VU ends, so a script
 /// that keeps opening new IDs fails here instead of exhausting the process's descriptors.
 const MAX_OPEN: usize = 64;
+/// At most 4 MiB of unread payloads per queue, even with full IPv6 datagrams.
+const MAX_BUFFER_PACKETS: usize = 64;
+
+fn buffer_limit(configured: Option<usize>, has_handlers: bool) -> usize {
+    configured.unwrap_or(if has_handlers { MAX_BUFFER_PACKETS } else { 1 })
+}
 
 #[derive(serde::Deserialize)]
 #[serde(from = "Options")]
@@ -36,6 +42,7 @@ pub struct Operation {
     port: Option<u16>,
     bind_address: Option<IpAddr>,
     bind_port: Option<u16>,
+    receive_buffer_size: Option<usize>,
     timeout: Option<Duration>,
     wait_for_response: Option<bool>,
     response: ResponseBody,
@@ -64,6 +71,7 @@ struct Options {
     port: Option<serde_json::Value>,
     bind_address: Option<serde_json::Value>,
     bind_port: Option<serde_json::Value>,
+    receive_buffer_size: Option<serde_json::Value>,
     timeout: Option<serde_json::Value>,
     wait_for_response: Option<bool>,
     #[serde(default)]
@@ -99,6 +107,19 @@ impl From<Options> for Operation {
                 )));
             }
         }
+        let receive_buffer_size = o.receive_buffer_size.and_then(|value| {
+            let size = value
+                .as_u64()
+                .filter(|n| (1..=MAX_BUFFER_PACKETS as u64).contains(n));
+            if size.is_none() {
+                checked(Err(format!(
+                    "receiveBufferSize must be an integer from 1 to {MAX_BUFFER_PACKETS}, got {value}"
+                )));
+            } else if o.socket_id.is_none() {
+                checked(Err("receiveBufferSize requires a socketId".into()));
+            }
+            size.map(|n| n as usize)
+        });
         let bind_address = o.bind_address.and_then(|value| {
             let ip = value.as_str().and_then(|text| text.parse().ok());
             if ip.is_none() {
@@ -127,6 +148,7 @@ impl From<Options> for Operation {
             port,
             bind_address,
             bind_port,
+            receive_buffer_size,
             timeout,
             wait_for_response: o.wait_for_response,
             response: o.response,
@@ -506,6 +528,8 @@ struct Slot {
     operation: Mutex<()>,
     connected: RefCell<Option<Rc<Connected>>>,
     listening: RefCell<Option<Listening>>,
+    // Keep the opening setting through reader restarts and address fallback.
+    receive_buffer_size: Cell<Option<usize>>,
 }
 
 impl Slot {
@@ -694,6 +718,17 @@ impl Sockets {
         let mut connection = match existing {
             Some(connection) => {
                 connection.check(op)?;
+                if let Some(size) = op.receive_buffer_size {
+                    let current = buffer_limit(
+                        lease.slot.receive_buffer_size.get(),
+                        registration.is_some() || lease.slot.handlers().is_some(),
+                    );
+                    if size != current {
+                        return Err(io::Error::other(format!(
+                            "UDP socket already has receiveBufferSize {current}, got {size}"
+                        )));
+                    }
+                }
                 connection
             }
             None => {
@@ -701,6 +736,7 @@ impl Sockets {
                     .await
                     .map_err(|_| late("UDP socket could not be opened before the timeout"))??;
                 let opened = Rc::new(opened);
+                lease.slot.receive_buffer_size.set(op.receive_buffer_size);
                 lease.slot.connected.replace(Some(opened.clone()));
                 opened
             }
@@ -708,7 +744,9 @@ impl Sockets {
         lease.close = op.close_socket;
         let dispatch = if id.is_some() {
             let mut listening = lease.slot.listening.borrow_mut();
-            let listener = listening.get_or_insert_with(|| Listening::new(&connection));
+            let listener = listening.get_or_insert_with(|| {
+                Listening::new(&connection, lease.slot.receive_buffer_size.get())
+            });
             if let Some(handlers) = registration {
                 listener.dispatch.register(handlers);
                 lease.registering = true;
@@ -920,6 +958,71 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn buffered_receives_drop_oldest_and_consume_matches_in_order() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for handlers in [false, true] {
+            let sockets = Sockets::default();
+            let mut transfer = Transfer::default();
+            let mut options = serde_json::json!({"socketId":"s", "host":"127.0.0.1",
+                "port":server.local_addr().unwrap().port(), "waitForResponse":false,
+                "receiveBufferSize":4});
+            if handlers {
+                options["generation"] = 1.into();
+                options["handlers"] = serde_json::json!([{"contains":"update"}]);
+            }
+            let open = operation(options, Some("open"));
+            sockets.exchange(&open, &mut transfer, false).await.unwrap();
+            let (_, client) = server.recv_from(&mut [0; 4]).await.unwrap();
+            let reader = sockets.0.borrow()["s"]
+                .listening
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .dispatch
+                .clone();
+            for message in ["update0", "update1", "noise", "update2", "update3"] {
+                server.send_to(message.as_bytes(), client).await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while reader.received() < 5 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(reader.buffered(), 4);
+            if handlers {
+                assert_eq!(
+                    sockets.next_match("s", 1, 0).await.unwrap().unwrap(),
+                    "update0"
+                );
+            }
+            // A conflicting send must leave the buffered replies intact.
+            let conflict = operation(
+                serde_json::json!({"socketId":"s","receiveBufferSize":2}),
+                Some("bad"),
+            );
+            let error = sockets
+                .exchange(&conflict, &mut transfer, false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("receiveBufferSize"));
+            let mut receive =
+                operation(serde_json::json!({"socketId":"s","timeout":"100ms"}), None);
+            for expected in ["update1", "update2", "update3"] {
+                let packet = sockets
+                    .exchange(&receive, &mut transfer, false)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(packet.body.unwrap(), expected);
+                receive.matcher = Some(b"update".to_vec());
+            }
+            assert_eq!(reader.buffered(), 0);
+        }
     }
 
     #[tokio::test]
@@ -1505,6 +1608,22 @@ mod tests {
     #[tokio::test]
     async fn unusable_option_values_fail_the_operation_and_name_the_value() {
         for (options, part) in [
+            (
+                serde_json::json!({"socketId":"s","receiveBufferSize":0}),
+                "receiveBufferSize",
+            ),
+            (
+                serde_json::json!({"socketId":"s","receiveBufferSize":1.5}),
+                "receiveBufferSize",
+            ),
+            (
+                serde_json::json!({"socketId":"s","receiveBufferSize":65}),
+                "receiveBufferSize",
+            ),
+            (
+                serde_json::json!({"receiveBufferSize":1}),
+                "requires a socketId",
+            ),
             (
                 serde_json::json!({"host": "127.0.0.1", "port": "NaN"}),
                 "port must be an integer from 1 to 65535, got \"NaN\"",

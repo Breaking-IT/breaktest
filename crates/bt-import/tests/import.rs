@@ -970,6 +970,31 @@ fn imported_dummy_records_the_configured_measurement_without_sleeping() {
 }
 
 #[test]
+fn udp_receive_buffer_is_scoped_to_the_enabled_receiver_and_its_thread_group() {
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testname="UDP"/><hashTree>
+<TestFragmentController testname="Read"/><hashTree>
+<UDPReceiverSampler testname="Reply"><stringProp name="socket_id"> target </stringProp></UDPReceiverSampler><hashTree/>
+</hashTree>
+<ThreadGroup testname="Users"/><hashTree>
+<UDPSampler testname="Open"><stringProp name="socket_id">target</stringProp></UDPSampler><hashTree/>
+<UDPSampler testname="Other"><stringProp name="socket_id">other</stringProp></UDPSampler><hashTree/>
+<UDPReceiverSampler testname="Off" enabled="false"><stringProp name="socket_id">other</stringProp></UDPReceiverSampler><hashTree/>
+<ModuleController testname="Get reply"><collectionProp name="ModuleController.node_path"><stringProp name="0">Read</stringProp></collectionProp></ModuleController><hashTree/>
+</hashTree>
+<ThreadGroup testname="Send only"/><hashTree>
+<UDPSampler testname="Independent"><stringProp name="socket_id">target</stringProp></UDPSampler><hashTree/>
+</hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let imported = bt_import::convert(&source, None, "udp");
+    let flows = &imported.plan["flows"];
+    let open = &flows["users"]["steps"][0]["udpSend"]["options"];
+    assert_eq!(open["socketId"], "target");
+    assert_eq!(open["receiveBufferSize"], 64);
+    let ts = common::typescript(&imported.plan);
+    assert_eq!(ts.matches("receiveBufferSize: 64").count(), 1, "{ts}");
+}
+
+#[test]
 fn udp_samplers_emit_socket_options_binary_payloads_and_receive_steps() {
     let xml = r#"<jmeterTestPlan><hashTree><TestPlan testname="UDP"/><hashTree>
 <ThreadGroup testname="Users"/><hashTree>
@@ -991,6 +1016,7 @@ fn udp_samplers_emit_socket_options_binary_payloads_and_receive_steps() {
     let ts = common::typescript(&imported.plan);
     assert_eq!(ts.matches("await vu.udpSend(").count(), 2);
     assert_eq!(ts.matches("await vu.udpReceive(").count(), 1);
+    assert_eq!(ts.matches("receiveBufferSize: 64").count(), 2, "{ts}");
     for option in [
         "host: vu.vars.host",
         "port: Number(vu.vars.port)",
