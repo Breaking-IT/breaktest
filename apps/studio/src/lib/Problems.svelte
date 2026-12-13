@@ -2,8 +2,12 @@
   import type { Diagnostic } from "./backend.ts";
   import { problemKey } from "./problems.ts";
 
-  let { active, ignored, last, fileLabel, onGo, onIgnore, onRestore, onClose }: {
+  let { active, ignored, confirmed, accepted, onConfirm, onAccept, last, fileLabel, onGo, onIgnore, onRestore, onClose }: {
     active: Diagnostic[];
+    confirmed: string[];
+    accepted: string[];
+    onConfirm: (problem: Diagnostic) => void;
+    onAccept: (problem: Diagnostic) => void;
     ignored: Diagnostic[];
     last: string | null;
     fileLabel: (file: string) => string;
@@ -33,7 +37,7 @@
     {/if}
     {#if ignored.length}
       <details>
-        <summary>Ignored ({ignored.length})</summary>
+        <summary>{ignored.some(p => p.code === "slow-extractor" && accepted.includes(problemKey(p))) ? "Ignored or accepted" : "Ignored"} ({ignored.length})</summary>
         {#if ignored.some(problem => problem.severity === "error")}
           <p class="dim">Ignored errors can still prevent a run or validation.</p>
         {/if}
@@ -54,7 +58,16 @@
             <small class="dim">{fileLabel(problem.file)}{problem.line ? `:${problem.line}${problem.column ? `:${problem.column}` : ""}` : ""}</small>
           </span>
         </button>
-        <button onclick={() => isIgnored ? onRestore(problem) : onIgnore(problem)} aria-label={`${isIgnored ? "Restore" : "Ignore"}: ${problem.message}`}>{isIgnored ? "Restore" : "Ignore"}</button>
+        {#if problem.code === "slow-extractor"}
+          {@const reviewed = confirmed.includes(problemKey(problem))}
+          {#if !isIgnored}
+            <button aria-pressed={reviewed} title="Mark as reviewed and keep this warning visible" onclick={() => onConfirm(problem)}>{reviewed ? "Confirmed" : "Confirm"}</button>
+            <button title="Accept this cost for this project until restored" onclick={() => onAccept(problem)}>Accept</button>
+          {:else if accepted.includes(problemKey(problem))}
+            <small class="dim">Accepted</small>
+          {/if}
+        {/if}
+        <button title={!isIgnored && problem.code === "slow-extractor" ? "Hide until this project is reopened" : undefined} onclick={() => isIgnored ? onRestore(problem) : onIgnore(problem)} aria-label={`${isIgnored ? "Restore" : "Ignore"}: ${problem.message}`}>{isIgnored ? "Restore" : "Ignore"}</button>
       </li>
     {/each}
   </ul>

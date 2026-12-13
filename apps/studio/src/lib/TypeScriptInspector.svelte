@@ -183,7 +183,7 @@
     if (!node || node.kind !== "request" || !current || !validationSamples.length) return null;
     const id = (node as TypeScriptNode).rec;
     const { start, end } = spanOf(node);
-    return lastSampleFor(validationSamples, id ? { id } : { span: { start: bytes(start), end: bytes(end) } });
+    return lastSampleFor(validationSamples, id ? { id } : { span: { file: node.file || planPath.split(/[\\/]/).at(-1), start: bytes(start), end: bytes(end) } });
   });
   // Later requests that send an extracted value, and the edit that sends the variable instead.
   const literals = literalAccess(() => text, (next) => onEdit(next), (current, literal) => (node ? tsLiteralUses(current, node, literal) : []), (current_, literal, name, index) => {

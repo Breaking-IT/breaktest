@@ -2,7 +2,7 @@ import type { Diagnostic } from "./backend.ts";
 
 // Include the location so ignoring one occurrence does not hide matching messages elsewhere.
 export const problemKey = (problem: Diagnostic) => JSON.stringify([
-  problem.file, problem.line, problem.column, problem.path, problem.severity, problem.code, problem.message,
+  problem.file, problem.line, problem.column, problem.path, problem.severity, problem.code, problem.code === "slow-extractor" ? null : problem.message,
 ]);
 
 function storageKey(project: string) {

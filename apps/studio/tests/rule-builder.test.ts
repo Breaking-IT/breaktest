@@ -418,3 +418,53 @@ test('later authentication fields can use the extracted value', () => {
   const edit = tsUseVariable(text, text, requestNode(text, 0), 'ticket', 'password');
   assert.ok(edit.text.includes('password:vu.vars.password'));
 });
+
+import { batchTimeUs, extractionLabel, extractionProblem, slowExtraction, timedExtractor } from '../src/lib/extractor-timing.ts';
+import { problemKey } from '../src/lib/problems.ts';
+
+test('a clock stepping in 2 ms ticks does not make fast extractors look slow', () => {
+  let micros = 0;
+  const us = batchTimeUs(() => { micros += 10; }, () => Math.floor(micros / 2000) * 2);
+  assert.equal(us, 10);
+  assert.equal(slowExtraction({us:1000}), false);
+  assert.equal(slowExtraction({us:1000.001}), true);
+  assert.equal(extractionLabel({us:0.416}), 'Preview · 0.42 µs');
+  assert.equal(timedExtractor('x', {regex: '('}, json).measure, undefined);
+});
+
+test('time the local match and the edited pattern on the same recorded body', () => {
+  const token = 'CfDJ8' + 'a_b-9'.repeat(30);
+  const response = {...json,body:JSON.stringify(token)};
+  const saved = timedExtractor('token', {regex:'CfDJ8[A-Za-z0-9_-]+'}, response);
+  assert.equal(saved.value, token);
+  assert.ok(saved.measure!() > 0);
+  const draft = timedExtractor('token', {regex:'CfDJ8([a-z]+)'}, response);
+  assert.equal(draft.value, 'a');
+  assert.ok(draft.measure!() > 0);
+  assert.equal(saved.value, token);
+  const missing = timedExtractor('token', {regex:'absent'}, response);
+  assert.ok(missing.problem);
+  assert.ok(missing.measure!() > 0);
+  assert.equal(timedExtractor('token', {regex:'token'}, {...response,body:null}).measure, undefined);
+});
+
+test('a validation response is timed locally even with old engine timing data', () => {
+  const sample = {status:200, ms:77, received:100, url:null, requestHeaders:null, responseHeaders:null,
+    responseBody: JSON_BODY, extractorUs: { csrf: 1600 }};
+  const response = responseFromSample(sample);
+  const preview = timedExtractor('csrf', {jsonpath: '$.csrf'}, response);
+  assert.equal(preview.value, 't-0a11');
+  assert.ok(preview.measure!() > 0);
+  assert.ok(!('extractorUs' in response));
+  const item = {...sample,kind:'request', sourcePath:['@ts','first.ts','1','8']};
+  assert.equal(lastSampleFor([item], {span:{file:'second.ts',start:1,end:8}}),null);
+});
+
+test('reviewing a slow extractor survives timing changes and is scoped to the request and variable', () => {
+  const request = {path:['flow','1'], line:2, kind:'request', label:'Example', detail:'', children:[]};
+  const key = (us:number, name='csrf', node=request) =>
+    problemKey(extractionProblem(node, 'flow.ts', name, {us}));
+  assert.equal(key(1200), key(2800));
+  assert.notEqual(key(1200), key(1200,'id'));
+  assert.notEqual(key(1200), key(1200,'csrf',{...request,path:['flow','2']}));
+});
