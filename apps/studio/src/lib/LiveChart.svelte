@@ -93,13 +93,14 @@
       };
     },
   });
-  let previous: {time:number; end:number; hasSample:boolean; startMs:number; live:boolean} | undefined;
+  let previous: {time:number; end:number; startMs:number} | undefined;
   $effect.pre(() => {
     const live = running && !zoom && !prefersReducedMotion.current;
-    const duration = live && previous?.live && previous.startMs === startMs && previous.hasSample
+    // Empty buckets still advance the axis. Only the values need samples to interpolate.
+    const duration = live && previous && previous.startMs === startMs
       && reportedEnd > previous.end && latest >= previous.time && (times.at(-2) ?? 0) <= previous.time
       ? Math.min(1000, (reportedEnd-previous.end)*1000) : 0;
-    previous = {time:latest, end:reportedEnd, hasSample:times.length > 0 && series.some(s => s.values.at(-1) != null), startMs, live};
+    previous = live && times.length ? {time:latest, end:reportedEnd, startMs} : undefined;
     const values = new Map(series.map(s => [s.name, s.values.at(-1)]));
     void endpoint.set({time:latest, values}, {duration});
   });
