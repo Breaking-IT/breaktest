@@ -9,6 +9,20 @@ export const THROUGHPUT_UNITS: readonly ThroughputUnit[] = ["KiB/s", "MiB/s", "G
 export const isThroughputUnit = (unit: Unit): unit is ThroughputUnit => (THROUGHPUT_UNITS as readonly Unit[]).includes(unit);
 export type Series = { times?:number[]; name: string; displayName?: string; description?: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
 
+/** Samples with no line on either side. The live endpoint has its own moving marker. */
+export function isolatedPoints(series: Series, times: number[]) {
+  const { values } = series;
+  const points: { time: number; value: number }[] = [];
+  const end = series.times ? values.length : values.length - 1;
+  for (let i = 0; i < end; i++) {
+    const value = values[i];
+    if (value != null && values[i-1] == null && values[i+1] == null) {
+      points.push({ time: (series.times ?? times)[i], value });
+    }
+  }
+  return points;
+}
+
 /** The unit for throughput series measured in KiB/s whose highest value is `peakKiB`: in bytes
  *  or bits, the largest of Ki, Mi and Gi in which that value is at least 1, switching up once
  *  it reaches 1,000 of the smaller unit (so an axis never reads "1,000,000"). `factor` takes a

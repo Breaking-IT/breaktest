@@ -5,7 +5,7 @@
   import { sharedCrosshair, type createChartCursor } from "./chart-crosshair";
   import { ChartScale } from "./chart-scale";
   import ChartClock from "./ChartClock.svelte";
-  import { formatChartMetric, inThroughputUnit, niceStep, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
+  import { formatChartMetric, inThroughputUnit, isolatedPoints, niceStep, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
   import { axisForClick, fromTimestamp, roundValue } from "./annotation-graphs";
   import type { Annotation } from "./backend";
@@ -365,15 +365,6 @@
       el.hidePopover();
     }};
   }
-  function isolatedPoints(s:Series) {
-    let path = "";
-    for (let i=0; i<s.values.length; i++) {
-      const value = s.values[i];
-      if (value == null || s.values[i-1] != null || s.values[i+1] != null || (!s.times && i === s.values.length-1)) continue;
-      path += "M"+measuredX(s.times?.[i] ?? times[i]).toFixed(2)+" "+value+"h0";
-    }
-    return path;
-  }
   function path(s:Series) {
     let start = true, d = "";
     s.values.forEach((v,i) => {
@@ -382,7 +373,6 @@
       const x = measuredX(s.times?.[i] ?? times[i]).toFixed(2);
       if (!start && s.comparison && s.unit === "VU") d += "H" + x + "V" + v;
       else d += (start ? "M" : "L") + x + " " + v;
-      if (start) d += "h0";
       start = false;
     });
     return d;
@@ -456,7 +446,6 @@
               {#if value!=null && value>0 && (stacked || i < times.length-1)}<rect x={from+0.5} y={stack.offsets.get(row.name)?.[i] ?? 0} width={Math.max(.6,to-from-1)} height={value} fill={row.color}/>{/if}
             {/each}
           {:else}
-          <path d={isolatedPoints(row)} fill="none" stroke={row.color} stroke-width="2.8" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
           <path d={path(row)} fill="none" stroke={row.color} stroke-width="1.6" stroke-dasharray={row.comparison?.side === 1 ? "5 4" : undefined} vector-effect="non-scaling-stroke" stroke-linecap="round"/>
           {/if}
           </g>
@@ -464,6 +453,11 @@
       {/each}
       </g>
       {#each plotRows as row (row.name)}
+        {#if row.unit !== "errors" && visible(group(row))}
+          {#each isolatedPoints(row, times) as point}
+            <circle cx={x(point.time)} cy={y(point.value,row.unit)} r="2.8" fill={row.color}/>
+          {/each}
+        {/if}
         {@const last = endpoint.current.values.get(row.name)}
         {@const prior = row.values.at(-2)}
         {@const before = times.at(-2)}
