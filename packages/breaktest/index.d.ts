@@ -671,7 +671,10 @@ declare module "breaktest" {
         /** Reserve a local socket before sending. Supply host and port on the first udpSend. */
         udpBind(options: UdpBindOptions): Promise<UdpBinding>;
         /** Release an idle named socket, even before its first send. Safe to repeat. */
-        udpClose(options: { socketId: string }): Promise<void>;
+        udpClose(options: {
+            /** ID of the UDP socket to release for this VU. */
+            socketId: string;
+        }): Promise<void>;
         /** Send one UDP datagram and optionally wait for a matching response. */
         udpSend(options: UdpSendOptions<S>): Promise<Response>;
         /** Check buffered datagrams in arrival order, then wait for the first match.
