@@ -33,7 +33,6 @@ bt-check = { path = "crates/bt-check" }
 bt-codegen = { path = "crates/bt-codegen" }
 bt-engine = { path = "crates/bt-engine" }
 bt-import = { path = "crates/bt-import" }
-# Vendored results database; its source is not edited here.
 bt-local-db = { path = "crates/bt-local-db" }
 bt-plan = { path = "crates/bt-plan" }
 bt-recorder = { path = "crates/bt-recorder" }
@@ -107,7 +106,7 @@ opt-level = 3
 strip = "symbols"
 lto = "thin"
 codegen-units = 1
-# The embedded Enterprise service catches decoding and storage failures at its request boundary.
+# The embedded BreakTest DB engine catches decoding and storage failures at its request boundary.
 panic = "unwind"
 
 # Keep debug builds small: every worktree gets its own target/, and full

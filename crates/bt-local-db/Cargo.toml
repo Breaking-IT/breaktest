@@ -2,37 +2,14 @@
 name = "bt-local-db"
 version.workspace = true
 edition.workspace = true
-publish = false
-autobins = false
-
-[lib]
-path = "upstream/main.rs"
-doctest = false
-
-[lints.rust]
-dead_code = "allow"
-deprecated = "allow"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("experiments", "histogram-bench"))'] }
-
-# Vendored code: workspace `clippy -- -D warnings` must not fail on it.
-[lints.clippy]
-all = "allow"
+publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
-base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-num-bigint = "0.5.1"
-num-traits = "0.2.19"
-serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
-sha2 = "0.10.9"
-zstd = "0.13.3"
-hex = "0.4"
-hmac = "0.12"
-libc = "0.2.191"
-bigdecimal = "0.4.11"
+# Match Enterprise's BREAKTEST_DB_SOURCE_COMMIT. Studio and CLI need only the embedded engine.
+breaktest-db = { git = "https://github.com/Breaking-IT/breaktest-db.git", rev = "5b1051ac8b9411ec703fa345924918228e0b7c6c", default-features = false }
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_Security"] }
-
-[dev-dependencies]
-serde_json = { version = "1", features = ["preserve_order"] }
+[lints]
+workspace = true
