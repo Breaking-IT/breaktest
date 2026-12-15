@@ -430,6 +430,22 @@ declare module "breaktest" {
         match?: WsMatch;
     }
     export type UdpData = string | ArrayBuffer | ArrayBufferView;
+    export interface UdpBindOptions {
+        /** Unused socket ID within this VU. */
+        socketId: string;
+        /** Local IP address. Defaults to 0.0.0.0. Use :: for IPv6. */
+        bindAddress?: string;
+        /** Local port. Omit or pass zero for OS allocation. */
+        bindPort?: number;
+        /** Inclusive range of allowed ports. Requires bindPort omitted or zero. */
+        portRange?: readonly [number, number];
+    }
+    export interface UdpBinding {
+        /** Bound IP address, which may be a wildcard. */
+        localAddress: string;
+        /** Actual port held until the socket closes. */
+        localPort: number;
+    }
     interface UdpOptions {
         /** Record the request sample always (default), only on failure, or never. */
         report?: "always" | "onError" | "never";
@@ -652,6 +668,10 @@ declare module "breaktest" {
         wsReceive(options: WsReceiveOptions): Promise<Response>;
         /** Complete the close handshake and release this socket ID. */
         wsClose(options: WsOptions): Promise<Response>;
+        /** Reserve a local socket before sending. Supply host and port on the first udpSend. */
+        udpBind(options: UdpBindOptions): Promise<UdpBinding>;
+        /** Release an idle named socket, even before its first send. Safe to repeat. */
+        udpClose(options: { socketId: string }): Promise<void>;
         /** Send one UDP datagram and optionally wait for a matching response. */
         udpSend(options: UdpSendOptions<S>): Promise<Response>;
         /** Check buffered datagrams in arrival order, then wait for the first match.

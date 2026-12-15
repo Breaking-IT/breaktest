@@ -1,4 +1,4 @@
-//! Connected UDP sockets owned by a single virtual user.
+//! Named and connected UDP sockets owned by a single virtual user.
 mod handlers;
 #[cfg(test)]
 mod stress;
@@ -225,7 +225,12 @@ fn refusal(error: &io::Error) -> bool {
 }
 
 impl Connected {
-    async fn open(op: &Operation, settings: &HttpSettings, dns: &DnsCache) -> io::Result<Self> {
+    async fn open(
+        op: &Operation,
+        settings: &HttpSettings,
+        dns: &DnsCache,
+        slot: &Slot,
+    ) -> io::Result<Self> {
         let (Some(host), Some(port)) = (&op.host, op.port) else {
             return Err(io::Error::other(format!(
                 "UDP socket {:?} is not open; supply host and port to open it",
@@ -241,15 +246,43 @@ impl Connected {
             .hosts
             .get(&host.to_ascii_lowercase())
             .unwrap_or(host);
-        let peers = dns
+        let bound = slot.bound.borrow().clone();
+        let local = bound.as_ref().map(|s| s.local_addr()).transpose()?;
+        if let Some(addr) = local
+            && (op.bind_address.is_some_and(|ip| ip != addr.ip())
+                || op.bind_port.is_some_and(|port| port != addr.port()))
+        {
+            return Err(io::Error::other(
+                "UDP socket ID already has different bind settings",
+            ));
+        }
+        let family = local.map(|addr| addr.ip()).or(op.bind_address);
+        let peers: Vec<_> = dns
             .lookup(target, port, settings)
             .await?
             .into_iter()
-            .filter(|peer| {
-                op.bind_address
-                    .is_none_or(|ip| ip.is_ipv4() == peer.is_ipv4())
-            })
+            .filter(|peer| family.is_none_or(|ip| ip.is_ipv4() == peer.is_ipv4()))
             .collect();
+        if let (Some(socket), Some(bind)) = (bound, local) {
+            // Keep the reservation in the slot across DNS, errors and cancellation.
+            // Never reopen an advertised socket for address fallback.
+            let peer = peers.first().copied().ok_or_else(|| {
+                io::Error::other("no remote address matches the UDP bind address family")
+            })?;
+            #[cfg(target_os = "linux")]
+            allow_fragmentation(&socket, peer)?;
+            socket.connect(peer).await?;
+            slot.bound.take();
+            return Ok(Self {
+                socket: Rc::into_inner(socket).expect("exclusive UDP open"),
+                host: host.clone(),
+                peer,
+                bind,
+                rest: Vec::new(),
+                answered: Cell::new(false),
+                refused: Cell::new(false),
+            });
+        }
         Self::connect(
             host.clone(),
             op.bind_address,
@@ -526,6 +559,7 @@ struct Slot {
     // Opening, consuming replies and closing are exclusive. A send-only sampler
     // may write to an already-open socket while a receiver waits on it.
     operation: Mutex<()>,
+    bound: RefCell<Option<Rc<UdpSocket>>>,
     connected: RefCell<Option<Rc<Connected>>>,
     listening: RefCell<Option<Listening>>,
     // Keep the opening setting through reader restarts and address fallback.
@@ -577,6 +611,7 @@ impl Drop for Lease<'_> {
         if let Some(id) = self.id
             && Rc::strong_count(&self.slot) == 2
             && self.slot.connected.borrow().is_none()
+            && self.slot.bound.borrow().is_none()
         {
             self.sockets.0.borrow_mut().remove(id);
         }
@@ -589,7 +624,93 @@ pub(crate) struct Transfer {
     pub peer: Option<SocketAddr>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Control {
+    Bind {
+        socket_id: String,
+        bind_address: Option<IpAddr>,
+        #[serde(default)]
+        bind_port: u16,
+        port_range: Option<[u16; 2]>,
+    },
+    Close {
+        socket_id: String,
+    },
+}
+
 impl Sockets {
+    pub fn control(&self, action: Control) -> io::Result<Option<SocketAddr>> {
+        let mut slots = self.0.borrow_mut();
+        let id = match &action {
+            Control::Bind { socket_id, .. } | Control::Close { socket_id } => socket_id,
+        };
+        if id.trim().is_empty() {
+            return Err(io::Error::other("UDP socketId must not be blank"));
+        }
+        let Control::Bind {
+            bind_address,
+            bind_port,
+            port_range,
+            ..
+        } = action
+        else {
+            // An outstanding lease can still be using or opening this socket.
+            if slots.get(id).is_some_and(|slot| Rc::strong_count(slot) > 1) {
+                return Err(io::Error::other("UDP socket is busy"));
+            }
+            slots.remove(id);
+            return Ok(None);
+        };
+        if slots.contains_key(id) {
+            return Err(io::Error::other(format!(
+                "UDP socket {id:?} is already open"
+            )));
+        }
+        if slots.len() >= MAX_OPEN {
+            return Err(io::Error::other(format!(
+                "this VU already holds {MAX_OPEN} open or opening UDP sockets"
+            )));
+        }
+        let ip = bind_address.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+        let bind = |port| std::net::UdpSocket::bind(SocketAddr::new(ip, port));
+        let socket = if let Some([low, high]) = port_range {
+            if low == 0 || low > high || bind_port != 0 {
+                return Err(io::Error::other(
+                    "portRange requires 1 <= min <= max <= 65535 and bindPort omitted or zero",
+                ));
+            }
+            let start = fastrand::u16(low..=high);
+            let mut ports = (start..=high).chain(low..start);
+            loop {
+                let port = ports.next().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        "no available UDP port in portRange",
+                    )
+                })?;
+                match bind(port) {
+                    Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
+                    result => break result?,
+                }
+            }
+        } else {
+            bind(bind_port)?
+        };
+        socket.set_nonblocking(true)?;
+        let addr = socket.local_addr()?;
+        let slot = Slot::default();
+        slot.bound
+            .replace(Some(Rc::new(UdpSocket::from_std(socket)?)));
+        slots.insert(id.clone(), Rc::new(slot));
+        Ok(Some(addr))
+    }
+
     pub async fn next_match(
         &self,
         id: &str,
@@ -732,7 +853,7 @@ impl Sockets {
                 connection
             }
             None => {
-                let opened = timeout_at(end, Connected::open(op, settings, dns))
+                let opened = timeout_at(end, Connected::open(op, settings, dns, &lease.slot))
                     .await
                     .map_err(|_| late("UDP socket could not be opened before the timeout"))??;
                 let opened = Rc::new(opened);

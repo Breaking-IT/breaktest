@@ -33,7 +33,9 @@ pub(super) use request::send_callback;
 use response::ResponseEntry;
 pub(super) use response::read_callback;
 pub use response::{FlatHeaders, HttpRequestSnapshot, NativeResponse};
-pub(super) use sockets::{socket_match_callback, sse_callback, udp_callback, ws_callback};
+pub(super) use sockets::{
+    socket_match_callback, sse_callback, udp_callback, udp_control_callback, ws_callback,
+};
 
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -103,6 +105,10 @@ pub enum Op {
         /// With the full options of a [`SiteMode::Changing`] site: the names of its changing
         /// options.
         keys: Vec<String>,
+    },
+    UdpControl {
+        resolver: Resolver,
+        action: crate::udp::Control,
     },
     Socket {
         resolver: Resolver,

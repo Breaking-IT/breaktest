@@ -276,6 +276,7 @@ impl Engine {
             native!("__sse", flow::sse_callback);
             native!("__ws", flow::ws_callback);
             native!("__socketMatch", flow::socket_match_callback);
+            native!("__udpControl", flow::udp_control_callback);
             native!("__udp", flow::udp_callback);
             native!("__send", flow::send_callback);
             native!("__flowAfterPromise", host::after_promise_callback);
