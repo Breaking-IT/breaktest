@@ -343,7 +343,7 @@ pub enum Settle {
     Response(v8::Global<v8::Object>),
     /// A registered response whose JavaScript object is made when the promise is settled.
     Native(u64),
-    /// A metadata-only HTTP response whose scalars live directly on the JS handle without
+    /// A metadata-only HTTP or UDP response whose scalars live directly on the JS handle without
     /// registering a `NativeResponse` entry in `FlowOps::responses`.
     Metadata {
         ok: bool,

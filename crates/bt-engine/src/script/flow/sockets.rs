@@ -110,6 +110,8 @@ pub(in crate::script) fn udp_callback(
             Err(error) => return host::throw_type(scope, &format!("invalid UDP options: {error}")),
         };
     operation.read_once = args.get(5).is_true();
+    // An explicit response: "discard" alone still allows non-scalar reads.
+    operation.metadata_only = args.get(6).is_true() && !operation.keep_body();
     for (index, field) in [(1, &mut operation.payload), (2, &mut operation.matcher)] {
         let value = args.get(index);
         if value.is_undefined() {

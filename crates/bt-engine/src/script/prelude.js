@@ -433,7 +433,7 @@ function udpSendOperation(vu, {payload, match, ...options}, bodyUse) {
     if (options.bindPort !== undefined && !Number.isFinite(options.bindPort)) options.bindPort = String(options.bindPort);
     if (options.receiveBufferSize !== undefined && !Number.isFinite(options.receiveBufferSize)) options.receiveBufferSize = String(options.receiveBufferSize);
     if (bodyUse === "metadata" && options.response === undefined) options.response = "discard";
-    return flowTrack(c, __udp(JSON.stringify(options), payload, match, c.tx, retryId(c), bodyUse === "readOnce"));
+    return flowTrack(c, __udp(JSON.stringify(options), payload, match, c.tx, retryId(c), bodyUse === "readOnce", bodyUse === "metadata"));
 }
 let nextSocketGeneration = 0;
 async function withSocketHandlers(vu, protocol, options, handlers, open) {
@@ -613,7 +613,7 @@ const FlowVu = freeze({
         if (!socketId) throw new TypeError("udpReceive requires a socketId");
         if (bodyUse === "metadata" && response === undefined) response = "discard";
         return flowTrack(c, __udp(JSON.stringify({socketId, name, timeout, failOnTimeout, closeSocket, response, report}),
-            undefined, match, c.tx, retryId(c), bodyUse === "readOnce"));
+            undefined, match, c.tx, retryId(c), bodyUse === "readOnce", bodyUse === "metadata"));
     },
     sleep(duration) {
         const c = flowScope(this);
