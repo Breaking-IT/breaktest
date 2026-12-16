@@ -359,8 +359,9 @@ publish it under its original storage ID into the project's `results/` and open 
 or run `bt results my-test`. A bundle without RS metadata uses its storage ID as its name.
 
 Studio and the CLI embed [BreakTest DB](https://github.com/Breaking-IT/breaktest-db)
-through `bt-local-db`. The [manifest](crates/bt-local-db/Cargo.toml) pins the same
-Git revision as Enterprise 26.12.7. Server features are disabled for local runs.
+through `bt-local-db`. The [manifest](crates/bt-local-db/Cargo.toml) pins the Enterprise
+26.12.7 revision plus a single-pass transaction summary optimization. Server
+features are disabled for local runs.
 Cargo fetches the source during the first build. Running a local test or opening
 a saved result works offline without a separate DB service.
 
