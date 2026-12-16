@@ -67,7 +67,9 @@ impl Run {
         let id = format!("bt-{}", key()?);
         let token = key()?;
         let entry = json!({"id":id,"test":test,"name":name,"description":description,"startedMs":millis(),"status":"unfinalized"});
-        db.store.admin("/runs/create", &json!({"run_id":id,"origin_us":bt_writer_db::pg_micros(SystemTime::now()),"source_tokens":[token],"block_seconds":10}))?;
+        bt_writer_db::provision_run(&id, &token, |path, body| {
+            db.store.admin(path, body).map(|_| ())
+        })?;
         persist(&root, &entry, true)?;
         config.token = token;
         config.run_id = id;

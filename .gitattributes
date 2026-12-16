@@ -1,0 +1,2 @@
+# Legacy provisioning verifies the exact profile bytes before fallback.
+crates/bt-writer-db/src/run-profile.json text eol=lf

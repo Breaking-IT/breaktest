@@ -43,6 +43,42 @@ fn exchange(listener: &TcpListener, status: u16, json: serde_json::Value) -> Req
 }
 
 #[test]
+fn provisioning_uses_the_application_profile_and_only_falls_back_for_a_missing_route() {
+    use serde_json::json;
+    let profile: serde_json::Value =
+        serde_json::from_str(include_str!("run-profile.json")).unwrap();
+    let mut calls = Vec::new();
+    provision_run("test", "one, two", |path, body| {
+        calls.push((path.to_owned(), body.clone()));
+        if path == "/profiles/create" {
+            return Err("404 route".into());
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(calls.len(), 2);
+    let (path, body) = &calls[0];
+    assert_eq!(path, "/profiles/create");
+    assert_eq!(body["profile"], profile);
+    assert_eq!(body["source_tokens"], json!(["one", "two"]));
+    let (path, legacy) = &calls[1];
+    assert_eq!(path, "/runs/create");
+    assert_eq!(
+        legacy,
+        &json!({"run_id":"test", "origin_us":body["origin_us"],
+            "source_tokens":["one", "two"], "block_seconds":10})
+    );
+    for reason in ["400 invalid profile", "404 run", "409 already exists"] {
+        let error = provision_run("test", "one", |path, _| {
+            assert_eq!(path, "/profiles/create");
+            Err(reason.into())
+        })
+        .unwrap_err();
+        assert_eq!(error, reason);
+    }
+}
+
+#[test]
 fn retries_identical_batches_and_finishes_with_the_rebased_sequence() {
     use serde_json::json;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
