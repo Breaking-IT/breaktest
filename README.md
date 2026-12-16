@@ -358,10 +358,25 @@ its own test registration and display metadata. To bring a sealed Enterprise run
 publish it under its original storage ID into the project's `results/` and open Results
 or run `bt results my-test`. A bundle without RS metadata uses its storage ID as its name.
 
-The production storage snapshot and its revision are in `crates/bt-local-db`. Refresh it
-with `python3 tools/sync-enterprise-db.py /path/to/breaktest`. The default sync reads the recorded Git revision and pinned source overlay. Use `--check` to verify the generated sources and manifest byte-for-byte. Pass `--revision COMMIT` to adopt a new committed upstream version. The sync exposes the
-in-process service entry point and reapplies the portability and checkpoint key-order patches. Review the generated diff and verify both directions with the
-Enterprise executable when updating. Studio uses the same sealed database on Windows, macOS, and Linux for raw scatter and exact time-range queries, including imported results.
+Studio and the CLI embed [BreakTest DB](https://github.com/Breaking-IT/breaktest-db)
+through `bt-local-db`. The [manifest](crates/bt-local-db/Cargo.toml) pins the Enterprise
+26.12.7 revision plus a single-pass transaction summary optimization. Server
+features are disabled for local runs.
+Cargo fetches the source during the first build. Running a local test or opening
+a saved result works offline without a separate DB service.
+
+To update the database, match the `BREAKTEST_DB_SOURCE_COMMIT` in the target
+Enterprise bundle, update `rev`, and commit the resulting `Cargo.lock`.
+Test archive import and rollback with the previous CLI. On Linux or macOS,
+verify remote delivery with a temporary server built from the same commit.
+
+```sh
+cargo test --locked -p bt-results -p bt-writer-db
+cargo build --locked --release -p bt-cli --bin bt
+python3 tools/check_result_compatibility.py target/release/bt --previous /path/to/previous/bt
+python3 tools/check_result_compatibility.py target/release/bt --server --server-path-file target/db-server
+BREAKTEST_DB_BIN="$(cat target/db-server)" cargo test --locked -p bt-engine --test breaktest_db
+```
 
 For a managed run, the launcher sets `BT_DB_URL`, `BT_DB_RUN_ID`, and `BT_DB_TOKEN`.
 Use the producer token assigned to this generator, or its comma-separated list of up to four
@@ -385,12 +400,6 @@ is reported on stderr for remote stores using the Enterprise generator’s `BREA
 With no thresholds configured and BreakTest DB as the only metrics destination (no `--events` or `--csv`), the CLI
 reports run totals and the writer status. Per-request and per-transaction statistics and
 percentiles are available in the database.
-
-Run the integration test against a local BreakTest DB executable with
-
-```bash
-BREAKTEST_DB_BIN=/path/to/breaktest-db cargo test -p bt-engine --test breaktest_db
-```
 
 CSV has a header and one row per request or transaction. Load tests default to whole
 milliseconds for completion timestamps (`end_time_unix_ms`), elapsed time (`elapsed_ms`),

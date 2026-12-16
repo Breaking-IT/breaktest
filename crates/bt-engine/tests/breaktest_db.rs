@@ -95,7 +95,8 @@ fn a_run_arrives_complete_in_breaktest_db() {
         await vu.get('/api/home', {name: 'Wrong', check: {contains: 'Bank'}});
         "#,
     );
-    let test = serde_json::json!({"duration": "4s", "flows": [{"flow": "main", "stages": [{"users": 20, "ramp": "1s"}], "pacing": "50ms"}]});
+    // The rejection and timestamp below are recorded once per persistent user.
+    let test = serde_json::json!({"duration": "4s", "flows": [{"flow": "main", "newUserEachIteration": false, "stages": [{"users": 20, "ramp": "1s"}], "pacing": "50ms"}]});
     let loaded = common::load(&dir, &common::plan(&shop, &[("main", main)], test));
     let program = Arc::new(bt_engine::compile(&loaded).unwrap());
 

@@ -1,0 +1,189 @@
+"""Cross-read CLI catalogs, sealed bundles and .btresult archives on disposable data."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def invoke(binary, *args):
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("BT_DB_", "BREAKTEST_DB_"))
+    }
+    return subprocess.check_output([binary, *args], env=env, text=True)
+
+
+def results(binary, root, *args):
+    return json.loads(
+        invoke(binary, "--format", "json", "results", *args, "--results-dir", root)
+    )
+
+
+def inventory(directory):
+    return {
+        str(p.relative_to(directory)): hashlib.sha256(p.read_bytes()).digest()
+        for p in directory.rglob("*")
+        if p.is_file()
+    }
+
+
+def write_run(writer, project):
+    (project / "flows").mkdir()
+    config = project / "breaktest.config.ts"
+    config.write_text("""import { defineProject } from 'breaktest';
+import main from './flows/main';
+export default defineProject({
+  name: 'Stored results',
+  profiles: { local: { http: { baseUrl: 'http://localhost' } } },
+  tests: { load: { duration: '10s', profile: 'local', flows: [{ flow: main, loops: 1 }] } },
+});
+""")
+    (project / "flows/main.ts").write_text("""import { flow } from 'breaktest';
+export default flow({ name: 'main' }, async (vu) => {
+  await vu.transaction('Visit', async () => {
+    vu.sample('Page', 10);
+    vu.sample('Page', 20);
+    vu.sample('Page', 900, false);
+  });
+});
+""")
+    invoke(writer, "run", project, "--test", "load", "--run-name", "Compatibility")
+    root = project / "results"
+    (record,) = results(writer, root, "list")
+    return root, record
+
+
+def exercise(writer, reader, project):
+    root, record = write_run(writer, project)
+    run = record["id"]
+    directory = root / run / "data"
+    before = inventory(directory)
+    assert "bundle.json" in before
+    expected = results(writer, root, "show", run)
+    assert expected["requests"][0]["p95"] == 19.5
+    assert expected["requests"][0]["errors"] == 1
+    dashboard = results(writer, root, "dashboard", run)
+    archive = project / "saved.btresult"
+    invoke(writer, "results", "export", run, archive, "--results-dir", root)
+    restored = project / "restored"
+    invoke(reader, "results", "import", archive, "--results-dir", restored)
+    for store in (root, restored):
+        assert results(reader, store, "list") == [record]
+        assert results(reader, store, "show", run) == expected
+        assert results(reader, store, "dashboard", run) == dashboard
+    # Exercise reconstruction even if both binaries accept the same cached dashboard.
+    (root / run / "studio-dashboard-v1.zst").unlink(missing_ok=True)
+    assert results(reader, root, "dashboard", run) == dashboard
+    assert inventory(directory) == before
+    print(f"{writer} -> {reader}: catalog, statistics, dashboard and archive passed")
+
+
+def check_server(cli):
+    # Use Cargo's locked checkout for both the standalone server and its test fixtures.
+    host = next(
+        line.split()[1]
+        for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
+        if line.startswith("host:")
+    )
+    metadata = json.loads(
+        subprocess.check_output(
+            [
+                "cargo",
+                "metadata",
+                "--locked",
+                "--format-version",
+                "1",
+                "--filter-platform",
+                host,
+            ]
+        )
+    )
+    (manifest,) = [
+        Path(p["manifest_path"])
+        for p in metadata["packages"]
+        if p["name"] == "breaktest-db"
+    ]
+    target = Path(metadata["target_directory"]) / "db-test-server"
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "--manifest-path",
+            manifest,
+            "--target-dir",
+            target,
+            "--bin",
+            "breaktest-db",
+        ],
+        check=True,
+    )
+    server = target / "debug/breaktest-db"
+    sys.path.insert(0, str(manifest.parent / "tools"))
+    import roundtrip
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root, record = write_run(cli, Path(tmp))
+        run = record["id"]
+        store = Path(tmp) / "server"
+        shutil.copytree(root / run / "data", store / run)
+        with roundtrip.serve(server, store) as post:
+            query = f"/runs/{run}/query"
+            totals = post(query, {"table": "summary_bounds"})
+            assert (totals["total_requests"], totals["total_errors"]) == (3, 1), totals
+            timings = post(query, {"table": "pooled_timings"})["requests"]
+            assert timings["avg"] == 15 and timings["percentiles"][3] == 19.5, timings
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Path(tmp)
+        with roundtrip.serve(server, store) as post:
+            roundtrip.populate(post)
+            roundtrip.read(post, True)
+        run = roundtrip.RUN.split("/")[-1]
+        stats = results(cli, store, "show", run)["run"]["totals"]["requests"]
+        assert (stats["count"], stats["avg"], stats["p95"]) == (100, 109, 1000), stats
+        assert results(cli, store, "dashboard", run)["summary"]["requests"] == 100
+    print(f"{cli} <-> {server}: sealed runs passed")
+    return server
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit(
+            "Run without Python optimization so compatibility assertions are enabled"
+        )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("candidate")
+    parser.add_argument(
+        "--previous", help="previous CLI to cross-check archives and rollback"
+    )
+    parser.add_argument(
+        "--server",
+        action="store_true",
+        help="build and cross-check the pinned DB server",
+    )
+    parser.add_argument(
+        "--server-path-file",
+        type=Path,
+        help="save the tested server path for the writer test",
+    )
+    args = parser.parse_args()
+    if not args.previous and not args.server:
+        parser.error("specify --previous or --server or both")
+    if args.server_path_file and not args.server:
+        parser.error("--server-path-file requires --server")
+    if args.previous:
+        for pair in [(args.previous, args.candidate), (args.candidate, args.previous)]:
+            with tempfile.TemporaryDirectory() as tmp:
+                exercise(*pair, Path(tmp))
+    if args.server:
+        server = check_server(args.candidate)
+        if args.server_path_file:
+            args.server_path_file.write_text(str(server))

@@ -337,6 +337,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "breaktest-db"
+version = "0.1.0"
+source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=383f38e3c836b463e1e9d3b00120150ac1d57b1a#383f38e3c836b463e1e9d3b00120150ac1d57b1a"
+dependencies = [
+ "base64 0.22.1",
+ "bigdecimal",
+ "chrono",
+ "hex",
+ "hmac",
+ "libc",
+ "num-bigint 0.5.1",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "windows-sys 0.61.2",
+ "zstd",
+]
+
+[[package]]
 name = "brotli"
 version = "9.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -522,18 +542,7 @@ dependencies = [
 name = "bt-local-db"
 version = "0.1.6"
 dependencies = [
- "base64 0.22.1",
- "bigdecimal",
- "chrono",
- "hex",
- "hmac",
- "libc",
- "num-bigint 0.5.1",
- "num-traits",
- "serde_json",
- "sha2 0.10.9",
- "windows-sys 0.61.2",
- "zstd",
+ "breaktest-db",
 ]
 
 [[package]]
@@ -3224,7 +3233,7 @@ version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags",
  "cfg-if",
  "cfg_aliases",
  "libc",
