@@ -84,6 +84,12 @@ export function evidenceTarget(
   return null;
 }
 
+/** A Studio reference to a project file the backend reported. On Windows those paths use
+ *  backslashes, which evidenceTarget rejects, so link them with forward slashes. */
+export function fileReference(file: string): string {
+  return "studio:file/" + file.split(/[\\/]/).map(encodeURIComponent).join("/");
+}
+
 export async function copyText(button: HTMLButtonElement, text: string) {
   const original = button.textContent;
   button.disabled = true;

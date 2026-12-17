@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chatFocus, evidenceTarget, progressSummary } from "../src/lib/chat-ux.ts";
+import { chatFocus, evidenceTarget, fileReference, progressSummary } from "../src/lib/chat-ux.ts";
 import { renderChatMarkdown } from "../src/lib/chat-markdown.ts";
 
 test("Studio references produce only navigation targets and preserve names and lines", () => {
@@ -38,6 +38,15 @@ test("Studio references produce only navigation targets and preserve names and l
   ]) {
     assert.equal(evidenceTarget(invalid), null, invalid);
   }
+});
+
+test("changed files link to the project file on every platform", () => {
+  for (const file of ["flows/Log in.ts", "flows\\Log in.ts"]) {
+    assert.deepEqual(evidenceTarget(fileReference(file)), { params: { file: "flows/Log in.ts" } }, file);
+  }
+  // References cannot carry a colon in a file name, or traverse out of the project.
+  assert.equal(evidenceTarget(fileReference("data/a:12.csv")), null);
+  assert.equal(evidenceTarget(fileReference("..\\secret.ts")), null);
 });
 
 test("references never become OS links and nested code does not add a second control", () => {
