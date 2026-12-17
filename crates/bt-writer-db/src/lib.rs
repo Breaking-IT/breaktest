@@ -544,6 +544,33 @@ pub struct Totals {
     pub retries: u64,
 }
 
+/// Both standalone results and the managed writer use the same compiled-in
+/// application definition. Only an old service's precise missing-route
+/// response permits a downgrade to the exact original profile.
+pub fn provision_run(
+    run_id: &str,
+    producer_token: &str,
+    mut post: impl FnMut(&str, &serde_json::Value) -> Result<(), String>,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    const PROFILE: &str = include_str!("run-profile.json");
+    let profile: serde_json::Value = serde_json::from_str(PROFILE).map_err(|e| e.to_string())?;
+    let mut body = serde_json::json!({"run_id":run_id,"origin_us":pg_micros(SystemTime::now()),
+        "source_tokens":lane_tokens(producer_token)?,"profile":profile});
+    match post("/profiles/create", &body) {
+        Err(e)
+            if e == "404 route"
+                && format!("{:x}", Sha256::digest(PROFILE.as_bytes()))
+                    == "cf07d8506203311113c895a3e89d7a4d715c3211513f2013f0dcf0cdb536345a" =>
+        {
+            body.as_object_mut().unwrap().remove("profile");
+            body["block_seconds"] = profile["settings"]["block_seconds"].clone();
+            post("/runs/create", &body)
+        }
+        result => result,
+    }
+}
+
 /// Creates a run in the store. Needs the store's admin token; the platform normally does
 /// this, a stand-alone run does it itself.
 pub fn create_run(
@@ -553,22 +580,29 @@ pub fn create_run(
     producer_token: &str,
 ) -> Result<(), String> {
     let agent = agent();
-    let body = serde_json::json!({ "run_id": run_id, "origin_us": pg_micros(SystemTime::now()), "source_tokens": lane_tokens(producer_token)?, "block_seconds": 10 });
-    let response = agent
-        .post(format!("{}/runs/create", url.trim_end_matches('/')))
-        .header("Authorization", format!("Bearer {admin_token}"))
-        .header("Content-Type", "application/json")
-        .send(body.to_string())
-        .map_err(|e| format!("cannot reach BreakTest DB at {url}: {e}"))?;
-    let status = response.status().as_u16();
-    if status != 200 {
+    provision_run(run_id, producer_token, |path, body| {
+        let response = agent
+            .post(format!("{}{path}", url.trim_end_matches('/')))
+            .header("Authorization", format!("Bearer {admin_token}"))
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .map_err(|e| format!("cannot reach BreakTest DB at {url}: {e}"))?;
+        let status = response.status().as_u16();
+        if status == 200 {
+            return Ok(());
+        }
         let detail = response.into_body().read_to_string().unwrap_or_default();
-        return Err(format!(
+        if status == 404
+            && serde_json::from_str::<serde_json::Value>(&detail)
+                .is_ok_and(|v| v["error"] == "404 route")
+        {
+            return Err("404 route".into());
+        }
+        Err(format!(
             "BreakTest DB refused to create run `{run_id}`: {status} {}",
             detail.trim()
-        ));
-    }
-    Ok(())
+        ))
+    })
 }
 
 fn agent() -> ureq::Agent {

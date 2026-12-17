@@ -1122,6 +1122,26 @@ mod tests {
         };
         writer.sender().send(message).unwrap();
         writer.finish().unwrap();
+        drop(config);
+        // Studio queries the live writer before sealing. Only the beginning of
+        // this synthetic ten-minute series has reached wall-clock time.
+        let (send, receive) = std::sync::mpsc::channel();
+        let selection = run.scatter_history(move |_, points| {
+            let _ = send.send(points);
+        });
+        selection
+            .send(Some((
+                "request".into(),
+                "Invite".into(),
+                Some("Call".into()),
+            )))
+            .unwrap();
+        drop(selection);
+        let live = receive
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert!(!live.is_empty());
         let outcome = super::super::Outcome {
             fields: vec![],
             delivered: Ok(()),
@@ -1142,6 +1162,9 @@ mod tests {
             (read("transaction", "Call", None), 2),
         ] {
             assert_eq!((scatter.points.len(), scatter.total), (1000, 1000));
+            if factor == 1 {
+                assert!(scatter.points.starts_with(&live));
+            }
             assert!(scatter.points.windows(2).all(|w| w[0].at_ms <= w[1].at_ms));
             assert!((scatter.points[999].at_ms - started - 599_400).abs() <= 1);
             assert_eq!(scatter.points.iter().filter(|p| !p.ok).count(), 10);

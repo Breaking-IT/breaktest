@@ -362,11 +362,17 @@ publish it under its original storage ID into the project's `results/` and open 
 or run `bt results my-test`. A bundle without RS metadata uses its storage ID as its name.
 
 Studio and the CLI embed [BreakTest DB](https://github.com/Breaking-IT/breaktest-db)
-through `bt-local-db`. The [manifest](crates/bt-local-db/Cargo.toml) pins the Enterprise
-26.12.7 revision plus a single-pass transaction summary optimization. Server
-features are disabled for local runs.
+through `bt-local-db`. The [manifest](crates/bt-local-db/Cargo.toml) pins a shared
+storage engine revision with server features disabled for local runs.
 Cargo fetches the source during the first build. Running a local test or opening
 a saved result works offline without a separate DB service.
+
+The CLI compiles its [run profile](crates/bt-writer-db/src/run-profile.json) into the
+binary. Both embedded runs and runs the CLI creates on a server submit the same
+ordered tables and storage settings to `/profiles/create` once at startup. The
+existing binary batches carry the samples. A legacy server's `404 route` response
+allows the original profile to use `/runs/create`. Profile validation failures
+stop provisioning. Enterprise provisions managed runs with its own profile.
 
 To update the database, match the `BREAKTEST_DB_SOURCE_COMMIT` in the target
 Enterprise bundle, update `rev`, and commit the resulting `Cargo.lock`.

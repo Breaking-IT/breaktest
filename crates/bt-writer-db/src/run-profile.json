@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "lifecycle": "bounded",
+  "adapter": "breaktest-db-v1",
+  "settings": {
+    "block_seconds": 10,
+    "checkpoint_ms": 10000,
+    "checkpoint_exposure_bytes": 536870912,
+    "block_buffer_bytes": 536870912,
+    "grace_ms": 2000
+  },
+  "tables": {
+    "requests_raw": [
+      ["time", "timestamp with time zone", false],
+      ["run_id", "text", false],
+      ["location", "text", true],
+      ["transaction_name", "text", true],
+      ["sampler_name", "text", false],
+      ["success", "boolean", false],
+      ["request_size", "integer", true],
+      ["response_size", "integer", true],
+      ["response_code", "text", true],
+      ["response_connect_time", "integer", true],
+      ["response_latency", "integer", true],
+      ["response_time", "integer", true]
+    ],
+    "requests_error": [
+      ["time", "timestamp with time zone", false],
+      ["run_id", "text", false],
+      ["location", "text", true],
+      ["node_name", "text", false],
+      ["transaction_name", "text", true],
+      ["sampler_name", "text", false],
+      ["response_code", "text", true],
+      ["response_time", "integer", true],
+      ["connection_time", "integer", true],
+      ["url", "text", true],
+      ["assertions", "text", true],
+      ["response_message", "text", true],
+      ["request_headers", "text", true],
+      ["response_headers", "text", true],
+      ["response_data", "text", true],
+      ["id", "uuid", false]
+    ],
+    "transactions": [
+      ["time", "timestamp with time zone", false],
+      ["run_id", "text", false],
+      ["location", "text", true],
+      ["transaction_name", "text", false],
+      ["success", "boolean", false],
+      ["request_size", "integer", true],
+      ["response_size", "integer", true],
+      ["response_time", "integer", true]
+    ],
+    "virtual_users": [
+      ["time", "timestamp with time zone", false],
+      ["run_id", "text", false],
+      ["location", "text", true],
+      ["node_name", "text", false],
+      ["active_threads", "integer", true],
+      ["started_threads", "integer", true],
+      ["finished_threads", "integer", true]
+    ],
+    "runtime_metrics": [
+      ["time", "timestamp with time zone", false],
+      ["run_id", "text", false],
+      ["location", "text", true],
+      ["node_name", "text", true],
+      ["runtime", "text", false],
+      ["metric_name", "text", false],
+      ["metric_value", "double precision", true],
+      ["unit", "text", true],
+      ["source", "text", true]
+    ],
+    "browser_screenshots": [
+      ["time", "timestamp with time zone", false],
+      ["run_id", "text", false],
+      ["screenshot_hash", "text", false],
+      ["mime_type", "text", true],
+      ["data", "text", false]
+    ],
+    "jvm_samples": [
+      ["time", "timestamp with time zone", false],
+      ["run_id", "text", false],
+      ["location", "text", true],
+      ["node_name", "text", true],
+      ["source", "text", true],
+      ["jvm_heap_used_mb", "double precision", true],
+      ["jvm_heap_committed_mb", "double precision", true],
+      ["jvm_heap_max_mb", "double precision", true],
+      ["jvm_heap_used_percent", "double precision", true],
+      ["jvm_non_heap_used_mb", "double precision", true],
+      ["jvm_thread_count", "double precision", true],
+      ["jvm_gc_count", "double precision", true],
+      ["jvm_gc_time_ms", "double precision", true],
+      ["jvm_process_cpu_percent", "double precision", true]
+    ]
+  }
+}
