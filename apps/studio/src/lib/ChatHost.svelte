@@ -7,8 +7,8 @@
   import { chatLink, type ChatContext, type ChatMessage, type ChatTransfer } from "./chat-link";
   import type { ChatState } from "./agent-chat";
 
-  let { context, open, onClose, onAttach, sync, undoTurn, detached = $bindable(false) }: {
-    context: ChatContext; open: boolean; onClose: () => void; onAttach: () => void;
+  let { context, openEvidence, open, onClose, onAttach, sync, undoTurn, detached = $bindable(false) }: {
+    context: ChatContext; openEvidence: import("./chat-ux").OpenEvidence; open: boolean; onClose: () => void; onAttach: () => void;
     sync: () => Promise<void>; undoTurn: (chat:string,id:string,files:string[]) => Promise<ChatState>;
     detached?: boolean;
   } = $props();
@@ -46,6 +46,10 @@
     }
     if (!detached || !("path" in message) || message.path !== context.path) throw new Error("Project changed.");
     switch (message.type) {
+      case "evidence":
+        await openEvidence(message.reference);
+        await invoke("focus_main");
+        return;
       case "sync": return sync();
       case "undo": return undoTurn(message.chat, message.turn, message.files);
       case "attach": {
@@ -100,6 +104,6 @@
 
 {#if !detached}
   {#if error}<p role="alert">{error}</p>{/if}
-  <Assistant bind:this={panel} path={context.path} defaultAgent={context.defaultAgent} section={context.section}
+  <Assistant bind:this={panel} path={context.path} defaultAgent={context.defaultAgent} section={context.section} contextFocus={context.focus} {openEvidence}
     {open} {resume} preview={!isDesktop} {sync} {onClose} {undoTurn} onDetach={isDesktop ? detach : undefined} />
 {/if}

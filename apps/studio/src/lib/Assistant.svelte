@@ -15,7 +15,7 @@
   import {becomesUnread, closedChats, closeQuestion, emptyIndex, neighbour, previewIndex, tabShortcut, tabStatus, tabTitle, type ChatEntry, type ChatIndex, type TabAction, type TabReport} from './chat-tabs';
   const label = (id:string) => catalog.find(a => a.id === id)?.label ?? id;
   // `section`: the tab of Studio the panel is beside (Design, Run or Results).
-  let {path, defaultAgent, section='design', open=true, preview=false, sync, onClose, undoTurn, onDetach, onAttach, resume, locked=false}: {locked?:boolean; onDetach?:()=>void; onAttach?:()=>void; resume?:ChatTransfer; path:string; defaultAgent:string; open?:boolean /* the panel is shown by its dock */; section?:import('./chat-view').Section; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>}=$props();
+  let {path, contextFocus, openEvidence, defaultAgent, section='design', open=true, preview=false, sync, onClose, undoTurn, onDetach, onAttach, resume, locked=false}: {contextFocus:import("./chat-ux").ChatFocus; openEvidence:import("./chat-ux").OpenEvidence; locked?:boolean; onDetach?:()=>void; onAttach?:()=>void; resume?:ChatTransfer; path:string; defaultAgent:string; open?:boolean /* the panel is shown by its dock */; section?:import('./chat-view').Section; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>}=$props();
   let index=$state<ChatIndex>(emptyIndex());
   let tabs=$state<Record<string, ReturnType<typeof ChatTab>>>({});
   let reports=$state<Record<string, TabReport>>({}), unread=$state<Record<string, boolean>>({});
@@ -201,7 +201,7 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#each index.open as id (id)}
     <ChatTab bind:this={tabs[id]} {path} chatId={id} initialAgent={seeds[id]?.agent ?? entry(id)?.agent ?? startAgent()} resume={drafts[id]} initialChoice={drafts[id]?.choice ?? seeds[id]?.choice}
-      {agents} {discovering} {defaultAgent} {locked} visible={id===active} panelOpen={open} {section} {preview} {sync} {undoTurn}
+      {agents} {discovering} {defaultAgent} {locked} visible={id===active} panelOpen={open} {section} {contextFocus} {openEvidence} {preview} {sync} {undoTurn}
       onReport={value=>report(id, value)} onAgent={agent=>onAgent(id, agent)}/>
   {/each}
 </section>

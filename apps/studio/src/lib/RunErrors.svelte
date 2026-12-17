@@ -39,6 +39,17 @@
   const diff=$derived(current && !isTransactionError(current) && baseline && showDiff && rawSide ? compareDocuments(baseline,current,rawSide) : null);
   const format=$derived(current?.responseBody && !current.responseImage ? responseViewFormat(current.responseBody,headerValue((current.responseHeaders ?? "").split(/\r?\n/),"content-type")) : null);
   const json=$derived.by(()=>{if(format!=="json" || current?.responseBodyTruncated)return null;try{return prettyJson(current!.responseBody!).text;}catch{return null;}});
+  function selectError(error: RunError) {
+    picked=error;
+    view="response";
+    showDiff=true;
+  }
+  export function showLatest(name:string) {
+    const latest=errors.filter(error=>error.name===name).sort((a,b)=>b.endMs-a.endMs)[0];
+    if (!latest) return false;
+    selectError(latest);
+    return true;
+  }
   function modal(el:HTMLDialogElement){el.showModal();}
   const html=$derived(view==="html" && format==="html" && current?.responseBody ? htmlPreview(current.responseBody) : "");
 
@@ -52,7 +63,7 @@
     <div class="history"><table><thead><tr><th>Time</th><th>Request</th><th>Code</th><th>Reason</th></tr></thead><tbody>
       {#each errors as error}
         <!-- svelte-ignore a11y_click_events_have_key_events (the request button handles keyboard activation) -->
-        <tr class:chosen={current===error} onclick={()=>{picked=error;view="response";showDiff=true;}}><td>{clock(error.endMs)}</td><td><button aria-pressed={current===error}>{error.name}</button>{#if isTransactionError(error)} <span class="dim">transaction</span>{/if}</td><td>{error.status || error.errorType || "—"}</td><td title={error.error ?? undefined}>{reasonLine(error)}</td></tr>
+        <tr class:chosen={current===error} onclick={()=>selectError(error)}><td>{clock(error.endMs)}</td><td><button aria-pressed={current===error}>{error.name}</button>{#if isTransactionError(error)} <span class="dim">transaction</span>{/if}</td><td>{error.status || error.errorType || "—"}</td><td title={error.error ?? undefined}>{reasonLine(error)}</td></tr>
       {/each}
     </tbody></table></div>
   {:else if !message}<p>{types ? `No ${typesText(types)} errors ${zoomed ? "in this period" : "recorded"}.` : zoomed ? "No request errors in this period." : "No request errors recorded."}</p>{/if}
