@@ -16,7 +16,8 @@ concurrency:
 jobs:
   frontend:
     name: Studio frontend (ubuntu-latest)
-    runs-on: ubuntu-latest
+    # Use the shared machine only for pushes to main.
+    runs-on: ${{ github.event_name == 'push' && 'breaktest-linux' || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: apps/studio
@@ -40,13 +41,21 @@ jobs:
 
   rust:
     name: Rust (ubuntu-latest)
-    runs-on: ubuntu-latest
+    # Use the shared machine only for pushes to main.
+    runs-on: ${{ github.event_name == 'push' && 'breaktest-linux' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri system packages
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+      - name: Limit build footprint on the shared Linux machine
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_TEST_DEBUG=0" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
