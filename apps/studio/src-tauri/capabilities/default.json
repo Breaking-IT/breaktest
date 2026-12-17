@@ -16,6 +16,6 @@
     "allow-recorded-read", "allow-recorded-status", "allow-recorded-clean",
     "allow-rules-load", "allow-rules-save", "allow-rules-test", "allow-rules-files",
     "allow-menu-recent", "allow-menu-state", "allow-open-help-link",
-    "allow-validation-window", "allow-sampler-match-count", "allow-validation-window-title", "allow-validation-window-close", "allow-focus-main"
+    "allow-chat-window", "allow-chat-window-close", "allow-validation-window", "allow-sampler-match-count", "allow-validation-window-title", "allow-validation-window-close", "allow-focus-main"
   ]
 }

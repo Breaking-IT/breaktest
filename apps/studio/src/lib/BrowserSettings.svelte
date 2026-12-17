@@ -120,7 +120,7 @@
     else put(["network"], value);
   }
 
-  // ---- Recording
+  // ---- Metrics and samples
   const metricsSet = $derived(eff(["metrics"]));
   const chosen = $derived(metricsChosen(metricsSet.value));
   function toggleMetric(name: string, on: boolean) {
@@ -206,11 +206,13 @@
       {#if onShowCode}<button onclick={onShowCode}>Show code</button>{/if}
     </div>
   {:else}
-    <p class="hint">{mode === "flow" ? "What is set here applies to this flow with any profile; the rest comes from the profile it runs with." : "How the page of every browser flow looks and behaves with this profile. A flow can override each setting."}</p>
+    {#if mode === "profile"}
+      <p class="hint">These settings apply to all browser flows using this profile. Individual flows can override them.</p>
+    {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
 
-    <h4>Resolution</h4>
-    <BrowserRow label="Viewport" {...rowProps(["viewport"])} hint={VIEWPORT_NOTE}>
+    <h4>Browser behavior</h4>
+    <BrowserRow label="Viewport" {...rowProps(["viewport"])} help={VIEWPORT_NOTE}>
       <Dropdown aria-label="Viewport" unset={viewport === undefined && !custom} value={viewportChoice} onchange={chooseViewport}
         options={[{ value: "", label: fallback(["viewport"]) }, ...VIEWPORT_PRESETS.map((p) => ({ value: p.id, label: p.label })), { value: "custom", label: viewport && !preset ? `Custom: ${viewportText(viewport)}` : "Custom size…" }]} />
       {#if viewportChoice === "custom"}
@@ -226,22 +228,19 @@
       {/if}
     </BrowserRow>
 
-    <h4>Timeouts</h4>
-    <BrowserRow label="Action timeout" {...rowProps(["timeout"])} hint="How long a click, fill or similar call may take.">
+    <BrowserRow label="Action timeout" {...rowProps(["timeout"])} help="Maximum wait for actions like clicking or filling a field.">
       {@render field(["timeout"], "Action timeout", { check: durationProblem })}
     </BrowserRow>
-    <BrowserRow label="Navigation timeout" {...rowProps(["navigationTimeout"])} hint="How long goto, reload and similar calls may take.">
+    <BrowserRow label="Navigation timeout" {...rowProps(["navigationTimeout"])} help="Maximum wait for a page to open or reload.">
       {@render field(["navigationTimeout"], "Navigation timeout", { check: durationProblem })}
     </BrowserRow>
 
-    <h4>New users</h4>
-    <BrowserRow label="New user's context" {...rowProps(["newUserContext"])} hint="new: every new user gets a new context, as a browser that starts fresh, with its own connections to the site. reset: a new user takes over the context and page of a user that ended before it, with its cookies, cache and storage cleared, at about 11% less browser CPU; its connections to the site stay open, so the site sees far fewer new connections and TLS handshakes than its new users would make. A context the flow routed or gave headers, init scripts or permissions is never handed on.">
-      {@render choice(["newUserContext"], "New user's context", NEW_USER_CONTEXTS)}
+    <BrowserRow label="Context for new users" {...rowProps(["newUserContext"])} help="New opens fresh connections for each user. Reset clears cookies, cache and storage, then reuses eligible contexts and connections to reduce CPU usage and TLS handshakes.">
+      {@render choice(["newUserContext"], "Context for new users", NEW_USER_CONTEXTS)}
     </BrowserRow>
 
-    <h4>Network</h4>
-    <BrowserRow label="Network" {...rowProps(["network"])} hint={NETWORK_NOTE}>
-      <Dropdown aria-label="Network" unset={network === undefined && !customNet} value={networkSelect} onchange={chooseNetwork}
+    <BrowserRow label="Network throttling" {...rowProps(["network"])} help={NETWORK_NOTE}>
+      <Dropdown aria-label="Network throttling" unset={network === undefined && !customNet} value={networkSelect} onchange={chooseNetwork}
         options={[{ value: "", label: mode === "flow" ? fallback(["network"]) : "No throttling" }, ...(mode === "flow" || network === "none" ? [{ value: "none", label: "None (turns the profile's off)" }] : []), ...NETWORK_PRESETS.map((p) => ({ value: p.id, label: p.label })), { value: "custom", label: "Custom…" }]} />
       {#if networkHint && networkSelect !== "custom"}<p class="hint">{networkHint}</p>{/if}
       {#if networkSelect === "custom"}
@@ -261,43 +260,44 @@
       {/if}
     </BrowserRow>
 
-    <h4>Recording</h4>
-    <BrowserRow label="Record requests" {...rowProps(["capture"])} hint="Every request the page sends is a request sample. Turning this off also disables page metrics.">
-      {@render tri(["capture"], "Record requests")}
+    <h4>Metrics and samples</h4>
+    <BrowserRow label="Request samples" {...rowProps(["capture"])} help="Record each page request as a sample." hint={eff(["capture"]).value === false ? "Page metrics are inactive while request samples are off." : "Turning this off also disables page metrics."}>
+      {@render tri(["capture"], "Request samples")}
     </BrowserRow>
-    <BrowserRow label="Record Playwright action timings" {...rowProps(["actionTimings"])} hint="Time browser actions, waits and web assertions as custom samples. Defaults to on in validation and off in load tests.">
-      {@render tri(["actionTimings"], "Record Playwright action timings")}
-    </BrowserRow>
-    <BrowserRow label="Page metrics" {...rowProps(["metrics"])} replaced>
+    <BrowserRow label="Page metrics" {...rowProps(["metrics"])} help={`The default metrics are ${DEFAULT_METRICS.join(" and ")}. ${INP_REASON}`} replaced>
       <div class="checks" role="group" aria-label="Page metrics">
         {#each PAGE_METRICS as name}
-          <label title={name === "INP" ? INP_REASON : ""}><input type="checkbox" checked={chosen.includes(name)} onchange={(e) => toggleMetric(name, e.currentTarget.checked)} /> {name}{#if DEFAULT_METRICS.includes(name)}<span class="dim"> (default)</span>{/if}</label>
+          <label title={name === "INP" ? INP_REASON : ""}><input type="checkbox" checked={chosen.includes(name)} onchange={(e) => toggleMetric(name, e.currentTarget.checked)} /> {name}</label>
         {/each}
       </div>
-      <p class="hint">INP: {INP_REASON}</p>
     </BrowserRow>
-    <BrowserRow label="Screenshot on error" {...rowProps(["screenshots", "onError"])} hint="Of a failed transaction, kept with its error when the run stores error details.">
-      {@render tri(["screenshots", "onError"], "Screenshot on error")}
+    <BrowserRow label="Action timings" {...rowProps(["actionTimings"])} help="Record Playwright actions, waits and web assertions as custom samples.">
+      {@render tri(["actionTimings"], "Action timings")}
     </BrowserRow>
-    <BrowserRow label="Screenshot type" {...rowProps(["screenshots", "type"])}>
-      {@render choice(["screenshots", "type"], "Screenshot type", SCREENSHOT_TYPES)}
+
+    <h4>Error screenshots</h4>
+    <BrowserRow label="Capture on error" {...rowProps(["screenshots", "onError"])} help="Save a screenshot of each failed transaction when the run stores error details.">
+      {@render tri(["screenshots", "onError"], "Capture on error")}
+    </BrowserRow>
+    <BrowserRow label="Image format" {...rowProps(["screenshots", "type"])}>
+      {@render choice(["screenshots", "type"], "Image format", SCREENSHOT_TYPES)}
     </BrowserRow>
     {#if shotType === "jpeg" || shotType === "webp" || mine(["screenshots", "quality"]) !== undefined}
-      <BrowserRow label="Screenshot quality" {...rowProps(["screenshots", "quality"])} hint="1 to 100; WebP at 100 is lossless.">
-        {@render field(["screenshots", "quality"], "Screenshot quality", { number: true, check: (t) => qualityProblem(t, shotType) })}
+      <BrowserRow label="Image quality" {...rowProps(["screenshots", "quality"])} help="Choose 1–100. WebP at 100 is lossless.">
+        {@render field(["screenshots", "quality"], "Image quality", { number: true, check: (t) => qualityProblem(t, shotType) })}
       </BrowserRow>
     {/if}
 
     <details open={opened(DEVICE)}>
       <summary>Device and locale<span class="dim">{count(DEVICE)}</span></summary>
-      <BrowserRow label="Mobile" {...rowProps(["context", "isMobile"])} hint="The page's meta viewport tag is honoured.">{@render tri(["context", "isMobile"], "Mobile")}</BrowserRow>
+      <BrowserRow label="Mobile" {...rowProps(["context", "isMobile"])} help="The page's meta viewport tag is honoured.">{@render tri(["context", "isMobile"], "Mobile")}</BrowserRow>
       <BrowserRow label="Touch" {...rowProps(["context", "hasTouch"])}>{@render tri(["context", "hasTouch"], "Touch")}</BrowserRow>
-      <BrowserRow label="Pixel ratio" {...rowProps(["context", "deviceScaleFactor"])} hint="Device scale factor: 2 or 3 for most phones. Higher costs more to draw.">
+      <BrowserRow label="Pixel ratio" {...rowProps(["context", "deviceScaleFactor"])} help="Device scale factor: 2 or 3 for most phones. Higher costs more to draw.">
         {@render field(["context", "deviceScaleFactor"], "Pixel ratio", { number: true, check: (t) => numberProblem(t, { min: 0, above: true }) })}
       </BrowserRow>
       <BrowserRow label="User agent" {...rowProps(["context", "userAgent"])}>{@render field(["context", "userAgent"], "User agent")}</BrowserRow>
-      <BrowserRow label="Headless identity" {...rowProps(["headlessIdentity"])} hint="chrome: a headless browser reports the regular Chrome it is, as when headed, without the headless marker in its user agent and client hints. headless: its own HeadlessChrome identity. A user agent set above replaces either.">{@render choice(["headlessIdentity"], "Headless identity", HEADLESS_IDENTITIES)}</BrowserRow>
-      <BrowserRow label="Locale" {...rowProps(["context", "locale"])} hint="Sets navigator.language and the Accept-Language header, for example nl-NL.">{@render field(["context", "locale"], "Locale", { list: `${listId}-locales` })}</BrowserRow>
+      <BrowserRow label="Headless identity" {...rowProps(["headlessIdentity"])} help="chrome: a headless browser reports the regular Chrome it is, as when headed, without the headless marker in its user agent and client hints. headless: its own HeadlessChrome identity. A user agent set above replaces either.">{@render choice(["headlessIdentity"], "Headless identity", HEADLESS_IDENTITIES)}</BrowserRow>
+      <BrowserRow label="Locale" {...rowProps(["context", "locale"])} help="Sets navigator.language and the Accept-Language header, for example nl-NL.">{@render field(["context", "locale"], "Locale", { list: `${listId}-locales` })}</BrowserRow>
       <BrowserRow label="Time zone" {...rowProps(["context", "timezoneId"])}>{@render field(["context", "timezoneId"], "Time zone", { list: `${listId}-zones` })}</BrowserRow>
       <BrowserRow label="Colour scheme" {...rowProps(["context", "colorScheme"])}>{@render choice(["context", "colorScheme"], "Colour scheme", COLOR_SCHEMES)}</BrowserRow>
       <BrowserRow label="Reduced motion" {...rowProps(["context", "reducedMotion"])}>{@render choice(["context", "reducedMotion"], "Reduced motion", REDUCED_MOTION)}</BrowserRow>
@@ -322,10 +322,10 @@
     </details>
 
     <details open={opened(REQUESTS)}>
-      <summary>Requests<span class="dim">{count(REQUESTS)}</span></summary>
+      <summary>Request filters{#if rewrites?.text !== undefined} and rewrites{/if}<span class="dim">{count(REQUESTS)}</span></summary>
       <p class="hint">{PATTERN_EXAMPLES}</p>
       {#each [["block", "Block", "Requests the browser does not send. A blocked page fails its load."], ["ignore", "Ignore", "Requests sent as usual but not recorded and never failing a transaction."]] as [key, name, help]}
-        <BrowserRow label={name} {...rowProps([key])} hint={help} replaced>
+        <BrowserRow label={name} {...rowProps([key])} help={help} replaced>
           <PatternList label={name} items={list(key)} other={key === "ignore" ? texts("block") : []} otherLabel={key === "ignore" ? "Block" : ""} onEdit={(edit) => editPatterns(key, edit)} {check} {onShowCode} />
           {#if mode === "flow" && mine([key]) === undefined && profileList([key]).origin === "profile" && profileList([key]).code === undefined}
             <button class="ghost link" onclick={() => startFrom([key])}>Start from the profile's list</button>
@@ -339,7 +339,7 @@
     </details>
 
     <details open={opened(SECURITY)}>
-      <summary>Security and network<span class="dim">{count(SECURITY)}</span></summary>
+      <summary>HTTP and security<span class="dim">{count(SECURITY)}</span></summary>
       <BrowserRow label="Ignore certificate errors" {...rowProps(["context", "ignoreHTTPSErrors"])}>{@render tri(["context", "ignoreHTTPSErrors"], "Ignore certificate errors")}</BrowserRow>
       <BrowserRow label="HTTP credentials" {...rowProps(["context", "httpCredentials"])}
         hint={'Typed here, the password is saved as plain text in the config. To keep it out of the file, write password: env("BROWSER_PASSWORD") in the code and run with --param BROWSER_PASSWORD=…. secret() does not work here: browser settings are not templated.'}>
@@ -352,22 +352,23 @@
           </div>
         {/if}
       </BrowserRow>
-      <BrowserRow label="Extra headers" {...rowProps(["context", "extraHTTPHeaders"])} replaced hint="Sent by the page with every request.">
+      <BrowserRow label="Extra headers" {...rowProps(["context", "extraHTTPHeaders"])} replaced help="Sent by the page with every request.">
         <HeaderTable {data} path={headersPath} title="Extra headers" onEdit={editHeaders} />
         {#if mode === "flow" && mine(["context", "extraHTTPHeaders"]) === undefined && profileList(["context", "extraHTTPHeaders"]).origin === "profile" && profileList(["context", "extraHTTPHeaders"]).code === undefined}
           <button class="ghost link" onclick={() => startFrom(["context", "extraHTTPHeaders"])}>Start from the profile's headers</button>
         {/if}
       </BrowserRow>
-      <BrowserRow label="Bypass CSP" {...rowProps(["context", "bypassCSP"])} hint="Ignore the pages' Content-Security-Policy.">{@render tri(["context", "bypassCSP"], "Bypass CSP")}</BrowserRow>
+      <BrowserRow label="Bypass CSP" {...rowProps(["context", "bypassCSP"])} help="Ignore the pages' Content-Security-Policy.">{@render tri(["context", "bypassCSP"], "Bypass CSP")}</BrowserRow>
       <BrowserRow label="Service workers" {...rowProps(["context", "serviceWorkers"])}>{@render choice(["context", "serviceWorkers"], "Service workers", SERVICE_WORKERS)}</BrowserRow>
-      <BrowserRow label="Base URL" {...rowProps(["context", "baseURL"])} hint="What page.goto(&quot;/path&quot;) and similar calls are relative to.">{@render field(["context", "baseURL"], "Base URL")}</BrowserRow>
+      <BrowserRow label="Base URL" {...rowProps(["context", "baseURL"])} help="What page.goto(&quot;/path&quot;) and similar calls are relative to.">{@render field(["context", "baseURL"], "Base URL")}</BrowserRow>
     </details>
   {/if}
 </div>
 
 <style>
   .browser-settings { container-type: inline-size; min-width: 0; }
-  h4 { margin: 14px 0 4px; font-size: 12px; font-weight: 600; }
+  h4 { display: flex; align-items: center; gap: 12px; margin: 18px 0 10px; font-size: 12px; font-weight: 600; }
+  h4::after { content: ""; flex: 1; height: 1px; background: var(--line); }
   .hint { color: var(--dim); font-size: 11px; margin: 0 0 8px; line-height: 1.5; max-width: 640px; }
   .error { color: var(--bad); font-size: 12px; }
   .dim { color: var(--dim); font-weight: 400; }

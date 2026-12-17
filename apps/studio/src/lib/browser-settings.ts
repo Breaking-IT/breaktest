@@ -20,7 +20,7 @@ export const PAGE_METRICS: readonly string[] = defs.BrowserMetrics.anyOf?.find((
 /** What `metrics: true`, and no setting, records: LCP and Load (bt-plan's `DEFAULT_PAGE_METRICS`). */
 export const DEFAULT_METRICS: readonly string[] = ["LCP", "Load"];
 /** Why INP is not in the default set, in one line. */
-export const INP_REASON = "Off by default: it runs a script in every page, which costs bt CPU on each page load.";
+export const INP_REASON = "INP is off by default because it runs an extra script on every page load.";
 export const COLOR_SCHEMES: readonly string[] = defs.BrowserColorScheme.enum ?? [];
 export const REDUCED_MOTION: readonly string[] = defs.BrowserReducedMotion.enum ?? [];
 export const SERVICE_WORKERS: readonly string[] = defs.BrowserServiceWorkers.enum ?? [];
@@ -37,7 +37,7 @@ export const NETWORK_PRESETS: readonly NetworkPreset[] = [
   { id: "slow4g", label: "Slow 4G", latencyMs: 562.5, downloadKbps: 1440, uploadKbps: 675 },
   { id: "fast4g", label: "Fast 4G", latencyMs: 165, downloadKbps: 8100, uploadKbps: 1350 },
 ];
-export const NETWORK_NOTE = "Throttling is per user: each user's pages get it. It delays responses in the browser; the server still receives the requests immediately. A flow can change it per user with vu.browserNetwork(...).";
+export const NETWORK_NOTE = "Throttling delays responses in each user’s browser. Requests still reach the server immediately.";
 /** A preset's numbers in one line: `2000 ms latency, 400 kbit/s down, 400 kbit/s up`. */
 export const networkPresetText = (p: NetworkPreset) => `${p.latencyMs} ms latency, ${p.downloadKbps} kbit/s down, ${p.uploadKbps} kbit/s up`;
 /** What a `network` value shows as in the select: "" (unset), `none`, a preset id or `custom`. */
@@ -99,7 +99,7 @@ export const VIEWPORT_PRESETS: readonly Preset[] = [
   { id: "768x1024", width: 768, height: 1024, kind: "tablet", label: "768 × 1024 · tablet", mobile: { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } },
   { id: "390x844", width: 390, height: 844, kind: "phone", label: "390 × 844 · phone", mobile: { isMobile: true, hasTouch: true, deviceScaleFactor: 3 } },
 ];
-export const VIEWPORT_NOTE = "A larger page costs the browser more CPU and memory for every user. A smaller one can switch a responsive site to its tablet or phone layout.";
+export const VIEWPORT_NOTE = "Smaller viewports can trigger mobile layouts. Larger ones use more CPU and memory per user.";
 export const viewportText = (v: Viewport) => `${v.width} × ${v.height}`;
 /** The preset of a size, if it is one. */
 export function presetOf(value: unknown): Preset | undefined {
@@ -178,9 +178,9 @@ export function effective(profile: unknown, flow: unknown, path: Path): Effectiv
  *  `baseUrl` is the profile's `http.baseUrl`, `timeout` the action timeout in force. */
 export function defaultText(path: Path, context: { baseUrl?: unknown; timeout?: unknown } = {}): string {
   switch (keyName(path)) {
-    case "viewport": return `${viewportText(PLAYWRIGHT_VIEWPORT)}, Playwright's`;
-    case "timeout": return "30s, Playwright's";
-    case "navigationTimeout": return typeof context.timeout === "string" && !isCode(context.timeout) ? `${context.timeout}, the action timeout` : "30s, Playwright's";
+    case "viewport": return viewportText(PLAYWRIGHT_VIEWPORT);
+    case "timeout": return "30s";
+    case "navigationTimeout": return typeof context.timeout === "string" && !isCode(context.timeout) ? `${context.timeout}, the action timeout` : "30s";
     case "capture": case "screenshots.onError": case "context.javaScriptEnabled": return "On";
     case "actionTimings": return "On in validation, off in load tests";
     case "metrics": return DEFAULT_METRICS.join(", ");

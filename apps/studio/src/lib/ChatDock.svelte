@@ -36,6 +36,7 @@
   .shown { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
   .chat { flex: none; min-width: 280px; max-width: 55%; min-height: 0; border-left: 1px solid var(--line); }
   .left > .chat { border-left: 0; border-right: 1px solid var(--line); }
+  .chat, .left .chat { border-color: color-mix(in srgb,var(--accent) 32%,var(--line)); }
   .closed { display: none; }
   .divider { width: 6px; padding: 0; flex: none; border: 0; border-radius: 0; background: var(--bg); cursor: col-resize; touch-action: none; }
   .divider:hover, .divider:focus-visible { background: var(--accent); }

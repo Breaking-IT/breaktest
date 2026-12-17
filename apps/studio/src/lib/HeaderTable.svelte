@@ -1,9 +1,10 @@
 <script lang="ts">
+  import SettingHelp from './SettingHelp.svelte';
   import { getIn, isObject, type Json } from './form-value';
   import { editHeader, type HeaderEdit, type InheritedHeader } from './header-edit';
   import { commonHeaders } from './http-headers';
-  let {data, path, title = 'Headers', onEdit, inherited = [], groups}: {
-    data:Json; path:(string|number)[]; title?:string; onEdit:(data:Json)=>void;
+  let {data, path, title = 'Headers', help, onEdit, inherited = [], groups}: {
+    data:Json; path:(string|number)[]; title?:string; help?:string; onEdit:(data:Json)=>void;
     inherited?:InheritedHeader[]; groups?:string[];
   } = $props();
   const unresolved = $derived(groups?.filter(group => !inherited.some(row => row.source === group)) ?? []);
@@ -29,7 +30,7 @@
   function change(action: HeaderEdit) { try { onEdit(editHeader(data,path,action)); error=''; } catch(e) { error=String(e); } }
 </script>
 <section class="headers">
-  {#if !groups}<div class="heading"><strong>{title}</strong></div>{/if}
+  {#if !groups}<div class="heading"><strong>{title}</strong>{#if help}<SettingHelp label={title} text={help} />{/if}</div>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   <datalist id={headerNamesId}>
     {#each commonHeaders as [name]}<option value={name}></option>{/each}
@@ -73,5 +74,5 @@
   td.text {font:12px/1.5 var(--mono);padding:5px 8px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
   .overridden .text {color:var(--dim);text-decoration:line-through}
   .overridden-label,.unknown {font-size:11px;color:var(--dim);padding:5px 8px}
-.headers{margin:12px 0}.heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}table{width:100%;border-collapse:collapse;table-layout:fixed}th{text-align:left;font-size:11px;color:var(--dim);background:var(--raised);padding:6px 8px}th:first-child{width:30%}th:last-child{width:82px}td{border:1px solid var(--line);padding:0}td input{width:100%;min-width:0;border:0;border-radius:0;background:transparent;padding:7px 8px;font-family:var(--mono);font-size:12px}td:focus-within{outline:1px solid var(--accent);outline-offset:-1px}.actions{display:flex;justify-content:center}.actions button{padding:2px 6px}.add{margin-top:4px}.empty{padding:9px;border:1px solid var(--line);font-size:12px}p{color:var(--bad)}
+.headers{margin:12px 0}.heading{display:flex;align-items:center;gap:4px;margin-bottom:6px}table{width:100%;border-collapse:collapse;table-layout:fixed}th{text-align:left;font-size:11px;color:var(--dim);background:var(--raised);padding:6px 8px}th:first-child{width:30%}th:last-child{width:82px}td{border:1px solid var(--line);padding:0}td input{width:100%;min-width:0;border:0;border-radius:0;background:transparent;padding:7px 8px;font-family:var(--mono);font-size:12px}td:focus-within{outline:1px solid var(--accent);outline-offset:-1px}.actions{display:flex;justify-content:center}.actions button{padding:2px 6px}.add{margin-top:4px}.empty{padding:9px;border:1px solid var(--line);font-size:12px}p{color:var(--bad)}
 </style>

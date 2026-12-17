@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingHelp from './SettingHelp.svelte';
   // The profile screen: an environment's HTTP settings, headers, variables and files. Setting the
   // default profile and copying one are in the explorer's menu: they change other profiles too.
   import { deleteIn, getIn, type Json } from './form-value';
@@ -75,6 +76,10 @@
   const show = (v: unknown) => v === undefined || v === null ? '' : String(v);
 </script>
 
+{#snippet caption(label: string, text: string)}
+  <span class="caption">{label}<SettingHelp {label} {text} /></span>
+{/snippet}
+
 <div class="profile-editor">
   <div class="actions">
     {#if profile.default === true}<span class="chip" title="Validation and tests that name no profile use it">Default profile</span>{/if}
@@ -86,31 +91,30 @@
   </nav>
   {#if tab === 'HTTP Settings'}
   <section>
-    <SchemaForm {data} path={[...path, 'http']} {onEdit} exclude={[...Object.values(httpFields), "dnsPerUser", "dnsServer", "dnsFamily", "verifyCertificates"]} definition={{ $ref: '#/$defs/HttpSettings' }} />
+    <SchemaForm tooltips {data} path={[...path, 'http']} {onEdit} exclude={[...Object.values(httpFields), "dnsPerUser", "dnsServer", "dnsFamily", "verifyCertificates"]} definition={{ $ref: '#/$defs/HttpSettings' }} />
     <div class="row">
-      <span>Cookies</span>
+      {@render caption("Cookies", "Keep a separate cookie jar for each virtual user.")}
       <Dropdown aria-label="Cookies per virtual user" unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => !v ? deleteIn(data, [...path, 'cookies']) : placeKey(data, path, 'cookies', v === 'true'))} options={[{ value: '', label: 'Enabled (default)' }, { value: 'true', label: 'Enabled' }, { value: 'false', label: 'Disabled' }]} />
     </div>
-    <HeaderTable {data} path={[...path, 'headers']} title="Headers" {onEdit} />
-    <p class="hint">Sent with every request. A flow's overrides, the request's header sets and its own headers come on top.</p>
+    <HeaderTable {data} path={[...path, 'headers']} title="Headers" help="These headers apply to every request. Flow overrides, header sets and individual request headers can override them." {onEdit} />
   </section>
 
   {:else if tab === 'Variables'}
   <section>
-    <SchemaForm {data} path={[...path, 'variables']} {onEdit} label="variable" definition={{type:"object", additionalProperties:{type:"string"}}} />
+    <SchemaForm tooltips {data} path={[...path, 'variables']} {onEdit} label="variable" definition={{type:"object", additionalProperties:{type:"string"}}} />
   </section>
 
   {:else if tab === 'Files'}
   <section>
-    <p class="hint">Custom files bundled with this profile, relative to the project folder.</p>
+    <h4>{@render caption("Bundled files", "Add custom files to this profile using paths relative to the project folder.")}</h4>
     {#if availableAssets.length}
       <Dropdown aria-label="Add project file" value="" placeholder="Add a project file…" options={availableAssets.map(f => ({value:f,label:f}))} onchange={f => { if (f) act(() => placeKey(data, path, 'assets', [...(profile.assets ?? []), f])); }}/>
     {/if}
-    <SchemaForm {data} path={[...path, 'assets']} {onEdit} label="File" definition={{type:'array', items:{type:'string'}}}/>
+    <SchemaForm tooltips {data} path={[...path, 'assets']} {onEdit} label="File" definition={{type:'array', items:{type:'string'}}}/>
   </section>
   {:else if tab === 'Test Data'}
   <section>
-    <p class="hint">CSV, JSON, YAML and XML datasets supply one record per iteration. Access each field through <code>vu.vars.column</code>. Paths are relative to the project folder.</p>
+    <h4>{@render caption("Datasets", "CSV, JSON, YAML and XML files supply one record per iteration by default. Read fields through vu.vars.column. Paths are relative to the project folder.")}</h4>
     {#each profileFiles as entry, i (i)}
       {@const file = fileOf(entry)}
       {@const structured = !!(entry && typeof entry === "object" && "records" in entry)}
@@ -128,10 +132,10 @@
           <details class="csv-options" open={Object.keys(options).some(k => k !== 'file' && k !== 'records')}>
           <summary>{csv ? "CSV" : "Record"} options{#if Object.keys(options).some(k => k !== 'file' && k !== 'records')}<span class="dim"> · {Object.keys(options).filter(k => k !== 'file' && k !== 'records').join(', ')}</span>{/if}</summary>
           <div class="csv">
-            {#if csv}<label><span>Variable names</span><input value={Array.isArray(options.variables) ? options.variables.join(', ') : ''} placeholder="from the first line" title="Comma separated; empty: the first line names the columns" onchange={e => option(i, 'variables', e.currentTarget.value)} /></label>
+            {#if csv}<div class="row">{@render caption("Variable names", "Separate names with commas. Leave this blank to use the first row as column names.")}<input aria-label="Variable names" value={Array.isArray(options.variables) ? options.variables.join(', ') : ''} placeholder="from the first line" onchange={e => option(i, 'variables', e.currentTarget.value)} /></div>
             <label><span>First line</span>
               <Dropdown unset={options.header == null} value={show(options.header)} onchange={v => option(i, 'header', v === '' ? undefined : v === 'true')} options={[{ value: '', label: `Default (${Array.isArray(options.variables) && options.variables.length ? 'a row of data' : 'column names'})` }, { value: 'true', label: 'Column names (skipped as data)' }, { value: 'false', label: 'A row of data' }]} /></label>
-            <label><span>Delimiter</span><input class="short" value={show(options.delimiter)} placeholder="," title="Use \t for a tab" onchange={e => option(i, 'delimiter', e.currentTarget.value)} /></label>
+            <div class="row">{@render caption("Delimiter", "Use \\t for a tab.")}<input aria-label="Delimiter" class="short" value={show(options.delimiter)} placeholder="," onchange={e => option(i, 'delimiter', e.currentTarget.value)} /></div>
             <label><span>Quoted data</span>
               <Dropdown unset={options.quoted == null} value={show(options.quoted)} onchange={v => option(i, 'quoted', v === '' ? undefined : v === 'true')} options={[{ value: '', label: 'Default (allowed)' }, { value: 'true', label: 'Allowed' }, { value: 'false', label: 'Not parsed' }]} /></label>
             {/if}
@@ -168,30 +172,43 @@
   {:else if tab === 'DNS'}
     <section>
       <div class="row">
-        <span>Address family</span>
+        {@render caption("Address family", "Auto allows IPv4 and IPv6. Browser flows use Chromium’s automatic address selection.")}
         <Dropdown aria-label="DNS address family" value={profile.http?.dnsFamily ?? 'auto'}
           options={[{value: 'auto', label: 'Auto'}, {value: 'ipv4', label: 'IPv4 only'}, {value: 'ipv6', label: 'IPv6 only'}]}
           onchange={value => act(() => placeKey(data, [...path, 'http'], 'dnsFamily', value))}/>
       </div>
-      {#if (profile.http?.dnsFamily ?? 'auto') !== 'auto'}<p class="hint">Browser flows: not applied. Chromium has no switch for the address family; it connects over IPv6 or IPv4 as the system offers and falls back between them by itself.</p>{/if}
-      <label class="row" title="Browser flows: not applied, their users share a browser's resolver"><input type="checkbox" checked={profile.http?.dnsPerUser === true} onchange={e => act(() => placeKey(data, [...path, 'http'], 'dnsPerUser', e.currentTarget.checked))}/> Resolve DNS separately for each virtual user</label>
-      <label class="row">DNS server <input class="mono" placeholder="System default" value={profile.http?.dnsServer ?? ''} onchange={e => {
+      <div class="toggle">
+        <label><input type="checkbox" checked={profile.http?.dnsPerUser === true} onchange={e => act(() => placeKey(data, [...path, 'http'], 'dnsPerUser', e.currentTarget.checked))}/> Resolve DNS separately for each virtual user</label>
+        <SettingHelp label="Per-user DNS" text="Browser users share a resolver, so this setting only affects non-browser requests." />
+      </div>
+      <div class="row">
+        {@render caption("DNS server", "Enter an IP address with an optional port. Browser flows always use the system DNS servers.")}
+        <input aria-label="DNS server" class="mono" placeholder="System default" value={profile.http?.dnsServer ?? ''} onchange={e => {
         const value = e.currentTarget.value.trim();
         act(() => value ? placeKey(data, [...path, 'http'], 'dnsServer', value) : deleteIn(data, [...path, 'http', 'dnsServer']));
-      }}/></label>
-      {#if profile.http?.dnsServer}<p class="hint">Browser flows: not applied. The browser resolves with the system's DNS servers.</p>{/if}
-      <p class="hint">Map a request hostname to an IP address or another hostname. Browser flows use it too, in the browser bt starts (not in one given with <code>--browser-endpoint</code>).</p>
-      <SchemaForm {data} path={[...path,'http','hosts']} {onEdit} label="DNS" definition={{type:"object",additionalProperties:{type:"string"}}}/>
+      }}/>
+      </div>
+      {#if (profile.http?.dnsFamily ?? 'auto') !== 'auto' || profile.http?.dnsPerUser || profile.http?.dnsServer}
+        <p class="hint">Browser flows ignore the DNS settings above.</p>
+      {/if}
+      <h4>{@render caption("Host mappings", "Map a hostname to an IP address or another hostname. This also applies to browsers started by BreakTest, but not to browsers connected via --browser-endpoint.")}</h4>
+      <SchemaForm tooltips {data} path={[...path,'http','hosts']} {onEdit} label="DNS" definition={{type:"object",additionalProperties:{type:"string"}}}/>
     </section>
   {:else if tab === 'Certificates'}
     <section>
-      <label class="row" title="Browser flows too, unless a browser context sets its own ignoreHTTPSErrors"><input type="checkbox" checked={profile.http?.verifyCertificates === true} onchange={e => act(() => e.currentTarget.checked ? placeKey(data, [...path, 'http'], 'verifyCertificates', true) : deleteIn(data, [...path, 'http', 'verifyCertificates']))}/> Verify server certificates</label>
-      <p class="hint">Off by default, as in JMeter and NeoLoad: self-signed and private-CA certificates of test environments are accepted. On, a certificate the public authorities do not vouch for fails the request. <code>bt run --verify-tls</code> turns checks on for one run.</p>
-      <p class="hint">Client certificate (mutual TLS): presented to servers that ask for one.</p>
-      <SchemaForm {data} path={[...path,'http','clientCertificate']} {onEdit} label="Certificates"/>
+      <div class="toggle">
+        <label><input type="checkbox" checked={profile.http?.verifyCertificates === true} onchange={e => act(() => e.currentTarget.checked ? placeKey(data, [...path, 'http'], 'verifyCertificates', true) : deleteIn(data, [...path, 'http', 'verifyCertificates']))}/> Verify server certificates</label>
+        <SettingHelp label="Verify server certificates" text="Reject certificates that public certificate authorities do not trust. Browser contexts can override this with ignoreHTTPSErrors. Use bt run --verify-tls to enable verification for one run." />
+      </div>
+      {#if !profile.http?.verifyCertificates}<p class="hint">Verification is off. Self-signed and private CA certificates are accepted.</p>{/if}
+      <h4>{@render caption("Client certificate", "For mutual TLS, provide a PEM certificate chain and private key. The client presents the certificate when a server requests it.")}</h4>
+      <SchemaForm tooltips {data} path={[...path,'http','clientCertificate']} {onEdit} label="Certificates"/>
     </section>
   {:else if tab in httpFields}
-    <section>{#if tab === 'Proxy'}<p class="hint">Browser flows send through it too, per browser context.</p>{/if}<SchemaForm {data} path={[...path,'http',httpFields[tab as keyof typeof httpFields]]} {onEdit} label={tab}/></section>
+    <section>
+      {#if tab === 'Proxy'}<h4>{@render caption("Proxy server", "Route requests through this proxy. Browser flows use it for each browser context.")}</h4>{/if}
+      <SchemaForm tooltips {data} path={[...path,'http',httpFields[tab as keyof typeof httpFields]]} {onEdit} label={tab}/>
+    </section>
   {/if}
 </div>
 
@@ -201,7 +218,7 @@
   nav button.active { color:var(--accent); border-bottom-color:var(--accent); }
   .actions { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
   .chip { color: var(--accent); border: 1px solid var(--accent); border-radius: 10px; padding: 1px 9px; font-weight: 600; font-size: 12px; }
-  section { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+  section { margin-top: 14px; }
 
   .hint { color: var(--dim); font-size: 11px; margin: 0 0 8px; }
   .row, .csv label { display: grid; grid-template-columns: minmax(110px, 190px) minmax(0, 1fr); align-items: center; gap: 12px; margin: 6px 0; font-size: 12px; }
@@ -220,5 +237,10 @@
   .file-actions input { min-width: 220px; }
   .error { color: var(--bad); font-size: 12px; }
   .dim { color: var(--dim); font-size: 12px; }
-  .hint code { font-size: 11px; }
+  h4 { font-size: 12px; margin: 14px 0 6px; }
+  h4:first-child { margin-top: 0; }
+  .caption, .toggle, .toggle label { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+  .toggle { margin: 8px 0; }
+  .toggle input { margin: 0 3px 0 0; }
+  .row input { max-width: 440px; min-width: 0; }
 </style>

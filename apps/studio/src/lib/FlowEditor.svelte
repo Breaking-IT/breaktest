@@ -5,6 +5,7 @@
   import FlowOverrides from './FlowOverrides.svelte';
   import Dropdown from './Dropdown.svelte';
   import { placeKey } from './key-order';
+  import SettingHelp from './SettingHelp.svelte';
   import BrowserSettings from './BrowserSettings.svelte';
 
   let { data, path, onEdit, id, profiles, browserFlows, check, computed, onShowCode }: {
@@ -26,7 +27,7 @@
   const browserSet = $derived(flow.overrides?.browser !== undefined);
   let tab = $state<string>('General');
   // The tab stays while it is open, also when its last setting goes.
-  const tabs = $derived(['General', 'Overrides', ...(browser || browserSet || tab === 'Browser' ? ['Browser'] : [])]);
+  const tabs = $derived(['General', ...(browser || browserSet || tab === 'Browser' ? ['Browser'] : []), 'Overrides']);
   // The profile the flow's browser settings are shown over: its validation profile.
   const runsWith = $derived(profiles.find(p => p.id === flow.profile) ?? defaultProfile);
   const detectedText = $derived(detected === undefined ? 'As the check finds it' : detected ? 'Yes, found in its code' : 'No, none found in its code');
@@ -42,6 +43,10 @@
   }
 </script>
 
+{#snippet caption(label: string, text: string)}
+  <span class="caption">{label}<SettingHelp {label} {text} /></span>
+{/snippet}
+
 <div class="flow-editor">
   <nav aria-label="Flow settings">
     {#each tabs as item}<button class:active={tab === item} aria-pressed={tab === item} onclick={() => tab = item}>{item}</button>{/each}
@@ -49,31 +54,34 @@
   {#if tab === 'General'}
   <label class="row"><span>Name</span><input value={flow.name ?? ''} placeholder={id} title="Shown in the explorer and the results; the id when empty" onchange={e => set(['name'], e.currentTarget.value.trim())} /></label>
   <label class="row"><span>New user on new iteration</span><input type="checkbox" checked={flow.newUserEachIteration !== false} onchange={e => set(['newUserEachIteration'], e.currentTarget.checked ? undefined : false)} /></label>
-  <div class="row"><span>On error</span>
+  <div class="row">
+    {@render caption("On error", "If a request, sample or script step fails, Stop ends the current iteration and starts the next one. Continue moves to the next step in the same iteration.")}
     <div class="choice" role="radiogroup" aria-label="On error">
       <button role="radio" aria-checked={flow.onError !== 'continue'} class:on={flow.onError !== 'continue'} onclick={() => set(['onError'], flow.onError === 'stop' ? 'stop' : undefined)}>Stop on error{#if flow.onError == null}<span class="dim"> (default)</span>{/if}</button>
       <button role="radio" aria-checked={flow.onError === 'continue'} class:on={flow.onError === 'continue'} onclick={() => set(['onError'], 'continue')}>Continue on error</button>
     </div>
   </div>
-  <p class="hint">{flow.onError === 'continue' ? 'After a failed request, sample or script step the user goes on with the next step.' : 'A failed request, sample or script step ends the iteration; the user starts its next one.'}</p>
-  <label class="row"><span>Profile for validation</span>
-    <Dropdown unset={flow.profile == null} value={flow.profile ?? ''} onchange={v => set(['profile'], v)} options={[
+  <div class="row">
+    {@render caption("Profile for validation", "This profile applies only during validation. Load tests use the test’s profile unless the flow entry specifies another one.")}
+    <Dropdown aria-label="Profile for validation" unset={flow.profile == null} value={flow.profile ?? ''} onchange={v => set(['profile'], v)} options={[
       { value: '', label: defaultProfile ? `Default profile (${defaultProfile.id})` : 'Default profile (none marked)' },
       ...profiles.map(p => ({ value: p.id, label: p.id })),
       ...(flow.profile && !profiles.some(p => p.id === flow.profile) ? [{ value: flow.profile, label: `${flow.profile} (missing)` }] : []),
     ]} />
-  </label>
-  <p class="hint">This profile applies during validation. Load tests use the test's profile, or the one the flow's entry in the test picks.</p>
-  <label class="row"><span>Browser flow</span>
+  </div>
+  <div class="row">
+    {@render caption("Browser flow", "Studio detects calls to vu.page(), vu.browserContext() and vu.browser(). Override the default only if Studio can’t detect browser use correctly.")}
     <Dropdown aria-label="Browser flow" unset={flow.browser == null} value={flow.browser == null ? '' : String(flow.browser)} onchange={v => set(['browser'], v === '' ? undefined : v === 'true')} options={[
       { value: '', label: `${detectedText} (default)` },
       { value: 'true', label: 'Yes: it drives a browser' },
       { value: 'false', label: 'No browser' },
     ]} />
-  </label>
-  <p class="hint">A flow drives a browser when its code calls <code>vu.page()</code>, <code>vu.browserContext()</code> or <code>vu.browser()</code>. Set it only for code the check cannot see through.</p>
+  </div>
   {:else if tab === 'Browser'}
-    <p class="hint">Shown over the settings of profile {runsWith ? `“${runsWith.id}”, which validation uses` : '(none marked default)'}. A load test can run the flow with another profile.</p>
+    <p class="hint browser-note">
+      Changes apply to this flow with any profile. {#if runsWith}Inherited values shown here come from “{runsWith.id}”, the validation profile.{:else}No default profile is selected.{/if}
+      Load tests can use a different profile.
+    </p>
     {#key id}<BrowserSettings {data} base={[...path, 'overrides', 'browser']} root={[...path, 'overrides']} {onEdit} mode="flow" inherited={runsWith?.data?.browser} baseUrl={flow.overrides?.http?.baseUrl ?? runsWith?.data?.http?.baseUrl} {check} {onShowCode} computed={computed?.overrides} />{/key}
   {:else}
     {#key id}<FlowOverrides {data} {path} {onEdit} />{/key}
@@ -87,9 +95,11 @@
   nav button { background:transparent; border:0; border-radius:0; border-bottom:2px solid transparent; padding:7px 9px; color:var(--dim); }
   nav button.active { color:var(--accent); border-bottom-color:var(--accent); }
   .row { display: grid; grid-template-columns: minmax(110px, 190px) minmax(0, 440px); align-items: center; gap: 12px; margin: 6px 0; font-size: 12px; }
+  .caption { display: flex; align-items: center; gap: 4px; }
   .choice { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; justify-self: start; }
   .choice button { border: 0; border-radius: 0; background: transparent; padding: 4px 12px; font-size: 12px; }
   .choice button.on { background: var(--select); font-weight: 600; }
   .hint { color: var(--dim); font-size: 11px; margin: 0 0 8px; line-height: 1.6; }
+  .browser-note { margin-top: 10px; max-width: 640px; }
   .error { color: var(--bad); font-size: 12px; }
 </style>

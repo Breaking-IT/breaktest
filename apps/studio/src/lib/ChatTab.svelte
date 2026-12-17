@@ -9,9 +9,11 @@
   const access = (id:string) => catalog.find(a => a.id === id)?.access;
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
+  import { drag } from './pointer-drag';
   import ChatMarkdown from './ChatMarkdown.svelte';
   import Dropdown from './Dropdown.svelte';
   import {emptyChat, type ChatActivity, type ChatState} from './agent-chat';
+  import type {TabDraft} from "./chat-link";
   import type {TabReport} from './chat-tabs';
   import {MARK_SIGN, toolFold, toolMark, turnLayout, turnTime} from './chat-turn';
   import {CHAT_DEMO, playChatDemo, type ChatDemo} from './mock-chat';
@@ -30,8 +32,8 @@
     results:{title:'Ask about these results', text:'The agent reads the saved runs: the one shown here with the time range you zoomed to, a comparison, or the list. It can open a run or a comparison for you.', about:'these results',
       suggestions:[['Summarize what is shown','Summarize the results shown here: load, response times, errors and thresholds.'],['Compare with the previous run','Compare the run shown with the previous run of the same test and tell me what changed. Open the comparison.']]},
   };
-  let {path, chatId, initialAgent, initialChoice, agents, discovering, defaultAgent, visible, panelOpen=true, section='design', preview=false, sync, undoTurn, onReport, onAgent}: {
-    path:string; chatId:string; initialAgent:string; initialChoice?:ModelChoice; agents:string[]; discovering:boolean; defaultAgent:string; visible:boolean; panelOpen?:boolean; section?:Section; preview?:boolean;
+  let {path, chatId, resume, locked, initialAgent, initialChoice, agents, discovering, defaultAgent, visible, panelOpen=true, section='design', preview=false, sync, undoTurn, onReport, onAgent}: {
+    path:string; chatId:string; locked:boolean; resume?:TabDraft; initialAgent:string; initialChoice?:ModelChoice; agents:string[]; discovering:boolean; defaultAgent:string; visible:boolean; panelOpen?:boolean; section?:Section; preview?:boolean;
     sync:()=>Promise<void>; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>;
     onReport:(report:TabReport)=>void; onAgent:(agent:string)=>void}=$props();
   let agent=$state(untrack(() => initialAgent));
@@ -54,6 +56,18 @@
   let deciding=$state<string|null>(null);
   let draft=$state(''), error=$state(''), sending=$state(false);
   let composer:HTMLTextAreaElement|undefined=$state();
+  let composerHeight=$state<number>();
+  const clampHeight=(height:number)=>Math.max(52,Math.min(200,height));
+  function resizeComposer(event:PointerEvent){
+    if(!composer)return;
+    const initial=composer.offsetHeight;
+    drag(event,(_,dy)=>composerHeight=clampHeight(initial-dy));
+  }
+  function resizeKey(event:KeyboardEvent){
+    if(!composer || (event.key!=='ArrowUp' && event.key!=='ArrowDown'))return;
+    event.preventDefault();
+    composerHeight=clampHeight(composer.offsetHeight+(event.key==='ArrowUp'?16:-16));
+  }
   let screenshot=$state<File|null>(null);
   let previewUrl=$state('');
   $effect(()=>{
@@ -118,6 +132,11 @@
   // sends them. The tab is one conversation, so it has one queue.
   let queue=$state<QueuedMessage[]>([]), held=$state(false);
   let queueId=0, editing=$state(''), editText=$state('');
+  let followingUp=0;
+  export function transfer():TabDraft {
+    if(sending || followingUp || deciding || loading)throw new Error("Chat is updating. Try moving it again in a moment.");
+    return $state.snapshot({draft, screenshot, choice, queue, queueId, held, editing, editText, error});
+  }
   const busy=$derived(chat.running || sending);
   const queued=$derived(queueStatus({queued:queue.length, busy, held, last:chat.turns.at(-1)?.status}));
   const mode=$derived(delivery({busy, followUp:takesFollowUps(agent), queued:queue.length, screenshot:!!screenshot}));
@@ -139,8 +158,10 @@
   $effect(()=>{
     const currentPath=path,currentChat=chatId,round=++generation,currentAgent=untrack(()=>agent);
     chat=emptyChat(currentPath,currentAgent);deciding=null;error='';loading=!preview;
+    const saved=untrack(()=>resume);
+    if(saved)({draft, screenshot, queue, queueId, held, editing, editText, error}=saved);
     demo=preview && CHAT_DEMO && untrack(()=>visible) ? playChatDemo(currentPath,currentAgent,value=>chat=value,()=>round===generation) : null;
-    if(!preview)restored=invoke<ChatState>('agent_chat_state',{path:currentPath,chat:currentChat}).then(value=>{if(round===generation && !chat.turns.length){chat=value;agent=value.agent;}}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
+    if(!preview)restored=invoke<ChatState>('agent_chat_state',{path:currentPath,chat:currentChat}).then(value=>{if(round===generation && !chat.turns.length){chat=value;agent=value.agent;}}).catch(e=>{if(round===generation){error=String(e);if(queue.length)held=true;}}).finally(()=>{if(round===generation)loading=false;});
   });
   onMount(()=>{
     if(preview)return;
@@ -201,7 +222,10 @@
     if(route==='send')return send(text, attachment, composerRequest);
     if(composerRequest){draft='';screenshot=null;}
     follow=true;error='';
-    if(route==='turn' && await followUp(text))return true;
+    if(route==='turn'){
+      followingUp++;
+      try{if(await followUp(text))return true;}finally{followingUp--;}
+    }
     queue=[...queue, {id:`queued-${++queueId}`, text, screenshot:attachment}];
     return true;
   }
@@ -251,7 +275,9 @@
   }
   // Once the turn completed, the queue goes out on its own; after a failed or stopped turn it
   // waits for Send now, and it never goes out while one of its messages is being edited.
-  $effect(()=>{if(queued==='ready' && !loading && !editing)untrack(()=>void sendQueued());});
+  // During attachment the snapshot already contains these messages. Only the window
+  // that keeps the conversation after the acknowledgement may send them.
+  $effect(()=>{if(!locked && queued==='ready' && !loading && !editing)untrack(()=>void sendQueued());});
   /** Stop ends the turn and returns what the agent has not read (messages sent into the turn and
    * the queue) to the message box, so nothing is sent or lost without the user seeing it. */
   async function stop(){
@@ -271,7 +297,7 @@
 <div class="chat-tab" role="tabpanel" id="chat-panel-{chatId}" aria-labelledby="chat-tab-{chatId}" hidden={!visible}>
   <div class="chat-summary"><strong>{label(agent)}</strong>{#if choice.model}<span class="summary-model" title={choice.model}>{choice.model}</span>{/if}
     {#if fullAccess}<span class="summary-access" title="{label(agent)} runs every tool in this chat without asking, also outside the project. Change it in Chat settings.">Full access</span>{/if}
-    <span class="connection-state">{discovering?'Looking for installed CLIs…':!agents.length?'No CLI detected':loading?'Restoring conversation…':chat.running?'Working…':chat.session?'Conversation connected':'Ready'}</span></div>
+    <span class="connection-state" class:working={chat.running} class:connected={!!chat.session && !chat.running}>{discovering?'Looking for installed CLIs…':!agents.length?'No CLI detected':loading?'Restoring conversation…':chat.running?'Working…':chat.session?'Connected':'Ready'}</span></div>
   {#if !fullAccess && access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
   <dialog class="chat-settings" aria-label="Chat settings" bind:this={settingsDialog} onclose={()=>{otherOpen=false;modelError='';}}>
     <div class="settings-head"><h3>Chat settings</h3><button class="ghost" aria-label="Close chat settings" onclick={()=>settingsDialog?.close()}>×</button></div>
@@ -314,7 +340,7 @@
       {@const time=turnTime(turn,now)}
       <article class="user" aria-label="Your message"><span class="who">You</span><div class="bubble">{turn.prompt}{#if turn.screenshot}<small class="hint attached">Screenshot attached</small>{/if}</div></article>
       <article class="assistant" aria-label="{label(agent)} reply">
-        <div class="agent-head"><span class="who"><b>{label(agent)}</b> · {turn.model ?? (turn.status === 'running' ? 'Awaiting model' : 'Model unreported')} · {turn.effort ? turn.effort + ' reasoning' : 'Reasoning unreported'}</span>{#if time}<span class="time" class:live={turn.status==='running'} role={turn.status==='running'?'timer':undefined} title={turn.startedAt?`Started ${new Date(turn.startedAt).toLocaleTimeString()}`:undefined}>{time}</span>{/if}</div>
+        <div class="agent-head"><span class="who"><b>{label(agent)}</b>{#if turn.model} · {turn.model}{/if}{#if turn.effort} · {turn.effort} reasoning{/if}</span>{#if time}<span class="time" class:live={turn.status==='running'} role={turn.status==='running'?'timer':undefined} title={turn.startedAt?`Started ${new Date(turn.startedAt).toLocaleTimeString()}`:undefined}>{time}</span>{/if}</div>
         {#if layout.steps.length}<ol class="steps" aria-label="Progress">
           {#each layout.steps as step, index (step.step + step.kind)}
             {#if step.kind==='message'}<li class="step note"><ChatMarkdown text={step.text} /></li>
@@ -365,9 +391,11 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if chat.storageError}<p class="error" role="alert">Chat history could not be saved: {chat.storageError}</p>{/if}
   {#if preview}<p class="hint notice">Open the desktop app to connect your installed CLI.</p>{:else if !discovering&&!agents.length}<p class="hint notice">Install and sign in to a supported CLI ({catalog.map(a=>a.label).join(', ')}), then restart Studio.</p>{/if}
-  <form onsubmit={e=>{e.preventDefault();void submit();}}>
+  <form class="composer" onsubmit={e=>{e.preventDefault();void submit();}}>
+    <button type="button" class="resize" aria-label="Resize message box" title="Drag or use ↑ and ↓ to resize. Double-click to reset."
+      onpointerdown={resizeComposer} onkeydown={resizeKey} ondblclick={()=>composerHeight=undefined} onclick={e=>{if(e.detail===0)composerHeight=undefined;}}></button>
     {#if previewUrl}<div class="attachment"><img src={previewUrl} alt="Pasted screenshot"/><button type="button" disabled={sending} onclick={()=>screenshot=null}>Remove screenshot</button></div>{/if}
-    <textarea bind:this={composer} onpaste={paste} aria-label="Message" placeholder="Message about {WELCOME[section].about} or paste a screenshot…" rows="3" bind:value={draft} disabled={(preview&&!CHAT_DEMO)||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void submit();}e.stopPropagation();}}></textarea>
+    <textarea bind:this={composer} style:height={composerHeight === undefined ? undefined : composerHeight+"px"} onpaste={paste} aria-label="Message" placeholder="Message about {WELCOME[section].about} or paste a screenshot…" rows="3" bind:value={draft} disabled={(preview&&!CHAT_DEMO)||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void submit();}e.stopPropagation();}}></textarea>
     <div class="composer-actions"><span class="hint">{mode==='turn' ? `Enter adds it to this turn: ${label(agent)} reads it at its next step` : mode==='queue' ? `Enter queues it: it is sent when ${label(agent)} finishes` : 'Enter to send · Shift+Enter for a new line'}</span><span class="grow"></span>{#if chat.running}<button type="button" onclick={stop} title={queue.length || unreadFollowUps(chat.turns.at(-1)).length ? 'Stop this turn; messages the agent has not read return to the message box' : 'Stop this turn'}>Stop</button>{/if}<button class="primary" type="submit" disabled={loading||(!draft.trim()&&!screenshot)||(preview&&!CHAT_DEMO)||!agents.length}>{sending && !chat.running && !draft.trim() ? 'Connecting…' : mode==='queue' ? 'Queue' : 'Send'}</button></div>
   </form>
 </div>
@@ -375,7 +403,12 @@
 .tool{flex-wrap:wrap}.refusal{flex-basis:100%;padding-left:calc(1em + 6px);white-space:normal;overflow-wrap:anywhere;color:var(--dim)}.approval{flex:none;max-height:45%;overflow:auto;margin:0 12px 10px;padding:10px 12px;border:1px solid var(--accent);border-radius:9px;background:var(--raised);display:flex;flex-direction:column;gap:8px}.approval pre{margin:6px 0;max-height:120px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:monospace;font-size:12px;padding:8px;background:var(--bg);border:1px solid var(--line);border-radius:6px}.approval small{display:block}.approval code{font-family:monospace;overflow-wrap:anywhere}.approval-actions{display:flex;gap:6px;flex-wrap:wrap}.approval-actions button{font-size:12px}.attachment{display:flex;align-items:center;gap:8px;margin-bottom:8px}.attachment img{max-width:45%;max-height:90px;object-fit:contain}
 .chat-tab{flex:1;display:flex;flex-direction:column;min-height:0}.chat-tab[hidden]{display:none}.grow{flex:1}
 .chat-summary,.settings-head{display:flex;align-items:center;gap:8px}
-.chat-summary{padding:5px 12px;border-bottom:1px solid var(--line);font-size:11px}
+.chat-summary{padding:7px 14px;border-bottom:1px solid var(--line);font-size:11px;background:color-mix(in srgb,var(--chat-accent) 6%,var(--panel))}
+.chat-summary strong{color:var(--chat-accent)}
+.connection-state{display:flex;align-items:center;gap:5px}
+.connection-state:is(.connected,.working)::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok)}
+.connection-state.working::before{background:var(--chat-accent)}
+@container(max-width:350px){.summary-model{display:none}.chat-summary{gap:5px;padding:6px 8px}.connection-state{flex-shrink:1}}
 .summary-model{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .summary-access{flex:none;padding:0 6px;border:1px solid var(--bad);border-radius:8px;color:var(--bad);font-weight:600;white-space:nowrap}
 .connection-state{flex:none}
@@ -387,10 +420,25 @@
 .connection label{display:grid;grid-template-columns:78px minmax(0,1fr);align-items:center;gap:10px;font-size:12px;color:var(--dim)}
 .connection :global(.dropdown){width:100%;font-size:12px}
 .access-detail{margin:0;color:var(--dim);font-size:12px;line-height:1.45}
-.other-model{display:flex;gap:6px;padding:8px 12px 0;border:0}.other-model input{flex:1;min-width:0;font:inherit;font-size:12px;padding:4px 7px}.other-model button{font-size:11px}.step-limit{width:7em;font:inherit}.connection-state{font-size:10px;color:var(--dim);margin-left:auto}.transcript{flex:1;min-height:0;overflow:auto;padding:16px;scrollbar-gutter:stable}.welcome{padding:24px 4px;color:var(--dim)}.mark{color:var(--accent);font-size:24px}h3{font-size:15px;color:var(--text);font-weight:600}.welcome p{line-height:1.6}.suggestion{display:block;text-align:left;width:100%;margin:8px 0;background:var(--bg);font-size:12px}.who{font-size:11px;font-weight:600;color:var(--dim);display:block;margin-bottom:5px}article{overflow-wrap:anywhere;line-height:1.6}.user{display:flex;flex-direction:column;align-items:flex-end;margin:0 0 14px 28px}.user .who{margin-right:4px}.bubble{white-space:pre-wrap;padding:9px 13px;border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));border-radius:12px 12px 3px 12px;background:color-mix(in srgb,var(--accent) 11%,var(--panel));color:var(--text);max-width:100%;box-sizing:border-box}.attached{display:block;margin-top:4px}.assistant{margin:0 0 26px;padding:10px 12px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}.agent-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:6px}.agent-head .who{margin:0;font-weight:500;flex:1 1 auto;min-width:0}.agent-head .who b{color:var(--text);font-weight:600}.time{font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}.time.live{color:var(--accent)}
+.other-model{display:flex;gap:6px;padding:8px 12px 0;border:0}.other-model input{flex:1;min-width:0;font:inherit;font-size:12px;padding:4px 7px}.other-model button{font-size:11px}.step-limit{width:7em;font:inherit}.connection-state{font-size:10px;color:var(--dim);margin-left:auto}.transcript{flex:1;min-height:0;overflow:auto;padding:16px;scrollbar-gutter:stable}.welcome{padding:24px 4px;color:var(--dim)}.mark{color:var(--accent);font-size:24px}h3{font-size:15px;color:var(--text);font-weight:600}.welcome p{line-height:1.6}.suggestion{display:block;text-align:left;width:100%;margin:8px 0;background:var(--bg);font-size:12px}.who{font-size:11px;font-weight:600;color:var(--dim);display:block;margin-bottom:5px}article{overflow-wrap:anywhere;line-height:1.6}.user{display:flex;flex-direction:column;align-items:flex-end;margin:0 0 14px 28px}.user .who{margin-right:4px;color:var(--accent)}.bubble{white-space:pre-wrap;padding:9px 13px;border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));border-radius:12px 12px 3px 12px;background:color-mix(in srgb,var(--accent) 18%,var(--panel));color:var(--text);max-width:100%;box-sizing:border-box}.attached{display:block;margin-top:4px}.assistant{margin:0 0 26px;padding:4px 0 0}.agent-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:6px}.agent-head .who{margin:0;font-weight:500;flex:1 1 auto;min-width:0}.agent-head .who b{color:var(--chat-accent);font-weight:600}.time{font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}.time.live{color:var(--accent)}
 .steps{list-style:none;margin:4px 0 0;padding:0 0 0 14px;border-left:1px solid var(--line);font-size:12px;color:color-mix(in srgb,var(--text) 72%,var(--dim))}.step{position:relative;padding:2px 0 6px}.step::before{content:"";position:absolute;left:-18px;top:.62em;width:7px;height:7px;border-radius:50%;background:var(--raised);border:1px solid var(--dim);box-sizing:border-box}.step.tools::before{border-radius:2px;background:var(--dim);border-color:var(--dim);transform:scale(.8)}.note :global(p){margin:0 0 .5em}.note :global(p:last-child){margin-bottom:0}.note :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.tools summary{cursor:pointer;color:var(--dim);font-size:11px}.tools .failed{color:var(--bad)}.calls{list-style:none;margin:2px 0 0;padding:0}.latest{margin:0}details+.latest{margin-top:2px}.tool{display:flex;align-items:flex-start;gap:6px;padding:2px 0 2px 2px;font-size:11px;line-height:1.5;color:var(--dim)}.sign{flex:none;width:1em;text-align:center}.tool .label{font-family:var(--mono);overflow-wrap:anywhere;white-space:pre-wrap;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}.latest .tool{color:color-mix(in srgb,var(--text) 72%,var(--dim))}.mark-done{color:var(--ok)}.mark-failed{color:var(--bad)}.mark-running{color:var(--accent)}.mark-stopped{color:var(--dim)}
 .reply{white-space:normal;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);color:var(--text)}.agent-head+.reply{margin-top:2px;padding-top:0;border-top:0}.outcome{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-size:12px}.outcome details{width:100%}.outcome summary{cursor:pointer;color:var(--dim)}.outcome details div{font-family:var(--mono);font-size:11px;padding:2px 0 0 14px}.outcome .error{padding:0}
 .step.asked{display:flex;flex-direction:column;align-items:flex-end;padding:4px 0 10px}.step.asked::before{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 30%,var(--raised))}.step.asked .who{margin:0 2px 3px}.step.asked .bubble,.user.sent .bubble{font-size:12px;padding:6px 10px}.user.sent{margin:10px 0 0 28px}.user.sent .bubble{border-style:dashed;opacity:.85}
-.queue{margin:-12px 0 20px}.queue-head{display:flex;align-items:center;gap:8px;justify-content:flex-end;font-size:11px;color:var(--dim);margin-bottom:6px}.queue-head button{font-size:11px;padding:1px 7px}.user.queued{margin-bottom:8px}.user.queued .bubble{border-style:dashed;background:color-mix(in srgb,var(--accent) 5%,var(--panel))}.queued-actions{display:flex;gap:4px;margin-top:3px}.queued-actions button{font-size:11px;padding:1px 7px}.bubble.editor{width:100%}.bubble.editor textarea{min-height:54px;font-size:12px;padding:6px 8px;background:var(--panel)}.bubble.editor .queued-actions{justify-content:flex-end;margin-top:6px}.queue-note{text-align:right;margin:2px 0 0}.reply :global(p){margin:0 0 .8em}.reply :global(p:last-child){margin-bottom:0}.reply :global(h1),.reply :global(h2),.reply :global(h3){font-size:1.1em;margin:1em 0 .5em;color:var(--text)}.reply :global(ul),.reply :global(ol){padding-left:1.5em;margin:.6em 0}.reply :global(pre){overflow:auto;white-space:pre;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px}.reply :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.reply :global(pre code){padding:0}.reply :global(blockquote){margin:.8em 0;padding-left:12px;border-left:3px solid var(--line);color:var(--dim)}.reply :global(table){display:block;overflow:auto;border-collapse:collapse;margin:.8em 0}.reply :global(th),.reply :global(td){border:1px solid var(--line);padding:5px 8px;text-align:left}.reply :global(a){color:var(--accent)}.reply :global(hr){border:0;border-top:1px solid var(--line);margin:1em 0}.hint{font-size:11px;color:var(--dim)}.error{color:var(--bad);font-size:12px;padding:0 12px;white-space:pre-wrap;overflow-wrap:anywhere}.notice{padding:0 12px}form{padding:12px;border-top:1px solid var(--line);flex:none}textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;min-height:70px;max-height:200px;font:inherit;padding:10px;line-height:1.5}.composer-actions{display:flex;gap:8px;align-items:center;margin-top:8px}.composer-actions .hint{font-size:10px}
+.queue{margin:-12px 0 20px}.queue-head{display:flex;align-items:center;gap:8px;justify-content:flex-end;font-size:11px;color:var(--dim);margin-bottom:6px}.queue-head button{font-size:11px;padding:1px 7px}.user.queued{margin-bottom:8px}.user.queued .bubble{border-style:dashed;background:color-mix(in srgb,var(--accent) 5%,var(--panel))}.queued-actions{display:flex;gap:4px;margin-top:3px}.queued-actions button{font-size:11px;padding:1px 7px}.bubble.editor{width:100%}.bubble.editor textarea{min-height:54px;font-size:12px;padding:6px 8px;background:var(--panel)}.bubble.editor .queued-actions{justify-content:flex-end;margin-top:6px}.queue-note{text-align:right;margin:2px 0 0}.reply :global(p){margin:0 0 .8em}.reply :global(p:last-child){margin-bottom:0}.reply :global(h1),.reply :global(h2),.reply :global(h3){font-size:1.1em;margin:1em 0 .5em;color:var(--text)}.reply :global(ul),.reply :global(ol){padding-left:1.5em;margin:.6em 0}.reply :global(pre){overflow:auto;white-space:pre;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px}.reply :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.reply :global(pre code){padding:0}.reply :global(blockquote){margin:.8em 0;padding-left:12px;border-left:3px solid var(--line);color:var(--dim)}.reply :global(table){display:block;overflow:auto;border-collapse:collapse;margin:.8em 0}.reply :global(th),.reply :global(td){border:1px solid var(--line);padding:5px 8px;text-align:left}.reply :global(a){color:var(--accent)}.reply :global(hr){border:0;border-top:1px solid var(--line);margin:1em 0}.hint{font-size:11px;color:var(--dim)}.error{color:var(--bad);font-size:12px;padding:0 12px;white-space:pre-wrap;overflow-wrap:anywhere}.notice{padding:0 12px}
+.composer{
+  position:relative;margin:8px 12px 12px;padding:13px 12px 10px;flex:none;
+  background:var(--panel);border:1px solid var(--chat-edge);border-radius:13px;
+  box-shadow:0 3px 14px #0001;
+}
+.composer:focus-within{border-color:var(--chat-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--chat-accent) 13%,transparent)}
+.resize{
+  position:absolute;top:-3px;left:50%;transform:translateX(-50%);width:64px;height:16px;
+  padding:0;border:0;background:transparent;justify-content:center;cursor:ns-resize;touch-action:none;
+}
+.resize::before{content:"";width:32px;height:3px;border-radius:3px;background:var(--dim);opacity:.5}
+.resize:is(:hover,:active,:focus-visible)::before{background:var(--chat-accent);opacity:1}
+.composer textarea{resize:none;color:var(--text);background:transparent;border:0;outline:none;padding:2px;min-height:52px}
+.composer button.primary{border-radius:8px;font-weight:600;padding:5px 12px}
+textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;min-height:70px;max-height:200px;font:inherit;padding:10px;line-height:1.5}.composer-actions{display:flex;gap:8px;align-items:center;margin-top:8px}.composer-actions .hint{font-size:10px}
 .working-bubble{display:flex;align-items:center;gap:9px;width:fit-content;margin-top:10px;padding:7px 11px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--dim);font-size:12px;white-space:normal}.working-dots{display:flex;gap:4px}.working-dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:working-pulse 1.2s infinite}.working-dots i:nth-child(2){animation-delay:.2s}.working-dots i:nth-child(3){animation-delay:.4s}@keyframes working-pulse{0%,80%,100%{opacity:.3}40%{opacity:1}}@media(prefers-reduced-motion:reduce){.working-dots i{animation:none}}
 </style>

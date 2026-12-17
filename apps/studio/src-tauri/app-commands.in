@@ -12,5 +12,5 @@
     "recorded_read", "recorded_status", "recorded_clean",
     "rules_load", "rules_save", "rules_test", "rules_files",
     "menu_recent", "menu_state", "open_help_link",
-    "validation_window", "validation_window_title", "validation_window_close", "focus_main",
+    "chat_window", "chat_window_close", "validation_window", "validation_window_title", "validation_window_close", "focus_main",
 ]
