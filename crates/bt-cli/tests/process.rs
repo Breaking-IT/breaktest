@@ -3156,3 +3156,240 @@ fn default_local_results_never_block_a_run_but_requested_storage_does() {
         );
     }
 }
+
+#[test]
+fn report_after_a_failed_threshold_matches_saved_and_portable_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = HttpServer::start(|_| Response::ok("secret response").close());
+    let plan = project(
+        dir.path(),
+        server.address(),
+        r#"await vu.transaction("Visit", async () => {
+            vu.sample("Custom", 40);
+            await vu.get('/list', {name:'List'});
+            await vu.get('/private?key=private-value', {name:'Details',check:{status:404}});
+        });"#,
+        "{ flow: main, loops: 1 }",
+    );
+    edit_config(
+        &plan,
+        "duration: '30s'",
+        "duration: '5s', thresholds: [{scope:'request',metric:'failedCount',lte:0}]",
+    );
+    let root = dir.path().join("store");
+    let summary = dir.path().join("step-summary");
+    std::fs::write(&summary, "Previous summary\n").unwrap();
+    let command = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_bt"));
+        c.current_dir(dir.path())
+            .env_remove("BT_DB_URL")
+            .env("GITHUB_STEP_SUMMARY", &summary);
+        c
+    };
+    let run = command()
+        .args([
+            "run",
+            ".",
+            "--test",
+            "load",
+            "--results-dir",
+            "store",
+            "--events",
+            "--report",
+            "out/result.html",
+            "--report",
+            "out/result.json",
+            "--report",
+            "out/result.md",
+            "--github-summary",
+            "--description",
+            "Warm cache | second pass",
+            "--export-result",
+            "portable/run.btresult",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let events = events(run.stdout);
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "summary");
+    assert_eq!(last["thresholds"][0]["passed"], false);
+    let id = events.iter().find(|e| e["type"] == "savedRun").unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let read = |name: &str| {
+        std::fs::read_to_string(dir.path().join(name))
+            .unwrap_or_else(|e| panic!("{name}: {e}: {}", String::from_utf8_lossy(&run.stderr)))
+    };
+    let json: serde_json::Value = serde_json::from_str(&read("out/result.json")).unwrap();
+    assert_eq!(json["schemaVersion"], 1);
+    assert_eq!(json["run"]["id"], id);
+    assert_eq!(json["scenario"]["durationSeconds"], 5.0);
+    assert_eq!(json["scenario"]["workloads"][0]["browser"], false);
+    assert_eq!(json["scenario"]["profile"], "local");
+    assert_eq!(json["run"]["status"], "failed");
+    assert_eq!(json["thresholds"][0]["observed"], 1.0);
+    assert_eq!(json["totals"]["requests"]["count"], 3, "{json}");
+    assert_eq!(json["finalStatistics"]["transactions"][0]["name"], "Visit");
+    assert!(read("step-summary").starts_with("Previous summary\n"));
+    assert!(read("step-summary").contains(&read("out/result.md")));
+    let markdown = read("out/result.md");
+    for expected in [
+        "| Test | load |",
+        "Warm cache &#124; second pass",
+        "| Started | 20",
+        "| Ended | 20",
+        "| Avg | P50 | P95 | Max |",
+        "### Scenario settings",
+        "| HTTP | Closed |",
+    ] {
+        assert!(markdown.contains(expected), "{markdown}");
+    }
+    assert!(!markdown.contains("P99"));
+    assert!(read("out/result.md").contains("0 of 1 passed"));
+    assert!(read("out/result.html").contains("<!doctype html>"));
+    for (i, source) in [id, "portable/run.btresult"].into_iter().enumerate() {
+        let mut cmd = command();
+        cmd.args([
+            "results",
+            "report",
+            source,
+            "-o",
+            "saved.html",
+            "-o",
+            "saved.json",
+            "-o",
+            "saved.md",
+            "--format",
+            "json",
+        ]);
+        if i == 0 {
+            cmd.arg("--results-dir").arg(&root);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["id"],
+            id
+        );
+        for ext in ["html", "md", "json"] {
+            let original = read(&format!("out/result.{ext}"));
+            assert_eq!(original.contains("Warm cache"), ext == "md");
+            for secret in ["private-value", "secret response"] {
+                assert!(!original.contains(secret));
+            }
+            assert!(
+                original == read(&format!("saved.{ext}")),
+                "different {ext} for {source}"
+            );
+        }
+    }
+    let comparison = command()
+        .args([
+            "results",
+            "report",
+            id,
+            "--compare",
+            "portable/run.btresult",
+            "-o",
+            "compare.html",
+            "--results-dir",
+        ])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        comparison.status.success(),
+        "{}",
+        String::from_utf8_lossy(&comparison.stderr)
+    );
+    let html = read("compare.html");
+    let data = html
+        .split_once(r#"<script id="report-data" type="application/octet-stream">"#)
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    use base64::Engine as _;
+    let packed = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap();
+    let pair: serde_json::Value =
+        serde_json::from_reader(flate2::read::GzDecoder::new(packed.as_slice())).unwrap();
+    assert_eq!(pair[0][0], json);
+    assert_eq!(pair[0][1], json);
+    assert_eq!(pair[1].as_array().unwrap().len(), 2);
+    assert!(!dir.path().join("results").exists());
+    let again = command()
+        .args([
+            "results",
+            "report",
+            id,
+            "--results-dir",
+            "store",
+            "-o",
+            "markdown:step-summary",
+        ])
+        .output()
+        .unwrap();
+    assert!(again.status.success());
+    assert_eq!(read("step-summary").matches("## BreakTest").count(), 2);
+}
+
+#[test]
+fn report_output_failures_do_not_suppress_other_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = project(
+        dir.path(),
+        "localhost",
+        r#"vu.sample('Test', 42);"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .current_dir(dir.path())
+            .env_remove("GITHUB_STEP_SUMMARY")
+            .env_remove("BT_DB_URL")
+            .arg("run")
+            .arg(&plan)
+            .args(["--test", "load"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["--report", "x.xml"][..],
+        &["--report", "x.md", "--no-db"],
+        &["--github-summary"],
+        &["--report", "a.md", "--report", "a.md"],
+        &["--export-result", "a.zip"],
+        &["--report", "x.md", "--db-url", "http://localhost"],
+    ] {
+        assert!(!run(args).status.success(), "{args:?}");
+    }
+    assert!(!dir.path().join("results").exists());
+    let result = run(&[
+        "--report",
+        "breaktest.config.ts/no.html",
+        "--report",
+        "other.json",
+        "--export-result",
+        "a.btresult",
+    ]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("cannot write report"));
+    assert!(dir.path().join("a.btresult").is_file());
+    let data: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("other.json")).unwrap()).unwrap();
+    assert_eq!(data["run"]["status"], "finished");
+}

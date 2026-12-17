@@ -132,6 +132,7 @@ fn lock_catalog(root: &Path) -> Result<File> {
 
 fn catalog_entry(mut record: Value) -> Value {
     if let Some(fields) = record.as_object_mut() {
+        fields.remove("scenario");
         fields.remove("thresholdBaseline");
         fields.remove("graphAnnotations");
     }
@@ -243,6 +244,16 @@ pub fn dashboard(root: &Path, id: &str) -> Result<Dashboard, Error> {
     let _view = edit::read_publication(root)?;
     check_bundle(root, id)?;
     Ok(Dashboard(dashboard_cache::get(root, id)?))
+}
+
+/// Read a sealed run and its dashboard together so that a concurrent trim cannot
+/// pair a new timeline with the previous run's metadata and totals.
+pub fn snapshot(root: &Path, id: &str) -> Result<(RunRecord, Dashboard), Error> {
+    let _view = edit::read_publication(root)?;
+    check_bundle(root, id)?;
+    let record = RunRecord::from_value(observed_record(root, id)?);
+    let dashboard = Dashboard(dashboard_cache::get(root, id)?);
+    Ok((record, dashboard))
 }
 
 /// A sealed run's final statistics per request and per transaction.

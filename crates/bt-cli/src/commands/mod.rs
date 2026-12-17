@@ -8,6 +8,7 @@ pub mod execute;
 pub mod import;
 pub mod pack;
 pub mod record;
+mod report;
 pub mod results;
 pub mod starter;
 

@@ -9,6 +9,37 @@ export const THROUGHPUT_UNITS: readonly ThroughputUnit[] = ["KiB/s", "MiB/s", "G
 export const isThroughputUnit = (unit: Unit): unit is ThroughputUnit => (THROUGHPUT_UNITS as readonly Unit[]).includes(unit);
 export type Series = { times?:number[]; name: string; displayName?: string; description?: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
 
+/** Cumulative plot coordinates only. Keep the original values for legends and
+ * tooltips. Comparison runs each have their own time grid and running total. */
+export function stackedLines(series: Series[], visible: (name:string)=>boolean) {
+  const sums: number[][] = [[], []];
+  const lines = series.map(s => {
+    if (!visible(s.comparison?.group ?? s.name)) return s;
+    const totals = sums[s.comparison?.side ?? 0];
+    const values = s.values.map((value,i) => {
+      if (value === null) return null;
+      totals[i] = (totals[i] ?? 0) + value;
+      return totals[i];
+    });
+    return {...s, values};
+  });
+  return {lines, sums};
+}
+
+// Sum first, then take the peak. Component peaks may be at different times.
+// Sparse slots have no measurements and carry no weight.
+export function stackStats(values:number[], starts:number[], end:number, factor=1) {
+  let total=0, duration=0, max:number|null=null;
+  values.forEach((value,i)=>{
+    const span=(starts[i+1] ?? end)-starts[i];
+    if (!(span>0)) return;
+    total+=value*factor*span;
+    duration+=span;
+    max=Math.max(max ?? 0,value*factor);
+  });
+  return {mean:duration?total/duration:null,max};
+}
+
 /** Samples with no line on either side. The live endpoint has its own moving marker. */
 export function isolatedPoints(series: Series, times: number[]) {
   const { values } = series;
@@ -122,6 +153,12 @@ export function autoChartInterval(ticks: Tick[], start = 0) {
   }
   const target = Math.max(240, Math.min(600, 3600 / Math.max(1,names.size)));
   return granularities.find(step => seconds <= step * target) ?? Math.ceil(seconds / target);
+}
+
+// Grouping whole saved intervals only works for integer multiples. For example,
+// combining 2s ticks into 3s alternates 4s and 2s bars and distorts error counts.
+export function needsChartWindow(width: number, storedWidth: number) {
+  return !Number.isInteger(width / storedWidth);
 }
 
 // Stored chart queries allow up to 4100 intervals. Coarser dashboard ticks are

@@ -5,7 +5,7 @@
   import LiveChart from "./LiveChart.svelte";
   import ResultStatus from "./ResultStatus.svelte";
   import { formatDuration } from "./load-model";
-  import { formatChartMetric, autoChartInterval, chartIntervals, intervalLabel, timingDigits } from "./live-chart";
+  import { formatChartMetric, autoChartInterval, needsChartWindow, chartIntervals, intervalLabel, timingDigits } from "./live-chart";
   import { comparisonBrowserNote, comparisonGraphs, comparisonSides, refineComparisonRun } from "./run-comparison";
   import type { Backend, RunDetail, RunRecord, SummaryRow } from "./backend";
   import type { TimeRange } from "./chart-time";
@@ -16,6 +16,16 @@
   let {api, plan, runs, onSwap, onBack}: {
     api:Backend; plan:string; runs:[RunRecord, RunRecord]; onSwap:()=>void; onBack:()=>void;
   } = $props();
+
+  let exporting = $state(false);
+  let exportError = $state("");
+  async function exportComparison() {
+    exporting = true;
+    exportError = "";
+    try { await api.exportReport(plan, runs[0], runs[1]); }
+    catch (error) { exportError = String(error); }
+    finally { exporting = false; }
+  }
 
   let showResources = $state(false);
   // The comparison's own notes, as enterprise keeps them: on test A, under "comparison:<B>:<graph>".
@@ -56,7 +66,7 @@
     let current = true;
     data.then(async details => {
       const width = requested || autoWidth(details);
-      if (!current || details.every(run => width >= run.intervalSeconds)) return;
+      if (!current || details.every(run => !needsChartWindow(width, run.intervalSeconds))) return;
       const refine = (index:0|1) => refineComparisonRun(details[index],width,
         end => api.historicalChart(project,ids[index],[0,end],width));
       const pair = await Promise.all([refine(0), refine(1)] as const);
@@ -86,8 +96,8 @@
       return requests?.count ? requests.errors / requests.count : null;
     }},
     {label:"Average response time (ms)", timing:true, read:run => run.totals?.requests.avg},
-    {label:"P95 response time (ms)", display:n => formatChartMetric(n,"ms",2), read:run => run.totals?.requests.p95},
-    {label:"P99 response time (ms)", display:n => formatChartMetric(n,"ms",2), read:run => run.totals?.requests.p99},
+    {label:"P95 response time (ms)", timing:true, read:run => run.totals?.requests.p95},
+    {label:"P99 response time (ms)", timing:true, read:run => run.totals?.requests.p99},
   ];
   const deltaFormat = new Intl.NumberFormat(undefined,{style:"percent",maximumFractionDigits:2,signDisplay:"exceptZero"});
   function difference(a:number|null|undefined,b:number|null|undefined) {
@@ -137,7 +147,7 @@
   }
   function cell(n:number|null|undefined,measure:Measure,digits:number) {
     if (n == null || !Number.isFinite(n)) return "—";
-    return measure.endsWith("Ms") ? formatChartMetric(n,"ms",measure.startsWith("p") ? 2 : digits) : value(n);
+    return measure.endsWith("Ms") ? formatChartMetric(n,"ms",digits) : value(n);
   }
   let expanded = $state<string[]>([]);
   function pairedRows(details:RunDetail[]) {
@@ -174,10 +184,12 @@
 <header>
   <h1>Compare tests</h1>
   <div class="actions">
+    <button onclick={exportComparison} disabled={exporting}>{exporting ? "Exporting…" : "Export HTML report…"}</button>
     <button onclick={onSwap}>Swap A and B</button>
     <button onclick={onBack}>All runs</button>
   </div>
 </header>
+{#if exportError}<p role="alert">{exportError}</p>{/if}
 
 {#snippet summary(digits:number[])}
 <div class="summary">
@@ -191,7 +203,7 @@
             <span class="side" class:second={side === 1}>{comparisonSides[side]}</span>
             <strong class="run-name">{run.name}</strong>
             <span class="dim meta">{date(run.startedMs)}{run.test && run.test !== run.name ? " · " + run.test : ""}</span>
-            <ResultStatus scriptErrors={run.scriptErrors} error={run.error} status={run.status} rules={run.thresholds} name={run.name} />
+            <ResultStatus precision={run.metricsPrecision} scriptErrors={run.scriptErrors} error={run.error} status={run.status} rules={run.thresholds} name={run.name} />
             {#if run.description}<span class="description">{run.description}</span>{/if}
           </th>
         {/each}
@@ -271,7 +283,7 @@
           {@const b = reading(sides[1],m)}
           <td class="start">{cell(a,m,sidesDigits[0])}</td><td>{cell(b,m,sidesDigits[1])}</td>
           {#if columns.percent}<td>{difference(a,b)}</td>{/if}
-          {#if columns.absolute}<td>{cell(a == null || b == null ? null : b-a,m,timingDecimals)}</td>{/if}
+          {#if columns.absolute}<td>{cell(a == null || b == null ? null : b-a,m,Math.min(...sidesDigits))}</td>{/if}
         {/each}</tr>
     {/each}</tbody></table></div>
   {/if}

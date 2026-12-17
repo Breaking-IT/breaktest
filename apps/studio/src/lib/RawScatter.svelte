@@ -30,7 +30,7 @@
   const y = (us:number) => 252 - (us-yRange[0])*pixelsPerUs;
   const yTicks = $derived.by(() => {
     if (!yZoom) return scale.current.ticks;
-    const step=niceStep((yZoom[1]-yZoom[0])/4000);
+    const step=Math.max(score ? 0 : 10 ** -timingDecimals, niceStep((yZoom[1]-yZoom[0])/4000));
     const result=[];
     for(let n=Math.ceil(yZoom[0]/1000/step); n*step<=yZoom[1]/1000; n++) result.push({value:n*step,opacity:1});
     return result;
@@ -98,7 +98,7 @@
       {#each yTicks as {value,opacity} (value)}
         {@const pos = y(value*1000)}
         <line x1="65" x2="705" y1={pos} y2={pos} {opacity}/>
-        <text x="59" y={pos+4} text-anchor="end" {opacity}>{score ? (value/1000).toFixed(3) : yZoom ? Number(value.toFixed(3)) : formatChartMetric(value,"ms",timingDecimals)}</text>
+        <text x="59" y={pos+4} text-anchor="end" {opacity}>{score ? (value/1000).toFixed(3) : formatChartMetric(value,"ms",timingDecimals)}</text>
       {/each}
       </g>
       {#each ticks as tick}{#if tick.seconds <= range[1]}<line x1={x(tick.seconds)} x2={x(tick.seconds)} y1="252" y2="257"/><text x={x(tick.seconds)} y="279" text-anchor="middle">{tick.label}</text>{/if}{/each}

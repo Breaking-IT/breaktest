@@ -23,6 +23,7 @@ bt-codegen.workspace = true
 bt-import.workspace = true
 bt-plan.workspace = true
 bt-recorder.workspace = true
+bt-report.workspace = true
 bt-results.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }

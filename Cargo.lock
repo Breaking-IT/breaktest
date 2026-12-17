@@ -415,6 +415,7 @@ dependencies = [
  "bt-local-db",
  "bt-plan",
  "bt-recorder",
+ "bt-report",
  "bt-results",
  "bt-test-support",
  "bt-writer-csv",
@@ -607,6 +608,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-report"
+version = "0.1.7"
+dependencies = [
+ "base64 0.22.1",
+ "bt-results",
+ "bt-writer-db",
+ "chrono",
+ "flate2",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bt-results"
 version = "0.1.7"
 dependencies = [
@@ -638,6 +653,7 @@ dependencies = [
  "bt-import",
  "bt-plan",
  "bt-recorder",
+ "bt-report",
  "bt-results",
  "bt-test-support",
  "chrono",

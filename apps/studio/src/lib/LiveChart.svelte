@@ -5,7 +5,7 @@
   import { sharedCrosshair, type createChartCursor } from "./chart-crosshair";
   import { ChartScale } from "./chart-scale";
   import ChartClock from "./ChartClock.svelte";
-  import { formatChartMetric, inThroughputUnit, isolatedPoints, niceStep, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
+  import { stackStats, stackedLines, formatChartMetric, inThroughputUnit, isolatedPoints, niceStep, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
   import { axisForClick, fromTimestamp, roundValue } from "./annotation-graphs";
   import type { Annotation } from "./backend";
@@ -28,28 +28,39 @@
     onEditAnnotation?:(id:string,text:string)=>void|Promise<void>;
     onDeleteAnnotation?:(id:string)=>void|Promise<void>;
   }=$props();
-  let totalCpu = $state(false);
+  let selected = $state<string[] | null>(null);
+  $effect.pre(()=>{ if (picked !== undefined) selected = picked; });
+  function choose(next:string[]|null) { selected=next; onPick?.(next); }
+  const group = (s:Series) => s.comparison?.group ?? s.name;
+  const visible = (name:string) => selected === null || selected.includes(name);
+  let totalCpu = $state(true);
   const canNormalize = $derived(!!cpuCounts?.length && rawSeries.length > 0 && rawSeries.every(s => (cpuCounts?.[s.comparison?.side ?? 0] ?? 0) > 0));
   let bitsPerSecond = $state(false);
   const isThroughput = $derived(rawSeries.some(s => s.unit === "KiB/s"));
-  // Throughput in bytes or bits, in Ki, Mi or Gi by its peak, the same for chart and legend.
-  const throughput = $derived(isThroughput ? throughputUnit(throughputPeak([...rawSeries, ...(rawLegendSeries ?? [])]), bitsPerSecond) : null);
-  const legendSeries = $derived(throughput ? rawLegendSeries?.map(s => inThroughputUnit(s, throughput)) : rawLegendSeries);
-  const series = $derived(totalCpu && canNormalize ? rawSeries.map(s => {
+  let stackLines = $state(false);
+  const stackable = $derived((isThroughput || !!cpuCounts || rawSeries[0]?.unit==="MiB") && rawSeries.some((s,i) =>
+    rawSeries.slice(0,i).some(other => other.comparison?.side === s.comparison?.side)));
+  const lineStack = $derived(stackable && stackLines);
+  const normalized = $derived(totalCpu && canNormalize ? rawSeries.map(s => {
     const count = cpuCounts![s.comparison?.side ?? 0]!;
     return {...s, values: s.values.map(value => value === null ? null : value / count)};
-  }) : throughput ? rawSeries.map(s => inThroughputUnit(s, throughput)) : rawSeries);
+  }) : rawSeries);
+  const cumulative = $derived(lineStack ? stackedLines(normalized, visible) : null);
+  const coordinates = $derived(cumulative?.lines ?? normalized);
+  const throughput = $derived(isThroughput ? throughputUnit(throughputPeak([...coordinates, ...(rawLegendSeries ?? [])]), bitsPerSecond) : null);
+  const legendSeries = $derived(throughput ? rawLegendSeries?.map(s => inThroughputUnit(s, throughput)) : rawLegendSeries);
+  const series = $derived(throughput ? normalized.map(s => inThroughputUnit(s, throughput)) : normalized);
+  const plotted = $derived(!lineStack ? series : throughput ? coordinates.map(s => inThroughputUnit(s, throughput)) : coordinates);
+  const totals = $derived(cumulative?.sums.map((values,side)=>{
+    const row=rawSeries.find(s=>s.comparison?.side===side);
+    return stackStats(values,row?.comparison?.starts ?? starts,row?.times?.at(-1) ?? bucketEnd ?? reportedEnd,throughput?.factor);
+  }));
   const clip=$props.id();
   function doubleClick(event:MouseEvent){
     if(event.metaKey || event.ctrlKey || (event.target as Element).closest("button,table,label,select,form,[role=button]"))return;
     pointer=null;
     if(anyZoom)onReset();else if(expanded)closeLarge();else expanded=true;
   }
-  let selected = $state<string[] | null>(null);
-  $effect.pre(()=>{ if (picked !== undefined) selected = picked; });
-  function choose(next:string[]|null) { selected=next; onPick?.(next); }
-  const group = (s:Series) => s.comparison?.group ?? s.name;
-  const visible = (name:string) => selected === null || selected.includes(name);
   function select(name:string, toggle:boolean) {
     if (!toggle) { choose([name]); return; }
     const current=selected ?? series.map(group);
@@ -101,7 +112,7 @@
       && reportedEnd > previous.end && latest >= previous.time && (times.at(-2) ?? 0) <= previous.time
       ? Math.min(1000, (reportedEnd-previous.end)*1000) : 0;
     previous = live && times.length ? {time:latest, end:reportedEnd, startMs} : undefined;
-    const values = new Map(series.map(s => [s.name, s.values.at(-1)]));
+    const values = new Map(plotted.map(s => [s.name, s.values.at(-1)]));
     void endpoint.set({time:latest, values}, {duration});
   });
   // Normalize saved paths against the measured domain once per report. Only their
@@ -172,7 +183,9 @@
   }
   const sortedRows = $derived(pairs.size ? [] : [...legend].sort((a,b) => compare(a.name,b.name,a,b)));
   const sortedPairs = $derived([...pairs].sort(([a,left],[b,right]) => compare(a,b,left[sort.side],right[sort.side])));
-  const plotRows=$derived([...rows.filter(r=>r.unit==="errors"),...rows.filter(r=>r.unit!=="errors")]);
+  const plotRows=$derived(lineStack ? rows.map((r,i)=>({...r,values:plotted[i].values,peak:peak(plotted[i])})) :
+    [...rows.filter(r=>r.unit==="errors"),...rows.filter(r=>r.unit!=="errors")]);
+  const plottedByName = $derived(lineStack ? new Map(plotted.map(s=>[s.name,s.values])) : null);
   const stack = $derived.by(() => {
     const offsets = new Map<string,number[]>(), totals:number[] = [];
     let max = 0;
@@ -192,7 +205,7 @@
   const axes = $derived(units.map(unit => {
     let scale = scales.get(unit);
     if (!scale) { scale = new ChartScale(); scales.set(unit,scale); }
-    const measured = rows.filter(r => r.unit === unit && r.peak !== null);
+    const measured = plotRows.filter(r => r.unit === unit && r.peak !== null);
     const max = stacked ? stack.max : measured.reduce((m,r) => visible(group(r)) ? Math.max(m,r.peak ?? 0) : m, 0);
     const minStep = unit === "ms" ? 10 ** -timingDecimals : unit === "RPS" ? 0.1 : unit === "VU" || unit === "errors" ? 1 : 0;
     const step = Math.max(minStep, niceStep(max/4));
@@ -328,13 +341,20 @@
       }
       const time=stacked ? starts[i] : r.times?.[i] ?? times[i];
       const value=r.values[i];
-      return value==null ? [] : [{name:r.name, time, value, unit:r.unit, comparison:r.comparison, distance:Math.abs(untrack(() => y(stacked ? (stack.offsets.get(r.name)?.[i] ?? 0)+value/2 : value,r.unit))-py)}];
+      if (value == null) return [];
+      const height = stacked ? (stack.offsets.get(r.name)?.[i] ?? 0)+value/2 : plottedByName?.get(r.name)?.[i] ?? value;
+      return [{name:r.name, time, value, unit:r.unit, comparison:r.comparison, distance:Math.abs(untrack(() => y(height,r.unit))-py)}];
     }).sort((a,b)=>b.value-a.value);
     if(!ranked.length) return null;
     const closest=ranked.reduce((a,b)=>a.distance<=b.distance?a:b);
     const shown=ranked.slice(0,10);
     if(!shown.includes(closest)) shown.push(closest);
-    return {shown,closest,at:closest.comparison ? at : closest.time,last:!stacked && !closest.comparison && closest.time===times.at(-1)};
+    const sums: number[] = [];
+    if(lineStack) for(const item of ranked) {
+      const side=item.comparison?.side ?? 0;
+      sums[side]=(sums[side] ?? 0)+item.value;
+    }
+    return {shown,closest,sums,at:closest.comparison ? at : closest.time,last:!stacked && !closest.comparison && closest.time===times.at(-1)};
   }
   const localCursor = $derived.by(() => {
     if (!pointer || !times.length || !rows.length || right <= left || bottom <= top) return null;
@@ -396,6 +416,9 @@
 {#snippet chart()}
   <!-- svelte-ignore a11y_figcaption_parent (both render sites are figure elements) -->
   <figcaption><span>{title}{resolution ? " · "+resolution : ""}{#if pending}<small class="pending" role="status"><i aria-hidden="true"></i>{pending}</small>{/if}</span>
+    {#if stackable}
+      <label title="Add visible lines within each run. Legends show individual values."><input type="checkbox" bind:checked={stackLines}/> Stack</label>
+    {/if}
     {#if isThroughput}
       <Dropdown aria-label="Network throughput unit" value={bitsPerSecond ? "bits" : "bytes"}
         onchange={value => bitsPerSecond = value === "bits"}
@@ -508,7 +531,10 @@
       style:left={Math.max(4,Math.min(pointer.cx+12,innerWidth-tipWidth-6))+"px"}
       style:top={(pointer.cy+tipHeight+18<innerHeight ? pointer.cy+14 : Math.max(4,pointer.cy-tipHeight-12))+"px"}>
       <small>{timeLabel(hovered.at,startMs,absolute,!!hovered.closest.comparison && range[1]-range[0]<4)}</small>
-      {#each hovered.shown as item}<div class:closest={item===hovered.closest}><span>{item.name}</span><span>{metric(item.value,item.unit)} {unitLabel(item.unit)}</span></div>{/each}
+      {#each hovered.shown as item}<div class:closest={item===hovered.closest}><span>{item.name}</span><span>{formatChartMetric(item.value,item.unit,item.comparison ? comparisonDigits?.[item.comparison.side] ?? timingDecimals : timingDecimals)} {unitLabel(item.unit)}</span></div>{/each}
+      {#each hovered.sums as sum,i}
+        {#if sum != null}<div class="stack-total"><span>{comparing ? (i ? "B · Total" : "A · Total") : "Total"}</span><span>{metric(sum,units[0])} {unitLabel(units[0])}</span></div>{/if}
+      {/each}
       {#if onAnnotate}<small class="hint">{mac ? "⌘" : "Ctrl"}-click to add a note</small>{/if}
     </aside>{/if}
     {#if pinTip && pinTipPin && !editing}{@const pin=pinTipPin}<aside class="pin-tip" popover="manual" use:popup bind:offsetWidth={pinTipWidth} bind:offsetHeight={pinTipHeight}
@@ -540,7 +566,11 @@
         </button></td>
         {#each stats as stat}{#each [0,1] as side}<td>{formatChartMetric(pair[side]?.[stat],units[0],comparisonDigits?.[side] ?? timingDecimals)}</td>{/each}{/each}</tr>
       {/each}
-    </tbody></table></div>
+    </tbody>
+    {#if totals}<tfoot><tr><td>Total</td>
+      {#each ["mean","max"] as stat}{#each totals as total}<td>{metric(stat==="mean"?total.mean:total.max,units[0])}</td>{/each}{/each}
+    </tr></tfoot>{/if}
+    </table></div>
     {:else}
     <div class="legend"><table><thead><tr>{@render sortHeader("name",legendLabel)}{#each stats as stat}{@render sortHeader(stat,statHeader(stat),0,"",statNames[stat])}{/each}</tr></thead><tbody>
       {#each sortedRows as row (row.name)}
@@ -555,7 +585,9 @@
           {#if showTotal}<td>{row.unit === "errors" ? metric(row.total,row.unit) : ""}</td>{/if}
         </tr>
       {/each}
-    </tbody></table></div>
+    </tbody>
+    {#if totals}<tfoot><tr><td>Total</td><td>{metric(totals[0].mean,units[0])}</td><td>{metric(totals[0].max,units[0])}</td></tr></tfoot>{/if}
+    </table></div>
     {/if}
   {:else}<div class="empty-plot"><span class="dim">{loading ? "Loading chart…" : stacked ? "No errors in this period" : running ? "Waiting for samples…" : "No samples"}</span></div>{/if}
 {/snippet}
@@ -580,6 +612,7 @@
   figure:has(.empty-plot){align-self:start}
   aside{position:fixed;inset:auto;margin:0;pointer-events:none;max-width:min(480px,85vw);padding:6px 9px;background:color-mix(in srgb,var(--panel) 88%,transparent);color:var(--text);border:1px solid var(--line);border-radius:5px;font-size:11px}
   aside div{display:flex;justify-content:space-between;gap:12px}aside div span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}aside div span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}aside .closest{font-weight:750;color:var(--accent)}
+  tfoot td,.stack-total{font-weight:650;border-top:1px solid var(--line)}
   aside small.hint{display:block;margin-top:3px;color:var(--dim)}
   .pin{cursor:pointer;outline:none}
   .pin path{fill:#e91e63;stroke:#c2185b;stroke-width:1}

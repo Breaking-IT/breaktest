@@ -1,5 +1,5 @@
 import type { RunDetail, Tick } from "./backend.ts";
-import { autoChartInterval, browserNote, runSeries, type Series, type Unit } from "./live-chart.ts";
+import { autoChartInterval, browserNote, needsChartWindow, runSeries, type Series, type Unit } from "./live-chart.ts";
 
 // Keep a matching metric the same color across its timing and throughput charts.
 const colors = [
@@ -22,7 +22,7 @@ const chartOrder: {key:string; unit?:Unit; title?:string}[] = [
 
 export async function refineComparisonRun(run:RunDetail, width:number, query:(end:number)=>Promise<{ticks:Tick[];width:number}>) {
   const end = run.ticks.at(-1)?.seconds ?? 0;
-  if (!end || width >= run.intervalSeconds) return run;
+  if (!end || !needsChartWindow(width,run.intervalSeconds)) return run;
   try {
     const chart = await query(end);
     return {...run, ticks:chart.ticks, intervalSeconds:chart.width};

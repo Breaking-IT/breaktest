@@ -68,7 +68,7 @@
   </div>
   {#if results.length}
     <h3 aria-live="polite">Preview · {results.length - failed} passed · {failed} failed</h3>
-    <ThresholdResults verdicts={results}/>
+    <ThresholdResults precision={run.metricsPrecision} verdicts={results}/>
     {#if unavailable}<p role="alert">Some measurements weren’t saved. Choose another metric or remove those rules before saving.</p>{/if}
   {/if}
   <footer>

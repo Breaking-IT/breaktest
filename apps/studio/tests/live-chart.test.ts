@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { isolatedPoints, metricLabel, timeSeries, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
+import { stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs, refineComparisonRun } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -211,6 +211,30 @@ test("comparison pairs matching names by elapsed time and preserves one-sided me
   assert.deepEqual(swapped.charts.find(chart => chart.title === "Requests per second")?.series.map(s => s.values), [[6, 5], [4]]);
 });
 
+test("non-divisible saved intervals use exact buckets for both error charts", async () => {
+  assert.equal(needsChartWindow(3, 2), true);
+  assert.equal(needsChartWindow(1, 2), true);
+  assert.equal(needsChartWindow(2, 2), false);
+  assert.equal(needsChartWindow(6, 2), false);
+  const errors = (seconds:number, count:number) => {
+    const t = tick(seconds, count, 10);
+    t.rows[0].errors = count;
+    t.errorTypes = {"HTTP 404": count};
+    return t;
+  };
+  const saved = savedRun(Array.from({length:6}, (_, i) => errors((i+1)*2, 2)), 2);
+  const exact = await refineComparisonRun(saved, 3, async end => {
+    assert.equal(end, 12);
+    return {width:3, ticks:[3,6,9,12].map(t => errors(t, 3))};
+  });
+  const graph = runSeries(exact.ticks, 3, undefined, 0, exact.intervalSeconds, {alreadyBucketed:true});
+  assert.deepEqual(graph.starts, [0,3,6,9]);
+  for (const key of ["load-overview","error-types"]) {
+    const series = graph.charts.find(c=>c.key===key)?.series.find(s=>s.unit==="errors");
+    assert.deepEqual(series?.values, [3,3,3,3]);
+  }
+});
+
 test("comparison uses a common interval and keeps each run's error bucket boundaries", () => {
   const first = tick(1, 4, 100), second = tick(2, 6, 50), coarse = tick(1.5, 9, 80);
   first.rows[0].errors = 1;
@@ -408,4 +432,25 @@ test("markers skip connected samples and the moving endpoint, retaining comparis
   assert.deepEqual(isolatedPoints(series, [0,1,2,3,4,5]), [{time: 0, value: 0}]);
   assert.deepEqual(isolatedPoints({...series, times: [1,2,3,4,5,6]}, []),
     [{time: 1, value: 0}, {time: 6, value: 4}]);
+});
+
+test("stacked resource lines keep missing readings, hidden lines and comparison runs separate", () => {
+  const line = (group:string,side:0|1,values:(number|null)[]) => ({
+    name:group+side,unit:"%" as const,values,comparison:{group,side,starts:[]},
+  });
+  const inputs = [line("Studio",0,[1,2]),line("Studio",1,[10]),line("Generator",0,[3,null]),
+    line("Generator",1,[4]),line("Browsers",0,[5,6])];
+  assert.deepEqual(stackedLines(inputs,()=>true).lines.map(s=>s.values),[[1,2],[10],[4,null],[14],[9,8]]);
+  assert.deepEqual(stackedLines(inputs,name=>name!=="Studio").lines[4].values,[8,6]);
+  assert.deepEqual(inputs[4].values,[5,6]);
+});
+
+test("stack statistics use simultaneous totals and actual interval lengths", () => {
+  const {sums}=stackedLines([
+    {name:"Studio",unit:"MiB",values:[10,1,null,0]},
+    {name:"Browser",unit:"MiB",values:[2,15,null,0]},
+  ],()=>true);
+  assert.deepEqual(stackStats(sums[0],[0,1,3,4],5), {mean:11,max:16});
+  assert.deepEqual(stackStats(sums[0],[0,1,3,4],5,0.5), {mean:5.5,max:8});
+  assert.deepEqual(stackStats(sums[1],[],5),{mean:null,max:null});
 });

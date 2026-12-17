@@ -121,9 +121,9 @@ browserless.
 | `bt init [folder]` | Creates a starter project, as Studio's New Project: `breaktest.config.ts`, the example flow `flows/main.ts` and editor declarations. The folder (default: the current one) is made when missing; one that already holds files is used after you confirm (`--yes` skips the question, and is needed without a terminal); one that holds a project is refused. Named after the folder unless `--name` |
 | `bt check <project>` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
 | `bt validate <project>` | Runs every flow once (with `--test`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing applies only to load runs |
-| `bt run <project> --test <name>` | Runs the test and prints the results. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
+| `bt run <project> --test <name>` | Runs the test and prints the results. Use `--report FILE` for HTML, JSON or Markdown, `--github-summary` for GitHub Actions and `--export-result FILE.btresult` for Studio. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
 | `bt browser install` | Installs the browser of browser flows into `~/.bt/browser` (`--system`: the machine-wide folder, for all users): Chromium through Playwright's installer, and the pinned `playwright-core` (checksum verified) unless the installation ships it. Node is `BT_NODE`, else the one shipped beside `bt`, else `node` on `PATH`. `--headless-only` skips full Chromium. `bt browser status` shows the install and starts a browser once; `bt browser serve` runs browser servers for `--browser-endpoint` on another machine (`--host`, `--port`, `--count`, `--headed`). Delete the folder to remove it |
-| `bt results [project]` | Lists the project's saved runs. `bt results show <run-id>` shows one run and its final statistics (`--from`/`--to` seconds for a time window), `export <run-id> <file.btresult>` and `import <file.btresult>` move a run between machines, `dashboard <run-id>` prints its dashboard as JSON. `--results-dir` reads another results directory |
+| `bt results [project]` | Lists the project's saved runs. `bt results show <run-id>` shows one run and its final statistics (`--from`/`--to` seconds for a time window), `export <run-id> <file.btresult>` and `import <file.btresult>` move a run between machines, `report <run-id> -o report.html` renders an offline report, `dashboard <run-id>` prints its dashboard as JSON. `--results-dir` reads another results directory |
 | `bt import-har <file.har>` | Creates a TypeScript project (`breaktest.config.ts` and the flow `flows/<id>.ts`) from a browser or recorder HAR file. `--info` lists its hosts; `--into <project>` adds it as a new flow of an existing project |
 | `bt import-curl '<curl …>'` | Creates a project from curl commands ("Copy as cURL"), laid out as a HAR import; `--into <project>` adds them as a new flow |
 | `bt import-jmx <plan.jmx>` | Creates a project from a JMeter or BreakTest test plan; the report lists what needs review |
@@ -274,6 +274,33 @@ fewer than 1% failed requests. Studio can suggest a limit from a recent run of
 the same test. At the end of `bt run`, the summary shows each threshold and the
 command exits with code 1 if any failed. See [End-of-run thresholds](docs/TYPESCRIPT.md#end-of-run-thresholds).
 
+### Reports and GitHub Actions
+
+Use the same `bt` binary in your runner image for HTTP and Playwright tests. In a job
+with the project checked out and `bt` on PATH, these steps append a summary to the
+workflow and keep both reports even when a threshold fails. The Markdown
+summary includes the saved run description, so keep secrets out of `--description`.
+
+```yaml
+- name: Run checkout test
+  run: |
+    bt run ./performance --test checkout \
+      --report artifacts/checkout.html \
+      --report artifacts/checkout.json \
+      --github-summary
+
+- name: Upload reports
+  if: always()
+  uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+  with:
+    name: checkout-reports
+    path: artifacts/
+```
+
+Add `--export-result artifacts/checkout.btresult` if the artifact should also contain
+the full saved run for Studio, including retained samples and potentially sensitive
+diagnostics. See [report formats and CI behavior](docs/REPORTS.md).
+
 ## Results
 
 ```bash
@@ -294,6 +321,8 @@ bt results show RUN_ID my-test                       # one run and its final sta
 bt results show RUN_ID my-test --from 60 --to 300    # statistics of that time window
 bt results export RUN_ID baseline.btresult my-test   # one portable file
 bt results import baseline.btresult --results-dir /tmp/other-results
+bt results report RUN_ID my-test -o report.html     # standalone interactive report
+bt results report baseline.btresult -o summary.md    # directly from a single-run archive
 bt results dashboard RUN_ID my-test                  # the dashboard's time series, as JSON
 bt run my-test --test load --no-db
 ```
@@ -307,7 +336,11 @@ The network chart shows request bytes sent and received in KiB/s. The process ch
 
 In **Results → Edit**, in-place trimming keeps the run ID and recalculates statistics for the selected interval. Clearing raw samples or error details preserves aggregate charts and finalized statistics. Studio uses an atomic directory exchange where supported. On other volumes it journals the replacement and restores the previous run if publication is interrupted.
 
-To share a run, select it in **Results**, open **Edit**, and choose **Export result…**
+With a saved run open in **Results**, choose **Export → HTML report…** for the same
+self-contained report the CLI generates. The export covers the whole saved run,
+independent of the current zoom and filters. JSON and Markdown are available too.
+
+To share a full run, choose **Export → BreakTest result…**
 (or `bt results export`).
 The single compressed `.btresult` file includes the saved dashboard, run metadata, and sealed database with its retained samples and errors. On another machine, choose **Import test result…** on Studio’s welcome screen (or run
 `bt results import`). The run then appears under **Saved results**, even without the original test script or project. To keep it in an open project instead, use **Results → Import result…**.
@@ -512,6 +545,8 @@ crates/bt-codegen        TypeScript output: the import representation and its em
 crates/bt-import         every conversion: HAR, curl, correlation, the store of recordings, JMX, k6
 crates/bt-recorder       the recording proxy and its certificate authority (bt record)
 crates/bt-agent          agent server (MCP) and guide for the chat and `bt mcp`
+crates/bt-results        saved runs, dashboards and portable result archives
+crates/bt-report         shared HTML reports, plus JSON and Markdown for the CLI
 crates/bt-cli            the `bt` command
 apps/studio              the Studio: Tauri 2 shell (Rust) and Svelte 5 interface
 packages/breaktest       the `breaktest` declarations (index.d.ts, native.d.ts)
