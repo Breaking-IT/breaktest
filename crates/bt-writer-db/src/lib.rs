@@ -1452,7 +1452,7 @@ fn runtime_row(rows: &mut Vec<u8>, config: &Config, time: i64, name: &str, value
     text(rows, config.run_id.as_bytes());
     text(rows, config.location.as_bytes());
     text(rows, config.node_name.as_bytes());
-    text(rows, b"breaktest-rs");
+    text(rows, b"breaktest");
     text(rows, name.as_bytes());
     rows.extend_from_slice(&8i32.to_be_bytes());
     rows.extend_from_slice(&value.to_be_bytes());

@@ -1,4 +1,4 @@
-# BreakTest Engine
+# BreakTest
 
 A performance testing tool built for low memory and low CPU per request: a headless Rust
 engine (HTTP/1.1, HTTP/2, HTTP/3 and UDP) that runs TypeScript projects with native requests, checks and
@@ -10,6 +10,9 @@ The command is `bt`. BreakTest is the platform; this is its engine and Studio.
 A test is a **TypeScript project**: a folder with `breaktest.config.ts`. That is the only
 format. The engine strips the TypeScript itself, so Node is not
 needed to run a project (only for the optional `--typecheck`).
+
+BreakTest is open source under the [Apache License 2.0](LICENSE). You can use, modify,
+and distribute it for personal and commercial purposes under that license.
 
 ## Upgrading existing workloads
 

@@ -812,7 +812,7 @@ fn chart_ticks(
             left,
             right,
             json!({
-                "columns":["time","metric_name","metric_value"], "filters":{"runtime":"breaktest-rs",
+                "columns":["time","metric_name","metric_value"], "filters":{"runtime":"breaktest",
                 "metric_name":["generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes",
                     "browser_cpu_percent","browser_pss_bytes","browser_footprint_bytes","browser_rss_bytes","browser_processes"]}
             }),

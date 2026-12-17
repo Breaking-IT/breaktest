@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [dependencies]
 # Enterprise 26.12.7 plus single-pass transaction summaries. Embed only the run store.

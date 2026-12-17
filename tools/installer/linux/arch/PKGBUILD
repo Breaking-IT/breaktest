@@ -13,8 +13,8 @@ pkgver="${BT_VERSION:-0.0.0}"
 pkgrel=1
 pkgdesc="Load and browser test tool: BreakTest Studio and the bt command line"
 arch=(x86_64)
-url="https://github.com/Breaking-IT/breaktest-rs"
-license=(LicenseRef-BreakTest-Beta)
+url="https://github.com/Breaking-IT/breaktest"
+license=(Apache-2.0)
 depends=(
   # Studio
   webkit2gtk-4.1 gtk3 libsoup3 gdk-pixbuf2 hicolor-icon-theme

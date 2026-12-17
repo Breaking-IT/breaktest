@@ -93,7 +93,7 @@ Security** after the first attempt. The installer then shows these steps:
 
 1. **Introduction**: what is installed (the app in `/Applications`, `bt` in
    `/usr/local/bin`) and that the next question is about browser support.
-2. **License**: BreakTest's beta licence; installing means accepting it (**Agree**).
+2. **License**: the Apache License 2.0; installing means accepting it (**Agree**).
 3. **Installation Type**, the browser question, shown as a list of choices with a description
    under it for the one you click:
    - **BreakTest Studio and bt (required)**: always ticked.

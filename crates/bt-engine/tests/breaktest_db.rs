@@ -324,7 +324,7 @@ fn a_run_arrives_complete_in_breaktest_db() {
         let rows = metrics["rows"].as_array().unwrap();
         for metric in ["process_cpu_seconds", "process_peak_rss_bytes"] {
             assert!(
-                rows.iter().any(|r| r[4] == "breaktest-rs"
+                rows.iter().any(|r| r[4] == "breaktest"
                     && r[5] == metric
                     && r[6].as_f64().unwrap() > 0.0)
             );
