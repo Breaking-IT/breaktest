@@ -339,7 +339,7 @@ dependencies = [
 [[package]]
 name = "breaktest-db"
 version = "0.1.0"
-source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=80f9786793a4781a848490bdce71ceddb17510d5#80f9786793a4781a848490bdce71ceddb17510d5"
+source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=33930993164bce3e6b796cda64b6d14bddbcec34#33930993164bce3e6b796cda64b6d14bddbcec34"
 dependencies = [
  "base64 0.22.1",
  "bigdecimal",

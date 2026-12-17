@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 # Use the same storage revision as Enterprise. Embed only the run store.
-breaktest-db = { git = "https://github.com/Breaking-IT/breaktest-db.git", rev = "80f9786793a4781a848490bdce71ceddb17510d5", default-features = false }
+breaktest-db = { git = "https://github.com/Breaking-IT/breaktest-db.git", rev = "33930993164bce3e6b796cda64b6d14bddbcec34", default-features = false }
 
 [lints]
 workspace = true
