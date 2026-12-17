@@ -15,6 +15,7 @@ mod app_nap;
 mod bridge;
 mod browser_support;
 mod chat_models;
+mod chat_window;
 mod check;
 mod engine;
 mod file_head;
@@ -1326,6 +1327,8 @@ fn main() {
             menu::menu_recent,
             menu::menu_state,
             menu::open_help_link,
+            chat_window::chat_window,
+            chat_window::chat_window_close,
             validation_window::validation_window,
             validation_window::validation_window_title,
             validation_window::validation_window_close,

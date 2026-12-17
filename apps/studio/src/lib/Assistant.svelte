@@ -9,18 +9,20 @@
   import ChatTab from './ChatTab.svelte';
   import Dropdown from './Dropdown.svelte';
   import {backend} from './backend';
+  import type {ChatTransfer, TabDraft} from "./chat-link";
   import type {ChatState} from './agent-chat';
   import {fullAccessKey, type ModelChoice} from './chat-model';
   import {becomesUnread, closedChats, closeQuestion, emptyIndex, neighbour, previewIndex, tabShortcut, tabStatus, tabTitle, type ChatEntry, type ChatIndex, type TabAction, type TabReport} from './chat-tabs';
   const label = (id:string) => catalog.find(a => a.id === id)?.label ?? id;
   // `section`: the tab of Studio the panel is beside (Design, Run or Results).
-  let {path, defaultAgent, section='design', open=true, preview=false, sync, onClose, undoTurn}: {path:string; defaultAgent:string; open?:boolean /* the panel is shown by its dock */; section?:import('./chat-view').Section; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>}=$props();
+  let {path, defaultAgent, section='design', open=true, preview=false, sync, onClose, undoTurn, onDetach, onAttach, resume}: {onDetach?:()=>void; onAttach?:()=>void; resume?:ChatTransfer; path:string; defaultAgent:string; open?:boolean /* the panel is shown by its dock */; section?:import('./chat-view').Section; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>}=$props();
   let index=$state<ChatIndex>(emptyIndex());
   let tabs=$state<Record<string, ReturnType<typeof ChatTab>>>({});
   let reports=$state<Record<string, TabReport>>({}), unread=$state<Record<string, boolean>>({});
   // The agent and model a new tab starts with: those of the tab it was opened from.
   let seeds=$state<Record<string, {agent:string; choice?:ModelChoice}>>({});
   let agents=$state<string[]>([]), discovering=$state(true), error=$state(''), loading=$state(true);
+  let drafts=$state.raw<Record<string,TabDraft>>({});
   let renaming=$state(''), renameText=$state('');
   let generation=0, previewIds=0;
   const active=$derived(index.active);
@@ -43,6 +45,10 @@
     const current=path, round=++generation;
     untrack(()=>{
       index=emptyIndex();reports={};unread={};seeds={};renaming='';error='';loading=true;
+      if(resume){
+        index=resume.index;unread=resume.unread;drafts={...resume.tabs};loading=false;
+        return;
+      }
       if(preview){void addTab(startAgent()).finally(()=>loading=false);return;}
       void invoke<ChatIndex>('agent_chats',{path:current}).then(async value=>{
         if(round!==generation)return;
@@ -93,7 +99,7 @@
       if(!next.chats.some(c=>c.id===id)){
         for(const {id:provider} of catalog)localStorage.removeItem(fullAccessKey(path,id,provider));
       }
-      delete reports[id];delete unread[id];delete seeds[id];
+      delete reports[id];delete unread[id];delete seeds[id];delete drafts[id];
       if(!next.open.length)await addTab(startAgent());
       else if(next.active){await tick();tabs[next.active]?.focus();}
     }catch(e){error=String(e);}
@@ -129,6 +135,13 @@
     if(event.target instanceof Element && event.target.closest("dialog"))return;
     run(action);
   }
+  export function transfer():ChatTransfer {
+    if(loading)throw new Error("Wait for Chat to load before moving it.");
+    return {
+      index:$state.snapshot(index), unread:$state.snapshot(unread),
+      tabs:Object.fromEntries(index.open.map(id=>[id,tabs[id].transfer()])),
+    };
+  }
   export async function askAgent(message:string) {
     return active ? tabs[active]?.submit(message) ?? false : false;
   }
@@ -144,6 +157,12 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section class="agent-chat" aria-label="Agent chat" onkeydowncapture={keys}>
   <header>
+    <span class="chat-icon" title="Agent chat">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M7 4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-7l-6 4v-5a4 4 0 0 1-1-3V8a4 4 0 0 1 4-4Z" />
+        <path d="M8 9h8M8 13h5" />
+      </svg>
+    </span>
     <div class="tabs" role="tablist" aria-label="Chats">
       {#each index.open as id (id)}
         {@const state=status(id)}
@@ -166,28 +185,51 @@
     {#if !preview && closed.length}<Dropdown class="history" aria-label="Reopen a closed chat" title="Reopen a closed chat" value="" placeholder="Closed" onchange={id=>void reopen(id)}
       options={closed.map(c=>({value:c.id, label:c.title || 'Chat without a message', hint:`${label(c.agent)} · ${new Date(c.updated).toLocaleDateString()}`}))}/>{/if}
     <button class="ghost settings-button" aria-label="Chat settings" aria-haspopup="dialog" title="Chat settings" disabled={!active} onclick={()=>active && tabs[active]?.openSettings()}><span aria-hidden="true">⚙</span></button>
-    <button class="ghost" onclick={onClose} aria-label="Hide chat">×</button>
+    {#if onAttach}
+      <button class="ghost" onclick={onAttach} title="Return chat to Studio" aria-label="Attach chat">Attach</button>
+    {:else}
+      {#if onDetach}
+        <button class="ghost" onclick={onDetach} disabled={loading} title="Detach chat into a separate window" aria-label="Detach chat">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M7 3H2v11h11V9M9 2h5v5M14 2 7 9" />
+          </svg>
+        </button>
+      {/if}
+      <button class="ghost" onclick={onClose} aria-label="Hide chat">×</button>
+    {/if}
   </header>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#each index.open as id (id)}
-    <ChatTab bind:this={tabs[id]} {path} chatId={id} initialAgent={seeds[id]?.agent ?? entry(id)?.agent ?? startAgent()} initialChoice={seeds[id]?.choice}
+    <ChatTab bind:this={tabs[id]} {path} chatId={id} initialAgent={seeds[id]?.agent ?? entry(id)?.agent ?? startAgent()} resume={drafts[id]} initialChoice={drafts[id]?.choice ?? seeds[id]?.choice}
       {agents} {discovering} {defaultAgent} visible={id===active} panelOpen={open} {section} {preview} {sync} {undoTurn}
       onReport={value=>report(id, value)} onAgent={agent=>onAgent(id, agent)}/>
   {/each}
 </section>
 <style>
-.agent-chat{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--panel);font-size:13px}
-header{height:37px;display:flex;align-items:stretch;gap:4px;padding:0 8px 0 0;border-bottom:1px solid var(--line);background:var(--raised);flex:none}
+.agent-chat{
+  --chat-accent:color-mix(in srgb,var(--accent) 62%,var(--variable));
+  --chat-edge:color-mix(in srgb,var(--chat-accent) 24%,var(--line));
+  --chat-bg:color-mix(in srgb,var(--chat-accent) 5%,var(--bg));
+  height:100%;display:flex;flex-direction:column;min-height:0;font-size:13px;
+  background:linear-gradient(155deg,color-mix(in srgb,var(--chat-accent) 9%,var(--bg)),var(--chat-bg) 48%,var(--bg));container-type:inline-size;
+}
+.chat-icon{display:grid;place-items:center;flex:none;width:36px;color:var(--chat-accent)}
+header{
+  height:40px;display:flex;align-items:stretch;gap:3px;padding:0 6px;
+  border-bottom:1px solid var(--chat-edge);flex:none;
+  background:linear-gradient(110deg,color-mix(in srgb,var(--chat-accent) 22%,var(--panel)),color-mix(in srgb,var(--accent) 9%,var(--raised)));
+}
 header>button{align-self:center;font-size:11px;padding:2px 5px}
 header :global(.history){align-self:center;font-size:11px;max-width:110px}
+@container(max-width:350px){.chat-icon{display:none}header :global(.history){max-width:62px}}
 .settings-button{width:28px;height:28px;display:grid;place-items:center;font-size:17px;line-height:1}
 .add{font-size:16px!important;line-height:1;padding:0 7px!important}
 .tabs{flex:1 1 auto;min-width:0;display:flex;align-items:stretch;overflow-x:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
 .tab{position:relative;display:flex;align-items:center;flex:0 1 auto;min-width:64px;max-width:170px;border-right:1px solid var(--line);color:var(--dim)}
-.tab.active{background:var(--panel);color:var(--text)}
-.tab.active::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:var(--panel)}
-.tab.active::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--accent)}
+.tab.active{background:color-mix(in srgb,var(--chat-accent) 12%,var(--panel));color:var(--text);font-weight:600}
+.tab.active::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--chat-accent)}
+.tab:hover{color:var(--text)}
 .pick{flex:1;min-width:0;display:flex;align-items:center;gap:6px;height:100%;padding:0 4px 0 10px;border:0;border-radius:0;background:none;color:inherit;font-size:12px;cursor:pointer}
 .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .unread .name{font-weight:600;color:var(--text)}

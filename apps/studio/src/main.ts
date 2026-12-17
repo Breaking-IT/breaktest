@@ -1,6 +1,7 @@
 import { mount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";
+import ChatWindow from "./lib/ChatWindow.svelte";
 import ValidationWindow from "./lib/ValidationWindow.svelte";
 import { isValidationWindow } from "./lib/validation-link";
 
@@ -47,11 +48,11 @@ window.addEventListener("unhandledrejection", (event) => report(event.reason));
 
 let app: unknown;
 try {
-  // The same page serves the Studio and its detached validation window.
+  const chat = "__BT_CHAT__" in window;
   const detached = isValidationWindow();
-  app = mount(detached ? ValidationWindow : App, { target: document.getElementById("app")! });
+  app = mount(chat ? ChatWindow : detached ? ValidationWindow : App, { target: document.getElementById("app")! });
   mounted = true;
-  note(detached ? "validation window mounted" : "mounted");
+  note(chat ? "chat window mounted" : detached ? "validation window mounted" : "mounted");
 } catch (problem) {
   report(problem);
 }

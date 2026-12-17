@@ -38,13 +38,13 @@
   import FlagPanel from "./lib/FlagPanel.svelte";
   import { flagKeys, flagMarks, newFlag, stepFlag, explorerOrder, matchesRecording, pattern, isRecordedField, type FlagRecording, type FlagSet } from "./lib/plan-flags";
   import Workspace from "./lib/Workspace.svelte";
-  import Assistant from "./lib/Assistant.svelte";
+  import ChatHost from "./lib/ChatHost.svelte";
   import ElementAgent from "./lib/ElementAgent.svelte";
   import { askShortcut, elementReference, inspectorField } from "./lib/element-agent";
   import ChatDock from "./lib/ChatDock.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { BridgeTexts, RESEND } from "./lib/bridge-texts";
-  let assistant = $state<Assistant>();
+  let assistant = $state<ChatHost>();
   let chatDock = $state<ReturnType<typeof ChatDock>>();
   let revision = $state(0);
   let agentRun = $state(false);
@@ -1029,7 +1029,12 @@
   // The chat panel is the same under every tab; whether it shows is kept per tab: beside the
   // editor from the start, beside a run or the results once it is opened there.
   let chatOpen = $state({design:true, run:false, results:false});
-  const assistantOpen = $derived(chatOpen[section]);
+  let chatDetached = $state(false);
+  const assistantOpen = $derived(chatOpen[section] && !chatDetached);
+  function showChat(toggle = false) {
+    if (chatDetached) assistant?.focus();
+    else chatOpen[section] = !toggle || !chatOpen[section];
+  }
   // The explorer on the right puts the chat on the left, under every tab.
   let outlineRight = $state(false);
   let runSetups: RunSetup[] = [];
@@ -2199,7 +2204,7 @@
     "enable-editor-support": enableEditorSupport, "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
     "import-har": () => (importing = "import"), "import-jmx": () => importJmx(), save: saveCurrent, "save-as": saveAs, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; }, "export-single-file": () => { if (plan) singleFileOpen = true; },
     "studio-settings": openSettings, "find-replace": findInCode, palette: () => (palette = true),
-    "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (chatOpen[section] = !chatOpen[section]), "next-problem": nextProblem,
+    "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => showChat(true), "next-problem": nextProblem,
     ...Object.fromEntries(themes.map(({value}) => ["theme-" + value, () => theme = value])),
     validate: () => start(true), run: runPressed, stop,
     "correlation-rules": () => (rulesOpen = true), "jmx-report": () => { if (jmx) jmxOpen = true; },
@@ -3214,7 +3219,7 @@
   }
 
   const commands = $derived<Command[]>([
-    { id: "ask-ai", title: "Open agent chat", run: () => (chatOpen[section] = true) },
+    { id: "ask-ai", title: "Open agent chat", run: () => showChat() },
     ...(plan ? [{ id: "problems", title: "Problems…", run: () => (problemsOpen = true) }] : []),
     ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "across the project", keys: `${mod}⇧F`, run: findInCode }] : []),
     ...(path && isTypeScript(path) && textView ? [{ id: "definition", title: "Go to Definition", keys: "F12", run: () => codeEditor?.goToDefinition() }] : []),
@@ -3404,7 +3409,7 @@
     {#if path && section==="design"}
       <button onclick={() => runMenu("import-har")} title={`Import (${mod}I)`}>Import</button>
     {/if}
-    {#if path}<button class:on={assistantOpen} aria-pressed={assistantOpen} onclick={() => chatOpen[section] = !chatOpen[section]} title={section === "design" ? "Chat with an agent about the project" : section === "run" ? "Chat with an agent about this run" : "Chat with an agent about these results"}>Chat</button>{/if}
+    {#if path}<button class:on={assistantOpen} aria-pressed={assistantOpen} onclick={() => showChat(true)} title={chatDetached ? "Show detached chat" : section === "design" ? "Chat with an agent about the project" : section === "run" ? "Chat with an agent about this run" : "Chat with an agent about these results"}>Chat</button>{/if}
     {#if path && section==="design"}
       <div class="modes" role="tablist">
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
@@ -3516,7 +3521,12 @@
     {:else if section==="results" && api && plan}
       {#key plan}<RunHistory config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} onView={shown=>resultsBrief=shown}/>{/key}
     {/if}
-    {#snippet chat()}<Assistant bind:this={assistant} path={plan!} {defaultAgent} {section} open={assistantOpen} preview={!isDesktop} sync={syncAgent} onClose={()=>chatOpen[section]=false} undoTurn={undoChatTurn} />{/snippet}
+    {#snippet chat()}
+      {#key plan}
+        <ChatHost bind:this={assistant} bind:detached={chatDetached} context={{path:plan!, defaultAgent, section, theme}}
+          open={assistantOpen} sync={syncAgent} onClose={()=>chatOpen[section]=false} onAttach={()=>chatOpen[section]=true} undoTurn={undoChatTurn} />
+      {/key}
+    {/snippet}
     </ChatDock>
     <footer class="status">
       <button class="ghost" onclick={() => problemsOpen = true} aria-label="Show problems" aria-haspopup="dialog">

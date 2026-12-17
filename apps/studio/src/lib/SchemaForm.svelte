@@ -1,9 +1,10 @@
 <script lang="ts">
+  import SettingHelp from './SettingHelp.svelte';
   import { deleteIn, getIn, setIn, type Json } from './form-value';
   import SchemaForm from './SchemaForm.svelte';
   import Dropdown from './Dropdown.svelte';
   import {arrayItemSeed, schemaAt, schemaVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, propertyLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
-  let {data, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, bare = false, inDetails = false, inherited}: {inherited?:any; data:Json; path:FormPath; onEdit:(data:Json)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; bare?:boolean; inDetails?:boolean} = $props();
+  let {data, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, bare = false, inDetails = false, inherited, tooltips = false}: {tooltips?:boolean; inherited?:any; data:Json; path:FormPath; onEdit:(data:Json)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; bare?:boolean; inDetails?:boolean} = $props();
   const spec = $derived(definition ?? schemaAt(path));
   // The value at `path`; an extractor's old spellings (`match`, `source`) show as the new ones.
   const plain: any = $derived.by(()=>{
@@ -16,6 +17,7 @@
   const variants = $derived(schemaVariants(spec));
   const index = $derived(variantIndex(spec, plain, variants));
   const active = $derived(variants[index] ?? {});
+  const help = $derived(tooltips && label && active.description ? active.description.replaceAll("`", "") : "");
   // A value this field takes when it is not set: what a profile gives a flow's override, else the
   // engine's default.
   const inheritedScalar = $derived(inherited !== undefined && inherited !== null && typeof inherited !== 'object');
@@ -71,10 +73,13 @@
   {@render control()}{#if error}<p role="alert" class="error">{error}</p>{/if}
 {:else if !object && !array && !mixed}
   <div class="row">
-    {#if label}<span class="name" class:set={plain !== undefined}>{label}{#if required}<i title="Required">*</i>{/if}</span>{/if}
+    {#if label}<span class="name" class:with-help={!!help} class:set={plain !== undefined}>
+      <span>{label}{#if required}<i title="Required">*</i>{/if}</span>
+      {#if help}<SettingHelp {label} text={help} />{/if}
+    </span>{/if}
     <div class="control" class:wide={!label}>
       {@render control()}
-      {#if active.description}<p class="hint">{active.description}</p>{/if}
+      {#if active.description && !help}<p class="hint">{active.description}</p>{/if}
       {#if error}<p role="alert" class="error">{error}</p>{/if}
     </div>
   </div>
@@ -102,19 +107,19 @@
         <details open={expanded[key] ?? (plain?.[key] !== undefined && !['setup','teardown'].includes(key))} ontoggle={e=>expanded[key]=e.currentTarget.open}>
           <summary>{propertyLabel(key, child)}{#if plain?.[key] !== undefined}<span class="configured">configured</span>{/if}</summary>
           {#if expanded[key] ?? (plain?.[key] !== undefined && !['setup','teardown'].includes(key))}
-          <SchemaForm {data} path={[...path,key]} {onEdit} definition={child} label={propertyLabel(key, child)} required={(active.required ?? []).includes(key)} depth={depth+1} inDetails/>
+          <SchemaForm {tooltips} {data} path={[...path,key]} {onEdit} definition={child} label={propertyLabel(key, child)} required={(active.required ?? []).includes(key)} depth={depth+1} inDetails/>
           {/if}
         </details>
       {:else}
-        <SchemaForm {data} path={[...path,key]} {onEdit} definition={child} label={propertyLabel(key, child)} required={(active.required ?? []).includes(key)} depth={depth+1} inherited={inherited && typeof inherited === 'object' ? inherited[key] : undefined}/>
+        <SchemaForm {tooltips} {data} path={[...path,key]} {onEdit} definition={child} label={propertyLabel(key, child)} required={(active.required ?? []).includes(key)} depth={depth+1} inherited={inherited && typeof inherited === 'object' ? inherited[key] : undefined}/>
       {/if}
     {/each}
     {#each keys as key (key)}
       {#if scalarOf(dynamic ?? {type:typeof plain[key]}, plain[key])}
-        <div class="map-row"><input class="mono" aria-label={`${label} entry name`} value={key} onchange={e=>act(()=>renameFormKey(data,path,key,e.currentTarget.value))}/><SchemaForm {data} path={[...path,key]} {onEdit} definition={dynamic ?? {type:typeof plain[key]}} label={key} required depth={depth+1} bare/><button class="ghost remove" aria-label={`Remove ${key}`} title="Remove" onclick={()=>act(()=>editFormValue(data,[...path,key],undefined,true))}>✕</button></div>
+        <div class="map-row"><input class="mono" aria-label={`${label} entry name`} value={key} onchange={e=>act(()=>renameFormKey(data,path,key,e.currentTarget.value))}/><SchemaForm {tooltips} {data} path={[...path,key]} {onEdit} definition={dynamic ?? {type:typeof plain[key]}} label={key} required depth={depth+1} bare/><button class="ghost remove" aria-label={`Remove ${key}`} title="Remove" onclick={()=>act(()=>editFormValue(data,[...path,key],undefined,true))}>✕</button></div>
       {:else}
         <div class="map-key"><input aria-label={`${label} entry name`} value={key} onchange={e=>act(()=>renameFormKey(data,path,key,e.currentTarget.value))}/><button class="ghost" aria-label={`Remove ${key}`} onclick={()=>act(()=>editFormValue(data,[...path,key],undefined,true))}>Remove</button></div>
-        <SchemaForm {data} path={[...path,key]} {onEdit} definition={dynamic ?? {type:typeof plain[key]}} label={key} required depth={depth+1}/>
+        <SchemaForm {tooltips} {data} path={[...path,key]} {onEdit} definition={dynamic ?? {type:typeof plain[key]}} label={key} required depth={depth+1}/>
       {/if}
     {/each}
     {#if dynamic}<button class="ghost add" onclick={addKey}>+ Add {label || 'variable'}</button>{/if}
@@ -122,11 +127,11 @@
   {:else if array}
     {#each (Array.isArray(plain) ? plain : []) as item, i (i)}
       {#if scalarOf(active.items ?? {}, item)}
-        <div class="map-row list"><SchemaForm {data} path={[...path,i]} {onEdit} definition={active.items ?? {}} label={`${label} ${i+1}`} required depth={depth+1} bare/><button class="ghost remove" aria-label={`Remove item ${i+1}`} title="Remove" onclick={()=>act(()=>editFormValue(data,[...path,i],undefined,true))}>✕</button></div>
+        <div class="map-row list"><SchemaForm {tooltips} {data} path={[...path,i]} {onEdit} definition={active.items ?? {}} label={`${label} ${i+1}`} required depth={depth+1} bare/><button class="ghost remove" aria-label={`Remove item ${i+1}`} title="Remove" onclick={()=>act(()=>editFormValue(data,[...path,i],undefined,true))}>✕</button></div>
       {:else}
       <details open={itemsExpanded[i] ?? false} ontoggle={e=>itemsExpanded[i]=e.currentTarget.open}><summary>{label || 'Item'} {i + 1}{#if item && typeof item === 'object'} — {Object.keys(item).join(', ')}{:else if item !== undefined} — {String(item)}{/if}</summary>
         {#if itemsExpanded[i]}
-        <SchemaForm {data} path={[...path,i]} {onEdit} definition={active.items ?? {}} label={`${label} ${i+1}`} required depth={depth+1} inDetails/>
+        <SchemaForm {tooltips} {data} path={[...path,i]} {onEdit} definition={active.items ?? {}} label={`${label} ${i+1}`} required depth={depth+1} inDetails/>
         <button class="ghost" onclick={()=>act(()=>editFormValue(data,[...path,i],undefined,true))}>Remove item {i+1}</button>
         {/if}
       </details>
@@ -143,6 +148,7 @@
   .schema-field{min-width:0;margin:6px 0}.nested{padding:2px 0}
   .row{display:grid;grid-template-columns:minmax(110px,190px) minmax(0,1fr);gap:4px 12px;align-items:start;margin:6px 0;min-width:0}
   .name{padding-top:6px;font-size:12px;color:var(--text);overflow-wrap:anywhere}.name.set{color:var(--text)}.name i{color:var(--warn);font-style:normal;margin-left:3px}
+  .name.with-help{display:flex;align-items:center;gap:4px;padding-top:0;min-height:29px}
   .control{min-width:0}.control.wide{grid-column:1 / -1}
   .control :global(input),.control :global(.dropdown){width:100%;max-width:440px;min-width:0}
   .heading{display:flex;gap:8px;align-items:baseline;margin-bottom:4px;font-size:12px}.heading button{margin-left:auto;font-size:11px;padding:1px 5px}
