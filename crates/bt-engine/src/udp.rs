@@ -486,7 +486,12 @@ impl Connected {
             let packet: io::Result<Option<T>> = if ready.is_readable() {
                 BUFFER.with(|buffer| {
                     let mut buffer = buffer.borrow_mut();
-                    let count = self.socket.try_recv(&mut buffer)?;
+                    // A reserved socket can still have packets from other senders
+                    // queued before connect. Never dispatch those as peer replies.
+                    let (count, source) = self.socket.try_recv_from(&mut buffer)?;
+                    if source != self.peer {
+                        return Ok(None);
+                    }
                     self.answered.set(true);
                     self.refused.set(false);
                     Ok(consume(&buffer[..count]))
@@ -644,9 +649,40 @@ pub enum Control {
     },
 }
 
+async fn bind_available(
+    ports: impl Iterator<Item = u16>,
+    mut bind: impl FnMut(u16) -> io::Result<std::net::UdpSocket>,
+) -> io::Result<std::net::UdpSocket> {
+    for (index, port) in ports.enumerate() {
+        // Keep a full firewall range from monopolizing a single-threaded worker.
+        if index != 0 && index % 32 == 0 {
+            tokio::task::yield_now().await;
+        }
+        match bind(port) {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
+            result => return result,
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "no available UDP port in portRange",
+    ))
+}
+
 impl Sockets {
-    pub fn control(&self, action: Control) -> io::Result<Option<SocketAddr>> {
-        let mut slots = self.0.borrow_mut();
+    fn lease<'a>(&'a self, id: Option<&'a str>, slot: Rc<Slot>) -> Lease<'a> {
+        Lease {
+            sockets: self,
+            id,
+            slot,
+            close: false,
+            registering: false,
+            rebinding_fixed_port: false,
+            previous: None,
+        }
+    }
+
+    pub async fn control(&self, action: Control) -> io::Result<Option<SocketAddr>> {
         let id = match &action {
             Control::Bind { socket_id, .. } | Control::Close { socket_id } => socket_id,
         };
@@ -660,6 +696,7 @@ impl Sockets {
             ..
         } = action
         else {
+            let mut slots = self.0.borrow_mut();
             // An outstanding lease can still be using or opening this socket.
             if slots.get(id).is_some_and(|slot| Rc::strong_count(slot) > 1) {
                 return Err(io::Error::other("UDP socket is busy"));
@@ -667,16 +704,25 @@ impl Sockets {
             slots.remove(id);
             return Ok(None);
         };
-        if slots.contains_key(id) {
-            return Err(io::Error::other(format!(
-                "UDP socket {id:?} is already open"
-            )));
-        }
-        if slots.len() >= MAX_OPEN {
-            return Err(io::Error::other(format!(
-                "this VU already holds {MAX_OPEN} open or opening UDP sockets"
-            )));
-        }
+        // Reserve capacity and serialize sends while a range search yields.
+        // Dropping the lease also cleans up a failed or cancelled search.
+        let lease = {
+            let mut slots = self.0.borrow_mut();
+            if slots.contains_key(id) {
+                return Err(io::Error::other(format!(
+                    "UDP socket {id:?} is already open"
+                )));
+            }
+            if slots.len() >= MAX_OPEN {
+                return Err(io::Error::other(format!(
+                    "this VU already holds {MAX_OPEN} open or opening UDP sockets"
+                )));
+            }
+            let slot = Rc::new(Slot::default());
+            slots.insert(id.clone(), slot.clone());
+            self.lease(Some(id), slot)
+        };
+        let _exclusive = lease.slot.operation.lock().await;
         let ip = bind_address.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
         let bind = |port| std::net::UdpSocket::bind(SocketAddr::new(ip, port));
         let socket = if let Some([low, high]) = port_range {
@@ -686,28 +732,17 @@ impl Sockets {
                 ));
             }
             let start = fastrand::u16(low..=high);
-            let mut ports = (start..=high).chain(low..start);
-            loop {
-                let port = ports.next().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::AddrInUse,
-                        "no available UDP port in portRange",
-                    )
-                })?;
-                match bind(port) {
-                    Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
-                    result => break result?,
-                }
-            }
+            let ports = (start..=high).chain(low..start);
+            bind_available(ports, bind).await?
         } else {
             bind(bind_port)?
         };
         socket.set_nonblocking(true)?;
         let addr = socket.local_addr()?;
-        let slot = Slot::default();
-        slot.bound
+        lease
+            .slot
+            .bound
             .replace(Some(Rc::new(UdpSocket::from_std(socket)?)));
-        slots.insert(id.clone(), Rc::new(slot));
         Ok(Some(addr))
     }
 
@@ -785,15 +820,7 @@ impl Sockets {
             }
             None => Rc::default(),
         };
-        let mut lease = Lease {
-            sockets: self,
-            id,
-            slot,
-            close: false,
-            registering: false,
-            rebinding_fixed_port: false,
-            previous: None,
-        };
+        let mut lease = self.lease(id, slot);
         // A later operation restarts a failed reader and can register new handlers.
         if lease
             .slot
@@ -942,6 +969,62 @@ impl Sockets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn exhausted_port_search_yields_before_finishing() {
+        let attempts = Cell::new(0);
+        let mut search = std::pin::pin!(bind_available(1..=128, |_| {
+            attempts.set(attempts.get() + 1);
+            Err(io::ErrorKind::AddrInUse.into())
+        }));
+        assert!(futures_util::poll!(&mut search).is_pending());
+        assert!((1..128).contains(&attempts.get()));
+        assert_eq!(search.await.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        assert_eq!(attempts.get(), 128);
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn reserved_socket_ignores_packets_queued_from_other_peers() {
+        let sockets = Sockets::default();
+        let addr = sockets
+            .control(Control::Bind {
+                socket_id: "media".into(),
+                bind_address: Some(Ipv4Addr::LOCALHOST.into()),
+                bind_port: 0,
+                port_range: None,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        other.send_to(b"unrelated", addr).await.unwrap();
+        // Confirm the packet is queued before the first send connects the socket.
+        {
+            let socket = sockets.0.borrow()["media"].bound.borrow().clone().unwrap();
+            tokio::time::timeout(Duration::from_secs(2), socket.peek_from(&mut [0; 16]))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let send = operation(
+            serde_json::json!({
+                "socketId":"media", "host":"127.0.0.1", "port":peer.local_addr().unwrap().port(),
+                "waitForResponse":false, "receiveBufferSize":4
+            }),
+            Some("start"),
+        );
+        let mut transfer = Transfer::default();
+        sockets.exchange(&send, &mut transfer, false).await.unwrap();
+        peer.send_to(b"expected", addr).await.unwrap();
+        let receive = operation(serde_json::json!({"socketId":"media","timeout":"2s"}), None);
+        let reply = sockets
+            .exchange(&receive, &mut transfer, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.body.unwrap().as_ref(), b"expected");
+    }
 
     #[tokio::test(flavor = "local")]
     async fn full_size_ipv4_and_ipv6_datagrams() {
