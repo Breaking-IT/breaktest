@@ -10,7 +10,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import { drag } from './pointer-drag';
-  import {copyText, progressSummary, type ChatFocus, type OpenEvidence} from './chat-ux';
+  import {copyText, fileReference, progressSummary, type ChatFocus, type OpenEvidence} from './chat-ux';
   import ChatReview from './ChatReview.svelte';
   import ChatMarkdown from './ChatMarkdown.svelte';
   import Dropdown from './Dropdown.svelte';
@@ -386,7 +386,7 @@
         {#if turn.status==='running'}<div class="working-bubble" role="status"><span class="working-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Still working…</span></div>{/if}
         {#if turn.files?.length || turn.editError || turn.error || (turn.status==='stopped' && !time)}<div class="outcome">
         {#if turn.files?.length}
-          <details><summary>{turn.files.length} changed {turn.files.length===1?'file':'files'}</summary>{#each turn.files as file}<button class="file-link ghost" onclick={()=>navigate("studio:file/"+encodeURIComponent(file))}>{file}</button>{/each}</details>
+          <details><summary>{turn.files.length} changed {turn.files.length===1?'file':'files'}</summary>{#each turn.files as file}<button class="file-link ghost" onclick={()=>navigate(fileReference(file))}>{file}</button>{/each}</details>
           {#if turn.undone}<small>Changes undone</small>
           {:else if chat.undoable?.includes(turn.id)}
             <div class="edit-actions">
