@@ -3206,7 +3206,7 @@
     ...scriptMarkers.flatMap((m) => agents.map((agent) => ({ id: `translate-${m.line}-${agent}`, title: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, hint: `imported script · line ${m.line} · ${m.script}`, run: () => void translateHere(m, agent) }))),
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
-    { id: "license", title: "License", hint: "the beta licence of BreakTest", run: showLicense },
+    { id: "license", title: "License", hint: "Apache License 2.0", run: showLicense },
     ...themes.map(({value, label}) => ({id:"theme-" + value, title:"Appearance: " + (value === "system" ? "Follow the system" : label), run:() => theme = value})),
     ...checked.tests.map(([id]) => ({ id: `test-${id}`, title: `Run test: ${id}`, run: () => { changeTest(id); openRun(); } })),
     ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${nodeKey(node)}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""}${node.file ? ` · ${node.file}` : ""} · line ${node.line}`, run: () => void select(node) })),

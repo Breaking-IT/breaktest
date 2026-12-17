@@ -2,7 +2,7 @@
   "name": "breaktest",
   "version": "0.1.6",
   "private": true,
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "description": "Type declarations for the BreakTest embedded runtime",
   "types": "index.d.ts",
   "files": ["index.d.ts", "native.d.ts", "playwright.d.ts", "expect.d.ts", "LICENSE"]

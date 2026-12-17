@@ -16,8 +16,8 @@ concurrency:
 jobs:
   frontend:
     name: Studio frontend (ubuntu-latest)
-    # Keep fork PRs on GitHub-hosted runners.
-    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && 'breaktest-rs-linux' || 'ubuntu-latest' }}
+    # Use the shared machine only for pushes to main.
+    runs-on: ${{ github.event_name == 'push' && 'breaktest-linux' || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: apps/studio
@@ -41,8 +41,8 @@ jobs:
 
   rust:
     name: Rust (ubuntu-latest)
-    # Keep fork PRs on GitHub-hosted runners.
-    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && 'breaktest-rs-linux' || 'ubuntu-latest' }}
+    # Use the shared machine only for pushes to main.
+    runs-on: ${{ github.event_name == 'push' && 'breaktest-linux' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri system packages

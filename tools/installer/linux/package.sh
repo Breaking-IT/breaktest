@@ -44,7 +44,7 @@ step() {
 }
 
 MAINTAINER="${BT_PACKAGE_MAINTAINER:-Breaking IT}"
-HOMEPAGE="${BT_PACKAGE_HOMEPAGE:-https://github.com/Breaking-IT/breaktest-rs}"
+HOMEPAGE="${BT_PACKAGE_HOMEPAGE:-https://github.com/Breaking-IT/breaktest}"
 SUMMARY="Load and browser test tool: BreakTest Studio and the bt command line"
 DESCRIPTION="BreakTest runs load tests and browser flows. This package installs
 BreakTest Studio (the desktop app), the bt command-line tool, and the Node.js
@@ -73,8 +73,8 @@ DOC="$DEB_ROOT/usr/share/doc/breaktest"
 mkdir -p "$DOC" "$DEB_ROOT/DEBIAN"
 cp -a "$STAGE/licenses" "$DOC/licenses"
 {
-  echo "BreakTest (BreakTest Studio and bt) is proprietary software of Breaking IT,"
-  echo "licensed under the BreakTest Beta License that follows. The Node.js runtime and the"
+  echo "BreakTest (BreakTest Studio and bt) is licensed under the Apache License,"
+  echo "Version 2.0, reproduced below. The Node.js runtime and the"
   echo "Playwright package in /usr/lib/breaktest/runtime have their own licences, in"
   echo "/usr/share/doc/breaktest/licenses/node and /usr/share/doc/breaktest/licenses/playwright."
   echo
@@ -153,7 +153,7 @@ Name: breaktest
 Version: $RPM_VERSION
 Release: 1
 Summary: $SUMMARY
-License: LicenseRef-BreakTest-Beta
+License: Apache-2.0
 URL: $HOMEPAGE
 Packager: $MAINTAINER
 BuildArch: $RPM_ARCH
