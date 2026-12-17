@@ -102,7 +102,8 @@ const TOOLS: &[(&str, &str, Option<&str>)] = &[
 ];
 const HELP: &[(&str, &str, Option<&str>)] = &[
     ("shortcuts", "Keyboard Shortcuts", None),
-    ("license", "License", None),
+    ("support", "Performance Testing Help…", None),
+    ("license", "Apache License 2.0", None),
 ];
 
 fn items(
@@ -269,10 +270,14 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// The licence Studio is distributed under, as shipped in this build.
+/// Only open destinations shipped with Studio, never a URL supplied by a project.
 #[tauri::command]
-pub fn license_text() -> &'static str {
-    include_str!("../../../../LICENSE")
+pub fn open_help_link(link: String) -> Result<(), String> {
+    let links: HashMap<String, String> =
+        serde_json::from_str(include_str!("../../src/lib/help-links.json"))
+            .map_err(|e| e.to_string())?;
+    let url = links.get(&link).ok_or("Unknown help link")?;
+    crate::open_external(std::ffi::OsStr::new(url))
 }
 
 #[derive(serde::Deserialize)]
@@ -383,6 +388,7 @@ mod tests {
             "import-har",
             "find-replace",
             "shortcuts",
+            "support",
             "license",
             "close-project",
             "export-pack",

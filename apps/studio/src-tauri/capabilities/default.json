@@ -15,7 +15,7 @@
     "allow-jmx-import", "allow-openapi-import", "allow-k6-import", "allow-playwright-import", "allow-export-pack", "allow-save-as-target", "allow-save-as", "allow-pack-unpack-target", "allow-pack-unpack", "allow-pack-import", "allow-translate-script", "allow-har-import-project",
     "allow-recorded-read", "allow-recorded-status", "allow-recorded-clean",
     "allow-rules-load", "allow-rules-save", "allow-rules-test", "allow-rules-files",
-    "allow-menu-recent", "allow-menu-state", "allow-license-text",
+    "allow-menu-recent", "allow-menu-state", "allow-open-help-link",
     "allow-validation-window", "allow-sampler-match-count", "allow-validation-window-title", "allow-validation-window-close", "allow-focus-main"
   ]
 }
