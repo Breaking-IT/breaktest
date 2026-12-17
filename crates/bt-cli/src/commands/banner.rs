@@ -87,6 +87,7 @@ impl Banner<'_> {
             }
             let _ = writeln!(out, "\x1b[0m");
         }
+        out.push_str("  https://breaktest.io  ·  Apache 2.0  ·  Built by Breaking IT\n");
         out.push('\n');
         fn field(out: &mut String, label: &str, value: &str) {
             let _ = writeln!(out, "{label:>12}: {value}");

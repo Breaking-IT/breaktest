@@ -18,7 +18,12 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[command(
     name = "bt",
     version = bt_plan::VERSION,
-    about = "Performance testing: check, validate and run TypeScript projects (breaktest.config.ts)"
+    about = "Performance testing: check, validate and run TypeScript projects (breaktest.config.ts)",
+    after_help = "BreakTest is free and open source under the Apache License 2.0.\n\
+                  https://breaktest.io  ·  Run `bt license` for the full text.\n\n\
+                  Need help with performance testing? Breaking IT can write scripts,\n\
+                  run load tests at scale and help you find bottlenecks.\n\
+                  https://www.breakingit.nl/contact  ·  info@breakingit.nl"
 )]
 struct Cli {
     /// Output for people (text) or programs (JSON; JSON lines for validate and run).
@@ -30,6 +35,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print the Apache License 2.0 shipped with BreakTest.
+    License,
     /// Create a project in a folder (the current one by default), as Studio's New Project does.
     ///
     /// Writes breaktest.config.ts, the example flow flows/main.ts and the editor declarations
@@ -105,6 +112,17 @@ fn main() -> ExitCode {
     bt_engine::startup::launched();
     let Cli { format, command } = Cli::parse();
     match command {
+        Command::License => {
+            let text = include_str!("../../../LICENSE");
+            match format {
+                Format::Text => print!("{text}"),
+                Format::Json => println!(
+                    "{}",
+                    serde_json::json!({"license": "Apache-2.0", "text": text})
+                ),
+            }
+            ExitCode::SUCCESS
+        }
         Command::Init(command) => command.run(format),
         Command::Check(command) => command.run(format),
         Command::CheckServer(command) => command.run(),

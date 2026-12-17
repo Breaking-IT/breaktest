@@ -14,6 +14,13 @@ needed to run a project (only for the optional `--typecheck`).
 BreakTest is open source under the [Apache License 2.0](LICENSE). You can use, modify,
 and distribute it for personal and commercial purposes under that license.
 
+Visit [breaktest.io](https://breaktest.io) for BreakTest. Read the full license in
+Studio under **Help → Apache License 2.0** or run `bt license`.
+
+Need help writing scripts, running load tests at scale or finding bottlenecks?
+[Breaking IT](https://www.breakingit.nl) offers professional performance testing services.
+[Contact the team](https://www.breakingit.nl/contact) or email [info@breakingit.nl](mailto:info@breakingit.nl).
+
 ## Upgrading existing workloads
 
 Closed-model workloads now start a fresh virtual user on each iteration by default.

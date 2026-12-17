@@ -4,6 +4,33 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[test]
+fn help_and_license_are_available_without_a_project() {
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let help = run(&["--help"]);
+    for item in [
+        "Apache License 2.0",
+        "https://breaktest.io",
+        "https://www.breakingit.nl/contact",
+        "info@breakingit.nl",
+    ] {
+        assert!(help.contains(item), "{help}");
+    }
+    let text = include_str!("../../../LICENSE");
+    assert_eq!(run(&["license"]), text);
+    let json: serde_json::Value =
+        serde_json::from_str(&run(&["license", "--format", "json"])).unwrap();
+    assert_eq!(json["license"], "Apache-2.0");
+    assert_eq!(json["text"], text);
+}
+
 /// The flow of the fixture project: one request in a transaction.
 const VISIT: &str = "  await vu.transaction('Visit', async () => {\n    await vu.get('/', { name: 'Home' });\n  });";
 

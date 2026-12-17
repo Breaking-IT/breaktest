@@ -4,6 +4,8 @@
   import { isFindShortcut, openLocalFind } from "./lib/local-find";
   import { sharedCrosshair, setSharedCrosshair } from "./lib/chart-crosshair";
   import { DEFAULT_CA_DAYS, loadRecorderSettings, saveRecorderSettings } from "./lib/recorder-settings";
+  import licenseText from "../../../LICENSE?raw";
+  import helpLinks from "./lib/help-links.json";
   import catalog from "./lib/agents.json";
   import ConfirmDialog from "./lib/ConfirmDialog.svelte";
   import { appConfirmation, deleteEntriesQuestion, unusedRecordingsQuestion } from "./lib/confirm";
@@ -1300,8 +1302,19 @@
   let translateFailure = $state<{ title: string; error: string } | null>(null);
   let ready = $state(false);
   let help = $state(false);
-  let license = $state<string | null>(null);
-  async function showLicense() { license = isDesktop ? await invoke<string>("license_text") : "The licence is shown in the desktop app."; }
+  let info = $state<"license" | "support" | null>(null);
+  let linkError = $state("");
+  function showInfo(page: typeof info) {
+    linkError = "";
+    info = page;
+  }
+  async function openHelpLink(event: MouseEvent, link: keyof typeof helpLinks) {
+    if (!isDesktop) return;
+    event.preventDefault();
+    linkError = "";
+    try { await invoke("open_help_link", { link }); }
+    catch { linkError = `Could not open ${helpLinks[link]}. Copy the address to open it manually.`; }
+  }
 
   const dirty = $derived(text !== savedText || Object.values(others).some((o) => o.text !== o.saved));
   const root = $derived(checked.root ?? null);
@@ -2169,7 +2182,7 @@
     ...Object.fromEntries(themes.map(({value}) => ["theme-" + value, () => theme = value])),
     validate: () => start(true), run: runPressed, stop,
     "correlation-rules": () => (rulesOpen = true), "jmx-report": () => { if (jmx) jmxOpen = true; },
-    shortcuts: () => (help = true), license: showLicense,
+    shortcuts: () => (help = true), license: () => showInfo("license"), support: () => showInfo("support"),
     "recent-clear": () => { recentPlans = []; storeRecentPlans(recentPlans); },
   });
   function menuAction(id: string) {
@@ -3206,7 +3219,8 @@
     ...scriptMarkers.flatMap((m) => agents.map((agent) => ({ id: `translate-${m.line}-${agent}`, title: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, hint: `imported script · line ${m.line} · ${m.script}`, run: () => void translateHere(m, agent) }))),
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
-    { id: "license", title: "License", hint: "Apache License 2.0", run: showLicense },
+    { id: "license", title: "Apache License 2.0", hint: "Free and open source", run: () => showInfo("license") },
+    { id: "support", title: "Performance testing help", hint: "Contact Breaking IT for scripting and load testing at scale", run: () => showInfo("support") },
     ...themes.map(({value, label}) => ({id:"theme-" + value, title:"Appearance: " + (value === "system" ? "Follow the system" : label), run:() => theme = value})),
     ...checked.tests.map(([id]) => ({ id: `test-${id}`, title: `Run test: ${id}`, run: () => { changeTest(id); openRun(); } })),
     ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${nodeKey(node)}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""}${node.file ? ` · ${node.file}` : ""} · line ${node.line}`, run: () => void select(node) })),
@@ -3421,6 +3435,12 @@
           <p class="recent-empty dim">Open or create a test plan to pick up where you left off next time.</p>
         {/if}
       </section>
+      <footer class="resources">
+        <a href={helpLinks.breaktest} target="_blank" rel="noopener noreferrer" onclick={e => openHelpLink(e, "breaktest")}>breaktest.io ↗</a>
+        <button onclick={() => showInfo("license")}>Apache License 2.0</button>
+        <button onclick={() => showInfo("support")}>Get performance testing help from Breaking IT</button>
+      </footer>
+      {#if linkError && !info}<p class="bad" role="alert">{linkError}</p>{/if}
       {#if message}<p class="bad" role="alert">{message}</p>{/if}
     </main>
   {:else}
@@ -3814,15 +3834,33 @@
   </div>
 {/if}
 
-{#if license !== null}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => (license = null)}>
-    <div class="sheet license" onclick={(event) => event.stopPropagation()}>
-      <h3>License</h3>
-      <pre>{license}</pre>
-      <div class="sheet-actions"><button class="primary" onclick={() => (license = null)}>Close</button></div>
+{#if info}
+  <dialog class="sheet info" class:license={info === "license"} use:openDialog aria-labelledby="info-title" oncancel={() => showInfo(null)}>
+    {#if info === "license"}
+      <h2 id="info-title">Apache License 2.0</h2>
+      <p>BreakTest Studio and the CLI are free and open source.</p>
+      <!-- The scrollable license needs keyboard focus for Page Up and Page Down. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <pre tabindex="0" aria-label="Full Apache License 2.0">{licenseText}</pre>
+      <p class="assistance">Need help writing scripts or running load tests at scale?
+        <button onclick={() => showInfo("support")}>Ask Breaking IT</button>
+      </p>
+    {:else}
+      <h2 id="info-title">Performance testing with Breaking IT</h2>
+      <p>Planning a launch or tracking down slow requests? Breaking IT can help you write test scripts, run load tests at scale and pinpoint bottlenecks in the results.</p>
+      <p>BreakTest is free and open source. Professional help is optional.</p>
+      <div class="contact">
+        <a class="contact-action" href={helpLinks.contact} target="_blank" rel="noopener noreferrer" onclick={e => openHelpLink(e, "contact")}>Contact Breaking IT ↗</a>
+        <a href={helpLinks.email} onclick={e => openHelpLink(e, "email")}>info@breakingit.nl</a>
+      </div>
+    {/if}
+    {#if linkError}<p class="bad" role="alert">{linkError}</p>{/if}
+    <div class="sheet-actions">
+      <a href={helpLinks.breaktest} target="_blank" rel="noopener noreferrer" onclick={e => openHelpLink(e, "breaktest")}>breaktest.io ↗</a>
+      <a href={helpLinks.breakingIT} target="_blank" rel="noopener noreferrer" onclick={e => openHelpLink(e, "breakingIT")}>www.breakingit.nl ↗</a>
+      <button onclick={() => showInfo(null)}>Close</button>
     </div>
-  </div>
+  </dialog>
 {/if}
 
 {#if help}
@@ -4090,8 +4128,22 @@
   .jmx-report { width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 80px); overflow-y: auto; user-select: text; }
   .jmx-report p { margin: 0 0 8px; }
   .jmx-error { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--bad); font-size: 12px; user-select: text; }
-  .license { width: min(720px, calc(100vw - 48px)); }
-  .license pre { max-height: calc(100vh - 200px); overflow: auto; margin: 0; white-space: pre-wrap; font-size: 12px; line-height: 1.5; user-select: text; }
+  .resources, .info .sheet-actions, .contact { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  .resources { margin-top: 12px; justify-content: center; font-size: 12px; }
+  .resources button { padding: 0; border: 0; background: none; font: inherit; }
+  .resources button, .resources a, .info a { color: var(--accent); text-decoration: none; cursor: pointer; }
+  .resources button:hover, .resources a:hover, .info a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .info { width: min(480px, 90vw); color: var(--text); user-select: text; }
+  .info::backdrop { background: #0008; }
+  .info h2 { margin: 0 0 12px; font-size: 18px; }
+  .info p { line-height: 1.55; margin: 8px 0; overflow-wrap: anywhere; }
+  .contact { margin: 18px 0; }
+  .info .contact-action { background: var(--select); border: 1px solid var(--accent); border-radius: 6px; padding: 7px 12px; font-weight: 600; }
+  .info .sheet-actions { border-top: 1px solid var(--line); padding-top: 12px; font-size: 12px; }
+  .info .sheet-actions button { margin-left: auto; }
+  .info.license { width: min(720px, calc(100vw - 48px)); }
+  .license pre { max-height: min(580px, 100vh - 260px); overflow: auto; margin: 14px 0; padding: 12px; background: var(--bg); border-radius: 6px; white-space: pre-wrap; font: 12px/1.5 var(--mono); }
+  .assistance button { margin-left: 4px; color: var(--accent); }
   .sheet-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
   .starter-offer { width: min(460px, calc(100vw - 48px)); }
   .starter-offer p { margin: 0 0 12px; font-size: 12.5px; }

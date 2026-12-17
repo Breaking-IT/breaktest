@@ -93,9 +93,8 @@ files go in through an installer-only overlay, `tauri build --config <generated 
 The panes, in order (see the comment at the top of `distribution.xml`):
 
 1. **Introduction**: `macos/resources/welcome.txt`, three sentences.
-2. **License**: the repository's `LICENSE`. Kept because the licence says that installing is
-   accepting it; Installer's Agree sheet is where that acceptance happens. (Studio shows the
-   licence too, under Help, but only after installation.)
+2. **License**: the Apache License 2.0 from the repository's `LICENSE`. Studio also
+   shows the full text under Help, and the CLI prints it with `bt license`.
 3. **Installation Type**, opened directly on the list of choices (`customize="always"`), so
    the browser question is a step of its own with each choice's description below the list.
    With `customize="allow"` (before) the pane showed a "Standard Install" summary and hid the

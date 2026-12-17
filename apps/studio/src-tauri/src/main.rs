@@ -1325,7 +1325,7 @@ fn main() {
             rules::rules_files,
             menu::menu_recent,
             menu::menu_state,
-            menu::license_text,
+            menu::open_help_link,
             validation_window::validation_window,
             validation_window::validation_window_title,
             validation_window::validation_window_close,
