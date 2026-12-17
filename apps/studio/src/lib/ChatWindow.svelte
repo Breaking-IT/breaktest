@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { invoke } from "@tauri-apps/api/core";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import Assistant from "./Assistant.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
@@ -25,17 +26,34 @@
     if (message.type === "translate") await panel.translateImport(message.path, message.agent, message.prompt);
   });
 
-  function attach() {
-    if (!panel || !context) return;
+  // Set when Studio did not take Chat back: closing the window again then discards what is unsent.
+  let unreachable = false;
+  let attaching = false;
+  const closeWindow = () => invoke("chat_window_close").catch(e => { error = String(e); });
+
+  /** Hands Chat back to Studio. The drafts stay here until Studio confirms it has them; Studio
+   *  then closes this window. */
+  async function attach() {
+    if (attaching) return;
+    if (!panel || !context) { await closeWindow(); return; }
+    let transfer: ChatTransfer;
+    try { transfer = panel.transfer(); }
+    catch (e) { error = String(e); return; }
+    attaching = true;
+    error = "";
     try {
-      link.send({type:"attach", path:context.path, transfer:panel.transfer()});
+      await link.request({type:"attach", path:context.path, transfer});
       context = undefined;
-    } catch (e) { error = String(e); }
+    } catch (e) {
+      unreachable = true;
+      error = `Chat could not return to Studio: ${e instanceof Error ? e.message : String(e)} Close this window again to discard unsent messages.`;
+    } finally { attaching = false; }
   }
   onMount(() => {
     const off = getCurrentWindow().onCloseRequested(event => {
       event.preventDefault();
-      attach();
+      if (unreachable) void closeWindow();
+      else void attach();
     });
     void off.then(() => link.send({type:"ready"}));
     return () => { link.close(); void off.then(remove => remove()); };
@@ -45,7 +63,7 @@
 {#if error}<p role="alert">{error}</p>{/if}
 {#if context}
   <Assistant bind:this={panel} path={context.path} defaultAgent={context.defaultAgent} section={context.section}
-    {resume} onClose={attach} onAttach={attach}
+    {resume} onClose={() => void attach()} onAttach={() => void attach()}
     sync={async () => { await link.request({type:"sync", path:context!.path}); }}
     undoTurn={async (chat,turn,files) => await link.request({type:"undo", path:context!.path, chat, turn, files}) as ChatState} />
 {:else}

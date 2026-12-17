@@ -48,21 +48,30 @@
     switch (message.type) {
       case "sync": return sync();
       case "undo": return undoTurn(message.chat, message.turn, message.files);
-      case "attach":
+      case "attach": {
+        // The reply confirms the handover; the window waits for it before dropping its drafts.
+        // Closing the link right away would swallow that reply, so the window closes just after.
+        const current = link;
         resume = message.transfer;
-        close();
-        onAttach();
-        void invoke("focus_main");
+        setTimeout(() => {
+          if (current !== link) return;
+          close();
+          onAttach();
+          void invoke("focus_main");
+        });
+        return true;
+      }
     }
   }
 
   async function detach() {
     if (link) return;
     error = "";
-    channel = crypto.getRandomValues(new Uint32Array(4)).join("-");
-    const current = link = chatLink(channel, receive);
+    const name = channel = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    const current = link = chatLink(name, receive);
     try {
-      const off = await listen("bt-chat-closed", () => { if (current === link) { reset(); onAttach(); } });
+      // Only this opening's window counts: one of an earlier opening may still be closing.
+      const off = await listen<string>("bt-chat-closed", ({payload}) => { if (payload === name && current === link) { reset(); onAttach(); } });
       if (current !== link) { off(); return; }
       stop = off;
       timer = setTimeout(() => { error = "Chat did not open. Try detaching again."; close(); }, 12000);
@@ -73,7 +82,8 @@
     if (detached) link?.send({type:"context", context});
   });
   export function focus() {
-    if (detached) void invoke("chat_window", {channel}).catch(e => { error = String(e); close(); onAttach(); });
+    // A window that is gone is not opened again: it would wait for a handover that never comes.
+    if (detached) void invoke("chat_window", {channel, create:false}).catch(e => { error = String(e); close(); onAttach(); });
   }
   export async function askAgent(prompt:string) {
     if (!detached) return panel?.askAgent(prompt) ?? false;
