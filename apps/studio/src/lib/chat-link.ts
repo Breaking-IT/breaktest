@@ -12,13 +12,14 @@ export type TabDraft = {
   queueId: number; held: boolean; editing: string; editText: string; error: string;
 };
 export type ChatTransfer = { index: ChatIndex; unread: Record<string, boolean>; tabs: Record<string, TabDraft> };
-export type ChatContext = { path: string; section: Section; theme: Theme; defaultAgent: string };
+export type ChatContext = { focus: import("./chat-ux").ChatFocus; path: string; section: Section; theme: Theme; defaultAgent: string };
 
 export type ChatMessage =
   | { type: "ready" }
   | { type: "open"; context: ChatContext; transfer: ChatTransfer }
   | { type: "context"; context: ChatContext }
   | { type: "attach"; path: string; transfer: ChatTransfer }
+  | { type: "evidence"; path: string; reference: string }
   | { type: "sync"; path: string }
   | { type: "undo"; path: string; chat: string; turn: string; files: string[] }
   | { type: "ask"; path: string; prompt: string }

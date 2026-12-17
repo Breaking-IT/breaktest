@@ -90,7 +90,50 @@ impl Snapshot {
         })
     }
 }
+#[derive(serde::Serialize)]
+pub struct FileReview {
+    before: Option<String>,
+    after: Option<String>,
+}
+
 impl Changes {
+    // Resolve only files from this turn's inventory. Later edits on disk must not
+    // change the review, and snapshot contents stay out of chat history/events.
+    pub fn review(&self, index: usize) -> Result<FileReview, String> {
+        let file = self.files.get(index).ok_or("Unknown changed file")?;
+        let read = |version: &str| -> Result<Option<String>, String> {
+            let path = self.snapshot.temp.path().join(version).join(file);
+            let meta = match fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => meta,
+                Ok(_) => return Ok(None),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+            if meta.len() > 1024 * 1024 {
+                return Err("Diff unavailable for files over 1 MiB.".into());
+            }
+            let bytes = fs::read(path).map_err(|e| e.to_string())?;
+            let text = String::from_utf8(bytes)
+                .ok()
+                .filter(|s| !s.contains('\0'))
+                .ok_or("Diff unavailable for binary or non-UTF-8 files.")?;
+            Ok(Some(text))
+        };
+        let before = read("before")?;
+        let after = read("after")?;
+        if before.is_none() && after.is_none() {
+            return Err("File snapshots unavailable.".into());
+        }
+        Ok(FileReview { before, after })
+    }
+
     fn restore(&self, file: &Path, version: &str) -> io::Result<()> {
         let backup = self.snapshot.temp.path().join(version).join(file);
         let target = self.snapshot.root.join(file);
@@ -138,6 +181,43 @@ impl Changes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_uses_only_turn_snapshots_and_bounds_file_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        fs::write(path("flow.ts"), "before").unwrap();
+        fs::write(path("removed.ts"), "gone").unwrap();
+        let snapshot = Snapshot::capture(root.path()).unwrap();
+        fs::write(path("flow.ts"), "after").unwrap();
+        fs::write(path("added.ts"), "").unwrap();
+        fs::write(path("image.png"), [0, 1]).unwrap();
+        fs::write(path("large.csv"), vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        fs::remove_file(path("removed.ts")).unwrap();
+        let changes = snapshot.finish().unwrap();
+        fs::write(path("flow.ts"), "later edit").unwrap();
+        let review = |name: &str| {
+            changes.review(
+                changes
+                    .files
+                    .iter()
+                    .position(|f| f == Path::new(name))
+                    .unwrap(),
+            )
+        };
+        let modified = review("flow.ts").unwrap();
+        assert_eq!(modified.before.as_deref(), Some("before"));
+        assert_eq!(modified.after.as_deref(), Some("after"));
+        let added = review("added.ts").unwrap();
+        assert_eq!(added.before, None);
+        assert_eq!(added.after.as_deref(), Some(""));
+        let removed = review("removed.ts").unwrap();
+        assert_eq!(removed.before.as_deref(), Some("gone"));
+        assert_eq!(removed.after, None);
+        assert!(review("image.png").is_err());
+        assert!(review("large.csv").is_err());
+        assert!(changes.review(usize::MAX).is_err());
+    }
 
     #[test]
     fn a_turn_undo_restores_edits_additions_and_deletions_together() {

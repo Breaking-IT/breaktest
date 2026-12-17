@@ -30,7 +30,7 @@
     {:else}
       <div class="row {row.kind}" role="row" class:volatile={dim?.(row.left ?? row.right ?? "")}>
         <span class="no">{row.leftNo ?? ""}</span><span class="no">{row.rightNo ?? ""}</span>
-        <span class="cell {row.kind === 'removed' ? 'l' : row.kind === 'added' ? 'r' : ''}" role="cell"><i aria-label={row.kind === "removed" ? "recorded only" : row.kind === "added" ? "this run only" : undefined}>{row.kind === "removed" ? "−" : row.kind === "added" ? "+" : " "}</i>{row.kind === "added" ? row.right : row.left}</span>
+        <span class="cell {row.kind === 'removed' ? 'l' : row.kind === 'added' ? 'r' : ''}" role="cell"><i aria-label={row.kind === "removed" ? left+" only" : row.kind === "added" ? right+" only" : undefined}>{row.kind === "removed" ? "−" : row.kind === "added" ? "+" : " "}</i>{row.kind === "added" ? row.right : row.left}</span>
       </div>
     {/if}
   {/each}

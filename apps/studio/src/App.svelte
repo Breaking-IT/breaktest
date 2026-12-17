@@ -38,6 +38,7 @@
   import FlagPanel from "./lib/FlagPanel.svelte";
   import { flagKeys, flagMarks, newFlag, stepFlag, explorerOrder, matchesRecording, pattern, isRecordedField, type FlagRecording, type FlagSet } from "./lib/plan-flags";
   import Workspace from "./lib/Workspace.svelte";
+  import { chatFocus, evidenceTarget } from "./lib/chat-ux";
   import ChatHost from "./lib/ChatHost.svelte";
   import ElementAgent from "./lib/ElementAgent.svelte";
   import { askShortcut, elementReference, inspectorField } from "./lib/element-agent";
@@ -1168,11 +1169,13 @@
   }
   /** Shows what the chat names as a click on it does, without bringing a window to the front;
    * the floating validation panel goes for the explorer and the editor it covers. */
-  async function openForChat(params: Record<string, unknown>) {
+  async function openForChat(params: Record<string, unknown>, expectedName?: string) {
+    const project = plan;
     if (!plan) throw new Error("No project is open in Studio");
     await refreshFiles();
     const listedFiles = (function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files);
     const runs = opensRuns(params) && api ? await api.history(plan) : [];
+    if (project !== plan) throw new Error("Project changed.");
     const target = openTarget(params, { outline: checked.outline, files: listedFiles, samples: validation.samples, runs });
     if (target.kind === "run" || target.kind === "compare" || target.kind === "section") {
       if (validationOpen && !validationDetached) closeValidation();
@@ -1192,6 +1195,9 @@
       return { opened: target.opened };
     }
     if (target.kind === "result") {
+      if (expectedName !== undefined && target.opened.name !== expectedName) {
+        throw new Error("That sample no longer matches the current validation.");
+      }
       validationPick = { run: validation.run, index: target.index };
       if (!validationDetached) { validationOpen = true; await tick(); validationView?.pick(target.index); }
       else if (replicaLive && host.session !== null) void validationLink?.send({ kind: "pick", run: validation.run, index: target.index });
@@ -1206,6 +1212,24 @@
       if (target.line !== null) { await tick(); codeEditor?.goToLine(target.line, false); }
     }
     return { opened: target.opened };
+  }
+  async function openEvidence(reference: string) {
+    const target = evidenceTarget(reference);
+    if (!target) throw new Error("Invalid Studio reference.");
+    const id = target.params.run;
+    if (target.dashboard && typeof id === "string") {
+      if (section === "run" && runDashboard && chatViewNow().run?.id === id) {
+        runDashboard.showEvidence(target.dashboard);
+        return;
+      }
+      if (section !== "results" || resultsBrief.run?.id !== id) await openForChat(target.params);
+      if (!chatDetached) chatOpen[section] = true;
+      if (!runHistory) throw new Error("Run is no longer open.");
+      await runHistory.showEvidence(id, target.dashboard);
+      return;
+    }
+    await openForChat(target.params, target.name);
+    if (!chatDetached) chatOpen[section] = true;
   }
   /** What Studio shows, for the chat (chat-view.ts): the tab, and on Run and Results the
    * numbers on it as the user sees them. */
@@ -3523,7 +3547,8 @@
     {/if}
     {#snippet chat()}
       {#key plan}
-        <ChatHost bind:this={assistant} bind:detached={chatDetached} context={{path:plan!, defaultAgent, section, theme}}
+        <ChatHost bind:this={assistant} bind:detached={chatDetached} {openEvidence}
+          context={{path:plan!, defaultAgent, section, theme, focus:chatFocus(chatViewNow(), activeFile || (plan ? nameOf(plan) : ""), selected?.kind === "file" ? undefined : selected?.label)}}
           open={assistantOpen} sync={syncAgent} onClose={()=>chatOpen[section]=false} onAttach={()=>chatOpen[section]=true} undoTurn={undoChatTurn} />
       {/key}
     {/snippet}

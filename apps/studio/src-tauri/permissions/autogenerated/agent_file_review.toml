@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-file-review"
+description = "Enables the agent_file_review command without any pre-configured scope."
+commands.allow = ["agent_file_review"]
+
+[[permission]]
+identifier = "deny-agent-file-review"
+description = "Denies the agent_file_review command without any pre-configured scope."
+commands.deny = ["agent_file_review"]

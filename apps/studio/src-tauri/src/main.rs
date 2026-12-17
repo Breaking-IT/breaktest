@@ -1238,6 +1238,7 @@ fn main() {
             bridge::chat::agent_list,
             bridge::chat::agent_send,
             bridge::chat::agent_follow_up,
+            bridge::chat::agent_file_review,
             bridge::chat::agent_undo,
             bridge::chat::agent_chat_state,
             bridge::chat::agent_chats,

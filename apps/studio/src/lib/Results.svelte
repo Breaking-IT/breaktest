@@ -356,6 +356,23 @@
     return errorRange ? typed.filter(e => e.endMs >= errorRange[0] && e.endMs < errorRange[1]) : typed;
   });
   let errorSection=$state<HTMLElement>();
+  let errorList=$state<ReturnType<typeof RunErrors>>();
+  function showErrors() {
+    errorSection?.focus({preventScroll:true});
+    errorSection?.scrollIntoView({block:"start"});
+  }
+  export function showEvidence(target: import("./chat-ux").RunEvidence) {
+    if (target.kind === "errors") {
+      showErrors();
+      if (target.name && !errorList?.showLatest(target.name)) {
+        throw new Error("No matching error in the latest errors for this view.");
+      }
+      return;
+    }
+    const matches = table.filter(row => row.kind === "transaction" && row.name === target.name);
+    if (matches.length !== 1) throw new Error("Could not identify a unique transaction in this view.");
+    selectedSeries = matches[0];
+  }
   let granularity = $state(0);
   let selectedSeries = $state.raw<MetricRow|null>(null);
   const metricKey=(r:MetricRow & { seriesName?: string })=>JSON.stringify([r.kind,r.seriesName ?? r.name,r.parent]);
@@ -703,7 +720,7 @@
         <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : (summary?.requests ?? last?.requests ?? 0).toLocaleString()}</b></div>
         <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(history?.loading ? null : history ? (summary?.requests ?? 0)/Math.max(1,summary?.seconds ?? 0) : latestValues.rate, "RPS", timingDecimals)}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{metricValue(history ? graphs.averageMs ?? NaN : latestValues.avgMs)} ms</b></div>
-        <button class="tile failed-link" title="Show latest errors" onclick={()=>{errorSection?.focus({preventScroll:true});errorSection?.scrollIntoView({block:"start"});}} class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed requests</span><b>{history?.loading ? "—" : (summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></button>
+        <button class="tile failed-link" title="Show latest errors" onclick={showErrors} class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed requests</span><b>{history?.loading ? "—" : (summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></button>
 
         <div class="tile time-tile">
           {#if running && !summary && !last?.finished}
@@ -755,7 +772,7 @@
           {/each}
         </tbody>
       </table>
-      <div bind:this={errorSection} tabindex="-1"><RunErrors {precision} runId={resultId ?? null} errors={visibleErrors} zoomed={!!sharedZoom} types={errorTypes} onShowAll={()=>errorTypes=null} message={errorQueryMessage || liveErrorWindow?.message || ((sharedZoom || errorTypes) && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
+      <div bind:this={errorSection} tabindex="-1"><RunErrors bind:this={errorList} {precision} runId={resultId ?? null} errors={visibleErrors} zoomed={!!sharedZoom} types={errorTypes} onShowAll={()=>errorTypes=null} message={errorQueryMessage || liveErrorWindow?.message || ((sharedZoom || errorTypes) && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
       {#if rawRow}<RawScatter score={isScore(rawRow.kind, rawRow.name)} {running} loading={scatterLoading} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} samples={rawPoints.get(metricKey(rawRow)) ?? NO_RAW_SAMPLES} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>

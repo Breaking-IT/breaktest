@@ -45,7 +45,8 @@
 
 {#if $attachment.error}<p role="alert">{$attachment.error}</p>{/if}
 {#if context && !$attachment.attached}
-  <Assistant bind:this={panel} path={context.path} defaultAgent={context.defaultAgent} section={context.section}
+  <Assistant bind:this={panel} path={context.path} defaultAgent={context.defaultAgent} section={context.section} contextFocus={context.focus}
+    openEvidence={async reference => { await link.request({type:"evidence", path:context!.path, reference}); }}
     {resume} locked={$attachment.locked} onClose={attach} onAttach={attach}
     sync={async () => { await link.request({type:"sync", path:context!.path}); }}
     undoTurn={async (chat,turn,files) => await link.request({type:"undo", path:context!.path, chat, turn, files}) as ChatState} />

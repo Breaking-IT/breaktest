@@ -7,6 +7,6 @@
     "core:event:default", "allow-note", "allow-agent-list", "allow-chat-models",
     "allow-agent-chats", "allow-agent-chat-state", "allow-agent-chat-new", "allow-agent-chat-close",
     "allow-agent-chat-activate", "allow-agent-chat-reopen", "allow-agent-chat-rename", "allow-agent-chat-agent",
-    "allow-agent-send", "allow-agent-follow-up", "allow-agent-stop", "allow-agent-permission", "allow-chat-window-close"
+    "allow-agent-send", "allow-agent-follow-up", "allow-agent-stop", "allow-agent-file-review", "allow-agent-permission", "allow-chat-window-close"
   ]
 }

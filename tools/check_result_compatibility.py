@@ -86,7 +86,7 @@ def exercise(writer, reader, project):
 
 
 def check_server(cli):
-    # Use Cargo's locked checkout for both the standalone server and its test fixtures.
+    # Build the standalone server from the same locked crate as the embedded DB.
     host = next(
         line.split()[1]
         for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
@@ -126,8 +126,32 @@ def check_server(cli):
         check=True,
     )
     server = target / "debug/breaktest-db"
-    sys.path.insert(0, str(manifest.parent / "tools"))
-    import roundtrip
+    # The published crate omits the Python fixtures. Fetch their exact source
+    # revision from Cargo's packaged metadata, independently of the branch tip.
+    revision = json.loads((manifest.parent / ".cargo_vcs_info.json").read_text())[
+        "git"
+    ]["sha1"]
+    with tempfile.TemporaryDirectory() as checkout:
+        subprocess.run(["git", "init", "-q", checkout], check=True)
+        subprocess.run(
+            [
+                "git",
+                "fetch",
+                "--depth=1",
+                "https://github.com/Breaking-IT/breaktest-db.git",
+                revision,
+            ],
+            cwd=checkout,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "checkout", revision, "--", "tools"], cwd=checkout, check=True
+        )
+        sys.path.insert(0, str(Path(checkout) / "tools"))
+        try:
+            import roundtrip
+        finally:
+            sys.path.pop(0)
 
     with tempfile.TemporaryDirectory() as tmp:
         root, record = write_run(cli, Path(tmp))
