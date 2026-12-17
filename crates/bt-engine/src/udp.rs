@@ -655,7 +655,7 @@ async fn bind_available(
 ) -> io::Result<std::net::UdpSocket> {
     for (index, port) in ports.enumerate() {
         // Keep a full firewall range from monopolizing a single-threaded worker.
-        if index != 0 && index % 32 == 0 {
+        if index != 0 && index.is_multiple_of(32) {
             tokio::task::yield_now().await;
         }
         match bind(port) {
