@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { metricLabel, timeSeries, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
+import { isolatedPoints, metricLabel, timeSeries, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs, refineComparisonRun } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -393,4 +393,19 @@ test("action titles hide the site but raw timings retain distinct keys for dupli
     assert.ok(series?.name.endsWith(i ? "login.ts:12" : "login.ts:7"));
   }
   assert.equal(metricLabel("custom", "Action › click · Add product to cart · flows/shop.ts:42"), "click · Add product to cart");
+});
+
+test("six isolated durations get markers even when the last bucket is empty", () => {
+  const times = Array.from({length: 151}, (_, i) => i);
+  const values = times.map(t => t % 25 === 24 ? 24000 + t : null);
+  const series = {name: "01_open_form", unit: "ms" as const, values};
+  assert.deepEqual(isolatedPoints(series, times),
+    [24, 49, 74, 99, 124, 149].map(time => ({time, value: 24000 + time})));
+});
+
+test("markers skip connected samples and the moving endpoint, retaining comparison times", () => {
+  const series = {name: "Cart", unit: "ms" as const, values: [0, null, 2, 3, null, 4]};
+  assert.deepEqual(isolatedPoints(series, [0,1,2,3,4,5]), [{time: 0, value: 0}]);
+  assert.deepEqual(isolatedPoints({...series, times: [1,2,3,4,5,6]}, []),
+    [{time: 1, value: 0}, {time: 6, value: 4}]);
 });
