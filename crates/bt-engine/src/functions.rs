@@ -221,6 +221,10 @@ fn execute(name: Name, c: &mut Context<'_>, a: &[String], out: &mut String) -> R
             total.to_string()
         }
         Name::pick => a[c.rng.usize(..a.len())].clone(),
+        // The Cloud credential belongs to bt itself, never to a downloaded flow.
+        Name::env if a[0].eq_ignore_ascii_case("BT_CLOUD_TOKEN") => {
+            a.get(1).cloned().unwrap_or_default()
+        }
         Name::env => std::env::var(&a[0])
             .ok()
             .or_else(|| a.get(1).cloned())

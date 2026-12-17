@@ -432,6 +432,7 @@ dependencies = [
  "signal-hook-registry",
  "tempfile",
  "ureq",
+ "url",
  "windows-sys 0.61.2",
 ]
 

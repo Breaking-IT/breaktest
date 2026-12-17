@@ -371,6 +371,7 @@ impl Installer<'_> {
             installer.arg("--use-system-ca");
         }
         installer
+            .env_remove("BT_CLOUD_TOKEN")
             .arg(&self.cli)
             .arg("install")
             .args(browsers)

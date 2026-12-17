@@ -64,6 +64,8 @@ fn portable(value: &str) -> Result<PathBuf, String> {
 
 #[derive(clap::Args, Default)]
 pub(super) struct Outputs {
+    #[arg(skip)]
+    pub cloud_link: Option<String>,
     /// Write a standalone .html, .json or .md report after the run. Repeatable.
     /// Use FORMAT:FILE to override extension detection.
     #[arg(long="report", value_name="[FORMAT:]FILE", conflicts_with_all=["no_db","url"])]
@@ -150,7 +152,7 @@ impl Outputs {
             match bt_report::load(root, id) {
                 Ok(report) => {
                     for dest in &self.reports {
-                        if let Err(e) = dest.write(root, &report) {
+                        if let Err(e) = dest.write(root, &report, self.cloud_link.as_deref()) {
                             errors
                                 .push(format!("cannot write report {}: {e}", dest.path.display()));
                         }
@@ -174,7 +176,12 @@ fn github_path() -> Option<PathBuf> {
 }
 
 impl Destination {
-    fn write(&self, root: &Path, report: &bt_report::Report) -> Result<(), String> {
+    fn write(
+        &self,
+        root: &Path,
+        report: &bt_report::Report,
+        cloud_link: Option<&str>,
+    ) -> Result<(), String> {
         bt_report::check_destination(root, &self.path)?;
         let text = match self.kind {
             Kind::Html => bt_report::html(report),
@@ -190,6 +197,10 @@ impl Destination {
                 .append(true)
                 .open(&self.path)
                 .map_err(|e| e.to_string())?;
+            if let Some(link) = cloud_link {
+                writeln!(file, "\n[View results in BreakTest Cloud](<{link}>)")
+                    .map_err(|e| e.to_string())?;
+            }
             writeln!(file, "\n{text}").map_err(|e| e.to_string())
         } else {
             bt_report::write_file(&self.path, &text)

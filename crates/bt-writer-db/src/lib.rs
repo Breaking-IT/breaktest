@@ -165,6 +165,8 @@ pub struct Rows {
     location: Vec<u8>,
     node: Vec<u8>,
     error_details: bool,
+    omit_request_body: bool,
+    omit_screenshot: bool,
     response_bodies: bool,
     requests: Vec<u8>,
     transactions: Vec<u8>,
@@ -202,6 +204,8 @@ impl Rows {
             location: config.location.clone().into_bytes(),
             node: config.node_name.clone().into_bytes(),
             error_details: config.error_details,
+            omit_request_body: false,
+            omit_screenshot: false,
             response_bodies: config.error_details && config.response_bodies,
             requests: Vec::new(),
             transactions: Vec::new(),
@@ -299,7 +303,10 @@ impl Rows {
         text(out, error.url.as_bytes());
         text(out, error.assertions.as_bytes());
         text(out, error.message.as_bytes());
-        match error.request_body.filter(|body| !body.is_empty()) {
+        match error
+            .request_body
+            .filter(|body| !self.omit_request_body && !body.is_empty())
+        {
             Some(body) => {
                 let gap = if error.request_headers.ends_with('\n') {
                     "\n"
@@ -357,9 +364,9 @@ impl Rows {
             return;
         }
         let time = self.time(row.end);
-        let screenshot = detail
-            .screenshot
-            .filter(|s| !s.data.is_empty() && s.data.len() <= MAX_SCREENSHOT_BYTES);
+        let screenshot = detail.screenshot.filter(|s| {
+            !self.omit_screenshot && !s.data.is_empty() && s.data.len() <= MAX_SCREENSHOT_BYTES
+        });
         let hash = screenshot.map(|s| {
             use sha2::{Digest, Sha256};
             let mut hex = String::with_capacity(64);
@@ -608,6 +615,7 @@ pub fn create_run(
 fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
+            .max_redirects(0)
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(60)))
             .build(),
@@ -1146,16 +1154,36 @@ impl Writer {
 /// [`Config::local`].
 pub struct Sink {
     config: Config,
+    mirror: Option<MirrorCapture>,
+}
+
+#[derive(Clone, Copy)]
+pub struct MirrorCapture {
+    pub request_bodies: bool,
+    pub screenshots: bool,
 }
 
 impl Sink {
     pub fn new(config: Config) -> Self {
-        Self { config }
+        Self {
+            config,
+            mirror: None,
+        }
+    }
+
+    pub fn mirror(config: Config, capture: MirrorCapture) -> Self {
+        Self {
+            config,
+            mirror: Some(capture),
+        }
     }
 }
 
 impl bt_sink::Sink for Sink {
     fn role(&self) -> Role {
+        if self.mirror.is_some() {
+            return Role::Mirror;
+        }
         Role::Database {
             local: self.config.local.is_some(),
         }
@@ -1180,6 +1208,7 @@ impl bt_sink::Sink for Sink {
             run.backdated_samples,
         )?;
         Ok(Box::new(Started {
+            mirror: self.mirror,
             writer,
             config: self.config.clone(),
             precision,
@@ -1189,6 +1218,7 @@ impl bt_sink::Sink for Sink {
 }
 
 struct Started {
+    mirror: Option<MirrorCapture>,
     writer: Writer,
     config: Config,
     precision: TimestampPrecision,
@@ -1197,9 +1227,15 @@ struct Started {
 
 impl RunSink for Started {
     fn worker(&self, index: usize) -> Box<dyn WorkerSink> {
+        let mut rows =
+            Rows::with_precision(&self.config, self.precision).with_backdated(self.backdated);
+        if let Some(capture) = self.mirror {
+            rows.omit_request_body = !capture.request_bodies;
+            rows.omit_screenshot = !capture.screenshots;
+        }
         Box::new(WorkerRows {
             index,
-            rows: Rows::with_precision(&self.config, self.precision).with_backdated(self.backdated),
+            rows,
             sender: self.writer.sender(),
         })
     }
@@ -1851,6 +1887,11 @@ mod tests {
         assert!(has(b"POST /pay HTTP/1.1\r\nA: b\r\n\n{\"x\":1}"));
         assert!(has(b"GET / HTTP/1.1\n\nraw"));
         assert_eq!(count_rows(&rows.errors), 3);
+        let mut private = Rows::new(&config());
+        private.omit_request_body = true;
+        private.request(&row, Some(&detail("POST /pay", Some("sensitive"))));
+        let errors = fields(&private.errors);
+        assert_eq!(errors[0][12].as_deref(), Some("POST /pay"));
     }
 
     /// Fields of the COPY rows in `bytes`; `None` is NULL.
@@ -1959,6 +2000,11 @@ mod tests {
     fn a_failed_browser_transaction_without_a_usable_screenshot_has_no_screenshot_row() {
         let mut rows = Rows::new(&config());
         browser_error(&mut rows, None);
+        let mut private = Rows::new(&config());
+        private.omit_screenshot = true;
+        browser_error(&mut private, Some("QQ=="));
+        assert!(private.screenshots.is_empty());
+        assert_eq!(fields(&private.errors)[0][14].as_deref(), Some("null"));
         let big = "A".repeat(MAX_SCREENSHOT_BYTES + 1);
         browser_error(&mut rows, Some(&big));
         assert!(rows.screenshots.is_empty());

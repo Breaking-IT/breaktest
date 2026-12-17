@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 #[derive(clap::Args)]
 pub struct Validate {
-    /// The project folder or its breaktest.config.ts, or a packed project (.btz).
+    /// A project folder, breaktest.config.ts, .btz or cloud://[project/]scenario[@version].
     project: PathBuf,
     #[command(flatten)]
     target: Target,
@@ -63,7 +63,7 @@ impl Validate {
 
 #[derive(clap::Args)]
 pub struct Run {
-    /// The project folder or its breaktest.config.ts, or a packed project (.btz).
+    /// A project folder, breaktest.config.ts, .btz or cloud://[project/]scenario[@version].
     project: PathBuf,
     #[command(flatten)]
     target: Target,
@@ -116,6 +116,8 @@ impl Run {
 /// Where results go besides the screen.
 #[derive(clap::Args)]
 struct Store {
+    #[command(flatten)]
+    capture: super::publish::Capture,
     #[command(flatten)]
     outputs: super::report::Outputs,
     /// Local results root. Defaults to results/ beside the project.
@@ -185,6 +187,14 @@ struct Load {
 
 #[derive(clap::Args)]
 struct Target {
+    #[command(flatten)]
+    cloud_source: super::cloud::Source,
+    /// Override the HTTP and browser base URL for relative requests in every flow.
+    #[arg(long)]
+    base_url: Option<String>,
+    /// Replace a profile data file for this execution (repeatable). Keep the file extension.
+    #[arg(long = "data-file", value_name = "PROJECT_PATH=LOCAL_FILE")]
+    data_files: Vec<String>,
     /// Configuration input as NAME=VALUE (repeatable), read by `env()`; overrides
     /// --param-file and earlier flags.
     #[arg(long = "param", value_name = "NAME=VALUE")]
@@ -258,6 +268,69 @@ struct Target {
     /// `stopUser` (end the user) or `stopTest`.
     #[arg(long, value_parser = ["continue", "stop", "stopUser", "stopTest"])]
     on_error: Option<String>,
+}
+
+/// Apply only native per-flow base URLs and existing profile data references.
+/// Never rewrite script source, absolute requests or the cached archive.
+fn apply_inputs(
+    plan: &mut bt_plan::model::Plan,
+    base: Option<&str>,
+    files: &[String],
+) -> Result<(), String> {
+    use bt_plan::model::ProfileFile;
+    if let Some(value) = base {
+        let url = url::Url::parse(value).map_err(|_| "invalid --base-url")?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || value.contains("${")
+        {
+            return Err("--base-url requires an HTTP(S) URL without credentials, query, fragment or templates".into());
+        }
+        for flow in plan.flows.values_mut() {
+            let settings = flow.overrides.get_or_insert_default();
+            settings.http.base_url = Some(url.to_string());
+            settings.browser.context.base_url = Some(url.to_string());
+        }
+    }
+    for mapping in files {
+        let (source, local) = mapping
+            .split_once('=')
+            .ok_or("--data-file expects PROJECT_PATH=LOCAL_FILE")?;
+        let path = Path::new(local)
+            .canonicalize()
+            .map_err(|e| format!("cannot open data file {local}: {e}"))?;
+        if !path.is_file() || path.extension() != Path::new(source).extension() {
+            return Err(format!(
+                "expected a local file matching the extension of {source}"
+            ));
+        }
+        let mut found = false;
+        for entry in plan
+            .profiles
+            .values_mut()
+            .flat_map(|profile| &mut profile.files)
+        {
+            if entry.path() == source {
+                let target = match entry {
+                    ProfileFile::Path(name) => name,
+                    ProfileFile::Csv(csv) => &mut csv.file,
+                    ProfileFile::Records(records) => &mut records.records,
+                };
+                *target = path
+                    .to_str()
+                    .ok_or("data file path must be UTF-8")?
+                    .to_owned();
+                found = true;
+            }
+        }
+        if !found {
+            return Err(format!("unknown profile data file: {source}"));
+        }
+    }
+    Ok(())
 }
 
 /// `--viewport`: `WIDTHxHEIGHT`, each at least 1.
@@ -350,6 +423,7 @@ fn writer(
     }
     let node_name = store.node_name.unwrap_or_else(|| {
         std::process::Command::new("hostname")
+            .env_remove("BT_CLOUD_TOKEN")
             .output()
             .ok()
             .and_then(|o| String::from_utf8(o.stdout).ok())
@@ -469,7 +543,7 @@ fn browser_flow<'p>(
 
 fn execute(
     plan: &Path,
-    target: Target,
+    mut target: Target,
     workers: Option<usize>,
     validate: bool,
     quiet: bool,
@@ -535,9 +609,29 @@ fn execute(
             return ExitCode::FAILURE;
         }
     }
+    // A Cloud package lives in a private temporary directory for this execution.
+    // Saved results must survive its removal even when caching is disabled.
+    let package =
+        match target
+            .cloud_source
+            .prepare(plan, &inputs, &mut target.test, validate, flow.is_some())
+        {
+            Ok(value) => value,
+            Err(error) => return super::failed(error),
+        };
+    let plan = if let Some(package) = &package {
+        if let Some(store) = &mut store {
+            store
+                .results_dir
+                .get_or_insert_with(|| PathBuf::from("results"));
+        }
+        package.path.as_path()
+    } else {
+        plan
+    };
     // Without a test the plan has every flow of the project: they are validated, and a run
     // says which tests there are rather than that the plan has no flow.
-    let loaded = match project::load_for_execution(plan, &inputs, target.test.is_none()) {
+    let mut loaded = match project::load_for_execution(plan, &inputs, target.test.is_none()) {
         Ok(loaded) => loaded,
         Err(errors) => {
             for error in errors {
@@ -565,6 +659,11 @@ fn execute(
     if loaded.has_errors() {
         eprintln!("the project has errors; nothing was run");
         return ExitCode::FAILURE;
+    }
+    if let Some(plan) = loaded.plan.as_mut()
+        && let Err(error) = apply_inputs(plan, target.base_url.as_deref(), &target.data_files)
+    {
+        return super::failed(error);
     }
     // The Studio configures the `bt` it spawns through the environment; the engine itself
     // reads none of it.
@@ -686,6 +785,43 @@ fn execute(
             eprintln!("warning: --filmstrip has no effect: no flow of this run drives a browser");
         }
     }
+    let cloud = if !validate && target.cloud_source.cloud {
+        let config = store.as_ref().expect("run has storage options");
+        if config.url.is_some() || config.no_db {
+            return super::failed(
+                "--cloud requires local storage and cannot be combined with --db-url or --no-db",
+            );
+        }
+        let Some(test) = target.test.as_deref() else {
+            return super::failed("Select a test with --test for Cloud publishing");
+        };
+        match super::publish::Run::start(
+            &target.cloud_source,
+            &program,
+            test,
+            &config.capture,
+            config.queue_mb,
+            serde_json::json!({
+                "configuredFlows": loaded.plan.as_ref().and_then(|p|p.tests.get(test)).map(|t|&t.flows),
+                "workload": overrides.workload,
+                "users": overrides.users,
+                "rampSeconds": overrides.ramp_up.map(|d|d.as_secs_f64()),
+                "durationSeconds": overrides.duration.map(|d|d.as_secs_f64()),
+                "rate": overrides.rate,
+                "profile": target.profile,
+                "browser": {"usersPerBrowser":target.users_per_browser,"viewport":target.viewport,"network":target.network},
+                "baseOrigin":target.base_url.as_deref().and_then(|base|url::Url::parse(base).ok()).map(|url|url.origin().ascii_serialization()),
+                "dataFiles":target.data_files.iter().filter_map(|s|s.split_once('=').map(|(key,_)|key)).collect::<Vec<_>>(),
+                "verifyTls":target.verify_tls,
+                "workers":workers,
+            }),
+        ) {
+            Ok(run) => run,
+            Err(error) => return super::failed(error),
+        }
+    } else {
+        None
+    };
     // `bt run` for people: the logo and what is about to run, where the location of the
     // results is said too.
     let banner = (!validate && !quiet && !target.events && !csv_stdout)
@@ -698,7 +834,7 @@ fn execute(
                 store,
                 plan,
                 target.test.as_deref(),
-                target.events || outputs.requested(),
+                target.events || outputs.requested() || target.cloud_source.cloud,
                 banner.is_none(),
             )
         })
@@ -878,6 +1014,9 @@ fn execute(
     if let Some(config) = writer {
         options = options.sink(std::sync::Arc::new(bt_writer_db::Sink::new(config)));
     }
+    if let Some(run) = &cloud {
+        options = options.sink(run.writer.clone());
+    }
     if let Some(path) = target.csv {
         options = options.sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path)));
     }
@@ -929,6 +1068,19 @@ fn execute(
         }
     }
     let mut output_failed = false;
+    if let Some(run) = cloud {
+        outputs.cloud_link = Some(run.link.clone());
+        if let Err(error) = run.finish(
+            outcome.as_ref().ok(),
+            stop.load(std::sync::atomic::Ordering::Relaxed),
+        ) {
+            output_failed = target.cloud_source.cloud_required;
+            eprintln!(
+                "{}: Cloud delivery failed: {error}",
+                if output_failed { "error" } else { "warning" }
+            );
+        }
+    }
     if let Some(run) = local_run {
         // Capture the exact run before finish consumes it. Concurrent CI jobs can
         // share a results root, so never select a run by timestamp.

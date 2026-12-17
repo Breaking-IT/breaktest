@@ -301,6 +301,14 @@ Add `--export-result artifacts/checkout.btresult` if the artifact should also co
 the full saved run for Studio, including retained samples and potentially sensitive
 diagnostics. See [report formats and CI behavior](docs/REPORTS.md).
 
+### BreakTest Cloud
+
+Run a native scenario from Cloud on your own runner with
+`bt run cloud://webshop/checkout@12`. Add `--cloud` to stream results while
+keeping local reports. [Cloud setup and CI examples](docs/CLOUD.md) cover
+permissions, published scenario versions and the default capture of failed
+request and response bodies and screenshots.
+
 ## Results
 
 ```bash

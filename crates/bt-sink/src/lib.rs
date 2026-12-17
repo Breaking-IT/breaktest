@@ -458,6 +458,8 @@ pub struct Users {
 /// What a sink is, for the engine's choices around it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
+    /// Secondary database with independent backpressure and delivery status.
+    Mirror,
     /// A BreakTest DB: it receives user counts, and is not started for validation runs.
     /// `local`: this machine's own results store, which the run also summarizes.
     Database { local: bool },
