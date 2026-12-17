@@ -2609,11 +2609,16 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
         for _ in 0..2 {
             // The run's whole record, its threshold baseline too.
             let mut imported = results(standalone.path(), &["import", archive_path]);
+            let original: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(root.join(id).join("run.json")).unwrap())
+                    .unwrap();
             assert!(imported["thresholdBaseline"].is_array());
-            imported
-                .as_object_mut()
-                .unwrap()
-                .remove("thresholdBaseline");
+            assert_eq!(imported["scenario"]["profile"], "local");
+            assert_eq!(imported, original);
+            // The compact catalog excludes these full-run fields.
+            for field in ["thresholdBaseline", "scenario"] {
+                imported.as_object_mut().unwrap().remove(field);
+            }
             assert_eq!(imported, *record);
         }
         assert_eq!(history(standalone.path()), serde_json::json!([record]));
