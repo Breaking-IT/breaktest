@@ -928,7 +928,9 @@ mod tests {
         let mut rows = bt_writer_db::Rows::new(&config);
         rows.request(
             &bt_writer_db::RequestRow {
-                end: SystemTime::now(),
+                // Keep the sample inside the first half-second even when setup is slow.
+                end: SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_millis(run.started_ms() as u64 + 10),
                 transaction: None,
                 name: "Sample",
                 ok: true,
