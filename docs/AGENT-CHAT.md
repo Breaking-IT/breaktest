@@ -11,6 +11,52 @@ including headings, emphasis, lists, links, tables and fenced code blocks. Raw H
 is displayed as text and remote images are not loaded. **Stop** terminates the
 active CLI process group; **+** opens another chat in a tab of its own.
 
+## Working with replies
+
+The context line follows the active Studio tab, including the selected file or
+element, run, comparison and zoom range. It shows the current view, even when
+reading an earlier answer. Hover for the full context and run IDs.
+
+- Click a Studio reference to open a project file at a line, a flow, test,
+  profile, validation sample, saved run or comparison. Transaction links open
+  the response-time chart. Error links show the latest errors or the most
+  recent matching sample in that list. A validation link checks the sample
+  index and name against the current validation. Changed files are clickable too.
+- Expand the tool count to review progress after a turn finishes. Follow-up
+  messages sent during the turn and permission refusals keep the details open.
+- **Copy reply** copies Markdown. **Copy code** copies just the code and
+  **Copy table** copies tab-separated cells for pasting into a spreadsheet.
+- **View changes** next to **Undo this turn** opens a local, read-only diff.
+  Choose a file to see its additions and removals, or switch to **Side by side**.
+  The comparison uses the before and after snapshots of that turn, so later
+  edits do not affect it. No prompt or file contents are sent to the agent.
+  Reviews are available while Studio retains the undo backup for the turn.
+  Restarting Studio or undoing the turn discards that backup. Binary files,
+  non-UTF-8 files and files over 1 MiB per version cannot be previewed.
+
+## Inline visuals
+
+Agents can include a chart or diagram when it helps explain a result. For example,
+ask “Compare the baseline and current response times in a bar chart.” Studio draws
+the visual locally from the reply, including when you reopen a conversation.
+The agent chooses the numbers, so check them against the run before acting on them.
+
+A `bt-chart` fence contains JSON. This example uses illustrative values.
+
+```bt-chart
+{"type":"bar","title":"Mean latency (ms)","labels":["Login","Cart"],"series":[{"name":"Baseline","values":[12,15]},{"name":"Current","values":[72,75]}]}
+```
+
+Use `bar` for groups or `line` for evenly spaced samples. Each of 1–4 series needs
+one finite, nonnegative number per label, with up to 24 labels. Line charts need
+at least two samples. Expand **View values** to see the individual measurements.
+
+A `bt-image` fence contains a standalone SVG with the SVG namespace, a `viewBox`
+and a short `title` for alternative text. Use simple shapes and text with an
+explicit background. Studio displays it as an isolated image. Scripts, linked
+resources and embedded HTML are unsupported. Invalid or oversized blocks (over
+16,384 UTF-16 code units) fall back to code. Ordinary SVG code fences stay code.
+
 ## What Ask Agent sends
 
 Ask Agent includes excerpts of the current editor contents, including unsaved edits.
@@ -215,8 +261,8 @@ why). Undo is unavailable while any chat of the project is working.
 - Browser preview (`pnpm dev` in a browser) shows the panel but cannot launch local CLIs.
   The authenticated Studio bridge currently requires Unix file permissions.
 - CLI authentication, quota and execution errors appear in the conversation.
-  There is no approval popup for individual edits; the files are ordinary files, so use
-  version control to review and undo what the agent changed. In Standard, Claude Code asks in the chat
+  There is no approval popup for individual edits. Use version control for a
+  lasting record of changes beyond the temporary turn backups. In Standard, Claude Code asks in the chat
   before a command Studio's rules do not cover (see [Claude Code permissions](#claude-code-permissions)).
 
 Codex uses `exec --json` and an explicit session ID with `resume`, in Standard with a writable sandbox for

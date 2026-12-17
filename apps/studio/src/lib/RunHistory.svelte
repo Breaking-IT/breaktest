@@ -141,6 +141,12 @@
       ...runLines(sortedRuns(testFilter ? runs.filter(run => run.test === testFilter) : runs))};
   }
 
+  export async function showEvidence(id: string, target: import("./chat-ux").RunEvidence) {
+    await until(() => selected?.id !== id || !!loadError || !!data && !!dashboard, 5000);
+    if (selected?.id !== id || !dashboard || !data) throw new Error("Run details are unavailable.");
+    dashboard.showEvidence(target);
+  }
+
   export function showAllRuns() {
     if (currentEntry()) window.history.pushState({...window.history.state, studioResult:null}, "");
     testFilter = "";

@@ -1,0 +1,25 @@
+.bt-visual {
+  margin: .8em 0;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.bt-visual img { display: block; width: 100%; max-height: 480px; object-fit: contain; }
+.bt-visual figcaption { font-size: 13px; font-weight: 600; }
+.bt-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0; color: var(--dim); }
+.bt-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
+.bt-group { border-top: 1px solid var(--line); padding-top: 7px; margin-top: 7px; }
+.bt-group b { font-weight: 500; }
+.bt-value { display: grid; grid-template-columns: minmax(0,1fr) 5em; gap: 8px; align-items: center; text-align: right; }
+.bt-plot { display: grid; grid-template-columns: fit-content(25%) minmax(0,1fr); gap: 4px 8px; color: var(--dim); font-size: 11px; }
+.bt-plot div, .bt-plot footer { display: flex; justify-content: space-between; gap: 8px; }
+.bt-plot div { flex-direction: column; text-align: right; }
+.bt-plot svg { width: 100%; }
+.bt-plot footer { grid-column: 2; }
+.bt-visual summary { margin-top: 8px; cursor: pointer; color: var(--accent); }
+.bt-series { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
