@@ -1304,9 +1304,30 @@
   let help = $state(false);
   let info = $state<"license" | "support" | null>(null);
   let linkError = $state("");
-  function showInfo(page: typeof info) {
+  let infoDialog = $state<HTMLDialogElement>();
+  let paletteButton: HTMLButtonElement;
+  async function showInfo(page: "license" | "support", opener?: HTMLButtonElement) {
+    // WebKit doesn't focus clicked buttons. Give close() a stable return target,
+    // including when the command palette is about to unmount.
+    if (!info) opener?.focus({ preventScroll: true });
     linkError = "";
     info = page;
+    await tick();
+    infoDialog?.querySelector("h2")?.focus();
+  }
+  function closeInfo() {
+    // Restore focus before unmounting. A queued close event can outlive a reopen.
+    infoDialog?.close();
+    info = null;
+    linkError = "";
+  }
+  function dismissInfoBackdrop(event: MouseEvent) {
+    if (!infoDialog || event.target !== infoDialog) return;
+    // Backdrop clicks target the dialog too. Leave clicks on its padding alone.
+    const { left, right, top, bottom } = infoDialog.getBoundingClientRect();
+    if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) {
+      closeInfo();
+    }
   }
   async function openHelpLink(event: MouseEvent, link: keyof typeof helpLinks) {
     if (!isDesktop) return;
@@ -3219,8 +3240,8 @@
     ...scriptMarkers.flatMap((m) => agents.map((agent) => ({ id: `translate-${m.line}-${agent}`, title: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, hint: `imported script · line ${m.line} · ${m.script}`, run: () => void translateHere(m, agent) }))),
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
-    { id: "license", title: "Apache License 2.0", hint: "Free and open source", run: () => showInfo("license") },
-    { id: "support", title: "Performance testing help", hint: "Contact Breaking IT for scripting and load testing at scale", run: () => showInfo("support") },
+    { id: "license", title: "Apache License 2.0", hint: "Free and open source", run: () => showInfo("license", paletteButton) },
+    { id: "support", title: "Performance testing help", hint: "Contact Breaking IT for scripting and load testing at scale", run: () => showInfo("support", paletteButton) },
     ...themes.map(({value, label}) => ({id:"theme-" + value, title:"Appearance: " + (value === "system" ? "Follow the system" : label), run:() => theme = value})),
     ...checked.tests.map(([id]) => ({ id: `test-${id}`, title: `Run test: ${id}`, run: () => { changeTest(id); openRun(); } })),
     ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${nodeKey(node)}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""}${node.file ? ` · ${node.file}` : ""} · line ${node.line}`, run: () => void select(node) })),
@@ -3399,7 +3420,7 @@
       {/if}
       <button onclick={stop} disabled={forceStopping || (stopping && runMode==="validate")}>{stopping ? (activeRun ? "Force stop" : "Stopping…") : "Stop"} <kbd>{mod}.</kbd></button>
     {/if}
-    <button class="ghost" onclick={() => (palette = true)} title="Command palette"><kbd>{mod}K</kbd></button>
+    <button bind:this={paletteButton} class="ghost" onclick={() => (palette = true)} title="Command palette"><kbd>{mod}K</kbd></button>
     </div>
   </header>
 
@@ -3437,8 +3458,8 @@
       </section>
       <footer class="resources">
         <a href={helpLinks.breaktest} target="_blank" rel="noopener noreferrer" onclick={e => openHelpLink(e, "breaktest")}>breaktest.io ↗</a>
-        <button onclick={() => showInfo("license")}>Apache License 2.0</button>
-        <button onclick={() => showInfo("support")}>Get performance testing help from Breaking IT</button>
+        <button onclick={e => showInfo("license", e.currentTarget)}>Apache License 2.0</button>
+        <button onclick={e => showInfo("support", e.currentTarget)}>Get performance testing help from Breaking IT</button>
       </footer>
       {#if linkError && !info}<p class="bad" role="alert">{linkError}</p>{/if}
       {#if message}<p class="bad" role="alert">{message}</p>{/if}
@@ -3835,9 +3856,12 @@
 {/if}
 
 {#if info}
-  <dialog class="sheet info" class:license={info === "license"} use:openDialog aria-labelledby="info-title" oncancel={() => showInfo(null)}>
+  <!-- Escape and Close provide keyboard equivalents for backdrop dismissal. -->
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+  <dialog bind:this={infoDialog} class="sheet info" class:license={info === "license"} use:openDialog
+    aria-labelledby="info-title" oncancel={e => { e.preventDefault(); closeInfo(); }} onclick={dismissInfoBackdrop}>
     {#if info === "license"}
-      <h2 id="info-title">Apache License 2.0</h2>
+      <h2 id="info-title" tabindex="-1">Apache License 2.0</h2>
       <p>BreakTest Studio and the CLI are free and open source.</p>
       <!-- The scrollable license needs keyboard focus for Page Up and Page Down. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -3846,7 +3870,7 @@
         <button onclick={() => showInfo("support")}>Ask Breaking IT</button>
       </p>
     {:else}
-      <h2 id="info-title">Performance testing with Breaking IT</h2>
+      <h2 id="info-title" tabindex="-1">Performance testing with Breaking IT</h2>
       <p>Planning a launch or tracking down slow requests? Breaking IT can help you write test scripts, run load tests at scale and pinpoint bottlenecks in the results.</p>
       <p>BreakTest is free and open source. Professional help is optional.</p>
       <div class="contact">
@@ -3858,7 +3882,7 @@
     <div class="sheet-actions">
       <a href={helpLinks.breaktest} target="_blank" rel="noopener noreferrer" onclick={e => openHelpLink(e, "breaktest")}>breaktest.io ↗</a>
       <a href={helpLinks.breakingIT} target="_blank" rel="noopener noreferrer" onclick={e => openHelpLink(e, "breakingIT")}>www.breakingit.nl ↗</a>
-      <button onclick={() => showInfo(null)}>Close</button>
+      <button onclick={closeInfo}>Close</button>
     </div>
   </dialog>
 {/if}
