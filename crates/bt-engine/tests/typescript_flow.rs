@@ -2176,6 +2176,32 @@ fn http_binary_upload_snapshots_views_and_preserves_other_body_encodings() {
 }
 
 #[test]
+fn udp_keepalive_uses_metadata_for_send_and_receive() {
+    let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = peer.local_addr().unwrap().port();
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    let server = std::thread::spawn(move || {
+        let mut buffer = [0; 16];
+        let (_, addr) = peer.recv_from(&mut buffer).unwrap();
+        peer.send_to(b"pong", addr).unwrap();
+    });
+    let body = r#"
+        const sent = await vu.udpSend({socketId:"ping",host:"127.0.0.1",port:PORT,
+            payload:"ping",waitForResponse:false});
+        if (!sent.ok || sent.status !== 204 || sent.size !== 0) throw Error("send metadata");
+        const reply = await vu.udpReceive({socketId:"ping",timeout:"2s",closeSocket:true});
+        if (!reply.ok || reply.status !== 200 || reply.size !== 4 ||
+            reply.latency < 0 || reply.duration !== reply.latency) throw Error("receive metadata");
+    "#
+    .replace("PORT", &port.to_string());
+    let (f, code) = ts_flow_code("stop", &body);
+    assert_eq!(code.matches(r#", "metadata")"#).count(), 2, "{code}");
+    assert_clean(&run(&f));
+    server.join().unwrap();
+}
+
+#[test]
 fn udp_body_retention_preserves_match_metrics_and_transfers_once() {
     let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = peer.local_addr().unwrap().port();

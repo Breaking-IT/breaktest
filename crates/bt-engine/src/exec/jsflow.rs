@@ -1174,6 +1174,17 @@ impl<'p> User<'p> {
                                     return (resolver, Settle::Reject(error), Some(abort));
                                 }
                             }
+                            // Long-running UDP flows can issue thousands of sends before
+                            // scope cleanup. Scalar-only results need no native handle.
+                            if matches!(&operation, crate::script::SocketOperation::Udp(u) if u.metadata_only) {
+                                return (resolver, Settle::Metadata {
+                                    ok: response.ok,
+                                    status: response.status,
+                                    latency: response.latency,
+                                    duration: response.duration,
+                                    size: response.size,
+                                }, None);
+                            }
                             let value = engine
                                 .borrow_mut()
                                 .flow_response(

@@ -53,6 +53,7 @@ pub struct Operation {
     pub payload: Option<Vec<u8>>,
     pub matcher: Option<Vec<u8>>,
     pub read_once: bool,
+    pub metadata_only: bool,
 }
 
 /// The options as the script wrote them. Values that often come from test data (ports,
@@ -158,6 +159,7 @@ impl From<Options> for Operation {
             payload: None,
             matcher: None,
             read_once: false,
+            metadata_only: false,
         }
     }
 }
