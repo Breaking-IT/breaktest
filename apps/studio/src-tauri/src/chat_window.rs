@@ -8,13 +8,19 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Windo
 const PREFIX: &str = "chat-";
 
 fn valid_channel(channel: &str) -> bool {
-    !channel.is_empty() && channel.len() <= 64 && channel.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    !channel.is_empty()
+        && channel.len() <= 64
+        && channel.bytes().all(|b| b.is_ascii_digit() || b == b'-')
 }
 
 /// Opens the Chat window of `channel`, or shows it when it is open. With `create` false, a window
 /// that is gone is not opened again: the caller learns that it closed.
 #[tauri::command]
-pub async fn chat_window(app: AppHandle, channel: String, create: Option<bool>) -> Result<(), String> {
+pub async fn chat_window(
+    app: AppHandle,
+    channel: String,
+    create: Option<bool>,
+) -> Result<(), String> {
     if !valid_channel(&channel) {
         return Err("Invalid chat channel.".into());
     }
