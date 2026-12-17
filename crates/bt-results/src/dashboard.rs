@@ -196,12 +196,19 @@ fn series_points(
             total += 1;
             errors += usize::from(!ok);
             if found.len() < limit {
+                // Cap the last growth step at the sampling budget.
+                if found.len() == found.capacity() && found.len() > limit / 2 {
+                    found.reserve_exact(limit - found.len());
+                }
                 found.push((at, ms, ok));
             }
         }
     })?;
     if total > limit {
-        found = reduced(start, end, limit, total, errors, scan)?;
+        // Reuse the full first pass for downsampling without keeping both
+        // point arrays alive during the second scan.
+        found.clear();
+        reduced(start, end, limit, total, errors, &mut found, scan)?;
     }
     found.sort_by_key(|p| p.0);
     Ok(Scatter {
@@ -223,8 +230,9 @@ fn reduced(
     limit: usize,
     total: usize,
     errors: usize,
+    kept: &mut Vec<(i64, i64, bool)>,
     mut scan: impl FnMut(&mut dyn FnMut(i64, bool, Option<i64>)) -> Result<()>,
-) -> Result<Vec<(i64, i64, bool)>> {
+) -> Result<()> {
     use std::{cmp::Reverse, collections::BinaryHeap};
     let spread = total.div_ceil(limit / 4 * 3).max(1);
     let error_step = errors.div_ceil(limit / 8).max(1);
@@ -232,7 +240,6 @@ fn reduced(
     let part_us = ((end - start) / SLOW_PARTS as i64).max(1);
     let mut slowest: Vec<BinaryHeap<Reverse<(i64, usize, i64, bool)>>> =
         (0..SLOW_PARTS).map(|_| BinaryHeap::new()).collect();
-    let mut kept = Vec::with_capacity(limit);
     let (mut n, mut error) = (0usize, 0usize);
     scan(&mut |at, ok, ms| {
         let Some(ms) = ms else { return };
@@ -257,7 +264,7 @@ fn reduced(
             .flatten()
             .map(|Reverse((ms, _, at, ok))| (at, ms, ok)),
     );
-    Ok(kept)
+    Ok(())
 }
 
 /// The dashboard (`range` none), or the statistics of a time window.
@@ -1054,7 +1061,8 @@ mod tests {
             "{}",
             points.len()
         );
-        assert!(points.windows(2).all(|w| w[0].at_ms <= w[1].at_ms));
+        // Each input has a unique millisecond. No first-pass sample may be kept twice.
+        assert!(points.windows(2).all(|w| w[0].at_ms < w[1].at_ms));
         // Spread over the whole period, not its start.
         let seconds = |p: &ScatterPoint| (p.at_ms - PG_EPOCH_MS) / 1000;
         assert_eq!(seconds(&points[0]), 0);
