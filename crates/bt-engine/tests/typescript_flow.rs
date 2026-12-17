@@ -2039,6 +2039,51 @@ fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
 }
 
 #[test]
+fn udp_bind_reserves_the_advertised_port_until_close() {
+    let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    server
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let echo = std::thread::spawn(move || {
+        let mut packet = [0; 32];
+        let (count, peer) = server.recv_from(&mut packet).unwrap();
+        assert_eq!(&packet[..count], peer.port().to_string().as_bytes());
+        server.send_to(b"reply", peer).unwrap();
+        let (count, from) = server.recv_from(&mut packet).unwrap();
+        assert_eq!(from, peer);
+        assert_eq!(&packet[..count], b"again");
+    });
+    let code = r#"
+        const socketId = "sip-media";
+        const bindAddress = "127.0.0.1";
+        const {localAddress, localPort} = await vu.udpBind({socketId, bindAddress, bindPort:0});
+        if (localAddress !== bindAddress || !(localPort > 0)) throw Error("missing address");
+        const range = {socketId:"other", bindAddress, portRange:[localPort, localPort]};
+        for (const options of [{socketId}, range, {socketId:"bad", portRange:[2,1]}]) {
+            let failed = false;
+            try { await vu.udpBind(options); } catch { failed = true; }
+            if (!failed) throw Error("unexpected bind");
+        }
+        const reply = await vu.udpSend({socketId, host:bindAddress, port:PORT,
+            payload:String(localPort), timeout:"2s"});
+        if (reply.text() !== "reply") throw Error("reply lost");
+        await vu.udpSend({socketId, payload:"again", waitForResponse:false});
+        await vu.udpClose({socketId});
+        const reused = await vu.udpBind(range);
+        if (reused.localPort !== localPort) throw Error("port not released");
+        await vu.udpClose(range);
+        await vu.udpBind({socketId, bindPort:localPort});
+        await vu.udpClose({socketId});
+    "#
+    .replace("PORT", &port.to_string());
+    let s = run(&js(&code));
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+    assert_eq!(s.errors(), 0, "{:?}", reasons(&s));
+    echo.join().unwrap();
+}
+
+#[test]
 fn udp_timeout_close_reuse_and_empty_datagrams() {
     use bt_engine::Kind;
     use std::net::UdpSocket;

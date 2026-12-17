@@ -1098,6 +1098,29 @@ impl<'p> User<'p> {
                             promote_single!(tmp);
                         }
                     }
+                    Op::UdpControl { resolver, action } => {
+                        // A finally block may still need to release media after a failed sample.
+                        let stopped = stop.is_some();
+                        promote_single!(single_op);
+                        waiting.push(pending_operation(move || async move {
+                            let value =
+                                if stopped && matches!(action, crate::udp::Control::Bind { .. }) {
+                                    Settle::Reject("ScopeClosedError: flow stopped".into())
+                                } else {
+                                    match self.udp.control(action).await {
+                                        Ok(Some(addr)) => Settle::Text(
+                                            serde_json::json!({
+                                                "localAddress": addr.ip(), "localPort": addr.port()
+                                            })
+                                            .to_string(),
+                                        ),
+                                        Ok(None) => Settle::Undefined,
+                                        Err(e) => Settle::Reject(e.to_string()),
+                                    }
+                                };
+                            (resolver, value, None)
+                        }));
+                    }
                     Op::SocketMatch {
                         protocol,
                         resolver,

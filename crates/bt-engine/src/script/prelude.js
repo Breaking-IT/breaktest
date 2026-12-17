@@ -601,6 +601,14 @@ const FlowVu = freeze({
     wsSend(options,bodyUse) {return wsOperation(this,"send",options,bodyUse);},
     wsReceive(options,bodyUse) {return wsOperation(this,"receive",options,bodyUse);},
     wsClose(options) {return wsOperation(this,"close",options);},
+    udpBind(options) {
+        const c = flowScope(this);
+        return flowTrack(c, __udpControl(JSON.stringify({...options, action:"bind"}), c.tx, retryId(c)).then(JSON.parse));
+    },
+    udpClose({socketId}) {
+        const c = flowScope(this);
+        return flowTrack(c, __udpControl(JSON.stringify({socketId, action:"close"}), c.tx, retryId(c)));
+    },
     udpSend(options, bodyUse) {
         if (options.on === undefined) return udpSendOperation(this, options, bodyUse);
         if (!options.socketId || options.closeSocket) throw new TypeError("UDP Match requires a named socket that stays open");

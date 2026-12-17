@@ -96,6 +96,31 @@ pub(in crate::script) fn socket_match_callback(
     }
 }
 
+pub(in crate::script) fn udp_control_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(ops) = ops(scope) else {
+        return host::throw(scope, "UDP requires an active flow");
+    };
+    let action = match serde_json::from_str(&host::arg(scope, &args, 0)) {
+        Ok(action) => action,
+        Err(error) => return host::throw_type(scope, &format!("invalid UDP options: {error}")),
+    };
+    if let Some(resolver) = promise(
+        scope,
+        &mut rv,
+        ops,
+        index_arg(&args, 1),
+        index_arg(&args, 2),
+    ) {
+        ops.ops
+            .borrow_mut()
+            .push(Op::UdpControl { resolver, action });
+    }
+}
+
 pub(in crate::script) fn udp_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,

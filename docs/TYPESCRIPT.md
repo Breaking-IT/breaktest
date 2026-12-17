@@ -500,7 +500,33 @@ const update = await vu.udpReceive({
 const packet = update.takeBytes();
 ```
 
-Named UDP sockets read incoming datagrams continuously. By default an idle socket keeps only the **latest unread datagram**. To collect several replies later, set `receiveBufferSize` on the opening `udpSend`. It counts **datagrams** from 1 to 64. When full, the buffer drops the oldest unread datagram. Later sends on the same socket may omit the setting or repeat the same value.
+#### Reserve a UDP port before sending
+
+Use `vu.udpBind` when a protocol such as SIP needs a local port before the remote endpoint is known. Omitting `bindPort` or passing zero lets the OS allocate a free port. BreakTest holds the socket without sending a datagram. In this example, the script's `invite` helper sends the SDP offer and returns the peer's media endpoint.
+
+```ts
+const socketId = "sip-media";
+const socket = await vu.udpBind({ socketId, bindPort: 0 });
+try {
+  const offer = sdp(phone.mediaIp(), socket.localPort);
+  const peer = await invite(offer);
+  await vu.udpSend({
+    socketId, host: peer.host, port: peer.port,
+    payload: firstRtpPacket, waitForResponse: false,
+  });
+  // Continue sending and receiving with the same socketId until hangup.
+} finally {
+  await vu.udpClose({ socketId });
+}
+```
+
+The default `bindAddress` is `0.0.0.0`. Use `"::"` for IPv6 or specify a local interface address. The returned `localAddress` may be a wildcard, so advertise a reachable media IP in SDP. For a firewall restriction, pass `portRange: [20000, 29999]` with `bindPort` omitted or zero. Both endpoints are included. Binding fails if the range is full.
+
+Supply the peer on the first `udpSend` before using `udpReceive`. BreakTest connects the reserved socket to the first matching address and disables address fallback for that socket to preserve the advertised port. A failed lookup leaves the reservation intact. Await outstanding operations before closing. Closing an idle socket works even if the call never connected, and closing an already released ID is harmless. Bind and close record no samples. An unavailable port, duplicate ID or busy close rejects the operation.
+
+#### Receiving datagrams
+
+Connected named UDP sockets read incoming datagrams continuously. By default an idle socket keeps only the **latest unread datagram**. To collect several replies later, set `receiveBufferSize` on the opening `udpSend`. It counts **datagrams** from 1 to 64. When full, the buffer drops the oldest unread datagram. Later sends on the same socket may omit the setting or repeat the same value.
 
 ```ts
 await vu.udpSend({
@@ -530,7 +556,7 @@ await vu.udpSend({
 
 A string matches a UTF-8 byte sequence, a `Uint8Array` matches a byte sequence, `{ exact }` matches the entire datagram, and `{ regex }` matches UTF-8 text. An open socket keeps its original handlers when reused. Closing the socket stops delivery. Each socket accepts up to 16 handlers, each with room for 64 datagrams. A handler queue that overflows is cleared and reports an error to its handler. On sockets with handlers, the separate `udpReceive` buffer defaults to 64 datagrams. An explicit `receiveBufferSize` changes only that buffer. Each handler retains its own queue. If reading the socket fails, each handler receives the error once and stops. Later operations report socket errors individually, and a new `on` registers handlers again.
 
-- **Sending** accepts a hostname or IP and port. A hostname with several addresses starts at the first. While that address refuses datagrams and has never answered, the next operation with exclusive use of the socket tries the next address. This includes a send-only operation on an idle socket. A send that retries on the new address counts the bytes written to both addresses. If switching addresses fails, an ephemeral-port socket keeps its original endpoint. A fixed-port socket must release its port before rebinding. If that rebind fails or is cancelled, supply the host and port again on the next send to reopen the ID. Datagrams sent before the move are lost, so prefer an IP address when only one address family is served. Strings encode as UTF-8. An `ArrayBuffer`, typed array, or `DataView` supplies the exact bytes of the buffer or view. Hex byte literals work directly, as in the matcher above.
+- **Sending** accepts a hostname or IP and port. For sockets opened by `udpSend`, a hostname with several addresses starts at the first. While that address refuses datagrams and has never answered, the next operation with exclusive use of the socket tries the next address. This includes a send-only operation on an idle socket. A send that retries on the new address counts the bytes written to both addresses. If switching addresses fails, an ephemeral-port socket keeps its original endpoint. A fixed-port socket must release its port before rebinding. If that rebind fails or is cancelled, supply the host and port again on the next send to reopen the ID. Datagrams sent before the move are lost, so prefer an IP address when only one address family is served. Strings encode as UTF-8. An `ArrayBuffer`, typed array, or `DataView` supplies the exact bytes of the buffer or view. Hex byte literals work directly, as in the matcher above.
 - **Sockets** belong to one VU across setup, iterations and teardown. Later sends can reuse just the ID. Repeating endpoint or bind settings checks them against the open socket. Each socket serves one receive at a time. A send with `waitForResponse: false` can write to an already-open socket while a receiver waits. Unnamed sends use a fresh socket. Set `bindAddress` to a local IP and optionally `bindPort` to choose the source port. The default bind uses a wildcard address and an ephemeral port. A VU can have up to 64 named sockets open or opening at once. Closing a socket, or cancelling or failing an open, releases its slot.
 - **Waiting** defaults to one reply within 60 seconds. One deadline covers waiting for the socket, opening or switching addresses, writing the datagram, and receiving the reply. Set `waitForResponse: false` to return after the send. Use `udpReceive` on an open ID to time a later response separately. Either sampler accepts `match` as text or bytes. Each nonmatching datagram is discarded and the same deadline continues. The returned body contains the entire matching datagram, readable with `.bytes()` or `.text()`.
 - **Response bodies** default to `response: "keep"`. Use `response: "discard"` when you need only the match, size, status or duration. Both UDP samplers still match the full datagram and record its byte count. Studio and the CLI also skip retaining an unused body when the compiler can prove a direct call or local constant only uses metadata. An explicit `"keep"` overrides that optimization. For a local result with a single `const bytes = reply.bytes()` read in the same block, the compiler can transfer the buffer automatically when all other uses are metadata. To parse a kept packet once, use `const bytes = reply.takeBytes()`. This moves its storage into a mutable `Uint8Array` and releases the response body. Use `bytes()` for repeatable, independent copies.
