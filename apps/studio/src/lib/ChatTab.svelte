@@ -32,8 +32,8 @@
     results:{title:'Ask about these results', text:'The agent reads the saved runs: the one shown here with the time range you zoomed to, a comparison, or the list. It can open a run or a comparison for you.', about:'these results',
       suggestions:[['Summarize what is shown','Summarize the results shown here: load, response times, errors and thresholds.'],['Compare with the previous run','Compare the run shown with the previous run of the same test and tell me what changed. Open the comparison.']]},
   };
-  let {path, chatId, resume, initialAgent, initialChoice, agents, discovering, defaultAgent, visible, panelOpen=true, section='design', preview=false, sync, undoTurn, onReport, onAgent}: {
-    path:string; chatId:string; resume?:TabDraft; initialAgent:string; initialChoice?:ModelChoice; agents:string[]; discovering:boolean; defaultAgent:string; visible:boolean; panelOpen?:boolean; section?:Section; preview?:boolean;
+  let {path, chatId, resume, locked, initialAgent, initialChoice, agents, discovering, defaultAgent, visible, panelOpen=true, section='design', preview=false, sync, undoTurn, onReport, onAgent}: {
+    path:string; chatId:string; locked:boolean; resume?:TabDraft; initialAgent:string; initialChoice?:ModelChoice; agents:string[]; discovering:boolean; defaultAgent:string; visible:boolean; panelOpen?:boolean; section?:Section; preview?:boolean;
     sync:()=>Promise<void>; undoTurn:(chat:string,id:string,files:string[])=>Promise<ChatState>;
     onReport:(report:TabReport)=>void; onAgent:(agent:string)=>void}=$props();
   let agent=$state(untrack(() => initialAgent));
@@ -275,7 +275,9 @@
   }
   // Once the turn completed, the queue goes out on its own; after a failed or stopped turn it
   // waits for Send now, and it never goes out while one of its messages is being edited.
-  $effect(()=>{if(queued==='ready' && !loading && !editing)untrack(()=>void sendQueued());});
+  // During attachment the snapshot already contains these messages. Only the window
+  // that keeps the conversation after the acknowledgement may send them.
+  $effect(()=>{if(!locked && queued==='ready' && !loading && !editing)untrack(()=>void sendQueued());});
   /** Stop ends the turn and returns what the agent has not read (messages sent into the turn and
    * the queue) to the message box, so nothing is sent or lost without the user seeing it. */
   async function stop(){
