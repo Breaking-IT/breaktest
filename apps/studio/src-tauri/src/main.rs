@@ -31,6 +31,7 @@ mod project_files;
 mod record;
 mod recorded;
 mod recorder_settings;
+mod report;
 mod rules;
 mod save_as;
 mod translate;
@@ -1285,6 +1286,7 @@ fn main() {
             error_range,
             result_library,
             transfer_result,
+            report::export_report,
             edit_result,
             result_annotations,
             scatter,

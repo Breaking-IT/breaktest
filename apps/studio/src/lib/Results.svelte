@@ -22,7 +22,7 @@
   import { ChartWindows, type WindowsState } from "./chart-windows";
   import RunErrors from "./RunErrors.svelte";
   import { errorsOfTypes, nothingPicked } from "./run-errors";
-  import { browserNote,formatChartMetric,runSeries,timeSeries,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
+  import { browserNote,formatChartMetric,runSeries,needsChartWindow,timeSeries,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import ScreenshotView from "./ScreenshotView.svelte";
   import ConsoleList from "./ConsoleList.svelte";
@@ -209,9 +209,9 @@
 
   const precision = $derived(summary?.metricsPrecision ?? ticks.at(-1)?.metricsPrecision ?? runPrecision ?? "milliseconds");
   const timingDecimals = $derived(timingDigits(precision));
-  const metricValue = (value:number|null, digits = timingDecimals) => Number.isFinite(value) ? formatChartMetric(value, "ms", digits) : "—";
+  const metricValue = (value:number|null) => Number.isFinite(value) ? formatChartMetric(value, "ms", timingDecimals) : "—";
   // A row's value: a score (CLS, held times 1000) as the score, else milliseconds.
-  const rowValue = (row:{kind:string;name:string}, value:number|null, digits = timingDecimals) => isScore(row.kind, row.name) ? scoreText(value ?? NaN) : metricValue(value, digits);
+  const rowValue = (row:{kind:string;name:string}, value:number|null) => isScore(row.kind, row.name) ? scoreText(value ?? NaN) : metricValue(value);
   const failurePercent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
   const timestamp = new Intl.DateTimeFormat(undefined, {
     year: "numeric", month: "2-digit", day: "2-digit", hourCycle: "h23",
@@ -401,7 +401,7 @@
   const overviewEnd = $derived(ticks.at(-1)?.seconds ?? 0);
   const autoWidth = $derived(autoChartInterval(ticks));
   const overviewWidth = $derived(granularity || autoWidth);
-  const overviewRange = $derived<TimeRange | null>(history && overviewEnd > 0 && overviewWidth < historyInterval ? [0,overviewEnd] : null);
+  const overviewRange = $derived<TimeRange | null>(history && overviewEnd > 0 && needsChartWindow(overviewWidth,historyInterval) ? [0,overviewEnd] : null);
   const intervals = $derived(chartIntervals(overviewEnd,historyInterval));
   const clockStart = $derived(running && !last?.finished && !summary ? liveClockStart : undefined);
   let elapsed = $state(0);
@@ -444,8 +444,8 @@
     const timer = setInterval(update,250);
     return () => clearInterval(timer);
   });
-  const graphs = $derived(runSeries(ticks,Math.max(overviewWidth,historyInterval),precision,0,historyInterval,
-    {alreadyBucketed:!!history && overviewWidth <= historyInterval, measuredIntervals:!!history}));
+  const graphs = $derived(runSeries(ticks,overviewRange ? historyInterval : overviewWidth,precision,0,historyInterval,
+    {alreadyBucketed:!!history && (overviewRange !== null || overviewWidth === historyInterval), measuredIntervals:!!history}));
   type WindowChart = Awaited<ReturnType<Backend["historicalChart"]>>;
   let chartState = $state.raw<WindowsState<WindowChart>>({windows:{},pending:new Set(),error:""});
   const chartRequests = new ChartWindows<WindowChart>(state => chartState = state);
@@ -461,7 +461,7 @@
     const wanted=new Map<string,()=>Promise<WindowChart>>();
     for(const range of ranges) {
       const width=windowWidth(range);
-      if(!backend || !path || !id || width>=historyInterval) continue;
+      if(!backend || !path || !id || !needsChartWindow(width,historyInterval)) continue;
       wanted.set(rangeKey(range,width),()=>backend.historicalChart(path,id,storedRange(range),width).then(data=>{
         if(!offset) return data;
         return {...data,start:data.start-offset,ticks:data.ticks.map(t=>({...t,seconds:t.seconds-offset})),
@@ -489,7 +489,9 @@
     }
     if (range === overviewRange) return graphs;
     const selected = selectTicks(ticks, range);
-    return runSeries(selected.ticks,Math.max(historyInterval,width),precision,selected.start,historyInterval);
+    const useStored = !!history && (width === historyInterval || needsChartWindow(width,historyInterval));
+    return runSeries(selected.ticks,useStored ? historyInterval : Math.max(historyInterval,width),precision,selected.start,historyInterval,
+      {alreadyBucketed:useStored,measuredIntervals:!!history});
   }
   const sharedGraphs = $derived(sharedZoom ? graphsInRange(sharedZoom) : overviewRange ? graphsInRange(overviewRange,overviewWidth) : null);
 
@@ -593,7 +595,7 @@
     {@render historyHeading?.()}
     {#if runName}<h2 title={runName}>{runName}</h2>{/if}
     {#if mode==="run"}<div class="chart-controls">
-      {#if history || (!running && (summary || exitCode != null))}<ResultStatus status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds ?? history?.thresholds} scriptErrors={history?.scriptErrors ?? summary?.scriptErrors} error={history?.error ?? summary?.failure ?? summary?.written?.error ?? summary?.csv?.error} name={runName} showLabel />{/if}
+      {#if history || (!running && (summary || exitCode != null))}<ResultStatus {precision} status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds ?? history?.thresholds} scriptErrors={history?.scriptErrors ?? summary?.scriptErrors} error={history?.error ?? summary?.failure ?? summary?.written?.error ?? summary?.csv?.error} name={runName} showLabel />{/if}
       {#if onCompare}<button onclick={onCompare}>Compare</button>{/if}
       {#if onNewRun}<button onclick={onNewRun}>New run</button>{/if}
       {#if history && api && plan}<RunLog lines={[]} load={offset=>api!.runLog(plan!,history!.id,offset)}/>{:else}<RunLog lines={logs} />{/if}
@@ -763,8 +765,8 @@
               <td class="failure-percent" class:bad={row.errors > 0}>({row.count > 0 ? failurePercent.format(row.errors / row.count) : "—"})</td>
               <td class="num">{rowValue(row, row.avgMs)}</td>
               <td class="num">{rowValue(row, row.minMs ?? NaN)}</td>
-              <td class="num">{rowValue(row, row.p50Ms, 2)}</td>
-              <td class="num">{rowValue(row, row.p95Ms, 2)}</td>
+              <td class="num">{rowValue(row, row.p50Ms)}</td>
+              <td class="num">{rowValue(row, row.p95Ms)}</td>
               <td class="num">{rowValue(row, row.maxMs)}</td>
             </tr>
           {/each}

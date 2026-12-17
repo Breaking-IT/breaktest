@@ -13,6 +13,7 @@ members = [
     "crates/bt-import",
     "crates/bt-codegen",
     "crates/bt-results",
+    "crates/bt-report",
     "crates/bt-check",
     "crates/bt-test-support",
     "apps/studio/src-tauri",
@@ -37,6 +38,7 @@ bt-local-db = { path = "crates/bt-local-db" }
 bt-plan = { path = "crates/bt-plan" }
 bt-recorder = { path = "crates/bt-recorder" }
 bt-results = { path = "crates/bt-results" }
+bt-report = { path = "crates/bt-report" }
 bt-sink = { path = "crates/bt-sink" }
 bt-test-support = { path = "crates/bt-test-support" }
 bt-writer-csv = { path = "crates/bt-writer-csv" }

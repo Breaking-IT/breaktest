@@ -466,6 +466,8 @@ export interface Backend {
   resultAnnotations(path:string,id:string):Promise<GraphAnnotations>;
   resultLibrary():Promise<string>;
   exportResult(path:string,run:RunRecord):Promise<boolean>;
+  /** Exports the whole saved run. The desktop asks for a filename and offers to open the report. */
+  exportReport(path:string, run:RunRecord, compare?: RunRecord):Promise<void>;
   /** Exports runs as .btresult files: one run to a file the user picks; several either into one
    *  file the user picks (`oneFile`) or into a folder the user picks, each named by `resultFilename`.
    *  Resolves to the number of runs written (0: cancelled). */
@@ -644,6 +646,7 @@ async function tauriBackend(): Promise<Transport> {
     resultAnnotations: (path,id) => invoke("result_annotations", {path,id}),
     resultLibrary: () => invoke("result_library"),
     exportResult,
+    exportReport: (path,run,compare) => invoke("export_report", {path,id:run.id,compare:compare?.id,name:compare ? "Compare-"+run.name+"-"+compare.name : run.name,startedMs:run.startedMs}),
     exportResults: async (path,runs,oneFile=false) => {
       if (runs.length === 1) return await exportResult(path,runs[0]) ? 1 : 0;
       if (oneFile) {
@@ -863,6 +866,7 @@ function previewBackend(): Transport {
     importResults: async () => {throw new Error("Open Studio to import a result");},
     exportResults: async () => {throw new Error("Open Studio to export a result");},
     exportResult: async () => {throw new Error("Open Studio to export a result");},
+    exportReport: async () => {throw new Error("Open Studio to export a report");},
     recoverRun: async () => { throw Error("No stored preview run"); },
     history: async () => [],
     runLog: async () => ({lines:[],next:null}),

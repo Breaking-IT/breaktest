@@ -116,6 +116,8 @@ impl Run {
 /// Where results go besides the screen.
 #[derive(clap::Args)]
 struct Store {
+    #[command(flatten)]
+    outputs: super::report::Outputs,
     /// Local results root. Defaults to results/ beside the project.
     #[arg(long, conflicts_with_all = ["url", "no_db"])]
     results_dir: Option<PathBuf>,
@@ -125,7 +127,7 @@ struct Store {
     /// Display name for the stored run. Defaults to the selected test.
     #[arg(long)]
     run_name: Option<String>,
-    /// Notes about this execution.
+    /// Notes about this execution, included in Markdown and GitHub job summaries.
     #[arg(long, default_value = "")]
     description: String,
     /// Write results to this BreakTest DB, for example http://localhost:8099.
@@ -328,10 +330,11 @@ fn handle_console_stop(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> s
 
 /// Works out where to write, creating the run when an admin token was given.
 fn writer(
+    program: &bt_engine::Program,
     store: Store,
     project: &Path,
     test: Option<&str>,
-    events: bool,
+    require_local: bool,
     announce: bool,
 ) -> Result<(Option<bt_writer_db::Config>, Option<bt_results::Run>), String> {
     if store.url.is_none() && (store.run_id.is_some() || store.token.is_some()) {
@@ -371,7 +374,7 @@ fn writer(
         };
         // Storage the user asked for, or that Studio reads back (--events), must work. The
         // implicit default must not stop a run, for example from a read-only CI checkout.
-        let required = events
+        let required = require_local
             || store.results_dir.is_some()
             || store.run_name.is_some()
             || !store.description.is_empty();
@@ -384,12 +387,13 @@ fn writer(
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .unwrap_or(test);
-        return match bt_results::Run::start(
+        return match bt_results::Run::start_with_scenario(
             root.clone(),
             test,
             name,
             &store.description,
             &mut config,
+            super::banner::scenario(program, test).map(|settings| serde_json::json!(settings)),
         ) {
             Ok(run) => {
                 if announce {
@@ -469,13 +473,20 @@ fn execute(
     workers: Option<usize>,
     validate: bool,
     quiet: bool,
-    store: Option<Store>,
+    mut store: Option<Store>,
     overrides: bt_engine::Overrides,
     think_time: bool,
     secret_inputs: bool,
     flow: Option<String>,
     parallel: bool,
 ) -> ExitCode {
+    let mut outputs = store
+        .as_mut()
+        .map(|s| std::mem::take(&mut s.outputs))
+        .unwrap_or_default();
+    if let Err(e) = outputs.prepare(target.csv.as_deref()) {
+        return super::failed(e);
+    }
     let csv_stdout = target.csv.as_deref() == Some(std::path::Path::new("-"));
     if csv_stdout && target.events {
         eprintln!("--csv - cannot be combined with --events: stdout must contain only CSV");
@@ -683,10 +694,11 @@ fn execute(
     let (writer, local_run) = match store
         .map(|store| {
             writer(
+                &program,
                 store,
                 plan,
                 target.test.as_deref(),
-                target.events,
+                target.events || outputs.requested(),
                 banner.is_none(),
             )
         })
@@ -916,8 +928,13 @@ fn execute(
             eprintln!("Cannot finalize run log: {error}");
         }
     }
-    let mut unfinalized = false;
+    let mut output_failed = false;
     if let Some(run) = local_run {
+        // Capture the exact run before finish consumes it. Concurrent CI jobs can
+        // share a results root, so never select a run by timestamp.
+        let source = outputs
+            .requested()
+            .then(|| (run.root().to_owned(), run.id().to_owned()));
         let saved = events.then(
             || serde_json::json!({"type":"savedRun","id":run.id(),"startMs":run.started_ms()}),
         );
@@ -927,7 +944,7 @@ fn execute(
             .map_err(ToString::to_string);
         if let Err(message) = run.finish(&recorded, stop.load(std::sync::atomic::Ordering::Relaxed))
         {
-            unfinalized = true;
+            output_failed = true;
             // The catalog records an engine failure too; it is reported once, below.
             if outcome
                 .as_ref()
@@ -938,6 +955,14 @@ fn execute(
             }
         } else if let Some(event) = saved {
             println!("{event}");
+        }
+        // A failed threshold still leaves a sealed, reportable run. Try the
+        // requested artifacts even when delivery itself reported an error.
+        if let Some((root, id)) = source
+            && let Err(error) = outputs.write(&root, &id)
+        {
+            eprintln!("error: {error}");
+            output_failed = true;
         }
     }
     let status = match outcome {
@@ -974,7 +999,7 @@ fn execute(
             ExitCode::FAILURE
         }
     };
-    if unfinalized {
+    if output_failed {
         ExitCode::FAILURE
     } else {
         status

@@ -1,11 +1,11 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import type { Summary } from "./backend";
+  import type { MetricsPrecision, Summary } from "./backend";
   import ThresholdResults from "./ThresholdResults.svelte";
   import { savedVerdict } from "./thresholds";
 
-  let { status, rules, scriptErrors = 0, error, name = "", showLabel = false }: {
-    status?: string; scriptErrors?:number; error?:string; rules?: Summary["thresholds"]; name?: string; showLabel?: boolean;
+  let { precision, status, rules, scriptErrors = 0, error, name = "", showLabel = false }: {
+    precision?: MetricsPrecision; status?: string; scriptErrors?:number; error?:string; rules?: Summary["thresholds"]; name?: string; showLabel?: boolean;
   } = $props();
   const verdicts = $derived(rules?.map(savedVerdict));
   const failed = $derived(verdicts?.filter(rule => !rule.passed).length ?? 0);
@@ -40,7 +40,7 @@
     <header><div><strong>Thresholds</strong><small>{name ? name + " · " : ""}{verdicts.length - failed} passed · {failed} failed</small></div>
       <form method="dialog"><button aria-label="Close threshold results">Close</button></form>
     </header>
-    <ThresholdResults {verdicts} />
+    <ThresholdResults {precision} {verdicts} />
   </dialog>
 {/if}
 

@@ -24,6 +24,8 @@ enum ResultsCommand {
     Show(Show),
     /// Write one saved run to a portable .btresult file.
     Export(Export),
+    /// Render a saved run or single-run .btresult as HTML, JSON or Markdown.
+    Report(Report),
     /// Add the run in a .btresult file to the saved runs.
     Import(Import),
     /// Print one saved run's dashboard as JSON: its reporting intervals per series, summary,
@@ -75,6 +77,20 @@ struct Export {
 }
 
 #[derive(Args)]
+struct Report {
+    /// A saved run ID or a single-run .btresult archive.
+    source: String,
+    /// Compare against this second saved run ID or .btresult (HTML only).
+    #[arg(long)]
+    compare: Option<String>,
+    #[command(flatten)]
+    location: Location,
+    /// Report file (.html, .json or .md). Repeatable. Use FORMAT:FILE for other extensions.
+    #[arg(long, short, required = true, value_name = "[FORMAT:]FILE")]
+    output: Vec<super::report::Destination>,
+}
+
+#[derive(Args)]
 struct Import {
     /// The .btresult file.
     file: PathBuf,
@@ -97,6 +113,7 @@ impl Results {
             Some(ResultsCommand::List(location)) => list(&location, format),
             Some(ResultsCommand::Show(show)) => show.run(format),
             Some(ResultsCommand::Export(export)) => export.run(format),
+            Some(ResultsCommand::Report(report)) => report.run(format),
             Some(ResultsCommand::Import(import)) => import.run(format),
             Some(ResultsCommand::Dashboard(dashboard)) => dashboard.run(),
         };
@@ -196,6 +213,62 @@ impl Export {
         match format {
             Format::Json => println!("{}", json!({"id": self.run_id, "file": self.file})),
             Format::Text => eprintln!("Exported {} to {}", self.run_id, self.file.display()),
+        }
+        Ok(())
+    }
+}
+
+impl Report {
+    fn run(self, format: Format) -> Result<(), bt_results::Error> {
+        let mut outputs = super::report::Outputs::reports(self.output);
+        let file = std::path::Path::new(&self.source);
+        // Use the ordinary archive validation path. Keep the temporary catalog
+        // alive through rendering without adding a run to the user's project.
+        let temp;
+        let archive = file
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("btresult"));
+        outputs.prepare(archive.then_some(file))?;
+        let (root, id) = if archive {
+            if self.location.results_dir.is_some()
+                || self.location.project != std::path::Path::new(".")
+            {
+                return Err("a .btresult file does not need a project or --results-dir".into());
+            }
+            temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let saved = bt_results::import(temp.path(), file)?;
+            (temp.path().to_owned(), saved.id().to_owned())
+        } else {
+            (self.location.root(), self.source)
+        };
+        if let Some(other) = self.compare {
+            let path = std::path::Path::new(&other);
+            let second;
+            let b = if path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("btresult"))
+            {
+                outputs.prepare(Some(path))?;
+                second = tempfile::tempdir().map_err(|e| e.to_string())?;
+                let run = bt_results::import(second.path(), path)?;
+                bt_report::load(second.path(), run.id())?
+            } else {
+                bt_report::load(&self.location.root(), &other)?
+            };
+            outputs.compare(&root, &id, &b)?;
+        } else {
+            outputs.write(&root, &id)?;
+        }
+        match format {
+            Format::Json => println!(
+                "{}",
+                json!({"id":id,"files":outputs.paths().collect::<Vec<_>>()})
+            ),
+            Format::Text => {
+                for file in outputs.paths() {
+                    eprintln!("Wrote {}", file.display())
+                }
+            }
         }
         Ok(())
     }

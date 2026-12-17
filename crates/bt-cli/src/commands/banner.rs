@@ -154,6 +154,47 @@ impl Banner<'_> {
     }
 }
 
+/// Capture the effective schedule before the engine consumes the program.
+/// Existing runs must never pick up settings from a subsequently edited project.
+pub(super) fn scenario(program: &Program, name: &str) -> Option<bt_report::Scenario> {
+    use bt_engine::Delay;
+    let test = program.tests.get(name)?;
+    Some(bt_report::Scenario {
+        profile: program.profile.clone().or_else(|| test.profile.clone()),
+        duration_seconds: test.duration.as_secs_f64(),
+        max_users: test.max_users,
+        sequence: test.sequence,
+        setup: test.setup.clone(),
+        teardown: test.teardown.clone(),
+        workloads: test
+            .workloads
+            .iter()
+            .map(|w| {
+                let pacing = match &w.shape {
+                    Shape::Closed { pacing, .. } => pacing.map(|p| match p {
+                        Delay::Fixed(t) => duration(t),
+                        Delay::Random(a, b) => format!("random {}–{}", duration(a), duration(b)),
+                        Delay::Gaussian(a, b) => {
+                            format!("Gaussian {}–{}", duration(a), duration(b))
+                        }
+                    }),
+                    Shape::Open { .. } => None,
+                };
+                bt_report::Workload {
+                    name: w.name.clone(),
+                    flow: w.flow.clone(),
+                    browser: program.flows.get(&w.flow).is_some_and(|f| f.browser),
+                    open: matches!(w.shape, Shape::Open { .. }),
+                    load: describe(&w.shape),
+                    pacing,
+                    max_users: w.max_users,
+                    new_user_each_iteration: w.new_user_each_iteration,
+                }
+            })
+            .collect(),
+    })
+}
+
 /// Most users of a workload at once; an open workload counts its cap, if any.
 fn users(workload: &bt_engine::Workload) -> u32 {
     match &workload.shape {

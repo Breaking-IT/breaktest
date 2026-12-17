@@ -35,7 +35,7 @@ pub use error::EngineError;
 pub use metrics::{Kind, Stats, Summary};
 pub use pause::Pause;
 pub use program::{
-    OnError, Overrides, Program, Shape, Target, Workload, compile, compile_for, peak,
+    Delay, OnError, Overrides, Program, Shape, Target, Workload, compile, compile_for, peak,
 };
 pub use runner::{
     Options, ScatterSeries, ScatterSubscription, run, run_controlled, run_selected, scatter_channel,

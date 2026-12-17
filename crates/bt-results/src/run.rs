@@ -60,13 +60,29 @@ impl Run {
         description: &str,
         config: &mut bt_writer_db::Config,
     ) -> Result<Self, Error> {
+        Self::start_with_scenario(root, test, name, description, config, None)
+    }
+
+    /// Save the effective workload settings at creation, even if execution never
+    /// produces a summary. Only supply the public settings, never profile values.
+    pub fn start_with_scenario(
+        root: PathBuf,
+        test: &str,
+        name: &str,
+        description: &str,
+        config: &mut bt_writer_db::Config,
+        scenario: Option<Value>,
+    ) -> Result<Self, Error> {
         let db = Arc::new(Database {
             store: bt_local_db::Embedded::open(&root, key()?, false)?,
             committed_through_us: Default::default(),
         });
         let id = format!("bt-{}", key()?);
         let token = key()?;
-        let entry = json!({"id":id,"test":test,"name":name,"description":description,"startedMs":millis(),"status":"unfinalized"});
+        let mut entry = json!({"id":id,"test":test,"name":name,"description":description,"startedMs":millis(),"status":"unfinalized"});
+        if let Some(settings) = scenario {
+            entry["scenario"] = settings;
+        }
         bt_writer_db::provision_run(&id, &token, |path, body| {
             db.store.admin(path, body).map(|_| ())
         })?;
@@ -84,6 +100,11 @@ impl Run {
 
     pub fn id(&self) -> &str {
         self.entry["id"].as_str().unwrap_or_default()
+    }
+
+    /// The results directory containing this run.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
     }
 
     /// The run's folder.

@@ -58,7 +58,7 @@ enum Command {
     /// The browser of browser flows: `install` it, check its `status`, or `serve` it to
     /// other machines.
     Browser(browser::Browser),
-    /// The saved runs of a project: list them (the default), show, export, import, or read a
+    /// The saved runs of a project: list them (the default), show, report, export, import, or read a
     /// run's dashboard.
     Results(results::Results),
     /// Create a TypeScript project from a HAR recording (browser network tab or a HAR recorder):

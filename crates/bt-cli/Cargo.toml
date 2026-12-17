@@ -15,6 +15,7 @@ path = "src/main.rs"
 bt-agent.workspace = true
 bt-check.workspace = true
 bt-results.workspace = true
+bt-report.workspace = true
 bt-plan.workspace = true
 bt-engine.workspace = true
 bt-writer-db.workspace = true
