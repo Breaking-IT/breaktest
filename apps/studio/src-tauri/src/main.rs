@@ -321,10 +321,10 @@ fn ask_traceparent() -> bt_import::Traceparent {
         };
         let _ = send.send(choice);
     });
-    if app.emit_to("main", "traceparent-detected", &reply).is_ok() {
-        if let Ok(choice) = receive.recv_timeout(std::time::Duration::from_secs(600)) {
-            return choice;
-        }
+    if app.emit_to("main", "traceparent-detected", &reply).is_ok()
+        && let Ok(choice) = receive.recv_timeout(std::time::Duration::from_secs(600))
+    {
+        return choice;
     }
     app.unlisten(listener);
     let _ = app.emit_to("main", "traceparent-expired", reply);
