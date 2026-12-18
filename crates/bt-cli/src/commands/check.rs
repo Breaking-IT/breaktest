@@ -9,6 +9,7 @@ use std::process::ExitCode;
 #[derive(clap::Args)]
 pub struct Check {
     /// The project folder or its breaktest.config.ts, or a packed project (.btz).
+    #[arg(default_value = ".")]
     project: PathBuf,
     /// Treat warnings as errors.
     #[arg(long)]

@@ -5,7 +5,8 @@ mod project;
 
 use clap::{Parser, Subcommand};
 use commands::{
-    Format, agent, browser, check, cloud, control, execute, import, pack, record, results, starter,
+    Format, agent, browser, check, cloud, control, execute, import, list, pack, record, results,
+    starter,
 };
 use std::process::ExitCode;
 
@@ -49,7 +50,9 @@ enum Command {
     /// Answer Studio's project checks over standard input and output.
     #[command(hide = true)]
     CheckServer(check::CheckServer),
-    /// Run every flow once (with `--test`, the flows of that test) and show each request.
+    /// List flow names, IDs and tests without running flows.
+    List(list::List),
+    /// Run every flow once, or select a flow with --flow or a test with --test.
     Validate(execute::Validate),
     /// Run the test named by `--test` and print the results.
     Run(execute::Run),
@@ -128,6 +131,7 @@ fn main() -> ExitCode {
         Command::Init(command) => command.run(format),
         Command::Check(command) => command.run(format),
         Command::CheckServer(command) => command.run(),
+        Command::List(command) => command.run(format),
         Command::Validate(command) => command.run(format),
         Command::Cloud(command) => command.run(),
         Command::Control(command) => command.run(format),

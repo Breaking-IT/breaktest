@@ -7,6 +7,7 @@ use std::process::ExitCode;
 #[derive(clap::Args)]
 pub struct Validate {
     /// A project folder, breaktest.config.ts, .btz or cloud://[project/]scenario[@version].
+    #[arg(default_value = ".")]
     project: PathBuf,
     #[command(flatten)]
     target: Target,
@@ -19,7 +20,7 @@ pub struct Validate {
     /// "Save as HTTP flow", which keeps them in memory; never for logs or CI.
     #[arg(long, hide = true)]
     secret_inputs: bool,
-    /// Validate only this flow ID.
+    /// Validate a flow by exact name or ID. Run `bt list flows` to see both.
     #[arg(long, conflicts_with = "test")]
     flow: Option<String>,
     /// Start all selected flows concurrently.
@@ -64,6 +65,7 @@ impl Validate {
 #[derive(clap::Args)]
 pub struct Run {
     /// A project folder, breaktest.config.ts, .btz or cloud://[project/]scenario[@version].
+    #[arg(default_value = ".")]
     project: PathBuf,
     #[command(flatten)]
     target: Target,
@@ -209,7 +211,7 @@ struct Target {
     /// Runtime secret bindings from a JSON name/value mapping; never packed.
     #[arg(long, value_name = "FILE")]
     secret_file: Option<PathBuf>,
-    /// Test to run; `bt run` needs it. `bt validate` without it runs every flow once.
+    /// Test name from `bt list tests`. Required for `bt run`. Validation defaults to all flows.
     #[arg(long)]
     test: Option<String>,
     /// Profile to run with, instead of the test's (or, validating, the flow's).
@@ -572,22 +574,10 @@ fn execute(
             serde_json::json!({"type": "phase", "message": "Checking and compiling the project…"})
         );
     }
-    let inputs = match parameters::load(target.param_file.as_deref(), &target.parameters) {
+    let inputs = match parameters::configuration(target.param_file.as_deref(), &target.parameters) {
         Ok(values) => values,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::FAILURE;
-        }
+        Err(error) => return super::failed(format!("error: {error}")),
     };
-    if inputs
-        .keys()
-        .any(|key| key.starts_with(bt_check::SECRET_PREFIX))
-    {
-        eprintln!(
-            "reserved parameter prefix; supply runtime credentials with --secret or --secret-file"
-        );
-        return ExitCode::FAILURE;
-    }
     let secrets = match parameters::load(target.secret_file.as_deref(), &target.secrets) {
         Ok(values) => values,
         // The file's own error could quote a secret; only the format is named.
@@ -727,16 +717,41 @@ fn execute(
     };
     // The engine starts or checks the browser servers before any user starts; what a
     // browser flow is missing is reported here already, before a run is stored for it.
-    // The flow asked for, as the program names it: Studio names a flow of a file outside the
-    // configuration by its source (`flows/x.ts#default`). Mapped before anything looks it up,
-    // so the browser check below sees the flow the run gets.
-    let flow = flow.map(|id| {
-        if program.flows.contains_key(&id) {
-            id
+    // Preserve explicit IDs and Studio source references before matching display names.
+    // Resolve before browser detection so only the selected flow can trigger a launch.
+    let mut flow = flow;
+    if let Some(selector) = &flow
+        && !program.flows.contains_key(selector)
+    {
+        if let Some(id) = loaded
+            .flow_sources
+            .get(selector)
+            .filter(|id| program.flows.contains_key(*id))
+        {
+            flow = Some(id.clone());
         } else {
-            loaded.flow_sources.get(&id).cloned().unwrap_or(id)
+            let matches = program
+                .flows
+                .iter()
+                .filter(|(_, f)| f.name == *selector)
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>();
+            match matches.as_slice() {
+                [id] => flow = Some((*id).to_owned()),
+                [] => {
+                    return super::failed(format!(
+                        "error: flow `{selector}` does not exist. Use `bt list flows` to see the available names and IDs."
+                    ));
+                }
+                _ => {
+                    return super::failed(format!(
+                        "error: flow name `{selector}` is ambiguous. Use --flow with one of these IDs: {}",
+                        matches.join(", ")
+                    ));
+                }
+            }
         }
-    });
+    }
     // As the engine reads them: a blank `BT_BROWSER_ENDPOINT` (or `,`) names no server, and
     // must not keep the installed browser from being used.
     let browser_endpoints: Vec<String> = target
@@ -753,8 +768,9 @@ fn execute(
             match target.browser.launch(target.users_per_browser, !validate) {
                 Ok(launch) => browser_launch = Some(launch),
                 Err(message) => {
+                    let name = &program.flows[id].name;
                     eprintln!(
-                        "error: flow `{id}` drives a browser, and {message}. Or pass --browser-endpoint with the ws:// endpoint of a Playwright {} browser server",
+                        "error: flow `{name}` drives a browser, and {message}. Or pass --browser-endpoint with the ws:// endpoint of a Playwright {} browser server",
                         bt_engine::PLAYWRIGHT
                     );
                     return ExitCode::FAILURE;
@@ -1003,6 +1019,14 @@ fn execute(
         .events(events)
         .stop(stop.clone())
         .run_details(studio_run_details);
+    if validate
+        && !events
+        && !csv_stdout
+        && let Some(test) = &target.test
+        && program.tests.contains_key(test)
+    {
+        println!("Test `{test}`");
+    }
     options.test = target.test;
     options.workers = workers;
     options.browser_endpoints = browser_endpoints;

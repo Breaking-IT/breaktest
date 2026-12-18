@@ -4,6 +4,8 @@ fn converts_async_calls_and_deferred_groups_without_executing_source() {
     let source = "import http from 'k6/http'; import {group, sleep} from 'k6'; export const options={vus:1,duration:'1s'}; export default function(){group('Page',()=>{http.get('http://localhost/',{tags:{name:'Home'}});});sleep(1);}";
     let converted = k6::convert(source).unwrap();
     assert!(converted.source.contains("await vu.transaction"));
+    assert!(converted.source.contains(r#"await vu.sleep("1000ms")"#));
+    assert!(!converted.source.contains("__sleep"));
     assert!(converted.source.contains("await vu.get("));
     let dir = bt_test_support::TestDir::new("k6-convert");
     let path = dir.join("flow.ts");
@@ -59,7 +61,9 @@ export default function() {
     )
     .unwrap()
     .source;
-    let flow = plan.split("function __tests").next().unwrap();
+    assert!(!plan.contains("function __tests"), "{plan}");
+    assert!(plan.contains(r#"duration: "30s""#), "{plan}");
+    let flow = &plan;
     assert!(
         !flow.contains("response =") && !flow.contains("__response("),
         "{flow}"
@@ -157,8 +161,8 @@ fn a_request_whose_url_changes_gets_a_readable_name() {
     let code = &converted.source;
     assert!(code.contains("name: \"/items/{id}/reviews\""), "{code}");
     assert!(code.contains("name: \"/v/{id}/seg.m4s\""), "{code}");
-    // A value in the query only, and a name of the script's own, leave the request as it is.
-    assert_eq!(code.matches("name: ").count(), 4, "{code}"); // with the flow's own
+    assert!(code.contains(r#"name: "/items""#), "{code}");
+    assert_eq!(code.matches("name: ").count(), 6, "{code}"); // including the flow and project names
     assert!(
         code.contains("name: 'Mine'") || code.contains("name: \"Mine\""),
         "{code}"
@@ -223,4 +227,108 @@ fn vu_and_iteration_numbers_are_the_slot_s() {
         "{}",
         converted.source
     );
+}
+
+#[test]
+fn split_project_uses_native_workloads_and_inline_steps() {
+    let source = r#"import http from 'k6/http';
+import {sleep} from 'k6';
+export const options = {vus: 3, duration: '45s', batch: 7};
+function home() { http.get('/home'); }
+function shared() { http.get('/shared'); }
+export default function () {
+    home();
+    shared();
+    const pause = 0.125;
+    sleep(pause);
+    const requests = ['/first', ['POST', '/second', 'payload'], {url: '/last'}];
+    http.batch(requests);
+    shared();
+}"#;
+    let project = k6::convert_project(source, "shop").unwrap();
+    let config = project.config.unwrap();
+    let flow = project.source;
+    for expected in [
+        "import { shop } from './flows/shop'",
+        "export default defineProject",
+        "users: 3",
+        "duration: \"45s\"",
+    ] {
+        assert!(config.contains(expected), "{expected} in {config}");
+    }
+    for absent in [
+        "__env",
+        "defineProject",
+        "__sleep",
+        "__tests",
+        "__batch",
+        "__params",
+        "__response",
+        "function home",
+        "const options",
+        "const requests",
+    ] {
+        assert!(!flow.contains(absent), "{absent} in {flow}");
+    }
+    for expected in [
+        "await vu.get('/home')",
+        "await vu.sleep(`${Number(pause) * 1000}ms`)",
+        "await vu.parallel([",
+        "vu.post('/second', { body: 'payload' })",
+        "concurrency: 7",
+        "function shared(vu)",
+    ] {
+        assert!(flow.contains(expected), "{expected} in {flow}");
+    }
+}
+
+#[test]
+fn computed_options_and_consumed_batches_preserve_runtime_behavior() {
+    let source = r#"import http from 'k6/http';
+export const options = {vus: Number(__ENV.USERS || 1), duration: '30s'};
+export default function () {
+    const urls = ['/first', '/second'];
+    const responses = http.batch(urls);
+    console.log(responses[0].body);
+}"#;
+    let project = k6::convert_project(source, "shop").unwrap();
+    let config = project.config.unwrap();
+    assert!(
+        config.contains("__tests(") && config.contains("shop, options"),
+        "{config}"
+    );
+    assert!(
+        project.source.contains("env(\"USERS\", '')")
+            && !project.source.contains("new Proxy({},")
+            && project.source.contains("__response(await vu.request("),
+        "{}",
+        project.source
+    );
+    let unused = k6::convert("import http from 'k6/http'; export default function () {const urls=['/a']; urls.push('/b'); http.batch(urls);}").unwrap().source;
+    assert!(
+        unused.contains("function __batch")
+            && !unused.contains("__response(")
+            && !unused.contains("function __request"),
+        "{unused}"
+    );
+}
+
+#[test]
+fn project_import_does_not_replace_an_existing_flow_or_configuration() {
+    let dir = bt_test_support::TestDir::new("k6-collisions");
+    let script = dir.join("Shop.js");
+    std::fs::write(&script, "export default function () {}").unwrap();
+    let folder = dir.join("project");
+    let config = folder.join("breaktest.config.ts");
+    let flow = folder.join("flows/shop.ts");
+    std::fs::create_dir_all(flow.parent().unwrap()).unwrap();
+    std::fs::write(&flow, "original").unwrap();
+    assert!(k6::convert_file(&script, &folder).is_err());
+    assert_eq!(std::fs::read_to_string(&flow).unwrap(), "original");
+    assert!(!config.exists());
+    std::fs::remove_file(&flow).unwrap();
+    std::fs::write(&config, "original").unwrap();
+    assert!(k6::convert_file(&script, &folder).is_err());
+    assert!(!flow.exists());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "original");
 }
