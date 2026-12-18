@@ -45,7 +45,7 @@ pub fn convert_file_with_traces(
     let source =
         std::fs::read_to_string(script).map_err(|e| format!("{}: {e}", script.display()))?;
     let mut converted = convert(&source).map_err(|errors| errors.join("\n"))?;
-    crate::traces::apply(&mut converted.source, ask)?;
+    crate::traces::apply(&mut converted.source, &Default::default(), ask)?;
     let out = if out.extension().is_some_and(|e| e == "ts") {
         out.to_owned()
     } else {
@@ -213,7 +213,7 @@ pub fn convert_module_with_traces(
     ask: crate::TracePrompt,
 ) -> Result<Converted, Vec<String>> {
     let mut converted = convert_script(source, export, Some(export))?;
-    crate::traces::apply(&mut converted.source, ask).map_err(|e| vec![e])?;
+    crate::traces::apply(&mut converted.source, &Default::default(), ask).map_err(|e| vec![e])?;
     Ok(converted)
 }
 

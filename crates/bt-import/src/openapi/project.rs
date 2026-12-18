@@ -70,6 +70,7 @@ fn module(
     group: &Group,
     title: &str,
     source: &str,
+    hints: &mut bt_codegen::Hints,
     ask: impl FnOnce() -> crate::Traceparent,
 ) -> Result<String, Error> {
     let transactions: Map<String, serde_json::Value> = group
@@ -84,14 +85,8 @@ fn module(
         .collect();
     let plan = json!({"version": 3, "name": title, "shared": {"transactions": transactions}});
     let decoded = bt_codegen::ir::decode(&plan)?;
-    let emitted = bt_codegen::emit_files(
-        &decoded,
-        &bt_codegen::Hints {
-            traceparent: decoded.traceparent(ask),
-            ..Default::default()
-        },
-        "api",
-    )?;
+    hints.traceparent = decoded.traceparent(ask);
+    let emitted = bt_codegen::emit_files(&decoded, hints, "api")?;
     let (_, mut code) = emitted
         .modules
         .into_iter()
@@ -438,13 +433,14 @@ fn add(
     let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut modules = Vec::new();
     let mut choice = None;
+    let mut hints = bt_codegen::Hints::default();
     for group in &converted.groups {
         let name = free(&slug(&group.name, "endpoints"), |name| taken.contains(name));
         taken.insert(name.clone());
         let path = format!("{folder}/{name}.ts");
         writes.push((
             root.join(&path),
-            module(group, &converted.title, &file, || {
+            module(group, &converted.title, &file, &mut hints, || {
                 *choice.get_or_insert_with(ask)
             })?
             .into_bytes(),

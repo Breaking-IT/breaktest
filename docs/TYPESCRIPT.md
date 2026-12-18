@@ -383,7 +383,8 @@ choose **Generate unique IDs**, **Remove**, or **As recorded**. Non-interactive 
 imports keep the recorded values. The choice applies to replay. The recorded history stays intact.
 
 With **Generate unique IDs**, requests from the same recorded trace share a fresh trace ID
-for each virtual user and iteration. Each call gets a new span ID. You can also use a group
+for each virtual user and iteration. Studio and the CLI label distinct recorded traces `trace1`,
+`trace2`, and so on. Each call gets a new span ID. You can also use a group
 name in hand-written flows.
 
 ```ts

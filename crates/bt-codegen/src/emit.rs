@@ -14,7 +14,7 @@ mod code;
 pub use code::one_line as comment_text;
 mod controllers;
 mod headers;
-pub use headers::Traceparent;
+pub use headers::{TraceGroups, Traceparent};
 mod names;
 mod request;
 mod steps;
@@ -67,6 +67,7 @@ pub struct ScriptHint {
 #[derive(Debug, Clone, Default)]
 pub struct Hints {
     pub traceparent: Traceparent,
+    pub trace_groups: TraceGroups,
     /// Script files the plan names (`scripts/x.js`), with where they came from.
     pub scripts: BTreeMap<String, ScriptHint>,
     /// What was left out outside the flows, for comments at the top of the project file.

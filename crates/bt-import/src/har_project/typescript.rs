@@ -291,7 +291,7 @@ pub fn import(
     let mut module = bt_codegen::flow_module_with_hints(&decoded, &export, &hints)?;
     // HAR stream handshakes are emitted as inline TypeScript, outside the request IR.
     if module.contains("vu.wsConnect(") || module.contains("vu.sseConnect(") {
-        crate::traces::apply(&mut module, choose)?;
+        crate::traces::apply(&mut module, &hints.trace_groups, choose)?;
     }
     let mut notes = std::mem::take(&mut recording.notes);
     recording.recordings(&store, &mut writes)?;

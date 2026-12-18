@@ -6,6 +6,18 @@ use super::text::data_of;
 use crate::ir::{self, Step};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Stable labels in first-use order, shared by every module and call in one import.
+#[derive(Clone, Debug, Default)]
+pub struct TraceGroups(std::cell::RefCell<BTreeMap<String, usize>>);
+
+impl TraceGroups {
+    fn number(&self, key: String) -> usize {
+        let mut groups = self.0.borrow_mut();
+        let next = groups.len() + 1;
+        *groups.entry(key).or_insert(next)
+    }
+}
+
 /// How imported requests replay recorded W3C trace context.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Traceparent {
@@ -54,7 +66,11 @@ impl Traceparent {
     }
 
     /// The caller supplies lowercase names, after applying header-set overrides.
-    pub fn rewrite(self, headers: &mut bt_plan::model::Map<String>) -> Option<String> {
+    pub fn rewrite(
+        self,
+        groups: &TraceGroups,
+        headers: &mut bt_plan::model::Map<String>,
+    ) -> Option<String> {
         if self == Self::Recorded {
             return None;
         }
@@ -84,10 +100,8 @@ impl Traceparent {
             value
         };
         let flag = if legacy { ", true" } else { "" };
-        Some(format!(
-            "...vu.traceHeaders({}{flag})",
-            bt_plan::ts_syntax::quote(&group)
-        ))
+        let number = groups.number(group);
+        Some(format!(r#"...vu.traceHeaders("trace{number}"{flag})"#))
     }
 }
 
@@ -126,7 +140,11 @@ impl Emitter<'_> {
             }
         }
         inlined.extend(lowercase(own));
-        if let Some(spread) = self.hints.traceparent.rewrite(&mut inlined) {
+        if let Some(spread) = self
+            .hints
+            .traceparent
+            .rewrite(&self.hints.trace_groups, &mut inlined)
+        {
             members.push((None, Code::Text(spread)));
         }
         for (name, value) in &inlined {

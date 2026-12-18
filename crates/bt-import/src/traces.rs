@@ -52,6 +52,7 @@ fn dictionary<'a>(
 
 pub(crate) fn apply(
     source: &mut String,
+    groups: &bt_codegen::TraceGroups,
     mut ask: impl FnMut() -> Traceparent,
 ) -> Result<(), String> {
     if !source
@@ -144,7 +145,7 @@ pub(crate) fn apply(
             if mode == Traceparent::Recorded {
                 return Ok(());
             }
-            let spread = mode.rewrite(&mut headers);
+            let spread = mode.rewrite(groups, &mut headers);
             // For an inline dictionary edit just the affected properties. Other values
             // may themselves contain nested request calls, with their own edits.
             if matches!(
@@ -217,7 +218,7 @@ mod tests {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let mut calls = [
             r#"vu.request("POST","/a",{"headers":{"TraceParent":"group","x":"1"},"body":"traceparent"})"#.to_owned(),
-            r#"vu.sseConnect({headers:{traceparent:"group"}})"#.to_owned(),
+            r#"vu.sseConnect({headers:{traceparent:"another"}})"#.to_owned(),
             r#"vu.wsConnect({headers:{traceparent:"group"}})"#.to_owned(),
             r#"vu.post("/b", {json:{headers:{traceparent:"body"}}})"#.to_owned(),
         ];
@@ -227,11 +228,9 @@ mod tests {
         })
         .unwrap();
         assert_eq!(COUNT.load(Ordering::SeqCst), 1);
-        assert!(
-            calls[..3]
-                .iter()
-                .all(|s| s.contains(r#"...vu.traceHeaders("group")"#))
-        );
+        assert!(calls[0].contains(r#"...vu.traceHeaders("trace1")"#));
+        assert!(calls[1].contains(r#"...vu.traceHeaders("trace2")"#));
+        assert!(calls[2].contains(r#"...vu.traceHeaders("trace1")"#));
         assert!(calls[0].contains(r#""x":"1""#));
         assert!(calls[3].contains(r#"traceparent:"body""#));
     }

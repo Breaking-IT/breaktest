@@ -42,8 +42,9 @@ pub type TracePrompt = fn() -> Traceparent;
 /// Apply one choice to generated TypeScript calls being pasted into a flow.
 pub fn apply_trace_choice(calls: &mut [String], ask: TracePrompt) -> Result<(), String> {
     let mut choice = None;
+    let groups = bt_codegen::TraceGroups::default();
     for call in calls {
-        traces::apply(call, || *choice.get_or_insert_with(ask))?;
+        traces::apply(call, &groups, || *choice.get_or_insert_with(ask))?;
     }
     Ok(())
 }
@@ -271,7 +272,7 @@ pub fn hints(imported: &Imported) -> bt_codegen::Hints {
         .collect();
     bt_codegen::Hints {
         scripts,
-        traceparent: Traceparent::Recorded,
         comments: imported.comments.clone(),
+        ..Default::default()
     }
 }

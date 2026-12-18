@@ -120,7 +120,7 @@ pub fn convert_script_with_traces(
     let mut flows = output.flows;
     let mut report = output.findings;
     keep_focus(flows.iter_mut(), &mut report);
-    crate::traces::apply(&mut output.source, ask).map_err(|e| vec![e])?;
+    crate::traces::apply(&mut output.source, &Default::default(), ask).map_err(|e| vec![e])?;
     Ok(Module {
         source: output.source,
         flows,
@@ -649,8 +649,9 @@ pub fn import_with_traces(
     }
     let mut project = convert_path(input)?;
     let mut choice = None;
+    let groups = bt_codegen::TraceGroups::default();
     for (_, source) in &mut project.files {
-        crate::traces::apply(source, || *choice.get_or_insert_with(ask))?;
+        crate::traces::apply(source, &groups, || *choice.get_or_insert_with(ask))?;
     }
     // Every file goes inside `out`, each to a place of its own: checked before any is written.
     let mut places = HashSet::new();
