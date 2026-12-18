@@ -39,7 +39,7 @@ fn dictionary<'a>(
             else {
                 return None;
             };
-            // Only inline constant data. Re-evaluating an expression at each use could change it.
+            // Use literal initializers for detection only. The object can still be mutated.
             let literal = obj.properties.iter().all(|p| {
                 matches!(p, ObjectPropertyKind::ObjectProperty(p)
                     if !p.computed && matches!(p.value, Expression::StringLiteral(_)))
@@ -145,6 +145,7 @@ pub(crate) fn apply(
             if mode == Traceparent::Recorded {
                 return Ok(());
             }
+            let had_request_id = headers.contains_key("request-id");
             let spread = mode.rewrite(groups, &mut headers);
             // For an inline dictionary edit just the affected properties. Other values
             // may themselves contain nested request calls, with their own edits.
@@ -175,14 +176,20 @@ pub(crate) fn apply(
                 }
                 continue;
             }
-            let mut fields: Vec<_> = obj
-                .properties
-                .iter()
-                .filter(|p| key(p).is_none_or(|k| headers.contains_key(&k)))
-                .map(|p| p.span().source_text(source))
-                .collect();
-            fields.extend(spread.as_deref());
-            let mut replacement = format!("{{ {} }}", fields.join(", "));
+            // A const binding does not freeze its headers. Copy the live entries
+            // at each request, leaving aliases and non-request uses untouched.
+            let reference = target.span().source_text(source);
+            let filter = if had_request_id && !headers.contains_key("request-id") {
+                r#"name.toLowerCase() !== "traceparent" && name.toLowerCase() !== "request-id""#
+            } else {
+                r#"name.toLowerCase() !== "traceparent""#
+            };
+            let mut replacement = format!(
+                "Object.fromEntries(Object.entries({reference}).filter(([name]) => {filter}))"
+            );
+            if let Some(spread) = spread {
+                replacement = format!("{{ ...{replacement}, {spread} }}");
+            }
             if property.shorthand {
                 replacement.insert_str(0, "headers: ");
             }

@@ -238,3 +238,26 @@ export default function() {
         .source;
     assert_eq!(code.matches("...vu.traceHeaders(").count(), 2, "{code}");
 }
+
+#[test]
+fn rewritten_trace_headers_keep_runtime_mutations_without_changing_the_shared_object() {
+    use bt_import::Traceparent;
+    let source = r#"import http from 'k6/http';
+export default function() {
+    const headers = { TraceParent: '00-12345678901234567890123456789012-1111111111111111-01', 'X-Version': 'old' };
+    headers['X-Version'] = 'new';
+    http.get('/a', {headers});
+    headers['X-Version'] = 'latest';
+    http.get('/b', {headers});
+}"#;
+    let choices: [(bt_import::TracePrompt, usize); 2] =
+        [(|| Traceparent::Generate, 2), (|| Traceparent::Remove, 0)];
+    for (ask, expected) in choices {
+        let code = k6::convert_module_with_traces(source, "shop", ask)
+            .unwrap()
+            .source;
+        assert_eq!(code.matches("'old'").count(), 1, "{code}");
+        assert_eq!(code.matches("Object.entries(headers)").count(), 2, "{code}");
+        assert_eq!(code.matches("...vu.traceHeaders(").count(), expected);
+    }
+}
