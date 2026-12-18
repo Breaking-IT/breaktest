@@ -73,6 +73,8 @@ enum Command {
     /// User Path becomes a flow.
     #[command(name = "import-neoload")]
     ImportNeoLoad(import::ImportNeoLoad),
+    /// Convert a Gatling project directory without executing it.
+    ImportGatling(import::ImportGatling),
     /// Convert the supported k6 subset to TypeScript; unsupported semantics are diagnosed.
     ImportK6(import::ImportK6),
     /// Create a TypeScript project of browser flows from Playwright tests: a spec, a folder of
@@ -135,6 +137,7 @@ fn main() -> ExitCode {
         Command::ImportCurl(command) => command.run(format),
         Command::ImportJmx(command) => command.run(format),
         Command::ImportNeoLoad(command) => command.run(format),
+        Command::ImportGatling(command) => command.run(format),
         Command::ImportK6(command) => command.run(format),
         Command::ImportPlaywright(command) => command.run(format),
         Command::ImportOpenapi(command) => command.run(format),

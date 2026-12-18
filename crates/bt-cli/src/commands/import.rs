@@ -1,4 +1,4 @@
-//! `bt import-har`, `bt import-curl`, `bt import-jmx`, `bt import-neoload`, `bt import-k6` and
+//! `bt import-har`, `bt import-curl`, `bt import-jmx`, `bt import-neoload`, `bt import-gatling`, `bt import-k6` and
 //! `bt import-playwright`, and what `bt record`
 //! shares with them: the pauses and where the new flow goes.
 use super::Format;
@@ -495,6 +495,45 @@ pub struct ImportJmx {
     dry_run: bool,
 }
 
+#[derive(clap::Args)]
+pub struct ImportGatling {
+    /// Root of the Scala, Java or Kotlin project.
+    project: PathBuf,
+    /// New project folder. Defaults to a free folder beside the source.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Print the full JSON import report.
+    #[arg(long)]
+    report: bool,
+    /// Inspect sources without writing a project.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+impl ImportGatling {
+    pub fn run(self, format: Format) -> ExitCode {
+        let project = match self.project.canonicalize() {
+            Ok(path) if path.is_dir() && !bt_import::neoload::is_project(&path) => path,
+            _ => {
+                eprintln!(
+                    "Expected a Gatling project directory: {}",
+                    self.project.display()
+                );
+                return ExitCode::from(2);
+            }
+        };
+        let out = self
+            .out
+            .unwrap_or_else(|| bt_import::folder_beside(&project));
+        let imported = if self.dry_run {
+            bt_import::gatling::read(&project)
+        } else {
+            bt_import::import_typescript(&project, &out)
+        };
+        print_import(imported, format, self.report, self.dry_run, &out)
+    }
+}
+
 impl ImportJmx {
     pub fn run(self, format: Format) -> ExitCode {
         let Self {
@@ -517,35 +556,45 @@ impl ImportJmx {
         } else {
             bt_import::import_typescript(&jmx, &out)
         };
-        match imported {
-            Ok(imported) => {
-                if report || matches!(format, Format::Json) {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&imported.report).expect("json")
-                    );
-                } else {
-                    if !dry_run {
-                        println!("{}", out.join(bt_plan::typescript::MANIFEST).display());
-                    }
-                    println!("{}", imported.report.summary());
-                    let (review, unsupported) = (
-                        imported.report.review.len(),
-                        imported.report.unsupported.len(),
-                    );
-                    if review + unsupported > 0 && !dry_run {
-                        println!(
-                            "{review} to review and {unsupported} not converted: see {}",
-                            out.join("import-report.json").display()
-                        );
-                    }
+        print_import(imported, format, report, dry_run, &out)
+    }
+}
+
+fn print_import(
+    imported: Result<bt_import::Imported, bt_import::Error>,
+    format: Format,
+    report: bool,
+    dry_run: bool,
+    out: &std::path::Path,
+) -> ExitCode {
+    match imported {
+        Ok(imported) => {
+            if report || matches!(format, Format::Json) {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&imported.report).expect("json")
+                );
+            } else {
+                if !dry_run {
+                    println!("{}", out.join(bt_plan::typescript::MANIFEST).display());
                 }
-                ExitCode::SUCCESS
+                println!("{}", imported.report.summary());
+                let (review, unsupported) = (
+                    imported.report.review.len(),
+                    imported.report.unsupported.len(),
+                );
+                if review + unsupported > 0 && !dry_run {
+                    println!(
+                        "{review} to review and {unsupported} not converted: see {}",
+                        out.join("import-report.json").display()
+                    );
+                }
             }
-            Err(message) => {
-                eprintln!("{message}");
-                ExitCode::from(2)
-            }
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
         }
     }
 }

@@ -145,6 +145,17 @@
   export async function askAgent(message:string) {
     return active ? tabs[active]?.submit(message) ?? false : false;
   }
+  /** Keep existing conversations, drafts and queued work intact. */
+  export async function importDraft(message:string) {
+    if (loading || locked) return false;
+    const current = active ? tabs[active] : undefined;
+    const round = generation;
+    if (await current?.importDraft(message)) return true;
+    if (generation !== round) return false;
+    const from = current?.current();
+    const id = await addTab(from?.agent ?? startAgent(), from?.choice);
+    return id ? tabs[id]?.importDraft(message) ?? false : false;
+  }
   /** Translate all of an import: in the tab shown when it can take it, else in a new tab. */
   export async function translateImport(project:string, chosen:string, message:string) {
     if(path!==project)return;

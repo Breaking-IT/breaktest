@@ -80,7 +80,7 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     let tests = target.tests.as_ref().map_err(Clone::clone)?;
     let profiles = target.profiles.as_ref().map_err(Clone::clone)?;
     // A subsequent import into the same manifest must get a fresh set of recording ids.
-    let mut imported = crate::read_jmx(source, &original, &crate::neoload::Options::default())?;
+    let mut imported = crate::read_project(source, &original, &crate::neoload::Options::default())?;
     let stem = source
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -99,13 +99,15 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     let stem = stem.trim_matches('-');
     let kind = if crate::neoload::is_project(source) {
         "neoload"
+    } else if source.is_dir() {
+        "gatling"
     } else {
         "jmx"
     };
     let base = format!("{kind}-{}", if stem.is_empty() { "import" } else { stem });
     let imported_tests = imported.plan["tests"]
         .as_object()
-        .ok_or("the JMX has no runnable test")?;
+        .ok_or("the import has no runnable test")?;
     let namespace = (1..)
         .map(|n| {
             if n == 1 {
@@ -221,7 +223,9 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
         })
         .collect::<Vec<_>>();
     edits.insert(target.add_import(&imports.join("\n")));
-    edits.insert(append_members(tests, &generated_tests.members));
+    if !generated_tests.members.is_empty() {
+        edits.insert(append_members(tests, &generated_tests.members));
+    }
     add_profile(&target, &mut edits, &namespace, generated_profile)?;
     let updated = edits.apply(&original)?;
 
@@ -272,7 +276,7 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
     })();
     if let Err(error) = finish {
         written.undo();
-        return Err(format!("the JMX was not added: {error}").into());
+        return Err(format!("the import was not added: {error}").into());
     }
     if let Err(error) = bt_plan::editor_support::enable_for_plan(&config_path) {
         imported.report.record(

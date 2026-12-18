@@ -15,7 +15,7 @@
   import { compactLiveTicks, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
   import { rawSamples, type RawSamples } from "./lib/raw-samples";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
-  import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { nameError, renamedPath } from "./lib/file-actions";
@@ -83,6 +83,7 @@
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
   import HarWizard from "./lib/HarWizard.svelte";
+  import { reportPrompt, k6Prompt, type K6Import, type ReportImport } from "./lib/import-chat";
   import ImportReport from "./lib/ImportReport.svelte";
   import CorrelationRules from "./lib/CorrelationRules.svelte";
   import ExportPack from "./lib/ExportPack.svelte";
@@ -1310,10 +1311,40 @@
   let notes = $state<string[]>([]);
   /** The heading of the notes sheet: after an import, or after unpacking a pack. */
   let notesTitle = $state("Import finished");
+  let k6Result = $state<K6Import | null>(null);
+  const k6Draft = $derived(k6Result ? k6Prompt(k6Result) : null);
+  let draftingImport = $state(false);
+  let draftError = $state("");
+  function dismissNotes() {
+    notes = [];
+    notesTitle = "Import finished";
+    k6Result = null;
+    draftError = "";
+  }
+
+  async function finishImport(project: string, prompt: string) {
+    if (draftingImport) return;
+    draftingImport = true;
+    draftError = "";
+    try {
+      if (plan !== project) throw new Error("Open the imported project to finish this migration.");
+      section = "design";
+      chatOpen.design = true;
+      await tick();
+      if (plan !== project || !(await assistant?.importDraft(project, prompt))) {
+        throw new Error("Chat could not open a draft. Wait for Chat to load and try again.");
+      }
+      if (plan !== project) return;
+      jmxOpen = false;
+      dismissNotes();
+    } catch (error) {
+      draftError = errorText(error);
+    } finally { draftingImport = false; }
+  }
   /** A packed project (.btz) to unpack and open. */
   let packToOpen = $state<string | null>(null);
   // The report of the JMX opened last, and whether its sheet is showing.
-  let jmx = $state<(JmxImported & { source: string }) | null>(null);
+  let jmx = $state<ReportImport | null>(null);
   let jmxOpen = $state(false);
   let exportOpen = $state(false);
   let singleFileOpen = $state(false);
@@ -1905,6 +1936,7 @@
   async function openJmx(source: string) {
     if (!api || opening || jmxImport?.phase === "converting") return;
     const manifest = plan ?? undefined;
+    const previousTests = new Set(manifest ? checked.tests.map(([id]) => id) : []);
     const converted = await importJmxFile(source, {
       convert: async (file) => {
         opening = true;
@@ -1937,7 +1969,9 @@
     });
     if (converted) {
       await offerStarterRemoval();
-      jmx = { ...converted, source };
+      draftError = "";
+      const tests = checked.tests.map(([id]) => id).filter(id => !previousTests.has(id));
+      jmx = { ...converted, source, tests };
       translations = {};
       jmxOpen = true;
     }
@@ -1967,10 +2001,10 @@
     finally { offer.done(); }
   }
 
-  async function importJmx(neoload = false) {
+  async function importJmx(kind: "jmx" | "neoload" | "gatling" = "jmx") {
     let picked: string | null | undefined;
     try {
-      picked = await (neoload ? api?.pickNeoLoad() : api?.pickJmx());
+      picked = await (kind === "gatling" ? api?.pickFolder(undefined, "Choose Gatling project") : kind === "neoload" ? api?.pickNeoLoad() : api?.pickJmx());
     } catch (error) {
       jmxImport = { phase: "failed", source: "", error: `The file dialog failed: ${errorText(error)}` };
       return;
@@ -3259,13 +3293,14 @@
     ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
-    { id: "import-har", title: "Import…", hint: "HAR, JMX, NeoLoad, k6, Playwright, OpenAPI, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
+    { id: "import-har", title: "Import…", hint: "HAR, JMX, NeoLoad, Gatling, k6, Playwright, OpenAPI, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = "import") },
     { id: "import-jmx", title: "Import JMX…", hint: plan ? "add it to the open project" : "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: () => importJmx() },
-    { id: "import-neoload", title: "Import NeoLoad project…", hint: plan ? "add it to the open project" : "convert it to a plan beside the project", run: () => importJmx(true) },
+    { id: "import-neoload", title: "Import NeoLoad project…", hint: plan ? "add it to the open project" : "convert it to a plan beside the project", run: () => importJmx("neoload") },
+    { id: "import-gatling", title: "Import Gatling project…", hint: plan ? "add it to the open project" : "convert a project folder beside the original", run: () => importJmx("gatling") },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
     ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "save-as", title: "Save as…", hint: "the project in another folder, with or without its results; Studio continues there", keys: `${mod}⇧S`, run: saveAs }, { id: "close-project", title: "Close project", run: closeProject }, { id: "export-pack", title: "Export pack…", hint: "the project as one .btz archive, with or without its data files and its results", run: () => (exportOpen = true) }, { id: "export-single-file", title: "Export single file…", hint: "chosen flows as one .ts plan, with a profile and their tests", run: () => (singleFileOpen = true) }] : []),
-    ...(jmx ? [{ id: "jmx-report", title: "Show JMX import report", hint: jmx.summary, run: () => (jmxOpen = true) }] : []),
+    ...(jmx ? [{ id: "jmx-report", title: "Show import report", hint: jmx.summary, run: () => (jmxOpen = true) }] : []),
     ...scriptMarkers.flatMap((m) => agents.map((agent) => ({ id: `translate-${m.line}-${agent}`, title: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, hint: `imported script · line ${m.line} · ${m.script}`, run: () => void translateHere(m, agent) }))),
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
@@ -3758,7 +3793,8 @@
     flows={checked.outline.filter((n) => n.kind === "flow").map((n) => n.detail)}
     beforeImport={async () => !dirty || !!(await save())}
     onClose={closeImport}
-    onImported={async (imported, importNotes, functions) => {
+    onImported={async (imported, importNotes, details) => {
+      const functions = details && "file" in details ? details : null;
       closeImport();
       // A new flow of the open project (a module its breaktest.config.ts imports): read the
       // project again and show the flow.
@@ -3771,9 +3807,12 @@
         await openPath(imported);
       }
       await collapseFlows();
-      notes = importNotes;
       // Request functions (an OpenAPI document) bring no flow or profile: the starter's stay.
       if (!functions) await offerStarterRemoval();
+      draftError = "";
+      k6Result = details && "k6" in details && details.project === plan && importNotes.length
+        ? { source: details.k6, project: details.project, tests: details.tests, module: imported, notes: importNotes } : null;
+      notes = importNotes;
     }}
   />
 {/if}
@@ -3839,7 +3878,10 @@
     onGo={goToNote}
     onTranslate={translateEntries}
     onTranslateAll={translateImportInChat}
-    onClose={() => (jmxOpen = false)}
+    onFinishImport={() => jmx && finishImport(jmx.path, reportPrompt(jmx))}
+    drafting={draftingImport}
+    {draftError}
+    onClose={() => { jmxOpen = false; draftError = ""; }}
   />
 {/if}
 
@@ -3885,7 +3927,14 @@
       <ul class="notes">
         {#each notes as note}<li>{note}</li>{/each}
       </ul>
-      <button class="primary" onclick={() => { notes = []; notesTitle = "Import finished"; }}>OK</button>
+      {#if draftError}<p class="bad" role="alert">{draftError}</p>{/if}
+      <div class="sheet-actions import-actions">
+        {#if k6Result && k6Draft}
+          <button onclick={() => k6Result && k6Draft && finishImport(k6Result.project, k6Draft)} disabled={!chatAgents.length || draftingImport}
+            title={chatAgents.length ? "Review the generated prompt in Chat before sending" : "Connect a coding agent to use Chat"}>Ask Chat to finish import</button>
+        {/if}
+        <button class="primary" onclick={dismissNotes}>OK</button>
+      </div>
     </div>
   </div>
 {/if}
@@ -4207,7 +4256,7 @@
   .starter-offer { width: min(460px, calc(100vw - 48px)); }
   .starter-offer p { margin: 0 0 12px; font-size: 12.5px; }
   .starter-item { display: flex; gap: 8px; align-items: baseline; margin: 0 0 8px; font-size: 13px; }
-  .starter-offer .sheet-actions { gap: 8px; }
+  .starter-offer .sheet-actions, .import-actions { gap: 8px; }
 
   dl {
     display: grid;

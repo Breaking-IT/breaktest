@@ -9,6 +9,7 @@
   import chromeIcon from "../assets/import/chrome.png";
   import edgeIcon from "../assets/import/edge.png";
   import firefoxIcon from "../assets/import/firefox.png";
+  import gatlingIcon from "../assets/import/gatling.png";
   import k6Icon from "../assets/import/k6.svg";
   import jmeterIcon from "../assets/import/jmeter.png";
   import neoloadIcon from "../assets/import/neoload.png";
@@ -39,9 +40,8 @@
     /** Opens a packed project as a project of its own (unpacked), when no project is open. */
     onPack?: (source: string) => void;
     onClose: () => void;
-    /** `functions`: the import added request functions, not a flow; `file` is their first
-     *  module in the open project, or null for a new project. */
-    onImported: (path: string, notes: string[], functions?: { file: string | null }) => void;
+    /** OpenAPI identifies the first request module. k6 supplies the source and imported tests for Chat. */
+    onImported: (path: string, notes: string[], details?: { file: string | null } | { k6: string; project: string; tests: string[] }) => void;
   } = $props();
   const projectRoot = $derived(project ? project.replace(/[\\/][^\\/]*$/, "") : null);
   let flowId = $state("");
@@ -173,7 +173,7 @@
     if (step === 4) await propose();
   }
 
-  let source = $state<"har" | "jmx" | "neoload" | "k6" | "playwright" | "openapi" | "btz" | "curl" | "record">("har");
+  let source = $state<"har" | "jmx" | "neoload" | "gatling" | "k6" | "playwright" | "openapi" | "btz" | "curl" | "record">("har");
 
   let k6Path = $state("");
   async function chooseK6() {
@@ -192,8 +192,9 @@
     try {
       if (!k6Project) return;
       if (beforeImport && !(await beforeImport())) return;
-      const result = await api.k6Import(k6Path, k6Project);
-      onImported(result.path, result.notes);
+      const source = k6Path, project = k6Project;
+      const result = await api.k6Import(source, project);
+      onImported(result.path, result.notes, { k6: source, project, tests: result.tests });
     } catch (error) { problem = String(error); }
     finally { busy = false; }
   }
@@ -269,9 +270,9 @@
     } catch (error) { problem = String(error); }
   }
 
-  async function chooseNeoLoad() {
+  async function chooseProject(kind: "neoload" | "gatling") {
     try {
-      const file = await api.pickNeoLoad();
+      const file = kind === "gatling" ? await api.pickFolder(undefined, "Choose Gatling project") : await api.pickNeoLoad();
       if (file) { onClose(); await onJmx(file); }
     } catch (error) { problem = String(error); }
   }
@@ -528,6 +529,7 @@
           <button role="tab" disabled={busy} class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
           <button role="tab" class:on={source === "jmx"} aria-selected={source === "jmx"} onclick={() => ((source = "jmx"), (problem = ""))} disabled={busy || !!recordingAt}><img src={jmeterIcon} alt="" width="18" height="18" /> Import JMX</button>
           <button role="tab" class:on={source === "neoload"} aria-selected={source === "neoload"} onclick={() => ((source = "neoload"), (problem = ""))} disabled={busy || !!recordingAt}><img src={neoloadIcon} alt="" width="18" height="18" /> NeoLoad project</button>
+          <button role="tab" class:on={source === "gatling"} aria-selected={source === "gatling"} onclick={() => ((source = "gatling"), (problem = ""))} disabled={busy || !!recordingAt}><img src={gatlingIcon} alt="" width="18" height="18" /> Gatling project</button>
           <button role="tab" class:on={source === "k6"} aria-selected={source === "k6"} onclick={() => ((source = "k6"), (problem = ""))} disabled={busy || !!recordingAt}><img src={k6Icon} alt="" width="18" height="18" /> k6 script</button>
           <button role="tab" class:on={source === "playwright"} aria-selected={source === "playwright"} onclick={() => ((source = "playwright"), (problem = ""))} disabled={busy || !!recordingAt}><img src={playwrightIcon} alt="" width="18" height="18" /> Playwright test</button>
           <button role="tab" class:on={source === "openapi"} aria-selected={source === "openapi"} onclick={() => ((source = "openapi"), (problem = ""))} disabled={busy || !!recordingAt}><img src={openapiIcon} alt="" width="18" height="18" /> OpenAPI</button>
@@ -572,6 +574,9 @@
         <p class="dim small">Steps become transactions; <span class="mono">expect</span> stays as written (bt has Playwright's). What cannot be converted is marked <span class="mono">TODO(bt import)</span> in the flow. For a whole Playwright folder with its configuration and page objects, use <span class="mono">bt import-playwright</span>.</p>
       {:else if step === 1 && source === "jmx"}
         <p>{project ? "Add the JMeter plan to the open project." : "Convert a JMeter plan into a BreakTest project."}</p>
+      {:else if step === 1 && source === "gatling"}
+        <p>Choose a Gatling project folder to {project ? "add flows to this project" : "create a BreakTest project beside it"}. Studio reads Scala, Java and Kotlin sources without running them.</p>
+        <p>Scenarios become flows and setups become tests. Review the report for custom actions and workload settings.</p>
       {:else if step === 1 && source === "neoload"}
         <p>{project ? "Add the User Paths of a NeoLoad project, as a .zip export or its .nlp file, to the open project as flows." : "Convert the User Paths of a NeoLoad project, as a .zip export or its .nlp file, into flows of a BreakTest project beside it."}</p>
       {:else if step === 1 && source === "openapi"}
@@ -782,8 +787,8 @@
         <button class="primary" onclick={importPlaywright} disabled={busy || !k6Project || (!playwrightPath && !playwrightText.trim())}>{busy ? "Importing…" : "Import into project"}</button>
       {:else if source === "jmx"}
         <button class="primary" onclick={chooseJmx}>Choose JMX file…</button>
-      {:else if source === "neoload"}
-        <button class="primary" onclick={chooseNeoLoad}>Choose NeoLoad project…</button>
+      {:else if source === "neoload" || source === "gatling"}
+        <button class="primary" onclick={() => chooseProject(source === "gatling" ? "gatling" : "neoload")}>Choose {source === "gatling" ? "Gatling" : "NeoLoad"} project…</button>
       {:else if source === "btz"}
         <button class="primary" onclick={choosePack} disabled={busy}>{busy ? "Importing…" : project ? "Choose pack…" : "Choose pack to open…"}</button>
       {:else if source === "openapi"}

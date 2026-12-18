@@ -127,6 +127,7 @@ browserless.
 | `bt import-har <file.har>` | Creates a TypeScript project (`breaktest.config.ts` and the flow `flows/<id>.ts`) from a browser or recorder HAR file. `--info` lists its hosts; `--into <project>` adds it as a new flow of an existing project |
 | `bt import-curl '<curl …>'` | Creates a project from curl commands ("Copy as cURL"), laid out as a HAR import; `--into <project>` adds them as a new flow |
 | `bt import-jmx <plan.jmx>` | Creates a project from a JMeter or BreakTest test plan; the report lists what needs review |
+| `bt import-gatling <folder>` | Reads Scala, Java and Kotlin sources offline. Use `--dry-run --report` to preview the conversion. See the [BenchMart example](examples/gatling-benchmart/README.md) |
 | `bt import-neoload <project>` | Creates a project from a NeoLoad project (its `.nlp`, its folder or a ZIP): each User Path becomes a flow. `--list` shows the User Paths, `--user-path <uid>` picks them, `--project-name` picks one project of a ZIP that holds several; the report lists what needs review |
 | `bt import-k6 <script.js>` | Converts a bounded subset of k6, and k6 browser scripts into browser flows; unsupported semantics are diagnosed (TODOs in the output for browser scripts), not guessed |
 | `bt import-playwright <spec or folder>` | Converts Playwright tests (a spec, a folder, or its `playwright.config.ts`) into browser flows: steps become transactions, `expect` stays (bt has Playwright's `expect`), the configuration's projects become profiles and tests; what is not converted is a TODO in the output and the report |
@@ -172,6 +173,11 @@ coding agent.
 ```bash
 cd apps/studio && pnpm install && pnpm tauri dev    # the desktop app (needs Node and pnpm)
 ```
+
+After a Gatling, JMeter, NeoLoad or k6 import with outstanding findings, choose
+**Ask Chat to finish import** in the report or notes. Studio drafts a message with the source
+path, generated project files, imported tests and outstanding work. Review it before sending.
+The draft asks the agent to compare the migration with the original and check it offline.
 
 A stand-alone app: `pnpm tauri build --bundles app` (a plain `cargo build` of the Studio
 loads the interface from the dev server and shows a blank window without it). Studio has no

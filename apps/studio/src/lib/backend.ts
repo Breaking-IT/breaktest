@@ -233,7 +233,7 @@ export type StoredRules = { path: string; data: unknown; error?: string | null }
 export type RuleSet = { builtin: unknown; user: StoredRules; project: StoredRules | null };
 /** One element of a JMX import that needs a look: names from the test plan down to it. */
 export type ImportNote = { path: string; element: string; reason: string };
-export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[]; correlations?: string[]; manual: ManualNote[] };
+export type ImportReport = { sourceFormat?: string; requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[]; correlations?: string[]; manual: ManualNote[] };
 /** A script the import saved beside the plan; `file` is the original source, `element` and
  * `name` the first JMeter element that carried it. */
 export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string; element?: string; name?: string };
@@ -318,7 +318,7 @@ export interface Backend {
   chooseDataFile(): Promise<{ name: string; text: string } | null>;
   pickHar(): Promise<string | null>;
   pickK6(): Promise<string | null>;
-  k6Import(path: string, manifest: string): Promise<{ path: string; notes: string[] }>;
+  k6Import(path: string, manifest: string): Promise<{ path: string; notes: string[]; tests: string[] }>;
   pickPlaywright(): Promise<string | null>;
   /** A Playwright test, as a file (`path`) or pasted (`text`), as flows of the open project. */
   playwrightImport(source: { path?: string; text?: string }, manifest: string): Promise<{ path: string; notes: string[] }>;

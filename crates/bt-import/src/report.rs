@@ -57,6 +57,8 @@ pub struct Script {
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_format: Option<&'static str>,
     /// Requests written to the plan.
     pub requests: usize,
     pub flows: usize,
@@ -109,6 +111,15 @@ impl Report {
 
     /// One line for a person.
     pub fn summary(&self) -> String {
+        if self.source_format == Some("gatling") {
+            return format!(
+                "{} requests in {} flows, {} to review, {} unsupported",
+                self.requests,
+                self.flows,
+                self.review.len(),
+                self.unsupported.len()
+            );
+        }
         let total = |pick: fn(&Tally) -> usize| self.elements.values().map(pick).sum::<usize>();
         format!(
             "{} requests in {} flows; elements: {} converted, {} to review, {} not converted yet, {} unsupported, {} ignored, {} disabled; {} scripts to translate; {} JMeter function uses",
