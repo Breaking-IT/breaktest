@@ -51,7 +51,7 @@ const SECRET_EXTENSIONS: &[&str] = &[
     "pem", "key", "crt", "cer", "der", "p12", "pfx", "jks", "keystore", "p8", "pk8",
 ];
 
-pub(crate) fn looks_secret(relative: &str, bytes: &[u8]) -> bool {
+pub fn looks_secret(relative: &str, bytes: &[u8]) -> bool {
     let extension = Path::new(relative)
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());

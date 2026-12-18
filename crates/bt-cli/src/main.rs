@@ -5,7 +5,8 @@ mod project;
 
 use clap::{Parser, Subcommand};
 use commands::{
-    Format, agent, browser, check, control, execute, import, list, pack, record, results, starter,
+    Format, agent, browser, check, cloud, control, execute, import, list, pack, record, results,
+    starter,
 };
 use std::process::ExitCode;
 
@@ -55,6 +56,8 @@ enum Command {
     Validate(execute::Validate),
     /// Run the test named by `--test` and print the results.
     Run(execute::Run),
+    /// List, inspect, download or publish BreakTest Cloud scenarios.
+    Cloud(cloud::Cloud),
     /// Discover and control running local load tests.
     Control(control::Control),
     /// The browser of browser flows: `install` it, check its `status`, or `serve` it to
@@ -130,6 +133,7 @@ fn main() -> ExitCode {
         Command::CheckServer(command) => command.run(),
         Command::List(command) => command.run(format),
         Command::Validate(command) => command.run(format),
+        Command::Cloud(command) => command.run(),
         Command::Control(command) => command.run(format),
         Command::Run(command) => command.run(format),
         Command::Browser(command) => command.run(format),

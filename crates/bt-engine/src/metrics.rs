@@ -1216,6 +1216,8 @@ pub struct Summary {
     pub startup_phases: Vec<(&'static str, Duration)>,
     /// What was written to BreakTest DB, or why that failed.
     pub written: Option<Result<bt_sink::Written, String>>,
+    /// Optional Cloud delivery. Never changes the local threshold verdict.
+    pub mirror: Option<Result<bt_sink::Written, String>>,
     pub csv_written: Option<Result<u64, String>>,
     /// Why the run ended before its time: a worker or virtual user failed. The results are
     /// what was measured until then.
@@ -1619,6 +1621,7 @@ mod timing_tests {
             time_to_first_byte: None,
             startup_phases: vec![],
             written: None,
+            mirror: None,
             csv_written: None,
             failure: None,
             browser_resources: None,

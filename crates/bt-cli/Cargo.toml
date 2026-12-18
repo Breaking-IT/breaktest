@@ -31,6 +31,7 @@ hex.workspace = true
 tempfile.workspace = true
 # `bt browser install`: the playwright-core download, its checksum and unpacking.
 ureq.workspace = true
+url.workspace = true
 sha2.workspace = true
 base64 = "0.22"
 flate2.workspace = true

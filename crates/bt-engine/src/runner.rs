@@ -684,12 +684,27 @@ pub fn run_controlled(
         stop: stop.clone(),
     };
     let mut opened: Vec<(Role, Box<dyn RunSink>)> = Vec::new();
+    let mut mirror = None;
     let mut wants = Wants::default();
     for (sink, &role) in options.sinks.iter().zip(&roles) {
-        if options.validate && matches!(role, Role::Database { .. }) {
+        if options.validate && matches!(role, Role::Database { .. } | Role::Mirror) {
             continue;
         }
-        opened.push((role, sink.start(&run_info).map_err(EngineError::Sink)?));
+        if role == Role::Mirror {
+            let independent = RunInfo {
+                stop: Arc::new(AtomicBool::new(false)),
+                ..run_info
+            };
+            match sink.start(&independent) {
+                Ok(started) => opened.push((role, started)),
+                Err(reason) => {
+                    mirror = Some(Err(reason));
+                    continue;
+                }
+            }
+        } else {
+            opened.push((role, sink.start(&run_info).map_err(EngineError::Sink)?));
+        }
         let more = sink.wants();
         wants.error_details |= more.error_details;
         wants.response_bodies |= more.response_bodies;
@@ -699,7 +714,7 @@ pub fn run_controlled(
     let vu_origin = Instant::now();
     let vu_wall = std::time::SystemTime::now();
     for (role, sink) in &opened {
-        if matches!(role, Role::Database { .. }) {
+        if matches!(role, Role::Database { .. } | Role::Mirror) {
             sink.users(bt_sink::Users {
                 at: vu_wall,
                 active: 0,
@@ -710,7 +725,7 @@ pub fn run_controlled(
     }
     let counts_users = opened
         .iter()
-        .any(|(role, _)| matches!(role, Role::Database { .. }));
+        .any(|(role, _)| matches!(role, Role::Database { .. } | Role::Mirror));
     let sinks = Arc::new(opened);
     let worker_sinks = |index: usize| -> Vec<Box<dyn WorkerSink>> {
         sinks.iter().map(|(_, sink)| sink.worker(index)).collect()
@@ -1144,6 +1159,7 @@ pub fn run_controlled(
             for (role, sink) in sinks {
                 let outcome = sink.finish();
                 match role {
+                    Role::Mirror => mirror = Some(outcome),
                     Role::Database { .. } => written = Some(outcome),
                     Role::Csv { .. } => csv_written = Some(outcome.map(|w| w.rows)),
                 }
@@ -1192,6 +1208,7 @@ pub fn run_controlled(
         metrics_precision: precision,
         max_users: progress.max_users.load(Ordering::Relaxed),
         written,
+        mirror,
         csv_written,
         failure,
         entries,

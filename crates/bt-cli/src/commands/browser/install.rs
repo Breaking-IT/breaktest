@@ -612,6 +612,7 @@ fn find_node(
         },
     };
     let output = std::process::Command::new(&path)
+        .env_remove("BT_CLOUD_TOKEN")
         .arg("--version")
         .stdin(std::process::Stdio::null())
         .output()

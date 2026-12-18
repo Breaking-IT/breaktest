@@ -276,6 +276,7 @@ fn spawn(
     });
     let mut command = Command::new(&launch.node);
     command
+        .env_remove("BT_CLOUD_TOKEN")
         .arg("-e")
         .arg(LAUNCHER)
         .arg(config.to_string())
