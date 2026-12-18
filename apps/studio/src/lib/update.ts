@@ -32,7 +32,7 @@ export const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
 export const AUTO_KEY = "bt-update-auto";
 export const OFFERED_KEY = "bt-update-offered";
 export const DOWNLOAD_PAGE = "https://breaktest.io/download";
-export const CHANGES_PAGE = "https://breaktest.io/changes";
+export const CHANGES_PAGE = "https://github.com/Breaking-IT/breaktest/releases";
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 export const automatic = (store: Store) => store.getItem(AUTO_KEY) !== "0";

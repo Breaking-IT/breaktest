@@ -6,7 +6,7 @@
  * its start: `updated`, `cancelled` (the UAC prompt declined), `install-failed` (the setup's
  * exit code) and `not-installed` (the setup said it did, but the old version runs). Without the
  * parameter the preview has no updates. */
-import type { UpdateCheck, UpdateEvent, UpdateReport } from "./update.ts";
+import { CHANGES_PAGE, DOWNLOAD_PAGE, type UpdateCheck, type UpdateEvent, type UpdateReport } from "./update.ts";
 
 export const UPDATE = new URLSearchParams(globalThis.location?.search ?? "").get("update");
 
@@ -57,7 +57,7 @@ export function mockUpdate(scenario: string) {
       finish = null;
       ended?.({ type: "done", ok: false, cancelled: true });
     },
-    updateOpenPage: async (page: "download" | "changes") => { globalThis.open?.(page === "download" ? "https://breaktest.io/download" : "https://breaktest.io/changes", "_blank"); },
+    updateOpenPage: async (page: "download" | "changes") => { globalThis.open?.(page === "download" ? DOWNLOAD_PAGE : CHANGES_PAGE, "_blank"); },
     updateReported: async (): Promise<UpdateReport | null> => { const told = report; report = null; return told; },
   };
 }
