@@ -102,11 +102,13 @@ fn script_elements_and_other_jmeter_controls_become_typescript_that_checks_clean
     );
 
     // What TypeScript can say exactly is written as such.
-    assert!(source.contains("const customersRows = csv(\"data/customers.csv\", { variables: [\"email\", \"plan\"], header: true });"), "{source}");
     assert!(
-        source.contains("    Object.assign(vu.vars, customersRows.next(vu));"),
+        source.contains(
+            r#"files: [{ file: "data/customers.csv", header: true, variables: ["email", "plan"] }]"#
+        ),
         "{source}"
     );
+    assert!(!source.contains("customersRows"), "{source}");
     assert!(out.join("data/customers.csv").is_file());
     assert!(
         source.contains("        const value = last === undefined || last + 1 > 3 ? 1 : last + 1;"),

@@ -161,7 +161,7 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
     let after = std::fs::read_to_string(&config).unwrap();
     let expected = STARTER
         .replace("from \"breaktest\";\n", "from \"breaktest\";\nimport { recordedShop } from \"./flows/recorded-shop\";\n")
-        .replace("http: { baseUrl: \"http://localhost\" } }", "http: { baseUrl: \"http://localhost\" }, variables: { thinkMin: \"5s\", thinkMax: \"25s\" } }");
+        .replace("http: { baseUrl: \"http://localhost\" } }", "http: { baseUrl: \"http://localhost\" }, variables: {\n        thinkMin: \"5s\",\n        thinkMax: \"25s\",\n    } }");
     assert_eq!(
         after, expected,
         "only the import and the variables are added, no test; comments stay"

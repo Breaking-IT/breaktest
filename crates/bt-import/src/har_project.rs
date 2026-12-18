@@ -196,6 +196,7 @@ fn record(
     source: Source,
     store: &Path,
     used: impl IntoIterator<Item = String>,
+    new_profile: bool,
 ) -> Result<Recording, Error> {
     let (har, converted, source, origin) = match source {
         Source::Har { path, mut options } => {
@@ -232,7 +233,10 @@ fn record(
             "curl commands".to_owned(),
         ),
     };
-    let plan = converted.plan.clone();
+    let mut plan = converted.plan.clone();
+    if new_profile {
+        crate::promote_csv(&mut plan, "recorded", "/steps/0/transaction/steps");
+    }
     let flows = plan["flows"]
         .as_object()
         .ok_or("the converted recording has no flow")?;

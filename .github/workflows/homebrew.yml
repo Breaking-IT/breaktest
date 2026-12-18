@@ -1,0 +1,25 @@
+name: Update Homebrew
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # GITHUB_TOKEN only has access to this repository. Grant Actions write
+      # exclusively on Breaking-IT/homebrew-tap to the dispatch token.
+      - name: Trigger the tap's stable release sync
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_DISPATCH_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Set HOMEBREW_TAP_DISPATCH_TOKEN with Actions write on Breaking-IT/homebrew-tap."
+            exit 1
+          fi
+          gh workflow run sync.yml --repo Breaking-IT/homebrew-tap --ref main

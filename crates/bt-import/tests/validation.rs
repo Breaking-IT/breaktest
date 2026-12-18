@@ -525,6 +525,49 @@ fn the_har_converts_into_transactions_waves_comments_and_inputs() {
 }
 
 #[test]
+fn a_new_recording_uses_profile_data_and_keeps_dynamic_addresses() {
+    let dir = bt_test_support::TestDir::new("recording-profile-data");
+    let path = dir.join("shop.har");
+    let samples = vec![
+        json!({"type": "flow", "name": "Shop"}),
+        json!({"type": "inputs", "source": "data", "file": "data/users.csv", "options": {"header": true, "sharing": "user"}, "values": {"user": "alice01"}, "startMs": 11.0, "transactionId": "t1", "flowId": "shop", "flowName": "Shop"}),
+        request(
+            "GET",
+            "http://shop.test/1700000000123/app.deadbeef.js?user=alice01",
+            20.0,
+            30.0,
+            inside("t1", "Open", 10.0),
+        ),
+        transaction("t1", "Open", 10.0, 30.0, None),
+    ];
+    std::fs::write(&path, validation::har(&samples, None).unwrap().to_string()).unwrap();
+    let source = bt_import::har_project::Source::Har {
+        path: &path,
+        options: options(),
+    };
+    let folder = dir.join("project");
+    let imported = bt_import::har_project::create(source, &folder, "shop").unwrap();
+    let module = std::fs::read_to_string(imported.path).unwrap();
+    let config = std::fs::read_to_string(folder.join("breaktest.config.ts")).unwrap();
+    assert!(
+        config.contains("data/users.csv") && config.contains(r#"sharing: "perUser""#),
+        "{config}"
+    );
+    assert!(
+        module.contains("vu.vars.user") && !module.contains("csv("),
+        "{module}"
+    );
+    assert!(
+        module.contains("/1700000000123/app.deadbeef.js"),
+        "{module}"
+    );
+    assert!(
+        module.contains(r#"name: "/{ts}/app.{hash}.js""#),
+        "{module}"
+    );
+}
+
+#[test]
 fn a_validation_imports_into_its_project_as_a_typescript_flow() {
     let dir = bt_test_support::TestDir::new("import-validation");
     let config = dir.join("breaktest.config.ts");

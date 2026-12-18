@@ -104,7 +104,7 @@ impl Lit {
     }
 
     /// A whole number of at least `min`.
-    fn count(&self, min: f64) -> Option<u64> {
+    pub(super) fn count(&self, min: f64) -> Option<u64> {
         self.num()
             .filter(|n| n.fract() == 0.0 && *n >= min && *n < 1e12)
             .map(|n| n as u64)

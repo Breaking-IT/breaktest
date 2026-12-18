@@ -307,7 +307,7 @@ impl Converter<'_> {
         let mut notes: Vec<String> = Vec::new();
         let mut request = scope.request_settings.clone();
         transport(element, &mut request, &mut notes);
-        request.insert("name".into(), json!(text(&element.name)));
+
         // Removed again after correlation (`correlate::recorded`).
         let exchange = element.text("BreakTest.recording.exchangeId").trim();
         if !exchange.is_empty() {
@@ -331,6 +331,15 @@ impl Converter<'_> {
             }
         };
         let raw_path = element.text("HTTPSampler.path").trim().to_owned();
+        // A sampler named after its address should aggregate across recordings. Keep
+        // descriptive sampler labels (including deliberate JMeter expressions) intact.
+        let label = text(&element.name);
+        let name = if label.is_empty() || element.name.trim() == raw_path {
+            bt_plan::request_name::request_name(&text(&raw_path)).name
+        } else {
+            label
+        };
+        request.insert("name".into(), json!(name));
         let own_origin = origin(
             &pick(element.text("HTTPSampler.protocol"), &scope.http.protocol),
             &pick(element.text("HTTPSampler.domain"), &scope.http.domain),

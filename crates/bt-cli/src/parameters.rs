@@ -1,6 +1,25 @@
 //! `--param` and `--param-file`, `--secret` and `--secret-file`: a JSON name/value mapping
 //! with NAME=VALUE overrides.
 use std::{collections::HashMap, path::Path};
+
+/// Inputs for evaluating a project, without runtime secret bindings.
+pub fn configuration(
+    file: Option<&Path>,
+    overrides: &[String],
+) -> Result<HashMap<String, String>, String> {
+    let inputs = load(file, overrides)?;
+    if inputs
+        .keys()
+        .any(|key| key.starts_with(bt_check::SECRET_PREFIX))
+    {
+        return Err(
+            "reserved parameter prefix; supply runtime credentials with --secret or --secret-file"
+                .into(),
+        );
+    }
+    Ok(inputs)
+}
+
 pub fn load(file: Option<&Path>, overrides: &[String]) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
     if let Some(file) = file {

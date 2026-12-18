@@ -4,6 +4,7 @@ pub mod browser;
 mod headers;
 mod options;
 mod requests;
+mod workloads;
 use oxc_allocator::Allocator;
 use oxc_ast::{
     AstKind,
@@ -17,6 +18,8 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug)]
 pub struct Converted {
     pub source: String,
+    /// Separate entry point for a project import. `source` is then the flow module.
+    pub config: Option<String>,
     /// What to review, one line each: the report's findings as text.
     pub notes: Vec<String>,
     /// The import report of a browser script: per construct, converted with a note, not
@@ -26,9 +29,7 @@ pub struct Converted {
     /// Type annotations the conversion added for TypeScript (browser scripts).
     pub annotations: usize,
 }
-/// Convert a script to a standalone project without replacing an existing file. `out` is the
-/// project file, or a folder (a path without the `.ts` extension) that gets its
-/// `breaktest.config.ts`, made when it does not exist. Returns the file written.
+/// Write a configuration and its sibling flows/<script>.ts without replacing either.
 pub fn convert_file(
     script: &std::path::Path,
     out: &std::path::Path,
@@ -41,28 +42,44 @@ pub fn convert_file_with_traces(
     out: &std::path::Path,
     ask: crate::TracePrompt,
 ) -> Result<(std::path::PathBuf, Converted), String> {
-    use std::io::Write;
     let source =
         std::fs::read_to_string(script).map_err(|e| format!("{}: {e}", script.display()))?;
-    let mut converted = convert(&source).map_err(|errors| errors.join("\n"))?;
-    crate::traces::apply(&mut converted.source, &Default::default(), ask)?;
-    let out = if out.extension().is_some_and(|e| e == "ts") {
+    let entry = if out.extension().is_some_and(|e| e == "ts") {
         out.to_owned()
     } else {
-        std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
         out.join(bt_plan::typescript::MANIFEST)
     };
-    let parent = out
+    let folder = entry
         .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(std::path::Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|e| format!("{}: {e}", parent.display()))?;
-    file.write_all(converted.source.as_bytes())
-        .map_err(|e| format!("{}: {e}", out.display()))?;
-    file.persist_noclobber(&out)
-        .map_err(|e| format!("{}: {}", out.display(), e.error))?;
-    Ok((out, converted))
+        .unwrap_or(std::path::Path::new("."))
+        .join("flows");
+    if folder.is_symlink() {
+        return Err(format!("{} is a symbolic link", folder.display()));
+    }
+    let stem = crate::har_project::flow_id_from(
+        script
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("script"),
+    );
+    let taken = source
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+        .map(str::to_owned)
+        .collect();
+    let export = bt_codegen::identifier("convertedFlow", &taken);
+    let mut converted =
+        convert_script(&source, &export, None, Some(&stem)).map_err(|e| e.join("\n"))?;
+    crate::traces::apply(&mut converted.source, &Default::default(), ask)?;
+    let config = converted.config.as_ref().expect("project entry");
+    crate::har_project::write_all(&[
+        (
+            folder.join(format!("{stem}.ts")),
+            converted.source.as_bytes().to_vec(),
+        ),
+        (entry.clone(), config.as_bytes().to_vec()),
+    ])
+    .map_err(|e| e.to_string())?;
+    Ok((entry, converted))
 }
 
 #[derive(Clone)]
@@ -199,7 +216,7 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 }
 pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
-    convert_script(source, "convertedFlow", None)
+    convert_script(source, "convertedFlow", None, None)
 }
 
 /// Emit a flow module and its scenario workloads for an existing Studio project.
@@ -212,7 +229,22 @@ pub fn convert_module_with_traces(
     export: &str,
     ask: crate::TracePrompt,
 ) -> Result<Converted, Vec<String>> {
-    let mut converted = convert_script(source, export, Some(export))?;
+    let mut converted = convert_script(source, export, Some(export), None)?;
+    crate::traces::apply(&mut converted.source, &Default::default(), ask).map_err(|e| vec![e])?;
+    Ok(converted)
+}
+
+/// A flow and a standalone configuration to merge into an open Studio project.
+pub fn convert_project(source: &str, export: &str) -> Result<Converted, Vec<String>> {
+    convert_project_with_traces(source, export, crate::Traceparent::default)
+}
+
+pub fn convert_project_with_traces(
+    source: &str,
+    export: &str,
+    ask: crate::TracePrompt,
+) -> Result<Converted, Vec<String>> {
+    let mut converted = convert_script(source, export, Some(export), Some(export))?;
     crate::traces::apply(&mut converted.source, &Default::default(), ask).map_err(|e| vec![e])?;
     Ok(converted)
 }
@@ -221,6 +253,7 @@ fn convert_script(
     source: &str,
     export: &str,
     module_name: Option<&str>,
+    separate: Option<&str>,
 ) -> Result<Converted, Vec<String>> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
@@ -228,7 +261,7 @@ fn convert_script(
         return Err(parsed.diagnostics.iter().map(ToString::to_string).collect());
     }
     if browser::is_browser_script(&parsed.program) {
-        return browser::convert(source, export, module_name);
+        return browser::convert(source, export, module_name, separate);
     }
     let program = allocator.alloc(parsed.program);
     let semantics = oxc_semantic::SemanticBuilder::new()
@@ -249,6 +282,12 @@ fn convert_script(
         module_bindings: HashSet::new(),
         metric_classes: vec![],
         metric_holders: HashSet::new(),
+    };
+    let scopes = semantics.scoping();
+    let mut native = if scopes.get_root_binding("options".into()).is_none() {
+        workloads::native(&options::Lit::Obj(vec![]), export)
+    } else {
+        None
     };
     for statement in &program.body {
         match statement {
@@ -324,8 +363,15 @@ fn convert_script(
                 {
                     // k6 keeps each VU's identity and iteration counter but resets its cookie jar.
                     let start = body.span.start as usize + 1;
+                    let indent = source[start..]
+                        .lines()
+                        .skip(1)
+                        .find(|line| !line.trim().is_empty())
+                        .map(|line| &line[..line.len() - line.trim_start().len()])
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("  ");
                     scan.edits
-                        .push((start, start, "\n  vu.cookies.clear();\n".into()));
+                        .push((start, start, format!("\n{indent}vu.cookies.clear();\n")));
                 }
                 let span = default.declaration.span();
                 scan.main = Some((span.start as usize, span.end as usize));
@@ -333,35 +379,49 @@ fn convert_script(
                     default.span.start as usize,
                     span.start as usize,
                     format!(
-                        "export const {export} = flow({{name: {}, onError: 'continue', newUserEachIteration: false}}, ",
+                        "export const {export} = flow({{\n  name: {},\n  onError: 'continue',\n  newUserEachIteration: false,\n}}, ",
                         bt_plan::ts_syntax::quote(module_name.unwrap_or("Imported k6"))
                     ),
                 ));
                 scan.edits
                     .push((span.end as usize, span.end as usize, ");".into()));
             }
-            Statement::ExportDeclaration(export) => {
-                let span = export.declaration.span();
-                let text = &source[span.start as usize..span.end as usize];
-                if text.starts_with("function handleSummary") {
-                    scan.edits.push((
-                        export.span.start as usize,
-                        export.span.end as usize,
-                        String::new(),
-                    ));
-                } else if text.starts_with("const options")
-                    || text.starts_with("let options")
-                    || text.starts_with("var options")
-                {
-                    scan.edits.push((
-                        export.span.start as usize,
-                        span.start as usize,
-                        String::new(),
-                    ));
-                } else {
-                    scan.errors
-                        .push("Exported helpers or module state require manual conversion".into());
+            Statement::ExportDeclaration(declaration) => {
+                let span = declaration.declaration.span();
+                let mut end = span.start;
+                match &declaration.declaration {
+                    oxc_ast::ast::Declaration::FunctionDeclaration(f)
+                        if f.id.as_ref().is_some_and(|id| id.name == "handleSummary") =>
+                    {
+                        end = declaration.span.end;
+                    }
+                    oxc_ast::ast::Declaration::VariableDeclaration(v)
+                        if v.declarations
+                            .first()
+                            .and_then(|d| d.id.get_binding_identifier())
+                            .is_some_and(|id| id.name == "options") =>
+                    {
+                        // Only remove an options binding if the flow never reads or mutates it.
+                        if let [decl] = v.declarations.as_slice()
+                            && let Some(id) = decl.id.get_binding_identifier()
+                            && let Some(init) = &decl.init
+                            && scopes
+                                .get_resolved_references(id.symbol_id.get().unwrap())
+                                .next()
+                                .is_none()
+                        {
+                            native = workloads::native(&options::Lit::read(init), export);
+                            if native.is_some() {
+                                end = declaration.span.end;
+                            }
+                        }
+                    }
+                    _ => scan
+                        .errors
+                        .push("Exported helpers or module state require manual conversion".into()),
                 }
+                scan.edits
+                    .push((declaration.span.start as usize, end as usize, String::new()));
             }
             Statement::VariableDeclaration(declaration) => {
                 for d in &declaration.declarations {
@@ -528,6 +588,25 @@ fn convert_script(
                 scan.errors.push(format!("Unsupported HTTP API {callee}"));
             }
         } else if callee == "sleep" {
+            if let [(a, b)] = args.as_slice()
+                && let Ok(seconds) = source[*a..*b].parse::<f64>()
+                && (seconds * 1000.0).is_finite()
+            {
+                scan.edits.push((
+                    *start,
+                    *end,
+                    format!(r#"await vu.sleep("{}ms")"#, seconds * 1000.0),
+                ));
+                continue;
+            }
+            if let [(a, b)] = args.as_slice()
+                && !source[*a..*b].starts_with("...")
+            {
+                scan.edits
+                    .push((*start, *a, "await vu.sleep(`${Number(".into()));
+                scan.edits.push((*b, *end, ") * 1000}ms`)".into()));
+                continue;
+            }
             scan.edits
                 .push((*start, callee_end, "await __sleep".into()));
             scan.edits
@@ -563,10 +642,44 @@ fn convert_script(
             ));
         }
     }
+    // A named environment read can use the native env() directly. Keep the
+    // object adapter only for dynamic lookups and passing __ENV around.
+    let mut direct_env = false;
+    for node in semantics.nodes().iter() {
+        let AstKind::StaticMemberExpression(member) = node.kind() else {
+            continue;
+        };
+        let oxc_ast::ast::Expression::Identifier(object) = &member.object else {
+            continue;
+        };
+        if object.name != "__ENV"
+            || !semantics.is_reference_to_global_variable(object)
+            || scopes.find_binding(node.scope_id(), "env".into()).is_some()
+            || matches!(
+                semantics.nodes().parent_kind(node.id()),
+                AstKind::AssignmentExpression(_) | AstKind::UpdateExpression(_)
+            )
+        {
+            continue;
+        }
+        let start = member.span.start as usize;
+        let end = member.span.end as usize;
+        if !scan.edits.iter().any(|(s, e, _)| *s <= start && *e >= end) {
+            direct_env = true;
+            scan.edits.push((
+                start,
+                end,
+                format!(
+                    "env({}, '')",
+                    bt_plan::ts_syntax::quote(member.property.name.as_str())
+                ),
+            ));
+        }
+    }
     let environment_edits: Vec<_> = scan
         .env
         .into_iter()
-        .filter(|(start, end, _)| !scan.edits.iter().any(|(s, e, _)| s < start && e >= end))
+        .filter(|(start, end, _)| !scan.edits.iter().any(|(s, e, _)| s <= start && e >= end))
         .map(|(s, e, v)| (s, e, v.to_string()))
         .collect();
     let header_edits: Vec<_> = headers
@@ -575,6 +688,9 @@ fn convert_script(
         .filter(|(start, end, _)| !scan.edits.iter().any(|(s, e, _)| s < start && e >= end))
         .collect();
     scan.edits.extend(header_edits);
+    let needs_env = environment_edits
+        .iter()
+        .any(|(_, _, value)| value == "__env");
     scan.edits.extend(environment_edits);
     if !scan.errors.is_empty() {
         scan.errors.sort();
@@ -595,47 +711,102 @@ fn convert_script(
         cursor = end;
     }
     out.push_str(&source[cursor..]);
-    let out = requests::lower(&out).map_err(|e| vec![e])?;
-    let mut prefix = "// @ts-nocheck — migrated JavaScript compatibility output; add application types before enabling strict checking.\nimport { flow, defineProject, env } from 'breaktest';\nconst __env = new Proxy({}, {get: (_, key) => env(String(key), '')});\n".to_owned();
+    let concurrency = native
+        .as_ref()
+        .map(|t| t.batch.to_string())
+        .unwrap_or_else(|| "(typeof options !== 'undefined' && options.batch) || 20".into());
+    let (out, batch_results) = requests::lower(&out, &concurrency).map_err(|e| vec![e])?;
+    let mut imports = vec!["flow"];
+    if separate.is_none() {
+        imports.push("defineProject");
+    }
+    if needs_env || direct_env {
+        imports.push("env");
+    }
+    let mut prefix = format!(
+        "// @ts-nocheck — migrated JavaScript compatibility output; add application types before enabling strict checking.\nimport {{ {} }} from 'breaktest';\n",
+        imports.join(", ")
+    );
     if !scan.metric_classes.is_empty() {
-        // Before the script's code, which makes its metrics as the module loads.
-        prefix.insert_str(
-            prefix.find("const __env").unwrap_or(0),
-            "import type { VU } from 'breaktest';\n",
-        );
+        prefix.push_str("import type { VU } from 'breaktest';\n");
+    }
+    if needs_env {
+        prefix.push_str("const __env = new Proxy({}, {get: (_, key) => env(String(key), '')});\n");
+    }
+    if !scan.metric_classes.is_empty() {
         prefix.push_str(&browser::metric_classes(&scan.metric_classes));
     }
-    let mut notes=vec!["Review converted workload, TLS settings and thresholds: unsupported options are rejected at configuration load rather than silently ignored".into(),"handleSummary is omitted; use BreakTest native reports".into(),"Output retains JavaScript compatibility with explicit @ts-nocheck; add application types before strict type checking".into()];
+    let mut notes = vec![
+        "Review the converted workload, TLS settings and thresholds. Unsupported options fail when the configuration loads.".into(),
+        "Output retains JavaScript compatibility with explicit @ts-nocheck. Add application types before strict type checking.".into(),
+    ];
+    if source.contains("handleSummary") {
+        notes.push("handleSummary is omitted. Use BreakTest native reports.".into());
+    }
     if !scan.metric_classes.is_empty() {
         notes.push("k6/metrics custom metrics are classes of the same name that record bt custom samples (vu.sample): a Trend's add() is a sample with the value as its time in milliseconds, named after it with k6's tags as its sub-metrics are (`name{tag:value}`); Counter, Rate and Gauge are approximated the same way (see their REVIEW(bt import) comments)".into());
     }
     if scan.calls.iter().any(|(_, _, name, _, _)| name == "check") {
         notes.push("Converted k6 checks are native BreakTest request assertions. A failed assertion counts as a failed request in BreakTest reports.".into());
     }
-    let workloads = format!("__tests(typeof options === 'undefined' ? {{}} : options,{export})");
-    let declaration = if module_name.is_some() {
-        format!(
-            "export const k6Workloads: Parameters<typeof defineProject>[0]['tests'] = {workloads};"
-        )
+    let dynamic = native.is_none();
+    let tests = native.map(|t| t.code).unwrap_or_else(|| {
+        format!("__tests(typeof options === 'undefined' ? {{}} : options, {export})")
+    });
+    let entry = format!(
+        "export default defineProject({{\n  name: 'Imported k6',\n  tests: {tests},\n}});\n"
+    );
+    let mut config = None;
+    let mut declaration = String::new();
+    if let Some(stem) = separate {
+        let options = if dynamic { ", options" } else { "" };
+        let mut text = format!(
+            "import {{ defineProject }} from 'breaktest';\nimport {{ {export}{options} }} from './flows/{stem}';\n\n{entry}"
+        );
+        if dynamic {
+            declaration.push_str("export { options };\n");
+            text.insert_str(0, "// @ts-nocheck — computed k6 options\n");
+            text.push_str(WORKLOADS);
+        }
+        config = Some(text);
     } else {
-        format!("export default defineProject({{name:'Imported k6',tests:{workloads}}});")
-    };
+        if dynamic {
+            declaration.push_str(WORKLOADS);
+        }
+        if module_name.is_some() {
+            declaration.push_str(&format!("export const k6Workloads: Parameters<typeof defineProject>[0]['tests'] = {tests};\n"));
+        } else {
+            declaration.push_str(&entry);
+        }
+    }
     let batch = out.contains("await __batch");
     let mut helpers = String::new();
     if batch || out.contains("...__params(") {
         helpers.push_str(PARAMS);
     }
-    if batch || out.contains("__response(") {
+    if batch_results || out.contains("__response(") {
         helpers.push_str(RESPONSE);
     }
     if batch {
-        helpers.push_str(BATCH);
+        let request =
+            "vu.request(method, url, {...__params(params), ...(body == null ? {} : {body})})";
+        let result = if batch_results {
+            format!("__response(await {request})")
+        } else {
+            request.to_owned()
+        };
+        helpers.push_str(
+            &BATCH
+                .replace("BATCH_RESULT", &result)
+                .replace("CONCURRENCY", &concurrency),
+        );
     }
     if out.contains("await __sleep(") {
         helpers.push_str(SLEEP);
     }
     Ok(Converted {
-        source: format!("{prefix}{out}\n{helpers}{WORKLOADS}\n{declaration}\n"),
+        source: format!("{prefix}\n{}\n{helpers}{declaration}", out.trim()),
+        config,
         notes,
         report: vec![],
         annotations: 0,
@@ -657,18 +828,14 @@ const SLEEP: &str = r#"
 function __sleep(vu,seconds){return vu.sleep(`${Number(seconds)*1000}ms`);}
 "#;
 const BATCH: &str = r#"
-async function __request(vu, method, url, body, params) {
-  const response = await vu.request(method, url, {...__params(params), ...(body == null ? {} : {body})});
-  return __response(response);
-}
 function __batch(vu, requests) {
   if (!Array.isArray(requests)) throw new Error('Named k6 batches require manual conversion');
-  const branches = requests.map(item => () => {
-    if (typeof item === 'string') return __request(vu, 'GET', item);
-    if (Array.isArray(item)) return __request(vu, item[0], item[1], item[2], item[3]);
-    return __request(vu, item.method || 'GET', item.url, item.body, item.params);
+  const branches = requests.map(item => async () => {
+    const [method, url, body, params] = typeof item === 'string' ? ['GET', item]
+      : Array.isArray(item) ? item : [item.method || 'GET', item.url, item.body, item.params];
+    return BATCH_RESULT;
   });
-  return vu.parallel(branches, {concurrency: (typeof options !== 'undefined' && options.batch) || 20});
+  return vu.parallel(branches, {concurrency: CONCURRENCY});
 }
 "#;
 const WORKLOADS: &str = r#"
