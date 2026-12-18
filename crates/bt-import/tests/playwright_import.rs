@@ -480,3 +480,20 @@ fn a_description_alone_skips_and_is_no_condition() {
     );
     check(&project);
 }
+
+#[test]
+fn traceparent_is_removed_only_from_playwright_request_headers() {
+    let source = r#"import { test } from '@playwright/test';
+test('traced', async ({ request }) => {
+    await request.post('/login', {headers: {traceparent: 'recorded', Accept: '*/*'}, data: {traceparent: 'body'}});
+});"#;
+    let code = playwright::convert_script_with_traces(source, &Default::default(), || {
+        bt_import::Traceparent::Remove
+    })
+    .unwrap()
+    .source;
+    assert!(
+        !code.contains("'recorded'") && code.contains("'body'") && code.contains("Accept"),
+        "{code}"
+    );
+}

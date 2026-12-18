@@ -230,6 +230,43 @@ fn vu_and_iteration_numbers_are_the_slot_s() {
 }
 
 #[test]
+fn traceparent_in_a_k6_header_constant_generates_a_span_at_each_call() {
+    let source = r#"import http from 'k6/http';
+const h = { TraceParent: '00-12345678901234567890123456789012-1111111111111111-01', Accept: '*/*' };
+export default function() {
+    http.get('/a', {headers: h});
+    http.batch([{url:'/b', params:{headers:h}}]);
+}"#;
+    let code = k6::convert_module_with_traces(source, "shop", || bt_import::Traceparent::Generate)
+        .unwrap()
+        .source;
+    assert_eq!(code.matches("...vu.traceHeaders(").count(), 2, "{code}");
+}
+
+#[test]
+fn rewritten_trace_headers_keep_runtime_mutations_without_changing_the_shared_object() {
+    use bt_import::Traceparent;
+    let source = r#"import http from 'k6/http';
+export default function() {
+    const headers = { TraceParent: '00-12345678901234567890123456789012-1111111111111111-01', 'X-Version': 'old' };
+    headers['X-Version'] = 'new';
+    http.get('/a', {headers});
+    headers['X-Version'] = 'latest';
+    http.get('/b', {headers});
+}"#;
+    let choices: [(bt_import::TracePrompt, usize); 2] =
+        [(|| Traceparent::Generate, 2), (|| Traceparent::Remove, 0)];
+    for (ask, expected) in choices {
+        let code = k6::convert_module_with_traces(source, "shop", ask)
+            .unwrap()
+            .source;
+        assert_eq!(code.matches("'old'").count(), 1, "{code}");
+        assert_eq!(code.matches("Object.entries(headers)").count(), 2, "{code}");
+        assert_eq!(code.matches("...vu.traceHeaders(").count(), expected);
+    }
+}
+
+#[test]
 fn split_project_uses_native_workloads_and_inline_steps() {
     let source = r#"import http from 'k6/http';
 import {sleep} from 'k6';
@@ -331,4 +368,29 @@ fn project_import_does_not_replace_an_existing_flow_or_configuration() {
     assert!(k6::convert_file(&script, &folder).is_err());
     assert!(!flow.exists());
     assert_eq!(std::fs::read_to_string(&config).unwrap(), "original");
+}
+
+#[test]
+fn trace_choices_apply_to_split_k6_projects_in_studio_and_on_disk() {
+    let source = r#"import http from 'k6/http';
+export default function() {
+    http.get('/a', {headers: {traceparent: 'recorded'}});
+}"#;
+    let project =
+        k6::convert_project_with_traces(source, "shop", || bt_import::Traceparent::Generate)
+            .unwrap();
+    assert!(project.source.contains("...vu.traceHeaders("));
+    assert!(project.config.unwrap().contains("./flows/shop"));
+    let dir = bt_test_support::TestDir::new("k6-traces");
+    let script = dir.join("Shop.js");
+    std::fs::write(&script, source).unwrap();
+    let folder = dir.join("project");
+    let (entry, _) =
+        k6::convert_file_with_traces(&script, &folder, || bt_import::Traceparent::Remove).unwrap();
+    assert_eq!(entry, folder.join("breaktest.config.ts"));
+    let flow = std::fs::read_to_string(folder.join("flows/shop.ts")).unwrap();
+    assert!(
+        flow.contains("vu.get(") && !flow.contains("traceparent"),
+        "{flow}"
+    );
 }

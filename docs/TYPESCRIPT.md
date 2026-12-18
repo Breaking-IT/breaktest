@@ -400,6 +400,25 @@ export default flow({ name: "Login", onError: "stop" }, async (vu) => {
 });
 ```
 
+### Trace headers
+
+When Studio or the interactive CLI recognizes a `traceparent` request header during import,
+choose **Generate unique IDs**, **Remove**, or **As recorded**. Non-interactive and JSON
+imports keep the recorded values. The choice applies to replay. The recorded history stays intact.
+
+With **Generate unique IDs**, requests from the same recorded trace share a fresh trace ID
+for each virtual user and iteration. Studio and the CLI label distinct recorded traces `trace1`,
+`trace2`, and so on. Each call gets a new span ID. You can also use a group
+name in hand-written flows.
+
+```ts
+await vu.get("/cart", { headers: vu.traceHeaders("checkout") });
+await vu.post("/orders", { headers: { ...apiHeaders, ...vu.traceHeaders("checkout", true) } });
+```
+
+The optional second argument adds a matching legacy `request-id` (`|traceId.spanId`).
+Importers regenerate or remove this header only when it matches the recorded trace and span.
+
 ### Extract
 
 `extract` maps a name to an extractor: `regex` (group 1), `jsonpath`, `header` (a whole response

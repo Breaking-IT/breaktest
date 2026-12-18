@@ -74,7 +74,8 @@ fn import(script: &str, stem: &str, manifest: PathBuf) -> Result<Imported, Strin
     };
     let module = folder.join(format!("{id}.ts"));
     let converted =
-        bt_import::playwright::convert_script(script, &taken).map_err(|e| e.join("\n"))?;
+        bt_import::playwright::convert_script_with_traces(script, &taken, crate::ask_traceparent)
+            .map_err(|e| e.join("\n"))?;
     let exports: Vec<&str> = converted.flows.iter().map(|f| f.export.as_str()).collect();
     let mut edits = Edits::default();
     edits.insert(config.add_import(&format!(

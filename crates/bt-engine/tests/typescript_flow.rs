@@ -20,7 +20,7 @@ struct Fixture {
     loaded: bt_plan::load::Loaded,
     /// Path and Cookie header of every request the server saw.
     seen: Arc<Mutex<Vec<(String, String)>>>,
-    /// Path and `x-*` headers of every request the server saw.
+    /// Path, traceparent and `x-*` headers of every request the server saw.
     custom: Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>,
     /// Requests to `/wait` (answered after 200 ms) in flight now, and the most at once.
     waiting: Arc<[AtomicUsize; 2]>,
@@ -119,7 +119,9 @@ fn fixture_of(
                                 let own = r
                                     .headers()
                                     .iter()
-                                    .filter(|(n, _)| n.as_str().starts_with("x-"))
+                                    .filter(|(n, _)| {
+                                        n.as_str().starts_with("x-") || n.as_str() == "traceparent"
+                                    })
                                     .map(|(n, v)| {
                                         (n.to_string(), v.to_str().unwrap_or("").to_owned())
                                     })
@@ -2988,4 +2990,39 @@ fn a_templated_base_url_is_filled_in_for_each_user() {
             "/b/templated?q=3"
         ]
     );
+}
+
+#[test]
+fn trace_headers_share_only_the_trace_within_a_user_iteration() {
+    let f = js_module(
+        r#"
+        async function main(vu) {
+            const a = vu.traceHeaders("group", true);
+            const b = vu.traceHeaders("group");
+            const c = vu.traceHeaders("other");
+            const [,trace,span] = a.traceparent.split("-");
+            if (!/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/.test(a.traceparent) ||
+                /^0+$/.test(trace) || /^0+$/.test(span) ||
+                a["request-id"] !== "|" + trace + "." + span || b["request-id"] ||
+                b.traceparent === a.traceparent || !b.traceparent.includes(trace) ||
+                c.traceparent.includes(trace) || vu.state.previous === trace)
+                throw new Error("invalid trace context");
+            vu.state.previous = trace;
+            for (let i=0; i<2; i++) await vu.get('/json', {headers: {...vu.traceHeaders("group")}});
+        }
+    "#,
+    );
+    assert_clean(&run(&f));
+    let seen = f.custom.lock().unwrap();
+    let ids: Vec<_> = seen
+        .iter()
+        .map(|(_, headers)| {
+            let header = &headers.iter().find(|(k, _)| k == "traceparent").unwrap().1;
+            (&header[3..35], &header[36..52])
+        })
+        .collect();
+    assert_eq!(ids.len(), 4);
+    assert_eq!(ids[0].0, ids[1].0);
+    assert_ne!(ids[0].1, ids[1].1);
+    assert_ne!(ids[1].0, ids[2].0);
 }

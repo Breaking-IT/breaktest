@@ -7,6 +7,7 @@
   import licenseText from "../../../LICENSE?raw";
   import helpLinks from "./lib/help-links.json";
   import catalog from "./lib/agents.json";
+  import TraceparentDialog from "./lib/TraceparentDialog.svelte";
   import ConfirmDialog from "./lib/ConfirmDialog.svelte";
   import { appConfirmation, deleteEntriesQuestion, unusedRecordingsQuestion } from "./lib/confirm";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
@@ -788,6 +789,8 @@
     const timer = setTimeout(() => { void publishBridge(snapshot).catch(error => { message = String(error); }); }, 100);
     return () => clearTimeout(timer);
   });
+  let tracePrompts = $state<string[]>([]);
+  function dismissTrace(reply: string) { tracePrompts = tracePrompts.filter(id => id !== reply); }
   onMount(() => {
     if (!isDesktop) return;
     let disposed = false;
@@ -835,6 +838,8 @@
         exitCode: running ? null : result.exit?.includes("status: 0") ? 0 : 1,
       });
     }).then(keep);
+    void listen<string>("traceparent-detected", ({payload}) => tracePrompts.push(payload)).then(keep);
+    void listen<string>("traceparent-expired", ({payload}) => dismissTrace(payload)).then(keep);
     void listen<AgentAction>("bt-agent-action", ({ payload }) => { void agentAction(payload); }).then(keep);
     void listen<string>("menu", ({ payload }) => menuAction(payload)).then(keep);
     void listen<ChatState>("bt-agent-chat", ({payload}) => {
@@ -3886,6 +3891,12 @@
 {/if}
 
 <ConfirmDialog confirmation={appConfirmation} />
+{#if tracePrompts.length}
+  {#key tracePrompts[0]}
+    {@const reply = tracePrompts[0]}
+    <TraceparentDialog {reply} onDone={() => dismissTrace(reply)} />
+  {/key}
+{/if}
 {#if starterOffer}
   <div class="backdrop">
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

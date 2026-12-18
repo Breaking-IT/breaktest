@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 mod typescript;
-pub use typescript::jmx::import_typescript_into;
+pub use typescript::jmx::{import_typescript_into, import_typescript_into_with_traces};
 pub use typescript::recording_flow_id;
 
 /// What is imported.
@@ -351,13 +351,22 @@ pub fn import(
 /// Converts a recording and adds it to the TypeScript project whose configuration
 /// (`breaktest.config.ts`) is `manifest` as the flow `flow`.
 pub fn add(source: Source, manifest: &Path, flow: &str) -> Result<ProjectImported, Error> {
+    add_with_traces(source, manifest, flow, crate::Traceparent::default)
+}
+
+pub fn add_with_traces(
+    source: Source,
+    manifest: &Path,
+    flow: &str,
+    ask: crate::TracePrompt,
+) -> Result<ProjectImported, Error> {
     let flow = flow_id(flow)?;
     if !bt_plan::typescript::is_typescript(manifest) {
         return Err(Error::NotAProject {
             path: manifest.to_owned(),
         });
     }
-    let mut imported = typescript::import(source, manifest, &flow, false)?;
+    let mut imported = typescript::import(source, manifest, &flow, false, ask)?;
     editor_support(manifest, &mut imported);
     Ok(imported)
 }
@@ -368,6 +377,15 @@ pub fn add(source: Source, manifest: &Path, flow: &str) -> Result<ProjectImporte
 /// configuration is `folder/breaktest.config.ts`. A folder that already has a project is
 /// refused: add the recording to it instead.
 pub fn create(source: Source, folder: &Path, flow: &str) -> Result<ProjectImported, Error> {
+    create_with_traces(source, folder, flow, crate::Traceparent::default)
+}
+
+pub fn create_with_traces(
+    source: Source,
+    folder: &Path,
+    flow: &str,
+    ask: crate::TracePrompt,
+) -> Result<ProjectImported, Error> {
     let flow = flow_id(flow)?;
     let manifest = folder.join(bt_plan::typescript::MANIFEST);
     if manifest.exists() {
@@ -375,7 +393,7 @@ pub fn create(source: Source, folder: &Path, flow: &str) -> Result<ProjectImport
             path: folder.to_owned(),
         });
     }
-    let mut imported = typescript::import(source, &manifest, &flow, true)?;
+    let mut imported = typescript::import(source, &manifest, &flow, true, ask)?;
     editor_support(&manifest, &mut imported);
     Ok(imported)
 }

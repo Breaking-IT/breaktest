@@ -521,7 +521,30 @@ function updateBrowserErrorRule(vu, rule, add) {
     if (!rules.size) browserErrorRules.delete(vu.vars);
     return true;
 }
+// Background branches share the user's state. Keep generated IDs out of user-visible state.
+const traceContexts = new WeakMap();
+function traceHex(bytes) {
+    let id;
+    do { id = hex(__random(bytes)); } while (/^0+$/.test(id));
+    return id;
+}
 const FlowVu = freeze({
+    traceHeaders(group, legacyRequestId = false) {
+        let context = traceContexts.get(this.state);
+        if (!context || context.iteration !== this.iteration) {
+            context = {iteration: this.iteration, ids: new Map()};
+            traceContexts.set(this.state, context);
+        }
+        let trace = context.ids.get(group);
+        if (!trace) {
+            trace = traceHex(16);
+            context.ids.set(group, trace);
+        }
+        const span = traceHex(8);
+        const headers = {traceparent: `00-${trace}-${span}-01`};
+        if (legacyRequestId) headers["request-id"] = `|${trace}.${span}`;
+        return headers;
+    },
     get allowedBrowserErrors() {
         return {
             add: rule => updateBrowserErrorRule(this, rule, true),

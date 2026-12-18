@@ -34,6 +34,14 @@ pub fn convert_file(
     script: &std::path::Path,
     out: &std::path::Path,
 ) -> Result<(std::path::PathBuf, Converted), String> {
+    convert_file_with_traces(script, out, crate::Traceparent::default)
+}
+
+pub fn convert_file_with_traces(
+    script: &std::path::Path,
+    out: &std::path::Path,
+    ask: crate::TracePrompt,
+) -> Result<(std::path::PathBuf, Converted), String> {
     let source =
         std::fs::read_to_string(script).map_err(|e| format!("{}: {e}", script.display()))?;
     let entry = if out.extension().is_some_and(|e| e == "ts") {
@@ -59,8 +67,9 @@ pub fn convert_file(
         .map(str::to_owned)
         .collect();
     let export = bt_codegen::identifier("convertedFlow", &taken);
-    let converted =
+    let mut converted =
         convert_script(&source, &export, None, Some(&stem)).map_err(|e| e.join("\n"))?;
+    crate::traces::apply(&mut converted.source, &Default::default(), ask)?;
     let config = converted.config.as_ref().expect("project entry");
     crate::har_project::write_all(&[
         (
@@ -212,12 +221,32 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
 
 /// Emit a flow module and its scenario workloads for an existing Studio project.
 pub fn convert_module(source: &str, export: &str) -> Result<Converted, Vec<String>> {
-    convert_script(source, export, Some(export), None)
+    convert_module_with_traces(source, export, crate::Traceparent::default)
+}
+
+pub fn convert_module_with_traces(
+    source: &str,
+    export: &str,
+    ask: crate::TracePrompt,
+) -> Result<Converted, Vec<String>> {
+    let mut converted = convert_script(source, export, Some(export), None)?;
+    crate::traces::apply(&mut converted.source, &Default::default(), ask).map_err(|e| vec![e])?;
+    Ok(converted)
 }
 
 /// A flow and a standalone configuration to merge into an open Studio project.
 pub fn convert_project(source: &str, export: &str) -> Result<Converted, Vec<String>> {
-    convert_script(source, export, Some(export), Some(export))
+    convert_project_with_traces(source, export, crate::Traceparent::default)
+}
+
+pub fn convert_project_with_traces(
+    source: &str,
+    export: &str,
+    ask: crate::TracePrompt,
+) -> Result<Converted, Vec<String>> {
+    let mut converted = convert_script(source, export, Some(export), Some(export))?;
+    crate::traces::apply(&mut converted.source, &Default::default(), ask).map_err(|e| vec![e])?;
+    Ok(converted)
 }
 
 fn convert_script(

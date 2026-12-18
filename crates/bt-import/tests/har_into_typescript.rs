@@ -450,3 +450,81 @@ fn only_an_untouched_studio_starter_is_replaced() {
         );
     }
 }
+
+#[test]
+fn traceparent_choice_applies_to_shared_and_overridden_headers() {
+    use bt_import::{
+        TracePrompt, Traceparent,
+        har_project::{Source, add_with_traces},
+    };
+    let dir = project("trace", STARTER);
+    let config = dir.join("breaktest.config.ts");
+    let har = dir.join("shop.har");
+    let mut data: serde_json::Value =
+        serde_json::from_str(&recording("https://shop.example")).unwrap();
+    let trace = "0123456789abcdef0123456789abcdef";
+    let other = "fedcba9876543210fedcba9876543210";
+    let entries = data["log"]["entries"].as_array_mut().unwrap();
+    let mut third = entries[1].clone();
+    third["startedDateTime"] = json!("2026-11-10T10:00:12.000Z");
+    third["request"]["url"] = json!("https://shop.example/api/other");
+    entries.push(third);
+    for (i, entry) in entries.iter_mut().enumerate() {
+        let trace = if i == 2 { other } else { trace };
+        let span = format!("{:016x}", i + 1);
+        entry["request"]["headers"] = json!([
+            {"name":"TraceParent","value":format!("00-{trace}-{span}-01")},
+            {"name":"Request-ID","value":if i == 0 { format!("|{trace}.{span}") } else { "independent".into() }},
+            {"name":"Accept","value":"application/json"}
+        ]);
+    }
+    let import = |flow: &str, ask: TracePrompt| {
+        let result = add_with_traces(
+            Source::Har {
+                path: &har,
+                options: Default::default(),
+            },
+            &config,
+            flow,
+            ask,
+        )
+        .unwrap();
+        std::fs::read_to_string(result.path).unwrap()
+    };
+    std::fs::write(&har, data.to_string()).unwrap();
+    let generated = import("generated", || Traceparent::Generate);
+    assert!(
+        !generated.contains(trace) && !generated.contains(other),
+        "{generated}"
+    );
+    assert_eq!(
+        generated.matches(r#"vu.traceHeaders("trace2")"#).count(),
+        1,
+        "{generated}"
+    );
+    assert_eq!(
+        generated.matches(r#"vu.traceHeaders("trace1""#).count(),
+        2,
+        "{generated}"
+    );
+    assert!(
+        generated.contains(", true)") && generated.contains("independent"),
+        "{generated}"
+    );
+    assert!(!generated.contains("0000000000000001"));
+    let removed = import("removed", || Traceparent::Remove);
+    assert!(
+        !removed.contains(trace)
+            && removed.contains("independent")
+            && removed.contains("application/json"),
+        "{removed}"
+    );
+    let recorded = import("recorded", || Traceparent::Recorded);
+    assert!(
+        recorded.contains(&format!("00-{trace}-0000000000000002-01")),
+        "{recorded}"
+    );
+    std::fs::write(&har, recording("https://shop.example")).unwrap();
+    import("ordinary", || panic!("unexpected trace prompt"));
+    resolved(&config);
+}

@@ -26,14 +26,29 @@ pub mod playwright;
 pub mod recorded;
 pub mod registry;
 pub mod report;
+mod traces;
 pub mod validation;
 
+pub use bt_codegen::Traceparent;
 pub use convert::{Imported, convert};
 pub use error::Error;
-pub use har_project::import_typescript_into;
+pub use har_project::{import_typescript_into, import_typescript_into_with_traces};
 pub use report::Report;
 
 use std::path::{Path, PathBuf};
+
+/// Called once per conversion, only when a traceparent request header is present.
+pub type TracePrompt = fn() -> Traceparent;
+
+/// Apply one choice to generated TypeScript calls being pasted into a flow.
+pub fn apply_trace_choice(calls: &mut [String], ask: TracePrompt) -> Result<(), String> {
+    let mut choice = None;
+    let groups = bt_codegen::TraceGroups::default();
+    for call in calls {
+        traces::apply(call, &groups, || *choice.get_or_insert_with(ask))?;
+    }
+    Ok(())
+}
 
 /// A new folder beside `source` for its converted plan: `<name>-plan`, or `<name>-plan-2`, …
 /// when that exists. The JMX itself is never written.
@@ -70,7 +85,15 @@ pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), Er
 /// its place and an entry in the report's `manual`; the import fails only for a source it
 /// cannot read.
 pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, Error> {
-    import_project(source, out, &neoload::Options::default())
+    import_typescript_with_traces(source, out, crate::Traceparent::default)
+}
+
+pub fn import_typescript_with_traces(
+    source: &Path,
+    out: &Path,
+    ask: crate::TracePrompt,
+) -> Result<Imported, Error> {
+    import_project(source, out, &neoload::Options::default(), ask)
 }
 
 /// Converts a NeoLoad project into a TypeScript project in `out`, as [`import_typescript`]
@@ -80,6 +103,15 @@ pub fn import_neoload(
     out: &Path,
     options: &neoload::Options,
 ) -> Result<Imported, Error> {
+    import_neoload_with_traces(source, out, options, crate::Traceparent::default)
+}
+
+pub fn import_neoload_with_traces(
+    source: &Path,
+    out: &Path,
+    options: &neoload::Options,
+    ask: crate::TracePrompt,
+) -> Result<Imported, Error> {
     if !neoload::is_project(source) {
         return Err(format!(
             "{} is not a NeoLoad project: give its .nlp file, its folder, or a ZIP of it",
@@ -87,13 +119,14 @@ pub fn import_neoload(
         )
         .into());
     }
-    import_project(source, out, options)
+    import_project(source, out, options, ask)
 }
 
 fn import_project(
     source: &Path,
     out: &Path,
     options: &neoload::Options,
+    ask: TracePrompt,
 ) -> Result<Imported, Error> {
     if out.exists() {
         return Err(Error::AlreadyExists {
@@ -103,8 +136,12 @@ fn import_project(
     }
     let mut imported = read_project(source, "", options)?;
     let hints = hints(&imported);
-    let emitted =
-        bt_codegen::emit_files(&bt_codegen::ir::decode(&imported.plan)?, &hints, "flows")?;
+    let decoded = bt_codegen::ir::decode(&imported.plan)?;
+    let hints = bt_codegen::Hints {
+        traceparent: decoded.traceparent(ask),
+        ..hints
+    };
+    let emitted = bt_codegen::emit_files(&decoded, &hints, "flows")?;
     imported.report.manual = emitted.manual;
     std::fs::create_dir_all(out.join("flows")).map_err(|e| e.to_string())?;
     std::fs::write(out.join("breaktest.config.ts"), emitted.config).map_err(|e| e.to_string())?;
@@ -320,6 +357,7 @@ pub fn hints(imported: &Imported) -> bt_codegen::Hints {
     bt_codegen::Hints {
         scripts,
         comments: imported.comments.clone(),
+        ..Default::default()
     }
 }
 

@@ -202,6 +202,18 @@ impl Emitter<'_> {
                                 "((hex: string) => {{\n    if (!/^(?:[0-9a-f]{{2}})*$/i.test(hex)) {{\n        throw new Error(\"Invalid hex payload\");\n    }}\n    return Uint8Array.from(hex.match(/../g) ?? [], pair => parseInt(pair, 16));\n}})({payload})"
                             ))
                         }
+                        ("headers", _)
+                            if self.hints.traceparent != super::Traceparent::Recorded
+                                && matches!(step, Step::WsConnect(_))
+                                && value.is_object() =>
+                        {
+                            let headers =
+                                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                            let Some(headers) = self.headers(&[], &headers)? else {
+                                continue;
+                            };
+                            headers
+                        }
                         // Header names are always quoted, as in a request's headers.
                         ("headers", _) if value.is_object() => match self.value(value)? {
                             Code::Object(members) => Code::Headers(members),

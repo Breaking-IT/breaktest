@@ -72,7 +72,8 @@ fn import(
     };
     let module = folder.join(format!("{export}.ts"));
     let mut converted =
-        bt_import::k6::convert_project(&script, &export).map_err(|e| e.join("\n"))?;
+        bt_import::k6::convert_project_with_traces(&script, &export, crate::ask_traceparent)
+            .map_err(|e| e.join("\n"))?;
     let preview_config = converted.config.take().expect("project entry");
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
     let entry = scratch.path().join("breaktest.config.ts");

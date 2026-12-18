@@ -6,6 +6,33 @@ use clap::ValueEnum;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+fn trace_prompt(format: Format) -> bt_import::TracePrompt {
+    use bt_import::Traceparent;
+    use std::io::{self, IsTerminal, Write};
+    if matches!(format, Format::Json) || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Traceparent::default;
+    }
+    || {
+        eprintln!(
+            "Found traceparent headers. Generate a new trace per virtual user and iteration and a new span per request? Matching request-id headers follow this choice."
+        );
+        loop {
+            eprint!("[g]enerate unique IDs, [r]emove, or [a]s recorded (default)? ");
+            let _ = io::stderr().flush();
+            let mut line = String::new();
+            if io::stdin().read_line(&mut line).is_err() {
+                return Traceparent::Recorded;
+            }
+            match line.trim().to_ascii_lowercase().as_str() {
+                "g" | "generate" => return Traceparent::Generate,
+                "r" | "remove" => return Traceparent::Remove,
+                "" | "a" | "as recorded" => return Traceparent::Recorded,
+                _ => continue,
+            }
+        }
+    }
+}
+
 #[derive(clap::Args)]
 pub(super) struct PauseArgs {
     /// Pause between transactions.
@@ -143,8 +170,12 @@ impl RecordingTarget {
     ) -> ExitCode {
         use bt_import::har_project;
         let result = match self {
-            RecordingTarget::New(folder) => har_project::create(source, folder, flow),
-            RecordingTarget::Into(manifest) => har_project::add(source, manifest, flow),
+            RecordingTarget::New(folder) => {
+                har_project::create_with_traces(source, folder, flow, trace_prompt(format))
+            }
+            RecordingTarget::Into(manifest) => {
+                har_project::add_with_traces(source, manifest, flow, trace_prompt(format))
+            }
         };
         let manifest = self.folder().join(bt_plan::typescript::MANIFEST);
         match result {
@@ -554,7 +585,7 @@ impl ImportJmx {
                 )
             })
         } else {
-            bt_import::import_typescript(&jmx, &out)
+            bt_import::import_typescript_with_traces(&jmx, &out, trace_prompt(format))
         };
         print_import(imported, format, report, dry_run, &out)
     }
@@ -686,8 +717,13 @@ impl ImportNeoLoad {
                 Some(out) => out,
                 None => bt_import::folder_beside(&project),
             };
-            let imported =
-                bt_import::import_neoload(&project, &out, &options).map_err(|e| e.to_string())?;
+            let imported = bt_import::import_neoload_with_traces(
+                &project,
+                &out,
+                &options,
+                trace_prompt(format),
+            )
+            .map_err(|e| e.to_string())?;
             if report || matches!(format, Format::Json) {
                 println!(
                     "{}",
@@ -733,7 +769,8 @@ impl ImportK6 {
         let Self { script, out } = self;
         let result = (|| -> Result<(), String> {
             let out = out.unwrap_or_else(|| bt_import::folder_beside(&script));
-            let (path, converted) = bt_import::k6::convert_file(&script, &out)?;
+            let (path, converted) =
+                bt_import::k6::convert_file_with_traces(&script, &out, trace_prompt(format))?;
             match format {
                 Format::Text => {
                     println!("{}", path.display());
@@ -789,7 +826,7 @@ impl ImportPlaywright {
     pub fn run(self, format: Format) -> ExitCode {
         let Self { source, out } = self;
         let out = out.unwrap_or_else(|| bt_import::folder_beside(&source));
-        match bt_import::playwright::import(&source, &out) {
+        match bt_import::playwright::import_with_traces(&source, &out, trace_prompt(format)) {
             Ok((path, project)) => {
                 match format {
                     Format::Text => {
@@ -855,7 +892,11 @@ impl ImportOpenapi {
         let imported = match into {
             Some(project) => {
                 let config = bt_plan::load::resolve(&project);
-                bt_import::openapi::project::import_into(&document, &config)
+                bt_import::openapi::project::import_into_with_traces(
+                    &document,
+                    &config,
+                    trace_prompt(format),
+                )
             }
             None => {
                 let out =
@@ -866,7 +907,11 @@ impl ImportOpenapi {
                         }
                         None => bt_import::folder_beside(&document),
                     });
-                bt_import::openapi::project::import(&document, &out)
+                bt_import::openapi::project::import_with_traces(
+                    &document,
+                    &out,
+                    trace_prompt(format),
+                )
             }
         };
         match imported {

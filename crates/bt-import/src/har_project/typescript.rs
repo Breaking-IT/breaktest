@@ -162,6 +162,7 @@ pub fn import(
     config_path: &Path,
     flow: &str,
     new: bool,
+    ask: crate::TracePrompt,
 ) -> Result<ProjectImported, Error> {
     let config_name = config_path.display().to_string();
     let root = config_path.parent().ok_or("the project has no folder")?;
@@ -264,7 +265,18 @@ pub fn import(
     recording.uploads(root, flow, &mut writes)?;
     let mut plan = recording.plan.clone();
     plan["flows"] = serde_json::json!({ flow: recording.body });
-    let module = bt_codegen::flow_module(&bt_codegen::ir::decode(&plan)?, &export)?;
+    let decoded = bt_codegen::ir::decode(&plan)?;
+    let mut choice = None;
+    let mut choose = || *choice.get_or_insert_with(ask);
+    let hints = bt_codegen::Hints {
+        traceparent: decoded.traceparent(&mut choose),
+        ..Default::default()
+    };
+    let mut module = bt_codegen::flow_module_with_hints(&decoded, &export, &hints)?;
+    // HAR stream handshakes are emitted as inline TypeScript, outside the request IR.
+    if module.contains("vu.wsConnect(") || module.contains("vu.sseConnect(") {
+        crate::traces::apply(&mut module, &hints.trace_groups, choose)?;
+    }
     let mut notes = std::mem::take(&mut recording.notes);
     recording.recordings(&store, &mut writes)?;
     writes.push((
