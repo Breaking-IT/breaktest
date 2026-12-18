@@ -71,24 +71,48 @@ fn import(
         }
     };
     let module = folder.join(format!("{export}.ts"));
-    let converted = bt_import::k6::convert_module(&script, &export).map_err(|e| e.join("\n"))?;
-    // Resolve scenario names using the same offline configuration evaluator as Studio.
-    // The actual workloads stay in the module so their parameter expressions survive.
+    let mut converted =
+        bt_import::k6::convert_project(&script, &export).map_err(|e| e.join("\n"))?;
+    let preview_config = converted.config.take().expect("project entry");
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
     let entry = scratch.path().join("breaktest.config.ts");
     let preview = bt_plan::Buffers::from([
-        (scratch.path().join("converted.ts"), converted.source.clone()),
-        (entry.clone(), "import { defineProject } from 'breaktest';\nimport { k6Workloads } from './converted';\nexport default defineProject({ name: 'Imported k6', tests: k6Workloads });".into()),
+        (
+            scratch.path().join(format!("flows/{export}.ts")),
+            converted.source.clone(),
+        ),
+        (entry.clone(), preview_config.clone()),
     ]);
     let scenarios = test_names(&entry, preview)?;
     if scenarios.is_empty() {
         return Err("The k6 script defines no scenarios".into());
     }
-    let workloads = bt_codegen::identifier(&format!("{export}Workloads"), &taken);
+    // Literal workloads are editable in the project's tests. Keep parameterized
+    // tests in their module when copying them would freeze their current values.
+    let generated = Config::read(&preview_config)?;
     let mut edits = Edits::default();
-    edits.insert(config.add_import(&format!(
-        "import {{ k6Workloads as {workloads} }} from \"./flows/{export}\";"
-    )));
+    let workloads = bt_codegen::identifier(&format!("{export}Workloads"), &taken);
+    let literal = if let Ok(tests) = generated.tests
+        && let Some(import) = generated
+            .imports
+            .iter()
+            .find(|i| i.source.starts_with("./flows/"))
+        && generated
+            .names
+            .iter()
+            .all(|n| n == "defineProject" || !config.names.contains(n))
+        && scenarios.iter().all(|name| tests.value(name).is_some())
+    {
+        edits.insert(config.add_import(&preview_config[import.span.clone()]));
+        Some(tests)
+    } else {
+        converted = bt_import::k6::convert_module(&script, &export).map_err(|e| e.join("\n"))?;
+        edits.insert(config.add_import(&format!(
+            "import {{ k6Workloads as {workloads} }} from \"./flows/{export}\";"
+        )));
+        None
+    };
+    let indent = tests.indent.as_deref().unwrap_or("    ");
     let mut members = Vec::new();
     let mut added = Vec::new();
     let mut names = tests
@@ -109,14 +133,17 @@ fn import(
             }
             name = format!("{base}-{n}");
         }
-        members.push(format!(
-            "{}: {workloads}[{}]",
-            property(&name),
-            quote(scenario)
-        ));
+        let value = match &literal {
+            Some(tests) => tests
+                .value(scenario)
+                .unwrap()
+                .replace("\n    ", &format!("\n{indent}")),
+            None => format!("{workloads}[{}]", quote(scenario)),
+        };
+        members.push(format!("{}: {value}", property(&name)));
         added.push(name);
     }
-    edits.insert(tests.add(&members.join(",\n")));
+    edits.insert(tests.add(&members.join(&format!(",\n{indent}"))));
     let updated = edits.apply(&original)?;
     let buffers = bt_plan::Buffers::from([
         (manifest.clone(), updated.clone()),
@@ -175,11 +202,45 @@ mod tests {
         let code = fs::read_to_string(imported.path).unwrap();
         assert!(code.contains(r#""Accept":'text/plain'"#));
         assert!(code.contains("await vu.parallel("));
+        assert!(code.contains("concurrency: 100"));
+        assert!(
+            !code.contains("k6Workloads") && !code.contains("__tests"),
+            "{code}"
+        );
+        let config = fs::read_to_string(&manifest).unwrap();
+        assert!(
+            config.contains("flow: k6Benchmark") && config.contains("loops: 1"),
+            "{config}"
+        );
         let (_, resolved) = bt_check::project(&manifest, Default::default(), &Default::default());
         let plan = resolved.unwrap().plan.unwrap();
         let run = &plan.tests["k6Benchmark"].flows[0];
         assert_eq!(run.loops, Some(1));
         assert_eq!(run.stages[0].users, Some(1));
+    }
+
+    #[test]
+    fn computed_settings_stay_live_and_invalid_workloads_leave_the_project_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = bt_codegen::starter::create(dir.path(), "sample").unwrap();
+        let path = dir.path().join("shop.js");
+        fs::write(&path, "export const options = {vus: Number(__ENV.USERS || 1), duration: '5m'}; export default function() {}").unwrap();
+        import(path.clone(), manifest.clone(), bt_check::test_names).unwrap();
+        let inputs = std::collections::BTreeMap::from([("USERS".into(), "7".into())]);
+        let (_, resolved) = bt_check::project(&manifest, Default::default(), &inputs);
+        let plan = resolved.unwrap().plan.unwrap();
+        assert_eq!(plan.tests["k6Shop"].flows[0].stages[0].users, Some(7));
+        let original = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            &path,
+            "export const options = {vus: 3, iterations: 2}; export default function() {}",
+        )
+        .unwrap();
+        let error = import(path, manifest.clone(), bt_check::test_names)
+            .err()
+            .unwrap();
+        assert!(error.contains("iterations"), "{error}");
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), original);
     }
 
     #[test]

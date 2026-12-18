@@ -25,6 +25,32 @@ Linux packages need glibc 2.34 or later and WebKitGTK 4.1; musl distributions (A
 supported. Debian 12 is claimed from its library versions, not tested. RHEL 9 and its rebuilds
 are not claimed.
 
+## Homebrew
+
+The [BreakTest tap](https://github.com/Breaking-IT/homebrew-tap) follows stable GitHub
+releases. Choose one package to avoid putting two copies of `bt` on your PATH.
+
+For the CLI on macOS or Linux (ARM64 and x86-64), including Node and Playwright:
+
+```sh
+brew install breaking-it/tap/breaktest
+bt --version
+```
+
+Use `brew upgrade breaking-it/tap/breaktest` for updates and `brew uninstall breaktest`
+to remove the CLI.
+
+For Studio and the CLI together on macOS:
+
+```sh
+brew install --cask breaking-it/tap/breaktest-studio
+```
+
+This runs the macOS package installer with its default options, including the Chromium
+download. It requires administrator access. Gatekeeper may block unsigned releases.
+Use `brew upgrade --cask breaking-it/tap/breaktest-studio` for updates and
+`brew uninstall --cask breaktest-studio` to remove it.
+
 ## bt alone
 
 For Linux and macOS, `bt` also comes on its own, without Studio and without administrator
@@ -309,7 +335,7 @@ and data (macOS `~/Library/Application Support/io.breaktest.studio` and
 - **Automatic updates.** None: a newer installer replaces the old one. Chromium follows bt: a
   newer bt pins a newer Playwright and downloads its browser when browser support is installed
   again.
-- **Package repositories** (apt, dnf, the AUR, winget, Homebrew): not set up; the files come
+- **Package repositories** (apt, dnf, the AUR, winget): not set up; the files come
   from https://breaktest.io/download.
 - **Windows on Arm and 32-bit Windows**: not built.
 

@@ -736,6 +736,14 @@ fn config(value: &Value, flows: &BTreeMap<String, String>) -> Code {
             fields
                 .iter()
                 .map(|(key, value)| {
+                    // Keep even short profile variable maps editable one setting per line.
+                    // CSV column names are an array and retain the compact layout.
+                    if key == "variables" && value.as_object().is_some_and(|v| !v.is_empty()) {
+                        return (
+                            Some(key.clone()),
+                            Code::Text(config(value, flows).broken(0)),
+                        );
+                    }
                     let flow = (key == "flow")
                         .then(|| value.as_str().and_then(|id| flows.get(id)))
                         .flatten();

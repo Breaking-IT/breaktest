@@ -130,23 +130,35 @@ impl Banner<'_> {
             ),
         );
         for workload in &test.workloads {
-            let browser = self
-                .program
-                .flows
-                .get(&workload.flow)
-                .is_some_and(|f| f.browser);
-            let mut line = format!("* {}: {}", workload.name, describe(&workload.shape));
+            let flow = self.program.flows.get(&workload.flow);
+            let mut line = format!("* {}", workload.name);
+            if let Some(flow) = flow
+                && flow.name != workload.name
+                && flow.name != workload.flow
+            {
+                let _ = write!(line, " ({})", flow.name);
+            }
+            let _ = write!(line, ": {}", describe(&workload.shape));
             if let Some(max) = workload.max_users {
                 let _ = write!(line, ", at most {max} users");
             }
-            if browser {
+            if flow.is_some_and(|f| f.browser) {
                 line.push_str(", browser");
             }
             let _ = writeln!(out, "{:>14}{line}", "");
         }
         for (label, flows) in [("setup", &test.setup), ("teardown", &test.teardown)] {
             if !flows.is_empty() {
-                field(&mut out, label, &flows.join(", "));
+                let names = flows
+                    .iter()
+                    .map(|id| {
+                        self.program
+                            .flows
+                            .get(id)
+                            .map_or(id.as_str(), |f| f.name.as_str())
+                    })
+                    .collect::<Vec<_>>();
+                field(&mut out, label, &names.join(", "));
             }
         }
         out.push('\n');

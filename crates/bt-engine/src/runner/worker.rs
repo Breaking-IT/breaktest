@@ -345,6 +345,10 @@ impl Worker {
             let user =
                 crate::exec::Held::new(self.create_user(name, Some(OnError::StopTest), index));
             let flow = &self.program.flows[name];
+            if self.validate && self.recorder.borrow().trace && !self.recorder.borrow().json {
+                let phase = if teardown { "teardown" } else { "setup" };
+                println!("\nFlow `{}` ({phase})", flow.name);
+            }
             let progress = self.recorder.borrow().progress.clone();
             progress.start_user();
             let setup = match user.profile_rows() {

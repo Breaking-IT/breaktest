@@ -1752,3 +1752,43 @@ fn a_load_run_counts_unique_errors_past_a_bound_without_printing_each() {
         "printed {plain}, repeated {repeated}, others {others}, counted {errors}"
     );
 }
+
+#[test]
+fn default_k6_project_separates_config_and_executes_with_computed_options() {
+    let f = Fixture::new();
+    f.write(
+        "shop.js",
+        &format!(
+            r#"import http from 'k6/http';
+import {{ sleep }} from 'k6';
+export const options = {{ vus: Number(__ENV.USERS || 1), duration: '1s' }};
+export default function () {{
+    sleep(Number(__ENV.PAUSE || 0.001));
+    http.batch(['{0}/products', ['GET', '{0}/cart']]);
+}}"#,
+            f.base
+        ),
+    );
+    let imported = f.bt(&["import-k6", "shop.js"]);
+    assert!(imported.status.success(), "{}", stderr_of(&imported));
+    let entry = "shop-plan/breaktest.config.ts";
+    let config = std::fs::read_to_string(f.dir.join(entry)).unwrap();
+    let flow = std::fs::read_to_string(f.dir.join("shop-plan/flows/shop.ts")).unwrap();
+    assert!(
+        config.contains("./flows/shop") && !config.contains("vu.parallel"),
+        "{config}"
+    );
+    assert!(
+        flow.contains("vu.parallel") && !flow.contains("defineProject"),
+        "{flow}"
+    );
+    let result = f.bt(&["--format", "json", "validate", entry]);
+    assert!(
+        result.status.success(),
+        "{}\n{}\n{}",
+        stderr_of(&result),
+        config,
+        flow
+    );
+    assert_eq!(summary(&result)["requests"], 2);
+}

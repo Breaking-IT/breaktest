@@ -758,6 +758,8 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
     // Without a topic: the short guide and its sections, small enough for a small context.
     assert!(guide.len() < 8 * 1024, "{} bytes", guide.len());
     for part in [
+        "Prefer native `check` and `extract`",
+        "`{hash}`, `{id}` or `{ts}`",
         "Start a load test",
         "studio_run {test}",
         "run_status",
@@ -916,7 +918,7 @@ fn the_examples_of_the_typescript_guide_check_clean() {
         .collect();
     fs::create_dir_all(f.path.join("flows")).unwrap();
     fs::create_dir_all(f.path.join("data")).unwrap();
-    f.write("data/customers.csv", "email\na@example.com\n");
+    f.write("data/customers.csv", "user,password\ndemo,demo\n");
     f.write("breaktest.config.ts", blocks[0]);
     f.write("flows/checkout.ts", blocks[1]);
     let mut server = f.server();

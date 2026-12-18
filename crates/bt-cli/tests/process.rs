@@ -1756,8 +1756,9 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
     );
     let ts = read();
     assert!(
-        ts.contains(r#"variables: { thinkMin: "1s", thinkMax: "1s" }"#)
-            && ts.contains("vu.vars.thinkMin"),
+        ts.contains(
+            "variables: {\n                thinkMin: \"1s\",\n                thinkMax: \"1s\","
+        ) && ts.contains("vu.vars.thinkMin"),
         "{ts}"
     );
     let skipped = validate(&[]);

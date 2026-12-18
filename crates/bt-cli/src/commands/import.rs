@@ -723,8 +723,7 @@ impl ImportNeoLoad {
 pub struct ImportK6 {
     /// The k6 script (.js). A browser script (`k6/browser`) becomes browser flows.
     script: PathBuf,
-    /// Where to write the project: a file (.ts), or a folder that gets its
-    /// `breaktest.config.ts`. Default: next to the script, with `.ts`.
+    /// Project folder or configuration path (.ts). Defaults to <script>-plan/ beside the script.
     #[arg(long)]
     out: Option<PathBuf>,
 }
@@ -733,7 +732,7 @@ impl ImportK6 {
     pub fn run(self, format: Format) -> ExitCode {
         let Self { script, out } = self;
         let result = (|| -> Result<(), String> {
-            let out = out.unwrap_or_else(|| script.with_extension("ts"));
+            let out = out.unwrap_or_else(|| bt_import::folder_beside(&script));
             let (path, converted) = bt_import::k6::convert_file(&script, &out)?;
             match format {
                 Format::Text => {
