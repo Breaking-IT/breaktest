@@ -33,6 +33,16 @@ change CPU use and page timings. To compare against earlier results, pass
 
 ## Install
 
+Install the CLI on macOS or Linux with [Homebrew](https://github.com/Breaking-IT/homebrew-tap):
+
+```sh
+brew install breaking-it/tap/breaktest
+bt --version
+```
+
+For Studio on macOS, use `brew install --cask breaking-it/tap/breaktest-studio`
+instead. It includes the CLI. See [Homebrew installation and upgrades](docs/INSTALL.md#homebrew).
+
 Installers for macOS (`.pkg`), Windows (setup `.exe`) and Linux (`.deb`, `.rpm`, Arch) put
 Studio and `bt` on the machine together, with the Node and Playwright that browser flows run
 on; Chromium is downloaded when browser support is chosen. See [Installing](docs/INSTALL.md)
