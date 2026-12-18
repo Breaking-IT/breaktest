@@ -33,8 +33,17 @@ drops unused response assignments and folds adjacent status and body-contains ch
 header extractions, and text-only JSON selectors into the request. JavaScript that uses
 a typed JSON value can still read the response directly. A failed imported k6 check counts
 as a failed request in BreakTest reports. An optional extraction can return no value. To create a standalone TypeScript project from the
-command line, use `bt import-k6 script.js --out converted.ts`, or `--out my-test` for a folder
-with its `breaktest.config.ts`. A k6 browser script (one that imports `k6/browser`) becomes
+command line, run `bt import-k6 shop.js`. It creates `shop-plan/breaktest.config.ts` with
+the tests directly below the imports and `shop-plan/flows/shop.ts` with the flow. Use
+`--out my-test` to choose the folder or `--out converted.ts` to name the configuration file.
+Keep the adjacent `flows/` folder with the configuration. The importer leaves existing files intact.
+
+For protocol scripts, literal VU counts, durations, single-user iterations and constant-VU
+scenarios become native tests. Computed options keep their runtime checks. Simple requests,
+pauses and literal batches use native calls. Reused functions and batches whose responses
+the script reads keep the code needed for their behavior.
+
+A k6 browser script (one that imports `k6/browser`) becomes
 browser flows: see [Converting k6 browser scripts](#converting-k6-browser-scripts).
 
 An OpenAPI 3.x or Swagger 2.0 document (JSON) imports as request functions, not as a flow:
@@ -80,13 +89,28 @@ Each uses the declarations bundled with BreakTest. If you supply a custom
 Only the `breaktest` module and relative imports (`"./shared/headers"`, no extension) work: no
 npm packages, no Node APIs, no cyclic or dynamic imports, no top-level `await`. The engine strips
 the types itself. `bt check` evaluates the configuration and reports problems before any flow runs. Supply configuration inputs with `--param NAME=VALUE` or `--param-file file.json`. Calls to `env()` use their fallback when no input is supplied; `bt check --typecheck` also
-runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request’s response time and received bytes.
+runs the project's `tsc`.
+
+From the folder containing `breaktest.config.ts`, omit the project path with `bt check`,
+`bt list`, `bt validate`, `bt run` and `bt pack`. You can also pass a folder or configuration
+file explicitly. The first four commands also accept a packed `.btz` project.
+
+`bt list` evaluates the configuration without running any flows. Use `bt list flows` to see
+flow names and IDs. Pass the exact display name, for example `bt validate --flow "Add to cart"`.
+If several flows share a name, use the ID to select one. IDs take precedence over names.
+An exported flow usually
+has the ID `<relative file>#<export>`, such as `flows/browse.ts#default` for a default export.
+`bt list tests` shows the names accepted by `--test`, durations and flow names. JSON listings keep flow IDs for automation. Use the same
+`--param` and `--param-file` inputs as the run when the configuration depends on them.
+All three listings support `--format json`.
+
+`bt validate` runs every flow once and shows each request’s response time and received bytes.
 The flows of a project are the flows of the modules `breaktest.config.ts` imports
 (`import { browse } from "./flows/browse";`, read or not, or `import "./flows/browse";`): a flow
-needs no test. It is checked and validated (`bt validate <project> --flow flows/browse.ts#browse`)
+needs no test. It is checked and validated (`bt validate --flow Browse`)
 like the others; a test is what runs it under load. A flow module nothing imports is not part
 of the project, and `bt check` says so.
-`bt run <project> --test load` prints a progress row about every five seconds. Average response
+`bt run --test load` prints a progress row about every five seconds. Average response
 time, requests per second and current errors cover requests completed since the previous row.
 Total errors and their percentage cover all completed requests since the run started.
 
@@ -2064,9 +2088,10 @@ new flow goes into the same project and runs under the same profile. What is tak
   document, its stylesheets and scripts, a font the stylesheet loads and a fetch a script makes
   come out as successive steps. This also holds for Chrome HARs with `_initiator`.
 - **Input data**: values of profile variables become `vu.vars.<name>` where a request sends them
-  as they are; a row read with `vu.csv(file, options)` becomes the same `csv()` read at the start
-  of its transaction (the next one when it was read outside a transaction) with its columns as
-  variables; a secret becomes `vu.secret("<name>")`, also inside `Authorization: Basic`. Short
+  as they are. In a new project, a CSV read once at the start of the flow becomes a profile
+  Test Data file. Imports into an existing project and repeated or later reads keep `csv()`
+  in the flow so other flows and row timing stay unchanged. Both forms expose columns through
+  `vu.vars`. A secret becomes `vu.secret("<name>")`, also inside `Authorization: Basic`. Short
   values and words such as `true` are listed in the wizard's correlation step under
   **Input data** but left as recorded unless switched on; secrets are always replaced. Input
   data the requests never send as it is is named in the import report.

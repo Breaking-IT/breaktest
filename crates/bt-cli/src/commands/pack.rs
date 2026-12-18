@@ -7,6 +7,7 @@ use std::process::ExitCode;
 #[derive(clap::Args)]
 pub struct Pack {
     /// The project folder or its breaktest.config.ts.
+    #[arg(default_value = ".")]
     project: PathBuf,
     /// Where to write. Default: next to the project's breaktest.config.ts, with `.btz`.
     #[arg(short, long)]

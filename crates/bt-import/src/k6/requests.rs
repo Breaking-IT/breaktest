@@ -362,9 +362,7 @@ fn url_template(url: &str) -> Option<String> {
 /// recorded token or id), as HAR import names it; k6 named it after the URL.
 fn readable_name(url: &str) -> Option<String> {
     let readable = bt_plan::request_name::request_name(&url_template(url)?);
-    let path_varies = readable.varies
-        && bt_plan::request_name::request_name(url_template(url)?.split('?').next()?).varies;
-    path_varies.then_some(readable.name)
+    readable.varies.then_some(readable.name)
 }
 
 fn native_call(
@@ -431,6 +429,7 @@ fn native_call(
 // reorder calls or change the value of a request argument.
 fn static_data(expr: &Expression, sem: &Semantic) -> bool {
     match expr {
+        Expression::TemplateLiteral(t) => t.expressions.iter().all(|e| static_data(e, sem)),
         Expression::StringLiteral(_)
         | Expression::NumericLiteral(_)
         | Expression::NullLiteral(_)
@@ -448,9 +447,49 @@ fn static_data(expr: &Expression, sem: &Semantic) -> bool {
     }
 }
 
-fn literal_batch(source: &str, c: &CallExpression, sem: &Semantic) -> Option<String> {
-    let [_, Argument::ArrayExpression(batch)] = c.arguments.as_slice() else {
+fn literal_batch(
+    source: &str,
+    c: &CallExpression,
+    sem: &Semantic,
+    concurrency: &str,
+) -> Option<(String, Option<Span>)> {
+    let [_, arg] = c.arguments.as_slice() else {
         return None;
+    };
+    // A one-use const array immediately above the call has no intervening
+    // mutations. Reused, computed or reordered batches keep the runtime adapter.
+    let (batch, declaration) = match arg {
+        Argument::ArrayExpression(batch) => (batch.as_ref(), None),
+        Argument::Identifier(id) => {
+            let scopes = sem.scoping();
+            let sym = scopes.get_reference(id.reference_id.get()?).symbol_id()?;
+            if !scopes.symbol_flags(sym).is_const_variable()
+                || scopes.get_resolved_references(sym).count() != 1
+            {
+                return None;
+            }
+            let node = scopes.symbol_declaration(sym);
+            let AstKind::VariableDeclarator(d) = sem.nodes().kind(node) else {
+                return None;
+            };
+            let AstKind::VariableDeclaration(v) = sem.nodes().parent_kind(node) else {
+                return None;
+            };
+            let Some(Expression::ArrayExpression(batch)) = &d.init else {
+                return None;
+            };
+            if d.id.get_binding_identifier().is_none()
+                || v.declarations.len() != 1
+                || source
+                    .get(v.span.end as usize..c.span.start as usize)?
+                    .trim()
+                    != "await"
+            {
+                return None;
+            }
+            (batch.as_ref(), Some(v.span))
+        }
+        _ => return None,
     };
     let line = source[..c.span.start as usize]
         .rsplit('\n')
@@ -460,27 +499,46 @@ fn literal_batch(source: &str, c: &CallExpression, sem: &Semantic) -> Option<Str
     let mut branches = Vec::new();
     for entry in &batch.elements {
         let expr = entry.as_expression()?;
-        if !static_data(expr, sem) {
-            return None;
-        }
-        let Expression::ObjectExpression(obj) = expr else {
-            return None;
-        };
         let mut method = "GET";
         let (mut url, mut params, mut body) = (None, None, None);
-        for p in &obj.properties {
-            let ObjectPropertyKind::ObjectProperty(p) = p else {
-                return None;
-            };
-            let key = p.key.static_name()?;
-            let value = p.value.span().source_text(source);
-            match key.as_js_str().as_str()? {
-                "method" => method = string(&p.value)?,
-                "url" => url = Some(value),
-                "body" => body = Some(value),
-                "params" => params = Some(value),
-                _ => return None,
+        let text = |e: &Expression| e.span().source_text(source);
+        match expr {
+            Expression::StringLiteral(_) | Expression::TemplateLiteral(_)
+                if static_data(expr, sem) =>
+            {
+                url = Some(text(expr))
             }
+            Expression::ArrayExpression(tuple) => {
+                let args = tuple
+                    .elements
+                    .iter()
+                    .map(|e| e.as_expression())
+                    .collect::<Option<Vec<_>>>()?;
+                if !(2..=4).contains(&args.len()) || !args.iter().all(|e| static_data(e, sem)) {
+                    return None;
+                }
+                method = string(args[0])?;
+                url = Some(text(args[1]));
+                body = args.get(2).map(|e| text(e));
+                params = args.get(3).map(|e| text(e));
+            }
+            Expression::ObjectExpression(obj) if static_data(expr, sem) => {
+                for p in &obj.properties {
+                    let ObjectPropertyKind::ObjectProperty(p) = p else {
+                        return None;
+                    };
+                    let key = p.key.static_name()?;
+                    let value = p.value.span().source_text(source);
+                    match key.as_js_str().as_str()? {
+                        "method" => method = string(&p.value)?,
+                        "url" => url = Some(value),
+                        "body" => body = Some(value),
+                        "params" => params = Some(value),
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
         }
         if !matches!(
             method,
@@ -491,13 +549,18 @@ fn literal_batch(source: &str, c: &CallExpression, sem: &Semantic) -> Option<Str
         let call = native_call(method, url?, body, params, None);
         branches.push(format!("{indent}  {call}"));
     }
-    Some(format!(
-        "await vu.parallel([\n{}\n{indent}], {{ concurrency: (typeof options !== 'undefined' && options.batch) || 20 }})",
-        branches.join(",\n")
+    Some((
+        format!(
+            "await vu.parallel([\n{}\n{indent}], {{ concurrency: {concurrency} }})",
+            branches.join(",\n")
+        ),
+        declaration,
     ))
 }
 
-pub(super) fn lower(source: &str) -> Result<String, String> {
+/// Return the rewritten source and whether a dynamic batch needs k6 response objects.
+pub(super) fn lower(source: &str, concurrency: &str) -> Result<(String, bool), String> {
+    let mut batch_results = false;
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
     if let Some(err) = parsed.diagnostics.first() {
@@ -759,9 +822,15 @@ pub(super) fn lower(source: &str) -> Result<String, String> {
                     nodes.parent_kind(awaited.id()),
                     AstKind::ExpressionStatement(_)
                 )
-                && let Some(parallel) = literal_batch(source, c, &sem)
             {
-                edits.push((awaited.kind().span(), parallel));
+                if let Some((parallel, declaration)) = literal_batch(source, c, &sem, concurrency) {
+                    if let Some(span) = declaration {
+                        edits.push((span, String::new()));
+                    }
+                    edits.push((awaited.kind().span(), parallel));
+                }
+            } else {
+                batch_results = true;
             }
         }
         if ident(&c.callee) != Some("__request") {
@@ -791,10 +860,123 @@ pub(super) fn lower(source: &str) -> Result<String, String> {
         if (span.start as usize) < at {
             return Err("Nested k6 request expressions require manual conversion".into());
         }
-        result.push_str(&source[at..span.start as usize]);
+        let before = &source[at..span.start as usize];
+        let end = span.end as usize;
+        // Consume an empty line left by a removed check or declaration. Leave
+        // whitespace inside literals and trailing comments exactly as written.
+        if value.is_empty()
+            && let Some((head, indent)) = before.rsplit_once('\n')
+            && indent.trim().is_empty()
+            && let Some((tail, _)) = source[end..].split_once('\n')
+            && tail.trim().is_empty()
+        {
+            result.push_str(head);
+            at = end + tail.len();
+            continue;
+        }
+        result.push_str(before);
         result.push_str(&value);
-        at = span.end as usize;
+        at = end;
     }
     result.push_str(&source[at..]);
-    Ok(result)
+    Ok((inline_wrappers(result)?, batch_results))
+}
+
+/// Only inline a single, standalone call with literal arguments. Parameters,
+/// captured values, custom logic and multiple uses all keep the user's function.
+fn inline_wrappers(mut source: String) -> Result<String, String> {
+    if !source.contains("async function ") {
+        return Ok(source);
+    }
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, &source, SourceType::mjs()).parse();
+    if let Some(err) = parsed.diagnostics.first() {
+        return Err(err.to_string());
+    }
+    let program = allocator.alloc(parsed.program);
+    let sem = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(program)
+        .semantic;
+    let nodes = sem.nodes();
+    let mut edits = Vec::new();
+    for stmt in &program.body {
+        let Statement::FunctionDeclaration(f) = stmt else {
+            continue;
+        };
+        let (Some(id), Some(body)) = (&f.id, &f.body) else {
+            continue;
+        };
+        if !f.r#async
+            || f.generator
+            || f.params.span.source_text(&source) != "(vu)"
+            || !body.directives.is_empty()
+            || body.statements.len() != 1
+        {
+            continue;
+        }
+        let Statement::ExpressionStatement(expr) = &body.statements[0] else {
+            continue;
+        };
+        let Expression::AwaitExpression(wait) = &expr.expression else {
+            continue;
+        };
+        let Expression::CallExpression(request) = &wait.argument else {
+            continue;
+        };
+        let Some((receiver, verb)) = member(&request.callee) else {
+            continue;
+        };
+        if ident(receiver) != Some("vu")
+            || !matches!(
+                verb,
+                "get" | "post" | "put" | "patch" | "delete" | "head" | "request" | "sleep"
+            )
+            || !request.arguments.iter().all(|arg| {
+                arg.as_expression()
+                    .is_some_and(|e| super::options::Lit::read(e).is_literal())
+            })
+        {
+            continue;
+        }
+        let mut refs = sem
+            .scoping()
+            .get_resolved_references(id.symbol_id.get().unwrap());
+        let Some(reference) = refs.next() else {
+            continue;
+        };
+        if refs.next().is_some() {
+            continue;
+        }
+        let call = nodes.parent_node(reference.node_id());
+        let AstKind::CallExpression(c) = call.kind() else {
+            continue;
+        };
+        let parent = nodes.parent_node(call.id());
+        if c.optional
+            || ident(&c.callee) != Some(id.name.as_str())
+            || !matches!(c.arguments.as_slice(), [Argument::Identifier(v)] if v.name=="vu")
+            || !matches!(parent.kind(), AstKind::AwaitExpression(_))
+            || !matches!(
+                nodes.parent_kind(parent.id()),
+                AstKind::ExpressionStatement(_)
+            )
+        {
+            continue;
+        }
+        let inner = body.span.source_text(&source);
+        if inner[1..inner.len() - 1].trim() != expr.span.source_text(&source) {
+            continue;
+        }
+        edits.push((f.span, String::new()));
+        edits.push((
+            parent.kind().span(),
+            wait.span.source_text(&source).to_owned(),
+        ));
+    }
+    edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
+    for (span, replacement) in edits {
+        source.replace_range(span.start as usize..span.end as usize, &replacement);
+    }
+    Ok(source)
 }

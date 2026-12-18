@@ -15,7 +15,8 @@ pub const EXPECT: &str = include_str!("../../../packages/breaktest/expect.d.ts")
 
 /// The short guide: MCP `instructions` and the start of the `guide` tool. `{bt}` is the
 /// engine's path, `{config}` the project's configuration.
-const GUIDE: &str = r#"# BreakTest agent guide: TypeScript project
+const GUIDE: &str = concat!(
+    r#"# BreakTest agent guide: TypeScript project
 This is a BreakTest TypeScript project: `breaktest.config.ts` (`defineProject`: profiles, tests)
 imports flows from `flows/*.ts`. The .ts files are the test: read, search and edit them directly
 with your own file tools. Answer questions directly and make requested edits in place.
@@ -54,19 +55,18 @@ its playwright.config.ts) `{bt} import-playwright <spec|folder> --out <folder> -
 first, and fix the TODOs they report. Keep
 the literal values a script contains (URLs, user names, passwords, tokens) where the user put them. Move them into profile variables only when
 asked, and then give each variable the script's value; never leave one empty.
-Request names: give every request with a full URL or a changing value in its URL a short, fixed
-`name` (the path without `https://<host>`, tokens, ids or anything random), so results add up
-per request instead of one row per URL (guide topic requests).
-"#;
+
+"#,
+    include_str!("authoring.md")
+);
 
 /// The rest of the `guide` tool, before the declarations.
 const REFERENCE: &str = r#"
 ## Project layout
-- Put reusable helper functions in `shared/functions.ts`, export them and import them in the flows that call them.
 - `breaktest.config.ts`: `export default defineProject({...})`, imports each flow module.
 - `flows/<id>.ts`: `export default flow({ name, onError, profile }, async (vu) => { ... })` (a
-  module may also export named flows). Shared code (header sets, login transactions, helpers) is
-  any module, imported with a relative path without extension: `import { login } from "../shared/login"`.
+  few short, related flows may share a module as named exports). Put reusable helpers in
+  `shared/functions.ts` and import them without the extension: `import { login } from "../shared/functions"`.
 - `recorded/<id>.json`: a recorded request and response; a request with option `id: "<id>"` is
   linked to it (recorded_compare / recorded_get). Data files (CSV, bodies) are relative to the
   project folder. Only `breaktest` and relative imports work; no npm packages, no Node APIs.
@@ -84,8 +84,11 @@ export default defineProject({
       http: { baseUrl: env("BASE_URL", "https://shop.acc.example"), followRedirects: false, responseTimeout: "30s" },
       headers: { "User-Agent": "BreakTest" },
       cookies: true,
-      variables: { user: "demo", password: "demo", thinkMin: "2s", thinkMax: "5s" },
-      files: ["data/customers.csv"],          // CSV: one row per user/iteration, columns in vu.vars
+      variables: {
+        thinkMin: "2s",
+        thinkMax: "5s",
+      },
+      files: ["data/customers.csv"],          // columns user and password populate vu.vars
     },
   },
   tests: {   // load tests; validation does not need one
@@ -119,20 +122,19 @@ export default flow({ name: "Checkout", onError: "stop" }, async (vu) => {
     });
   });
   await vu.sleep({ random: { min: vu.vars.thinkMin, max: vu.vars.thinkMax } });
-  const order = await vu.post(`/api/orders`, {
-    query: { lang: "en" },
-    headers: { ...apiHeaders, authorization: `Bearer ${vu.vars.token}` },
-    body: { form: { product: "p1", qty: "1" } },            // or json: {...}, or a string
-    extract: { orderId: { jsonpath: "$.id" } },
-    check: { status: 201 },
-    after(response, sample) {                              // synchronous only, no requests here
-      if (!response.extracted.orderId) sample.fail("no order id");
-    },
+  await vu.transaction("Place order", async () => {
+    await vu.post("/api/orders", {
+      query: { lang: "en" },
+      headers: { ...apiHeaders, authorization: `Bearer ${vu.vars.token}` },
+      body: { form: { product: "p1", qty: "1" } },
+      extract: { orderId: { jsonpath: "$.id" } },
+      check: { status: 201 },
+    });
+    await vu.parallel([
+      vu.get(`/api/orders/${vu.vars.orderId}`, { name: "/api/orders/{id}" }),
+      vu.get("/api/cart"),
+    ]);
   });
-  await vu.parallel([
-    vu.get(`/api/orders/${order.extracted.orderId}`),
-    vu.get("/api/cart"),
-  ]);
 });
 ```
 
@@ -176,7 +178,7 @@ The returned response has `status`, `ok`, `extracted`, `header()`, `text()`, `js
 
 ## Variables: `vu.vars`
 `vu.vars` holds every user variable as text: the profile's `variables`, its value files and the
-current row of its CSV files (the next row each iteration), the flow's `overrides.variables`, and every value a request
+current row of its CSV files (the next row each iteration by default), the flow's `overrides.variables`, and every value a request
 `extract`s (stored before the request's promise settles, even when its checks fail). Read
 `vu.vars.name` anywhere (headers, query, path, json, sleep bounds); assign `vu.vars.x = "..."` to set
 one. A header, query value or path that is `undefined` fails the request with an error naming it
@@ -194,7 +196,10 @@ configuration only.
 validation), `vu.retry({times, wait}, async () => {...})` → `{ok, value|error}`, plain `if`/`for`/
 `while`, helper functions `async function login(vu: VU) {...}`, `vu.stop("iteration"|"user"|"test")`,
 `log.info(...)`. `onError` of the flow: `stop` (default: a failed check or transport error ends
-the iteration), `continue`, `stopUser`, `stopTest`. `csv(path)` from "breaktest" reads a data file:
+the iteration), `continue`, `stopUser`, `stopTest`.
+Prefer profile `files: ["data/users.csv"]` for one row per iteration, or
+`files: [{ file: "data/users.csv", advance: "user" }]` to keep a row for each user's lifetime.
+Read columns as `vu.vars.email` etc. For explicit row advancement within a flow, import `csv` from "breaktest" and use
 `const rows = csv("data/users.csv"); const row = rows.next(vu);`.
 
 ## Profile variables

@@ -5,10 +5,11 @@
 //!
 //! - Only the path: no scheme, host, port, query or fragment. An empty path is `/`.
 //! - `{token}`: a segment with `@`, a UUID, a JWT, base64 (20 characters or more with upper and
-//!   lower case and digits), and inside a segment a word of hex digits (8 or more, with a
-//!   digit) or of 12 or more letters and digits mixed.
+//!   lower case and digits), or a word of 12 or more letters and digits mixed.
+//! - `{hash}`: hexadecimal words of at least eight characters with letters.
+//! - `{ts}`: 10- or 13-digit Unix timestamps before 2100.
 //! - `{id}`: a word of 5 or more digits. Words are split at `-`, `_`, `.`, `~`, `+` and `,`,
-//!   so a file name keeps its words and extension: `audio-stream-1-{id}.m4s`, `app.{token}.js`.
+//!   so a file name keeps its words and extension: `audio-stream-1-{id}.m4s`, `app.{hash}.js`.
 //!   Short numbers (`/v2/`, `/2/`) stay.
 //! - `{name}` for a plan variable `${name}` (the innermost variable of a function call), and
 //!   `{secret}` for a secret (`${__bt_secret.NAME}` and its encoded forms).
@@ -58,7 +59,7 @@ pub fn request_name(address: &str) -> RequestName {
     {
         // `${base}/path`: the variable is where the requests go, not a part of the path.
         rest = &rest[close + CLOSE.len_utf8()..];
-        varies = rest.contains(OPEN);
+        varies = rest.contains(OPEN) || marked[end..].contains(OPEN);
     }
     if rest.is_empty() || rest == "/" {
         return RequestName {
@@ -239,10 +240,21 @@ fn word_name(word: &str) -> Option<&'static str> {
     let digits = word.bytes().filter(u8::is_ascii_digit).count();
     let letters = word.chars().filter(|c| c.is_alphabetic()).count();
     if digits == word.len() && digits >= 5 {
-        Some("{id}")
-    } else if digits > 0
-        && ((word.len() >= 8 && word.bytes().all(|b| b.is_ascii_hexdigit()))
-            || (word.len() >= 12 && letters > 0 && digits + letters == word.chars().count()))
+        let seconds = match word.len() {
+            10 | 13 => word[..10].parse::<u64>().ok(),
+            _ => None,
+        };
+        if matches!(seconds, Some(946684800..=4102444799)) {
+            Some("{ts}")
+        } else {
+            Some("{id}")
+        }
+    } else if word.len() >= 8 && word.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some("{hash}")
+    } else if word.len() >= 12
+        && digits > 0
+        && letters > 0
+        && digits + letters == word.chars().count()
     {
         Some("{token}")
     } else {
@@ -350,13 +362,18 @@ mod tests {
                 "/files/550e8400-e29b-41d4-a716-446655440000.json",
                 "/files/{token}.json",
             ),
-            ("/objects/0123456789abcdef0123", "/objects/{token}"),
+            ("/objects/0123456789abcdef0123", "/objects/{hash}"),
             (
                 "/s/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N",
                 "/s/{token}",
             ),
             ("/api/v2/users/42/posts/7", "/api/v2/users/42/posts/7"),
-            ("/static/app.3f9a1c2b.js", "/static/app.{token}.js"),
+            ("/static/app.3f9a1c2b.js", "/static/app.{hash}.js"),
+            ("/static/app.deadbeef.js", "/static/app.{hash}.js"),
+            (
+                "/events/1700000000/item-1700000000123",
+                "/events/{ts}/item-{ts}",
+            ),
             (
                 "/files/report%20q3/12345678.pdf",
                 "/files/report%20q3/{id}.pdf",
@@ -391,6 +408,7 @@ mod tests {
         assert_eq!(full.host.as_deref(), Some("cdn.example"));
         assert!(request_name("/a/${b}").varies);
         assert!(!request_name("${base}/a").varies);
+        assert!(request_name("${base}/a?page=${page}").varies);
     }
 
     #[test]

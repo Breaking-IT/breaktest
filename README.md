@@ -102,10 +102,13 @@ export default flow({ name: "Browse" }, async (vu) => {
 ```
 
 ```sh
-bt check my-test                        # syntax, imports, references, files, values; runs nothing
-bt validate my-test                     # every flow once, one user, each request shown
-bt validate my-test --test smoke        # the flows of one test
-bt run my-test --test load              # the load test
+cd my-test
+bt check
+bt list                                    # flow IDs, display names and tests
+bt validate                                # every flow once
+bt validate --flow Browse
+bt validate --test smoke                   # the flows of one test
+bt run --test load                         # the load test
 ```
 
 The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference is the
@@ -129,9 +132,10 @@ browserless.
 | Command | What it does |
 |---|---|
 | `bt init [folder]` | Creates a starter project, as Studio's New Project: `breaktest.config.ts`, the example flow `flows/main.ts` and editor declarations. The folder (default: the current one) is made when missing; one that already holds files is used after you confirm (`--yes` skips the question, and is needed without a terminal); one that holds a project is refused. Named after the folder unless `--name` |
-| `bt check <project>` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
-| `bt validate <project>` | Runs every flow once (with `--test`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing applies only to load runs |
-| `bt run <project> --test <name>` | Runs the test and prints the results. Use `--report FILE` for HTML, JSON or Markdown, `--github-summary` for GitHub Actions and `--export-result FILE.btresult` for Studio. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
+| `bt check [project]` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
+| `bt list [project]` | Lists flow IDs, display names, tests, durations and the flows each test uses. Filter with `bt list flows [project]` or `bt list tests [project]`. Supports `--format json`, `--param` and `--param-file` |
+| `bt validate [project]` | Runs every flow once (with `--flow <name-or-id>`, one flow, or with `--test <name>`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing applies only to load runs |
+| `bt run [project] --test <name>` | Runs the test and prints the results. Use `--report FILE` for HTML, JSON or Markdown, `--github-summary` for GitHub Actions and `--export-result FILE.btresult` for Studio. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
 | `bt browser install` | Installs the browser of browser flows into `~/.bt/browser` (`--system`: the machine-wide folder, for all users): Chromium through Playwright's installer, and the pinned `playwright-core` (checksum verified) unless the installation ships it. Node is `BT_NODE`, else the one shipped beside `bt`, else `node` on `PATH`. `--headless-only` skips full Chromium. `bt browser status` shows the install and starts a browser once; `bt browser serve` runs browser servers for `--browser-endpoint` on another machine (`--host`, `--port`, `--count`, `--headed`). Delete the folder to remove it |
 | `bt results [project]` | Lists the project's saved runs. `bt results show <run-id>` shows one run and its final statistics (`--from`/`--to` seconds for a time window), `export <run-id> <file.btresult>` and `import <file.btresult>` move a run between machines, `report <run-id> -o report.html` renders an offline report, `dashboard <run-id>` prints its dashboard as JSON. `--results-dir` reads another results directory |
 | `bt import-har <file.har>` | Creates a TypeScript project (`breaktest.config.ts` and the flow `flows/<id>.ts`) from a browser or recorder HAR file. `--info` lists its hosts; `--into <project>` adds it as a new flow of an existing project |
@@ -142,7 +146,7 @@ browserless.
 | `bt import-playwright <spec or folder>` | Converts Playwright tests (a spec, a folder, or its `playwright.config.ts`) into browser flows: steps become transactions, `expect` stays (bt has Playwright's `expect`), the configuration's projects become profiles and tests; what is not converted is a TODO in the output and the report |
 | `bt import-openapi <api.json or URL>` | Creates a project from an OpenAPI 3 or Swagger 2 JSON document (a file, or the URL it is served at), or adds to one with `--into <project>`: each operation becomes a request function with sample values, in a module per tag |
 | `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a new project (`--out`) or an open one (`--into`); type a name and Enter to start a transaction |
-| `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--param-file file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files, `--no-data` leaves the CSV data files out (a run reads them from beside the archive) |
+| `bt pack [project]` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--param-file file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files, `--no-data` leaves the CSV data files out (a run reads them from beside the archive) |
 | `bt unpack <file.btz>` | Unpacks a packed project into a project folder to edit: a new folder named after the archive, next to it, or `--output <folder>`. Only the project's own files come out (not the source maps and `breaktest.project.json` that `bt pack` adds); every file is checked against the archive's checksums first, and a path out of the folder or a link is refused. A folder that holds files is written into only with `--replace`. Data files the archive left out are copied from beside it when they are there, otherwise listed to copy by hand |
 | `bt init-types [project]` | Writes editor declarations and `tsconfig.json` without overwriting files |
 | `bt mcp`, `bt guide`, `bt init-agent` | The agent server over MCP stdio, the agent guide, and the agent files for a project (see Coding agents) |
