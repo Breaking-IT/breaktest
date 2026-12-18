@@ -26,13 +26,13 @@ export type UpdateReport = {
 };
 
 /** The first check after Studio starts, and the time between checks. */
-export const FIRST_CHECK_MS = 15_000;
+export const FIRST_CHECK_MS = 1_000;
 export const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
 /** The preference (on unless set to "0") and the version last offered. */
 export const AUTO_KEY = "bt-update-auto";
 export const OFFERED_KEY = "bt-update-offered";
 export const DOWNLOAD_PAGE = "https://breaktest.io/download";
-export const CHANGES_PAGE = "https://breaktest.io/changes";
+export const CHANGES_PAGE = "https://github.com/Breaking-IT/breaktest/releases";
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 export const automatic = (store: Store) => store.getItem(AUTO_KEY) !== "0";
