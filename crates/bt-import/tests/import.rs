@@ -844,9 +844,9 @@ fn a_request_is_named_only_when_the_name_differs_from_its_default_name() {
             None,
             // The engine would name it with the query.
             Some("/api/search"),
-            None,
+            Some("/api/search"),
             // A variable in the path: unnamed, the results would get a name per value.
-            Some("/api/orders/${id}"),
+            Some("/api/orders/{id}"),
             Some("Named"),
             // A full URL would be the name.
             Some("/asset.js"),

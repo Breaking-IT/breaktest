@@ -250,6 +250,7 @@ pub(super) fn convert(
     source: &str,
     export: &str,
     module_name: Option<&str>,
+    separate: Option<&str>,
 ) -> Result<super::Converted, Vec<String>> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
@@ -319,7 +320,7 @@ pub(super) fn convert(
         line: None,
         message: IDENTICAL_NOTE.into(),
     });
-    cx.assemble(&options, module_name)
+    cx.assemble(&options, module_name, separate)
 }
 
 impl<'s, 'a> Cx<'s, 'a> {
@@ -4462,6 +4463,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         mut self,
         options: &Options,
         module_name: Option<&str>,
+        separate: Option<&str>,
     ) -> Result<super::Converted, Vec<String>> {
         // Shared settings of every flow.
         let block = options.block.clone();
@@ -4478,7 +4480,10 @@ impl<'s, 'a> Cx<'s, 'a> {
             body = body.replacen(&placeholder(i), text, 1);
         }
         let body = tidy(&body);
-        let mut imports = vec!["flow", "defineProject"];
+        let mut imports = vec!["flow"];
+        if separate.is_none() {
+            imports.push("defineProject");
+        }
         if self.env || body.contains("env(") && self.env {
             imports.push("env");
         }
@@ -4542,7 +4547,21 @@ impl<'s, 'a> Cx<'s, 'a> {
                 _ => {}
             }
         }
-        out.push_str(&self.tests(options, module_name));
+        let config = if let Some(stem) = separate {
+            let exports = self
+                .flows
+                .iter()
+                .map(|f| f.export.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(format!(
+                "import {{ defineProject }} from \"breaktest\";\nimport {{ {exports} }} from \"./flows/{stem}\";\n{}",
+                self.tests(options, None)
+            ))
+        } else {
+            out.push_str(&self.tests(options, module_name));
+            None
+        };
         let mut findings = self.findings;
         if self.annotations > 0 {
             findings.push(Finding {
@@ -4564,6 +4583,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         let notes = findings.iter().map(Finding::note).collect();
         Ok(super::Converted {
             source: out,
+            config,
             notes,
             report: findings,
             annotations: self.annotations,

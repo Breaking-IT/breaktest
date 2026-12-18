@@ -1,8 +1,6 @@
 import { flow } from "breaktest";
-import { customersRows } from "./shared";
 
 export const users = flow({ name: "Users", onError: "continue" }, async (vu) => {
-    Object.assign(vu.vars, customersRows.next(vu));
     // Counter "page": from 1 by 1 up to 3, then from 1 again; each user counts on its own.
     {
         const last = vu.state["counter page 1"] as number | undefined;

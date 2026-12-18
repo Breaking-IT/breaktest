@@ -128,22 +128,6 @@ fn add_curl_profile(
     Ok(name)
 }
 
-/// The configuration of a new project for a recording: its name and profile, no tests. The
-/// think time variables are left out: the import adds them as it does to an open project.
-fn new_config(plan: &serde_json::Value) -> Result<String, Error> {
-    let mut plan = plan.clone();
-    for profile in plan["profiles"]
-        .as_object_mut()
-        .into_iter()
-        .flat_map(|p| p.values_mut())
-    {
-        if let Some(profile) = profile.as_object_mut() {
-            profile.shift_remove("variables");
-        }
-    }
-    Ok(bt_codegen::project_config(&bt_codegen::ir::decode(&plan)?)?)
-}
-
 /// Checks the flow ID and its module before the recorder starts listening.
 pub fn recording_flow_id(root: &Path, flow: &str) -> Result<String, Error> {
     let flow = super::flow_id(flow)?;
@@ -210,11 +194,11 @@ pub fn import(
     let selected_base =
         matches!(&source, Source::Har { options, .. } if options.base_url.is_some());
     let curl_into = !new && matches!(source, Source::Curl { .. });
-    let mut recording: Recording = record(source, &store, project_ids(config_path, root))?;
+    let mut recording: Recording = record(source, &store, project_ids(config_path, root), new)?;
     let (text, config) = match (text, read) {
         (Some(text), Some(read)) => (text, read),
         _ => {
-            let text = new_config(&recording.plan)?;
+            let text = bt_codegen::project_config(&bt_codegen::ir::decode(&recording.plan)?)?;
             let read = Config::read(&text)?;
             (text, read)
         }
@@ -295,7 +279,7 @@ pub fn import(
     // The edits of the configuration, each at a position of `text`.
     edits.insert(config.add_import(&format!("import {{ {export} }} from \"./flows/{flow}\";")));
     let variables = &recording.converted.variables;
-    if !variables.is_empty() {
+    if !new && !variables.is_empty() {
         let list = || {
             variables
                 .iter()
@@ -318,14 +302,18 @@ pub fn import(
                     Ok((name, profile.count, fresh.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()))
                 }
                 _ => {
-                    edits.insert(profile.object.add(&format!("variables: {{ {} }}", list())));
+                    let line = text[..profile.object.open].rsplit('\n').next().unwrap_or("");
+                    let base = &line[..line.len() - line.trim_start().len()];
+                    let indent = profile.object.indent.as_deref().unwrap_or(base);
+                    let unit = indent.strip_prefix(base).filter(|s| !s.is_empty()).unwrap_or("    ");
+                    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+                    let entries: String = variables.iter().map(|(n,v)| format!("{indent}{unit}{}: {},{nl}", property(n), quote(v))).collect();
+                    edits.insert(profile.object.add(&format!("variables: {{{nl}{entries}{indent}}}")));
                     Ok((name, profile.count, variables.iter().map(|(n, _)| n.clone()).collect()))
                 }
             }
         });
         match added {
-            // A new project's profile is the recording's: the converter's note says it all.
-            Ok(_) if new => {}
             Ok((name, count, added)) if !added.is_empty() => {
                 let list: Vec<String> = added.iter().map(|n| format!("`{n}`")).collect();
                 notes.push(format!("think time variables {} added to the variables of profile `{name}`{}", list.join(", "), if count > 1 { "; the project's other profiles do not define them, add them there to run with those" } else { "" }));

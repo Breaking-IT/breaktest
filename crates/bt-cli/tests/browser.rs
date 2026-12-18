@@ -4180,7 +4180,7 @@ export default async function () {{
         .unwrap();
     assert!(converted.status.success(), "{}", describe(&converted));
     let report: Value = serde_json::from_slice(&converted.stdout).unwrap();
-    let flow = std::fs::read_to_string(out.join("breaktest.config.ts")).unwrap();
+    let flow = std::fs::read_to_string(out.join("flows/login.ts")).unwrap();
     assert!(
         flow.contains("await vu.cookiesToBrowser();") && !flow.contains("addCookies"),
         "{flow}"
@@ -4316,7 +4316,7 @@ export default async function () {{
         .unwrap();
     assert!(converted.status.success(), "{}", describe(&converted));
     let report: Value = serde_json::from_slice(&converted.stdout).unwrap();
-    let flow = std::fs::read_to_string(out.join("breaktest.config.ts")).unwrap();
+    let flow = std::fs::read_to_string(out.join("flows/login.ts")).unwrap();
     assert!(
         flow.contains("const copied = await vu.cookiesToBrowser();")
             && flow.contains("if (copied === 0)")

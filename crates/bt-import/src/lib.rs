@@ -174,6 +174,7 @@ fn read_jmx(source: &Path, namespace: &str, options: &neoload::Options) -> Resul
         .unwrap_or_else(|| "Imported".into());
     let prefix = convert::recording_prefix(namespace);
     let mut imported = convert::convert_for_project(&read, source.parent(), &name, &prefix);
+    promote_csv(&mut imported.plan, "default", "/steps");
     for note in notes {
         let outcome = if note.review {
             report::Outcome::Review(note.reason)
@@ -213,6 +214,78 @@ fn read_jmx(source: &Path, namespace: &str, options: &neoload::Options) -> Resul
     Ok(imported)
 }
 
+/// A new profile can own the leading CSV reads shared by every flow. Keep reads
+/// local when a source is used again, since separate cursors would replay rows.
+fn promote_csv(plan: &mut serde_json::Value, profile: &str, path: &str) {
+    use serde_json::Value;
+
+    fn count_reads<'a>(value: &'a Value, counts: &mut std::collections::HashMap<&'a str, usize>) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|item| count_reads(item, counts)),
+            Value::Object(map) => {
+                if let Some(file) = value["csv"]["file"].as_str() {
+                    *counts.entry(file).or_default() += 1;
+                }
+                map.values().for_each(|item| count_reads(item, counts));
+            }
+            _ => {}
+        }
+    }
+
+    let Some(flows) = plan["flows"].as_object() else {
+        return;
+    };
+    let Some(first) = flows
+        .values()
+        .next()
+        .and_then(|f| f.pointer(path))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    if first.first().is_none_or(|step| step.get("csv").is_none()) {
+        return;
+    }
+    let mut reads = std::collections::HashMap::new();
+    count_reads(&plan["flows"], &mut reads);
+    count_reads(&plan["shared"], &mut reads);
+    let mut files = plan["profiles"][profile]["files"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut count = 0;
+    for step in first {
+        let Some(file) = step["csv"]["file"].as_str() else {
+            break;
+        };
+        if file.is_empty()
+            || file.contains("${")
+            || step.get("enabled").is_some()
+            || files
+                .iter()
+                .any(|entry| entry == file || entry["file"] == file)
+            || reads.get(file) != Some(&flows.len())
+            || !flows
+                .values()
+                .all(|flow| flow.pointer(path).and_then(|s| s.get(count)) == Some(step))
+        {
+            break;
+        }
+        files.push(step["csv"].clone());
+        count += 1;
+    }
+    if count > 0 {
+        for flow in plan["flows"].as_object_mut().unwrap().values_mut() {
+            flow.pointer_mut(path)
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .drain(..count);
+        }
+        plan["profiles"][profile]["files"] = files.into();
+    }
+}
+
 /// What the TypeScript printer needs to know beyond the plan: where each script came from, and
 /// what was left out outside the flows.
 pub fn hints(imported: &Imported) -> bt_codegen::Hints {
@@ -239,5 +312,33 @@ pub fn hints(imported: &Imported) -> bt_codegen::Hints {
     bt_codegen::Hints {
         scripts,
         comments: imported.comments.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::promote_csv;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_common_single_read_moves_to_the_profile() {
+        let common = json!({"csv": {"file": "users.csv", "advance": "user"}});
+        let local = json!({"csv": {"file": "orders.csv"}});
+        let mut plan = json!({
+            "profiles": {"default": {"files": ["regions.csv"]}},
+            "flows": {"a": {"steps": [common, local]}, "b": {"steps": [common]}}
+        });
+        promote_csv(&mut plan, "default", "/steps");
+        assert_eq!(
+            plan["profiles"]["default"]["files"],
+            json!(["regions.csv", common["csv"]])
+        );
+        assert_eq!(plan["flows"]["a"]["steps"], json!([local]));
+        assert_eq!(plan["flows"]["b"]["steps"], json!([]));
+
+        plan["flows"] = json!({"a": {"steps": [local, {"transaction": {"steps": [local]}}]}});
+        let before = plan.clone();
+        promote_csv(&mut plan, "default", "/steps");
+        assert_eq!(plan, before);
     }
 }
