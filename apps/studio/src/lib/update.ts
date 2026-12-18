@@ -26,7 +26,7 @@ export type UpdateReport = {
 };
 
 /** The first check after Studio starts, and the time between checks. */
-export const FIRST_CHECK_MS = 15_000;
+export const FIRST_CHECK_MS = 1_000;
 export const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
 /** The preference (on unless set to "0") and the version last offered. */
 export const AUTO_KEY = "bt-update-auto";
