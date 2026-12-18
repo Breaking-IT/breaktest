@@ -279,3 +279,61 @@ fn a_scenario_library_can_merge_without_inventing_a_test() {
     bt_plan::typescript::prepare(&config).unwrap();
     assert!(fs::read_to_string(config).unwrap().contains("tests: {}"));
 }
+
+#[test]
+fn named_urls_use_the_whole_expression_or_report_an_unresolved_endpoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(
+        tmp.path().join("Api.java"),
+        r#"
+        class Api {
+            String path = "/api" + "/users";
+            String full = "https://example.test" + path;
+            String dynamic = "/api/" + session.getString("id");
+            String recursive = "/api/" + recursive;
+            ScenarioBuilder user = scenario("Users")
+                .exec(http("local").get(path))
+                .exec(http("qualified").get(Api.full))
+                .exec(http("dynamic").get(dynamic))
+                .exec(http("cycle").get(recursive));
+        }
+    "#,
+    )
+    .unwrap();
+    let result = bt_import::import_typescript(tmp.path(), &tmp.path().join("out")).unwrap();
+    let steps = &result.plan["flows"]["users"]["steps"];
+    assert_eq!(steps[0]["request"]["path"], "/api/users");
+    assert_eq!(steps[1]["request"]["url"], "https://example.test/api/users");
+    for i in [2, 3] {
+        assert_eq!(steps[i]["request"]["url"], "https://unresolved.invalid/");
+    }
+    assert!(
+        result
+            .report
+            .unsupported
+            .iter()
+            .any(|n| n.reason.contains("Restore computed URL"))
+    );
+}
+
+#[test]
+fn scala_multiline_path_stops_before_the_next_declaration() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(
+        tmp.path().join("Api.scala"),
+        r#"
+        object Api {
+            val prefix = "/api"
+            val path = prefix +
+                "/users"
+            val user = scenario("Users").exec(http("local").get(path))
+        }
+    "#,
+    )
+    .unwrap();
+    let result = bt_import::import_typescript(tmp.path(), &tmp.path().join("out")).unwrap();
+    assert_eq!(
+        result.plan["flows"]["users"]["steps"][0]["request"]["path"],
+        "/api/users"
+    );
+}

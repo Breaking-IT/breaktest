@@ -181,22 +181,26 @@ impl Builder<'_> {
         });
     }
 
+    // The index stores the token tail after "=". Stop at the next statement,
+    // keeping multiline concatenations intact in Scala and Kotlin.
+    fn initializer(rhs: Expr<'_>) -> Expr<'_> {
+        let end = rhs
+            .iter()
+            .enumerate()
+            .position(|(i, token)| {
+                matches!(token.word.as_str(), ";" | ",")
+                    || (i > 0
+                        && token.line > rhs[i - 1].line
+                        && !matches!(token.word.as_str(), "+" | ".")
+                        && rhs[i - 1].word != "+")
+            })
+            .unwrap_or(rhs.len());
+        &rhs[..end]
+    }
+
     fn value(&self, expr: Expr<'_>) -> Option<String> {
         let mut value = String::new();
-        for part in expr.split(|t| t.word == "+") {
-            match part {
-                [t] if t.literal.is_some() => value.push_str(t.literal.as_ref()?),
-                [t] if t.word.parse::<u64>().is_ok() => value.push_str(&t.word),
-                [t] => value.push_str(
-                    self.index
-                        .resolve(t, self.paths, None)?
-                        .first()?
-                        .literal
-                        .as_ref()?,
-                ),
-                _ => return None,
-            }
-        }
+        self.append_value(expr, &mut value, 0, &mut 256)?;
         let value = value.replace("#{", "${");
         // Gatling EL and BreakTest only share simple variable references.
         for segment in value.split("${").skip(1) {
@@ -205,6 +209,32 @@ impl Builder<'_> {
             }
         }
         Some(value)
+    }
+
+    // Bound both cycles and repeated expansion of shared definitions.
+    fn append_value(
+        &self,
+        expr: Expr<'_>,
+        value: &mut String,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Option<()> {
+        if depth > 16 {
+            return None;
+        }
+        for part in expr.split(|t| t.word == "+") {
+            match part {
+                [t] if t.literal.is_some() => value.push_str(t.literal.as_ref()?),
+                [t] if t.word.parse::<u64>().is_ok() => value.push_str(&t.word),
+                [t] => {
+                    *remaining = remaining.checked_sub(1)?;
+                    let rhs = self.index.resolve(t, self.paths, None)?;
+                    self.append_value(Self::initializer(rhs), value, depth + 1, remaining)?;
+                }
+                _ => return None,
+            }
+        }
+        Some(())
     }
 
     /// A named endpoint may have different values per environment. Preserve a
@@ -235,7 +265,7 @@ impl Builder<'_> {
             return None;
         }
         if literals.len() == 1 {
-            return self.value(&literals[0][..1]);
+            return self.value(Self::initializer(literals[0]));
         }
         let locations = literals
             .iter()
