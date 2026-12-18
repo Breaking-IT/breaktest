@@ -71,6 +71,14 @@ fn keep_within(root: &Path, path: &Path) -> Result<(), String> {
 /// Add the JMX's tests and its own profile to an existing manifest, each flow a module of its own
 /// in `flows/<import>/`. Returns that folder and the conversion report.
 pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf, Report), Error> {
+    import_typescript_into_with_traces(source, manifest, crate::Traceparent::default)
+}
+
+pub fn import_typescript_into_with_traces(
+    source: &Path,
+    manifest: &Path,
+    ask: crate::TracePrompt,
+) -> Result<(PathBuf, Report), Error> {
     let config_path = manifest
         .canonicalize()
         .map_err(|e| format!("cannot open {}: {e}", manifest.display()))?;
@@ -186,12 +194,10 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
         }
         script.file = relative;
     }
-    let hints = crate::hints(&imported);
-    let emitted = bt_codegen::emit_files(
-        &bt_codegen::ir::decode(&imported.plan)?,
-        &hints,
-        &format!("flows/{namespace}"),
-    )?;
+    let mut hints = crate::hints(&imported);
+    let decoded = bt_codegen::ir::decode(&imported.plan)?;
+    hints.traceparent = decoded.traceparent(ask);
+    let emitted = bt_codegen::emit_files(&decoded, &hints, &format!("flows/{namespace}"))?;
     imported.report.manual = emitted.manual;
     let generated = Config::read(&emitted.config)?;
     let generated_tests = generated.tests?;

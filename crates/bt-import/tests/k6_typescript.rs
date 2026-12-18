@@ -224,3 +224,17 @@ fn vu_and_iteration_numbers_are_the_slot_s() {
         converted.source
     );
 }
+
+#[test]
+fn traceparent_in_a_k6_header_constant_generates_a_span_at_each_call() {
+    let source = r#"import http from 'k6/http';
+const h = { TraceParent: '00-12345678901234567890123456789012-1111111111111111-01', Accept: '*/*' };
+export default function() {
+    http.get('/a', {headers: h});
+    http.batch([{url:'/b', params:{headers:h}}]);
+}"#;
+    let code = k6::convert_module_with_traces(source, "shop", || bt_import::Traceparent::Generate)
+        .unwrap()
+        .source;
+    assert_eq!(code.matches("...vu.traceHeaders(").count(), 2, "{code}");
+}

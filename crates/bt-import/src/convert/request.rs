@@ -97,6 +97,16 @@ pub(super) fn factor_headers(flows: &mut Value) -> Map<String, Value> {
             .unwrap_or_default()
     };
     let mut shared = headers(all[0]);
+    // Trace context must remain at the request site so replay can generate a span per call.
+    if all.iter().any(|r| {
+        r.get("headers")
+            .and_then(Value::as_object)
+            .is_some_and(|h| h.keys().any(|k| k.eq_ignore_ascii_case("traceparent")))
+    }) {
+        shared.retain(|name, _| {
+            !name.eq_ignore_ascii_case("traceparent") && !name.eq_ignore_ascii_case("request-id")
+        });
+    }
     for request in &all[1..] {
         let own = headers(request);
         shared.retain(|name, value| {
@@ -734,6 +744,21 @@ impl Converter<'_> {
             } else {
                 Outcome::Review(notes.join("; "))
             },
+        );
+    }
+}
+
+#[test]
+fn shared_trace_headers_stay_on_jmeter_requests() {
+    let request =
+        json!({"request":{"headers":{"TraceParent":"group", "Request-ID":"id", "Accept":"*/*"}}});
+    let mut flows = json!([request, request]);
+    let profile = factor_headers(&mut flows);
+    assert_eq!(json!(profile), json!({"Accept":"*/*"}));
+    for step in flows.as_array().unwrap() {
+        assert_eq!(
+            step["request"]["headers"],
+            json!({"TraceParent":"group","Request-ID":"id"})
         );
     }
 }

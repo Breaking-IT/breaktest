@@ -66,7 +66,12 @@ fn plain(text: &str) -> String {
 }
 
 /// The module of a group's functions, each with what the document says about its operation.
-fn module(group: &Group, title: &str, source: &str) -> Result<String, Error> {
+fn module(
+    group: &Group,
+    title: &str,
+    source: &str,
+    ask: impl FnOnce() -> crate::Traceparent,
+) -> Result<String, Error> {
     let transactions: Map<String, serde_json::Value> = group
         .operations
         .iter()
@@ -78,9 +83,13 @@ fn module(group: &Group, title: &str, source: &str) -> Result<String, Error> {
         })
         .collect();
     let plan = json!({"version": 3, "name": title, "shared": {"transactions": transactions}});
+    let decoded = bt_codegen::ir::decode(&plan)?;
     let emitted = bt_codegen::emit_files(
-        &bt_codegen::ir::decode(&plan)?,
-        &bt_codegen::Hints::default(),
+        &decoded,
+        &bt_codegen::Hints {
+            traceparent: decoded.traceparent(ask),
+            ..Default::default()
+        },
         "api",
     )?;
     let (_, mut code) = emitted
@@ -128,15 +137,31 @@ fn module(group: &Group, title: &str, source: &str) -> Result<String, Error> {
 /// Adds the request functions of the OpenAPI document `source`, a file or a URL (see [`url`]),
 /// to the project of `manifest`.
 pub fn import_into(source: &Path, manifest: &Path) -> Result<Imported, Error> {
+    import_into_with_traces(source, manifest, crate::Traceparent::default)
+}
+
+pub fn import_into_with_traces(
+    source: &Path,
+    manifest: &Path,
+    ask: crate::TracePrompt,
+) -> Result<Imported, Error> {
     let config_path = manifest
         .canonicalize()
         .map_err(|e| format!("cannot open {}: {e}", manifest.display()))?;
-    add(read(source)?, source, &config_path, false)
+    add(read(source)?, source, &config_path, false, ask)
 }
 
 /// Creates the project `out`, which must not exist, with the request functions of the OpenAPI
 /// document `source`, a file or a URL: the starter project, sending to the document's server.
 pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
+    import_with_traces(source, out, crate::Traceparent::default)
+}
+
+pub fn import_with_traces(
+    source: &Path,
+    out: &Path,
+    ask: crate::TracePrompt,
+) -> Result<Imported, Error> {
     if out.exists() {
         return Err(Error::AlreadyExists {
             path: out.to_owned(),
@@ -224,7 +249,7 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, Error> {
     };
     // The document as it was read above: the profile and the requests are one reading.
     // When this fails it has taken back its own modules.
-    let imported = match add(converted, source, &config_path, true) {
+    let imported = match add(converted, source, &config_path, true, ask) {
         Ok(imported) => imported,
         Err(error) => {
             take_back(&[], starter);
@@ -391,6 +416,7 @@ fn add(
     source: &Path,
     config_path: &Path,
     new: bool,
+    ask: crate::TracePrompt,
 ) -> Result<Imported, Error> {
     // One import at a time in this process (Studio's windows share it): two that read the
     // same configuration would each write their own imports over the other's.
@@ -411,13 +437,17 @@ fn add(
     let mut taken = BTreeSet::new();
     let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut modules = Vec::new();
+    let mut choice = None;
     for group in &converted.groups {
         let name = free(&slug(&group.name, "endpoints"), |name| taken.contains(name));
         taken.insert(name.clone());
         let path = format!("{folder}/{name}.ts");
         writes.push((
             root.join(&path),
-            module(group, &converted.title, &file)?.into_bytes(),
+            module(group, &converted.title, &file, || {
+                *choice.get_or_insert_with(ask)
+            })?
+            .into_bytes(),
         ));
         modules.push(path);
     }

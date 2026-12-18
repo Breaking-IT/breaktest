@@ -93,9 +93,17 @@ impl Module {
 /// imports are left as TODOs; `taken` are the names the module's exports must not use (the
 /// project's own).
 pub fn convert_script(source: &str, taken: &BTreeSet<String>) -> Result<Module, Vec<String>> {
+    convert_script_with_traces(source, taken, crate::Traceparent::default)
+}
+
+pub fn convert_script_with_traces(
+    source: &str,
+    taken: &BTreeSet<String>,
+    ask: crate::TracePrompt,
+) -> Result<Module, Vec<String>> {
     let mut taken = taken.clone();
     let mut names = BTreeSet::new();
-    let output = spec::convert(spec::Input {
+    let mut output = spec::convert(spec::Input {
         source,
         file: None,
         source_type: SourceType::ts(),
@@ -112,6 +120,7 @@ pub fn convert_script(source: &str, taken: &BTreeSet<String>) -> Result<Module, 
     let mut flows = output.flows;
     let mut report = output.findings;
     keep_focus(flows.iter_mut(), &mut report);
+    crate::traces::apply(&mut output.source, ask).map_err(|e| vec![e])?;
     Ok(Module {
         source: output.source,
         flows,
@@ -627,10 +636,22 @@ fn manifest(
 /// Convert Playwright tests (see [`convert_path`]) into a new project folder `out`, which must
 /// not exist. Returns its `breaktest.config.ts`.
 pub fn import(input: &Path, out: &Path) -> Result<(PathBuf, Project), String> {
+    import_with_traces(input, out, crate::Traceparent::default)
+}
+
+pub fn import_with_traces(
+    input: &Path,
+    out: &Path,
+    ask: crate::TracePrompt,
+) -> Result<(PathBuf, Project), String> {
     if out.exists() {
         return Err(format!("{}: exists; give a new folder", out.display()));
     }
-    let project = convert_path(input)?;
+    let mut project = convert_path(input)?;
+    let mut choice = None;
+    for (_, source) in &mut project.files {
+        crate::traces::apply(source, || *choice.get_or_insert_with(ask))?;
+    }
     // Every file goes inside `out`, each to a place of its own: checked before any is written.
     let mut places = HashSet::new();
     for (relative, _) in &project.files {

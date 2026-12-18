@@ -300,13 +300,45 @@ struct Imported {
     notes: Vec<String>,
 }
 
+// The synchronous converters run on worker threads. Keep the parsed import in place
+// while Studio asks for a choice, including for documents fetched from a URL.
+static STUDIO: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+fn ask_traceparent() -> bt_import::Traceparent {
+    use bt_import::Traceparent;
+    use tauri::Listener;
+    let Some(app) = STUDIO.get() else {
+        return Traceparent::Cancel;
+    };
+    let reply = format!("trace-choice-{}", uuid::Uuid::new_v4());
+    let (send, receive) = std::sync::mpsc::channel();
+    let listener = app.once(reply.clone(), move |event| {
+        let choice = match serde_json::from_str::<String>(event.payload()).as_deref() {
+            Ok("generate") => Traceparent::Generate,
+            Ok("remove") => Traceparent::Remove,
+            Ok("recorded") => Traceparent::Recorded,
+            _ => Traceparent::Cancel,
+        };
+        let _ = send.send(choice);
+    });
+    if app.emit_to("main", "traceparent-detected", &reply).is_ok() {
+        if let Ok(choice) = receive.recv_timeout(std::time::Duration::from_secs(600)) {
+            return choice;
+        }
+    }
+    app.unlisten(listener);
+    let _ = app.emit_to("main", "traceparent-expired", reply);
+    Traceparent::Cancel
+}
+
 /// A recording imported into a new project in `folder` as the flow `flow`.
 fn create_project_from(
     source: bt_import::har_project::Source,
     folder: &Path,
     flow: &str,
 ) -> Result<Imported, String> {
-    let imported = bt_import::har_project::create(source, folder, flow)?;
+    let imported =
+        bt_import::har_project::create_with_traces(source, folder, flow, ask_traceparent)?;
     Ok(Imported {
         path: folder
             .join(bt_plan::typescript::MANIFEST)
@@ -321,7 +353,7 @@ fn create_project_from(
 /// Converts a HAR recording into a new TypeScript project at `out` (its folder or its
 /// `breaktest.config.ts`): the configuration and the flow `flows/<id>.ts`, as an import into an
 /// open project lays it out.
-#[tauri::command]
+#[tauri::command(async)]
 fn har_import(
     path: String,
     out: String,
@@ -354,7 +386,7 @@ fn har_correlations(
 /// Converts pasted curl commands into a new TypeScript project at `out` (its folder or its
 /// `breaktest.config.ts`), laid out as a HAR import. Files the command names with `@file` are
 /// read relative to the project's folder.
-#[tauri::command]
+#[tauri::command(async)]
 fn curl_import(text: String, out: String, name: String) -> Result<Imported, String> {
     let folder = bt_import::har_project::project_folder(Path::new(&out))?;
     let flow = bt_import::har_project::flow_id_from(&name);
@@ -370,7 +402,7 @@ fn curl_import(text: String, out: String, name: String) -> Result<Imported, Stri
 }
 
 /// Import into an existing editor buffer without writing a project or performing a request.
-#[tauri::command]
+#[tauri::command(async)]
 fn curl_requests(text: String, plan: String) -> Result<serde_json::Value, String> {
     use serde_json::{Map, Value, json};
     let parsed = bt_import::curl::parse(
@@ -438,6 +470,7 @@ fn curl_requests(text: String, plan: String) -> Result<serde_json::Value, String
     if calls.is_empty() {
         return Err("No requests found in the curl commands.".into());
     }
+    bt_import::apply_trace_choice(&mut calls, ask_traceparent)?;
     Ok(json!({"calls":calls,"notes":notes}))
 }
 
@@ -459,8 +492,11 @@ struct JmxImported {
 async fn jmx_import(path: String, manifest: Option<String>) -> Result<JmxImported, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(manifest) = manifest {
-            let (module, report) =
-                bt_import::import_typescript_into(Path::new(&path), Path::new(&manifest))?;
+            let (module, report) = bt_import::import_typescript_into_with_traces(
+                Path::new(&path),
+                Path::new(&manifest),
+                ask_traceparent,
+            )?;
             Ok(JmxImported {
                 path: manifest,
                 module: Some(module),
@@ -497,8 +533,11 @@ async fn openapi_import(
         let source = Path::new(&path);
         match manifest {
             Some(manifest) => {
-                let imported =
-                    bt_import::openapi::project::import_into(source, Path::new(&manifest))?;
+                let imported = bt_import::openapi::project::import_into_with_traces(
+                    source,
+                    Path::new(&manifest),
+                    ask_traceparent,
+                )?;
                 Ok(OpenApiImported {
                     path: manifest,
                     module: imported.modules.first().cloned(),
@@ -516,7 +555,8 @@ async fn openapi_import(
                     }
                     (None, _) => bt_import::folder_beside(source),
                 };
-                let imported = bt_import::openapi::project::import(source, &out)?;
+                let imported =
+                    bt_import::openapi::project::import_with_traces(source, &out, ask_traceparent)?;
                 Ok(OpenApiImported {
                     path: imported.config.to_string_lossy().into_owned(),
                     module: None,
@@ -530,7 +570,10 @@ async fn openapi_import(
 }
 
 fn convert_jmx(path: &str) -> Result<JmxImported, String> {
-    let (config, imported) = bt_import::import_typescript_beside(Path::new(path))?;
+    let out = bt_import::folder_beside(Path::new(path));
+    let imported =
+        bt_import::import_typescript_with_traces(Path::new(path), &out, ask_traceparent)?;
+    let config = out.join(bt_plan::typescript::MANIFEST);
     Ok(JmxImported {
         path: config.to_string_lossy().into_owned(),
         module: None,
@@ -1212,6 +1255,7 @@ fn main() {
         .manage(browser_support::Support::default())
         .manage(updater::Updater::default())
         .setup(|app| {
+            let _ = STUDIO.set(app.handle().clone());
             app.state::<bridge::Bridge>()
                 .start(app.handle().clone())
                 .map_err(std::io::Error::other)?;

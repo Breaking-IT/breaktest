@@ -33,10 +33,19 @@ pub fn convert_file(
     script: &std::path::Path,
     out: &std::path::Path,
 ) -> Result<(std::path::PathBuf, Converted), String> {
+    convert_file_with_traces(script, out, crate::Traceparent::default)
+}
+
+pub fn convert_file_with_traces(
+    script: &std::path::Path,
+    out: &std::path::Path,
+    ask: crate::TracePrompt,
+) -> Result<(std::path::PathBuf, Converted), String> {
     use std::io::Write;
     let source =
         std::fs::read_to_string(script).map_err(|e| format!("{}: {e}", script.display()))?;
-    let converted = convert(&source).map_err(|errors| errors.join("\n"))?;
+    let mut converted = convert(&source).map_err(|errors| errors.join("\n"))?;
+    crate::traces::apply(&mut converted.source, ask)?;
     let out = if out.extension().is_some_and(|e| e == "ts") {
         out.to_owned()
     } else {
@@ -195,7 +204,17 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
 
 /// Emit a flow module and its scenario workloads for an existing Studio project.
 pub fn convert_module(source: &str, export: &str) -> Result<Converted, Vec<String>> {
-    convert_script(source, export, Some(export))
+    convert_module_with_traces(source, export, crate::Traceparent::default)
+}
+
+pub fn convert_module_with_traces(
+    source: &str,
+    export: &str,
+    ask: crate::TracePrompt,
+) -> Result<Converted, Vec<String>> {
+    let mut converted = convert_script(source, export, Some(export))?;
+    crate::traces::apply(&mut converted.source, ask).map_err(|e| vec![e])?;
+    Ok(converted)
 }
 
 fn convert_script(

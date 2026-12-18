@@ -450,3 +450,72 @@ fn only_an_untouched_studio_starter_is_replaced() {
         );
     }
 }
+
+#[test]
+fn traceparent_choice_applies_to_shared_and_overridden_headers() {
+    use bt_import::{
+        TracePrompt, Traceparent,
+        har_project::{Source, add_with_traces},
+    };
+    let dir = project("trace", STARTER);
+    let config = dir.join("breaktest.config.ts");
+    let har = dir.join("shop.har");
+    let mut data: serde_json::Value =
+        serde_json::from_str(&recording("https://shop.example")).unwrap();
+    let trace = "0123456789abcdef0123456789abcdef";
+    for (i, entry) in data["log"]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        let span = format!("{:016x}", i + 1);
+        entry["request"]["headers"] = json!([
+            {"name":"TraceParent","value":format!("00-{trace}-{span}-01")},
+            {"name":"Request-ID","value":if i == 0 { format!("|{trace}.{span}") } else { "independent".into() }},
+            {"name":"Accept","value":"application/json"}
+        ]);
+    }
+    let import = |flow: &str, ask: TracePrompt| {
+        let result = add_with_traces(
+            Source::Har {
+                path: &har,
+                options: Default::default(),
+            },
+            &config,
+            flow,
+            ask,
+        )
+        .unwrap();
+        std::fs::read_to_string(result.path).unwrap()
+    };
+    std::fs::write(&har, data.to_string()).unwrap();
+    let generated = import("generated", || Traceparent::Generate);
+    assert_eq!(
+        generated
+            .matches(&format!("vu.traceHeaders(\"{trace}\""))
+            .count(),
+        2,
+        "{generated}"
+    );
+    assert!(
+        generated.contains(", true)") && generated.contains("independent"),
+        "{generated}"
+    );
+    assert!(!generated.contains("0000000000000001"));
+    let removed = import("removed", || Traceparent::Remove);
+    assert!(
+        !removed.contains(trace)
+            && removed.contains("independent")
+            && removed.contains("application/json"),
+        "{removed}"
+    );
+    let recorded = import("recorded", || Traceparent::Recorded);
+    assert!(
+        recorded.contains(&format!("00-{trace}-0000000000000002-01")),
+        "{recorded}"
+    );
+    std::fs::write(&har, recording("https://shop.example")).unwrap();
+    import("ordinary", || panic!("unexpected trace prompt"));
+    resolved(&config);
+}

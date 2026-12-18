@@ -622,6 +622,9 @@ declare module "breaktest" {
         readonly vars: Vars;
         /** Write a message from this virtual user. */
         readonly log: typeof log;
+        /** Fresh traceparent span per call. The same group shares a trace ID for this user's
+         *  iteration. Optionally include a matching legacy request-id. */
+        traceHeaders(group: string, legacyRequestId?: boolean): Record<string, string>;
         /** Send an HTTP GET request. A relative path uses the profile’s baseUrl.
          * @example await vu.get("/products/42", { name: "Product details", check: { status: 200 } });
          */

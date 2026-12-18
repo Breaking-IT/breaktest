@@ -14,6 +14,7 @@ mod code;
 pub use code::one_line as comment_text;
 mod controllers;
 mod headers;
+pub use headers::Traceparent;
 mod names;
 mod request;
 mod steps;
@@ -33,7 +34,15 @@ use text::{data_of, optional};
 /// transactions, and the flow exported as `export`; no `defineProject`, which the project's
 /// configuration has. Names in the module cannot clash with the project's: they are its own.
 pub fn flow_module(plan: &ir::Plan, export: &str) -> Result<String, Error> {
-    Ok(emit_with(plan, Some(export), &Hints::default())?.source)
+    flow_module_with_hints(plan, export, &Hints::default())
+}
+
+pub fn flow_module_with_hints(
+    plan: &ir::Plan,
+    export: &str,
+    hints: &Hints,
+) -> Result<String, Error> {
+    Ok(emit_with(plan, Some(export), hints)?.source)
 }
 
 /// `name` as an identifier that is not reserved and not in `taken`: `recorded-shop` is
@@ -57,6 +66,7 @@ pub struct ScriptHint {
 /// What a producer knows beyond the plan.
 #[derive(Debug, Clone, Default)]
 pub struct Hints {
+    pub traceparent: Traceparent,
     /// Script files the plan names (`scripts/x.js`), with where they came from.
     pub scripts: BTreeMap<String, ScriptHint>,
     /// What was left out outside the flows, for comments at the top of the project file.
@@ -553,6 +563,7 @@ fn files(parts: Parts, dir: &str) -> Result<EmittedFiles, String> {
 /// The pieces of the project file, or with `module` of the flow module whose one flow is
 /// exported by that name.
 fn parts(plan: &ir::Plan, module: Option<&str>, hints: &Hints) -> Result<Parts, String> {
+    hints.traceparent.check()?;
     let flows = &plan.flows;
     let headers = &plan.shared.headers;
     let transactions = &plan.shared.transactions;

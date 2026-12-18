@@ -70,7 +70,9 @@ fn import(
         }
     };
     let module = folder.join(format!("{export}.ts"));
-    let converted = bt_import::k6::convert_module(&script, &export).map_err(|e| e.join("\n"))?;
+    let converted =
+        bt_import::k6::convert_module_with_traces(&script, &export, crate::ask_traceparent)
+            .map_err(|e| e.join("\n"))?;
     // Resolve scenario names using the same offline configuration evaluator as Studio.
     // The actual workloads stay in the module so their parameter expressions survive.
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;

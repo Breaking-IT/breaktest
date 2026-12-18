@@ -5,18 +5,21 @@ pub use bt_import::har_project::ProjectImported;
 
 /// Converts a HAR recording and adds it to the project whose configuration
 /// (`breaktest.config.ts`) is `manifest` as the flow `flow`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn har_import_project(
     path: String,
     manifest: String,
     flow: String,
     options: bt_import::har::Options,
 ) -> Result<ProjectImported, String> {
-    bt_import::har_project::import(
-        std::path::Path::new(&path),
+    bt_import::har_project::add_with_traces(
+        bt_import::har_project::Source::Har {
+            path: std::path::Path::new(&path),
+            options,
+        },
         std::path::Path::new(&manifest),
         &flow,
-        options,
+        crate::ask_traceparent,
     )
     .map_err(|e| e.to_string())
 }

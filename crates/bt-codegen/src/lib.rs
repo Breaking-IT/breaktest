@@ -14,8 +14,8 @@ pub mod starter;
 
 pub use emit::comment_text;
 pub use emit::{
-    Emitted, EmittedFiles, Hints, Manual, ScriptHint, Status, emit, emit_files, emit_project,
-    flow_module, identifier, project_config,
+    Emitted, EmittedFiles, Hints, Manual, ScriptHint, Status, Traceparent, emit, emit_files,
+    emit_project, flow_module, flow_module_with_hints, identifier, project_config,
 };
 pub use error::Error;
 

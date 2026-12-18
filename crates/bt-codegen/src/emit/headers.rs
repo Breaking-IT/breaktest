@@ -6,6 +6,91 @@ use super::text::data_of;
 use crate::ir::{self, Step};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// How imported requests replay recorded W3C trace context.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Traceparent {
+    #[default]
+    Recorded,
+    Generate,
+    Remove,
+    Cancel,
+}
+
+impl ir::Plan {
+    /// Ask only for request headers actually used by this plan, including inherited sets.
+    pub fn traceparent(&self, ask: impl FnOnce() -> Traceparent) -> Traceparent {
+        let has = |headers: &bt_plan::model::Map<String>| {
+            headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("traceparent"))
+        };
+        let mut found = false;
+        every_step(self, &mut |step| {
+            if let Step::WsConnect(ws) = step {
+                found |= ws
+                    .options
+                    .get("headers")
+                    .and_then(|h| h.as_object())
+                    .is_some_and(|h| h.keys().any(|k| k.eq_ignore_ascii_case("traceparent")));
+            }
+            if let Step::Request(r) = step {
+                found |= has(&r.headers)
+                    || r.use_headers
+                        .iter()
+                        .any(|key| self.shared.headers.get(key).is_some_and(has));
+            }
+        });
+        if found { ask() } else { Traceparent::Recorded }
+    }
+}
+
+impl Traceparent {
+    pub fn check(self) -> Result<(), String> {
+        if self == Self::Cancel {
+            Err("Import cancelled.".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The caller supplies lowercase names, after applying header-set overrides.
+    pub fn rewrite(self, headers: &mut bt_plan::model::Map<String>) -> Option<String> {
+        if self == Self::Recorded {
+            return None;
+        }
+        let value = headers.shift_remove("traceparent")?;
+        let mut parts = value.trim().split('-');
+        let trace = parts.nth(1).unwrap_or_default();
+        let span = parts.next().unwrap_or_default();
+        let valid = trace.len() == 32
+            && trace.bytes().all(|b| b.is_ascii_hexdigit())
+            && trace.bytes().any(|b| b != b'0');
+        let legacy = valid
+            && span.len() == 16
+            && headers.get("request-id").is_some_and(|id| {
+                id.trim()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(&format!("|{trace}.{span}"))
+            });
+        if legacy {
+            headers.shift_remove("request-id");
+        }
+        if self == Self::Remove {
+            return None;
+        }
+        let group = if valid {
+            trace.to_ascii_lowercase()
+        } else {
+            value
+        };
+        let flag = if legacy { ", true" } else { "" };
+        Some(format!(
+            "...vu.traceHeaders({}{flag})",
+            bt_plan::ts_syntax::quote(&group)
+        ))
+    }
+}
+
 impl Emitter<'_> {
     /// `headers` of a request: its shared sets spread first, then its own. Sets named one after
     /// the other as a set that builds on them is written as that set.
@@ -41,6 +126,9 @@ impl Emitter<'_> {
             }
         }
         inlined.extend(lowercase(own));
+        if let Some(spread) = self.hints.traceparent.rewrite(&mut inlined) {
+            members.push((None, Code::Text(spread)));
+        }
         for (name, value) in &inlined {
             members.push((Some(name.clone()), Code::Text(self.text(value)?)));
         }
@@ -57,7 +145,12 @@ impl Emitter<'_> {
         for (key, set) in headers {
             let mut inside = BTreeSet::new();
             templates(&data_of(set)?.to_string(), &mut inside);
-            let constant = inside.is_empty().then(|| self.symbol(key, "headers"));
+            // Resolve these at the request site so overrides win and each call gets a new span.
+            let tracing = self.hints.traceparent != Traceparent::Recorded
+                && set.keys().any(|k| {
+                    k.eq_ignore_ascii_case("traceparent") || k.eq_ignore_ascii_case("request-id")
+                });
+            let constant = (inside.is_empty() && !tracing).then(|| self.symbol(key, "headers"));
             self.header_sets.insert(key.clone(), constant);
         }
         self.layers = layers(plan, &self.header_sets);
