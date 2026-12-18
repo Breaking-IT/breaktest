@@ -2,6 +2,7 @@
   // The report of a JMX or NeoLoad import: a few counts that pick the list below them, one list
   // at a time, its entries grouped by what they say and the groups collapsed while there are
   // several. The work (markers to translate or fix) comes first.
+  import { importKind, needsImportChat } from "./import-chat";
   import Dropdown from "./Dropdown.svelte";
   import { reportTabs, type ReportEntry, type ReportGroup, type ReportTabId } from "./jmx-report";
   import { scriptOfNote } from "./script-translate";
@@ -20,6 +21,9 @@
     onGo,
     onTranslate,
     onTranslateAll,
+    onFinishImport,
+    drafting,
+    draftError,
     onClose,
   }: {
     imported: JmxImported & { source: string };
@@ -35,11 +39,14 @@
     onGo: (note: ImportNote) => void;
     onTranslate: (indexes: number[]) => void;
     onTranslateAll: () => void;
+    onFinishImport: () => void;
+    drafting: boolean;
+    draftError: string;
     onClose: () => void;
   } = $props();
 
   const name = $derived(imported.source.split(/[\\/]/).pop() ?? imported.source);
-  const kind = $derived(imported.source.toLowerCase().endsWith(".jmx") ? "JMeter test plan" : "NeoLoad project");
+  const kind = $derived(importKind(imported) === "JMeter" ? "JMeter test plan" : `${importKind(imported)} project`);
   const tabs = $derived(reportTabs(imported.report, (reason) => !!scriptOfNote(reason)));
   const shown = $derived(tabs.filter((tab) => tab.count || tab.groups.length));
   let picked = $state<ReportTabId | null>(null);
@@ -139,8 +146,13 @@
       {/if}
     {/if}
 
+    {#if draftError}<p role="alert">{draftError}</p>{/if}
     <footer>
       {#if tab?.id === "todo" || tab?.id === "review"}<span class="dim">Search the project for <code>(bt import)</code> to find each marker.</span>{/if}
+      {#if needsImportChat(imported.report)}
+        <button class="finish" onclick={onFinishImport} disabled={!chatAgents.length || running || drafting}
+          title={chatAgents.length ? "Review the generated prompt in Chat before sending" : "Connect a coding agent to use Chat"}>Ask Chat to finish import</button>
+      {/if}
       <button class="primary" onclick={onClose}>Done</button>
     </footer>
   </div>
@@ -228,6 +240,8 @@
   .link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
   .link:hover { text-decoration: underline; }
   footer { display: flex; align-items: center; gap: 12px; padding: 10px 20px 14px; border-top: 1px solid var(--line); }
-  footer .dim { font-size: 11.5px; }
-  footer .primary { margin-left: auto; }
+  footer .dim { font-size: 11.5px; flex: 1; }
+  p[role="alert"] { margin: 8px 20px; color: var(--bad); }
+  footer button { white-space: nowrap; }
+  footer .finish, footer .primary:only-child { margin-left: auto; }
 </style>

@@ -260,10 +260,9 @@ fn settings(plan: &ir::Plan, skip: &[&str]) -> Result<Map<String, Value>, String
         ("name", Some(Value::String(plan.name.clone()))),
         ("description", plan.description.clone().map(Value::String)),
         ("seed", plan.seed.map(Value::from)),
-        (
-            "tests",
-            present(!plan.tests.is_empty(), data_of(&plan.tests))?,
-        ),
+        // An imported flow library may have no workload yet. Keep the
+        // tests object editable so Studio can add the first test later.
+        ("tests", Some(data_of(&plan.tests)?)),
         (
             "profiles",
             present(!plan.profiles.is_empty(), data_of(&plan.profiles))?,

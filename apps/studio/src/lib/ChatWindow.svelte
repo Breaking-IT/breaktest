@@ -22,6 +22,7 @@
       return;
     }
     if ($attachment.locked || !panel || !("path" in message) || message.path !== context?.path) return false;
+    if (message.type === "importDraft") return panel.importDraft(message.prompt);
     if (message.type === "ask") return panel.askAgent(message.prompt);
     if (message.type === "translate") await panel.translateImport(message.path, message.agent, message.prompt);
   });

@@ -206,6 +206,18 @@
     return ()=>clearInterval(timer);
   });
   $effect(()=>{chat.turns;chat.running;chat.pending;if(follow)void tick().then(()=>{if(transcript)transcript.scrollTop=transcript.scrollHeight;});});
+  export async function importDraft(message:string):Promise<boolean> {
+    const round=generation;
+    await restored;
+    if (round!==generation || busy || queue.length || draft || screenshot || chat.turns.length) return false;
+    draft=message;
+    composerHeight=200;
+    void tick().then(()=>{
+      composer?.focus();
+      composer?.setSelectionRange(0,0);
+    });
+    return true;
+  }
   /** Whether this tab can take a request for `chosen` now: idle, and with that agent or empty. */
   export function canTake(chosen:string):boolean{return !busy && !queue.length && !draft.trim() && !screenshot && (agent===chosen || !chat.turns.length);}
   export async function translateImport(chosen:string, message:string) {

@@ -7,6 +7,7 @@ use std::{fs, io::Write, path::PathBuf, sync::Mutex};
 pub struct Imported {
     path: PathBuf,
     notes: Vec<String>,
+    tests: Vec<String>,
 }
 
 #[tauri::command(async)]
@@ -113,6 +114,7 @@ fn import(
     };
     let indent = tests.indent.as_deref().unwrap_or("    ");
     let mut members = Vec::new();
+    let mut added = Vec::new();
     let mut names = tests
         .members
         .iter()
@@ -139,6 +141,7 @@ fn import(
             None => format!("{workloads}[{}]", quote(scenario)),
         };
         members.push(format!("{}: {value}", property(&name)));
+        added.push(name);
     }
     edits.insert(tests.add(&members.join(&format!(",\n{indent}"))));
     let updated = edits.apply(&original)?;
@@ -181,6 +184,7 @@ fn import(
     }
     Ok(Imported {
         path: module,
+        tests: added,
         notes: converted.notes,
     })
 }
@@ -272,6 +276,7 @@ mod tests {
         )
         .unwrap();
         let imported = import(script, manifest.clone(), bt_check::test_names).unwrap();
+        assert_eq!(imported.tests, ["k6Journey-ui"]);
         let code = fs::read_to_string(&imported.path).unwrap();
         assert!(
             code.contains("await vu.page()") && code.contains("await vu.transaction('Home'"),

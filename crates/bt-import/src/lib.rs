@@ -2,7 +2,7 @@
 //! commands ([`curl`]), with the correlation of dynamic values ([`correlate`]) and the store of
 //! what was recorded for each request ([`recorded`]); JMeter and BreakTest JMX plans
 //! ([`jmx`], [`registry`], [`convert`]); NeoLoad projects, by way of a BreakTest JMX
-//! ([`neoload`]); k6 scripts ([`k6`]); and Playwright tests ([`playwright`]).
+//! ([`neoload`]); Gatling directories ([`gatling`]); k6 scripts ([`k6`]); and Playwright tests ([`playwright`]).
 //!
 //! The converters build the plan as data; `bt_codegen` prints it as TypeScript. A recording
 //! (HAR or curl) always becomes a flow module `flows/<id>.ts` of a project, a new one or an open
@@ -14,6 +14,7 @@ pub mod convert;
 pub mod correlate;
 pub mod curl;
 mod error;
+pub mod gatling;
 pub mod har;
 pub mod har_project;
 pub mod jmx;
@@ -62,7 +63,7 @@ pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), Er
     Ok((out.join("breaktest.config.ts"), imported))
 }
 
-/// Converts a JMX, or a NeoLoad project (see [`neoload::is_project`]), into a TypeScript
+/// Converts a JMX, NeoLoad project or Gatling source directory into a TypeScript
 /// project in `out`, which must not exist: `breaktest.config.ts`, each flow a module in `flows/`,
 /// and what the flows share in `flows/shared.ts`. What TypeScript cannot say as the JMX did is written
 /// as code that runs, or left out, with a `TODO(bt import)` or `REVIEW(bt import)` comment at
@@ -100,7 +101,7 @@ fn import_project(
             detail: "exists; give a new folder",
         });
     }
-    let mut imported = read_jmx(source, "", options)?;
+    let mut imported = read_project(source, "", options)?;
     let hints = hints(&imported);
     let emitted =
         bt_codegen::emit_files(&bt_codegen::ir::decode(&imported.plan)?, &hints, "flows")?;
@@ -166,7 +167,14 @@ pub fn read_source(
     Ok((read, converted.notes))
 }
 
-fn read_jmx(source: &Path, namespace: &str, options: &neoload::Options) -> Result<Imported, Error> {
+fn read_project(
+    source: &Path,
+    namespace: &str,
+    options: &neoload::Options,
+) -> Result<Imported, Error> {
+    if source.is_dir() && !neoload::is_project(source) {
+        return gatling::read(source);
+    }
     let (read, notes) = read_source(source, options)?;
     let name = source
         .file_stem()

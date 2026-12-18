@@ -95,6 +95,12 @@
     try { return await link?.request({type:"ask", path:context.path, prompt}) === true; }
     catch (e) { error = String(e); return false; }
   }
+  export async function importDraft(path:string, prompt:string) {
+    if (context.path !== path) return false;
+    if (!detached) return panel?.importDraft(prompt) ?? false;
+    focus();
+    return await link?.request({type:"importDraft", path, prompt}) === true;
+  }
   export async function translateImport(path:string, agent:string, prompt:string) {
     if (!detached) return panel?.translateImport(path, agent, prompt);
     focus();

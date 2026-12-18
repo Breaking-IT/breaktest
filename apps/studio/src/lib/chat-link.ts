@@ -23,6 +23,7 @@ export type ChatMessage =
   | { type: "sync"; path: string }
   | { type: "undo"; path: string; chat: string; turn: string; files: string[] }
   | { type: "ask"; path: string; prompt: string }
+  | { type: "importDraft"; path: string; prompt: string }
   | { type: "translate"; path: string; agent: string; prompt: string };
 
 type Answer = ChatState | boolean | void;
