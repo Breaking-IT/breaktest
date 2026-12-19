@@ -339,7 +339,7 @@ dependencies = [
 [[package]]
 name = "breaktest-db"
 version = "0.3.0"
-source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=77e09bacd3c461b4f312f726773408b8fbe981d4#77e09bacd3c461b4f312f726773408b8fbe981d4"
+source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=5de43859675fbc9a73688cf945c5fd29b62f3633#5de43859675fbc9a73688cf945c5fd29b62f3633"
 dependencies = [
  "base64 0.22.1",
  "bigdecimal",
@@ -544,7 +544,7 @@ dependencies = [
 [[package]]
 name = "bt-ingest"
 version = "0.1.0"
-source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=77e09bacd3c461b4f312f726773408b8fbe981d4#77e09bacd3c461b4f312f726773408b8fbe981d4"
+source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=5de43859675fbc9a73688cf945c5fd29b62f3633#5de43859675fbc9a73688cf945c5fd29b62f3633"
 dependencies = [
  "sha2 0.10.9",
  "zstd",

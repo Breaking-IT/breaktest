@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 # Pin the same revision as bt-ingest until both crates are released.
-breaktest-db = { git = "https://github.com/Breaking-IT/breaktest-db.git", rev = "77e09bacd3c461b4f312f726773408b8fbe981d4", default-features = false }
+breaktest-db = { git = "https://github.com/Breaking-IT/breaktest-db.git", rev = "5de43859675fbc9a73688cf945c5fd29b62f3633", default-features = false }
 
 [lints]
 workspace = true
