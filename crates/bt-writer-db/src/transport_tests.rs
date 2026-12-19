@@ -131,6 +131,8 @@ fn retries_identical_batches_and_finishes_with_the_rebased_sequence() {
         assert_eq!(finish.headers["x-incarnation"], "third");
     });
     let mut lane = Lane {
+        native: false,
+        native_plain: false,
         agent: agent(),
         config,
         incarnation: String::new(),
@@ -145,6 +147,7 @@ fn retries_identical_batches_and_finishes_with_the_rebased_sequence() {
         )),
     };
     lane.hello().unwrap();
+    assert!(!lane.native);
     let mut rows = Rows::new(&lane.config);
     rows.transaction(
         SystemTime::now(),
@@ -203,6 +206,8 @@ fn a_duplicate_batch_on_the_same_incarnation_counts_as_delivered() {
         assert_eq!(finish.headers["x-sequence"], "1");
     });
     let mut lane = Lane {
+        native: false,
+        native_plain: false,
         agent: agent(),
         config,
         incarnation: String::new(),
@@ -217,6 +222,7 @@ fn a_duplicate_batch_on_the_same_incarnation_counts_as_delivered() {
         )),
     };
     lane.hello().unwrap();
+    assert!(!lane.native);
     let mut rows = Rows::new(&lane.config);
     rows.transaction(
         SystemTime::now(),
@@ -238,4 +244,193 @@ fn a_duplicate_batch_on_the_same_incarnation_counts_as_delivered() {
     )
     .unwrap();
     server.join().unwrap();
+}
+
+#[test]
+fn native_retry_keeps_the_frame_sequence_and_watermark() {
+    check_native_retry(false);
+    check_native_retry(true);
+}
+
+fn check_native_retry(plain: bool) {
+    use serde_json::json;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = Config {
+        local: None,
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        run_id: "run".into(),
+        token: "source".into(),
+        location: "local".into(),
+        node_name: "test".into(),
+        error_details: true,
+        response_bodies: false,
+        queue_bytes: DEFAULT_QUEUE_BYTES,
+    };
+
+    let server = std::thread::spawn(move || {
+        exchange(
+            &listener,
+            200,
+            json!({"native_v1":true, "native_v1_plain":plain, "incarnation":"a",
+            "accepted_sequence":0, "checkpoint_sequence":0, "sealed":false}),
+        );
+        let first = exchange(&listener, 503, json!({}));
+        let retry = exchange(&listener, 200, json!({"accepted":1,"watermark_us":123}));
+        assert_eq!(first.path, "/runs/run/ingest/batch");
+        for msg in [&first, &retry] {
+            assert_eq!(msg.headers["content-type"], bt_ingest::CONTENT_TYPE);
+            assert!(!msg.headers.contains_key("content-encoding"));
+            assert_eq!(msg.headers["x-sequence"], "1");
+            assert_eq!(msg.headers["x-watermark-us"], "123");
+        }
+        assert_eq!(first.body, retry.body);
+        assert_eq!(first.body.starts_with(b"BTI1"), plain);
+        assert_eq!(
+            bt_ingest::decode(&first.body).unwrap().tables[0].0,
+            "transactions"
+        );
+    });
+    let mut lane = Lane {
+        native: false,
+        native_plain: true,
+        agent: agent(),
+        config,
+        incarnation: String::new(),
+        sequence: 0,
+        watermark: i64::MIN,
+        precision: TimestampPrecision::default(),
+        totals: Totals::default(),
+        state: Arc::new(State::new(
+            Arc::new(AtomicBool::new(false)),
+            DEFAULT_QUEUE_BYTES,
+            true,
+        )),
+    };
+    lane.hello().unwrap();
+
+    assert!(lane.native);
+    assert_eq!(lane.native_plain, plain);
+    let mut rows = Rows::new(&lane.config);
+    rows.native = Some(Box::default());
+    rows.transaction(
+        SystemTime::now(),
+        "test",
+        true,
+        10,
+        20,
+        Duration::from_millis(5),
+    );
+    let groups = rows.native.as_mut().unwrap().take();
+    native::Pipeline::run(std::slice::from_mut(&mut lane), |pipeline| {
+        pipeline.enqueue(1, groups, Some(123), None, 0)
+    })
+    .unwrap();
+    assert_eq!(lane.sequence, 1);
+    assert_eq!(lane.totals.retries, 1);
+    assert_eq!(lane.watermark, 123);
+    server.join().unwrap();
+}
+
+#[test]
+fn pipeline_overlaps_sources_but_commits_each_flush_in_order() {
+    #[derive(Debug)]
+    struct Probe {
+        wait: Mutex<Receiver<()>>,
+        ready: Queue<()>,
+        committed: Mutex<Vec<i64>>,
+        threads: Mutex<HashMap<String, std::thread::ThreadId>>,
+    }
+    impl LocalEndpoint for Probe {
+        fn post(
+            &self,
+            _: &str,
+            _: &HashMap<String, String>,
+            _: &[u8],
+        ) -> Result<serde_json::Value, String> {
+            unreachable!()
+        }
+        fn ingest_typed(
+            &self,
+            _: &str,
+            h: &HashMap<String, String>,
+            _: &TypedBatch,
+        ) -> Result<serde_json::Value, String> {
+            let token = &h["authorization"];
+            let id = std::thread::current().id();
+            assert_eq!(
+                *self
+                    .threads
+                    .lock()
+                    .unwrap()
+                    .entry(token.clone())
+                    .or_insert(id),
+                id
+            );
+            let seq = h["x-sequence"].parse::<u64>().unwrap();
+            if token == "Bearer slow" && seq == 1 {
+                self.wait
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+            if token == "Bearer fast" && seq == 2 {
+                self.ready.send(()).unwrap();
+            }
+            Ok(serde_json::json!({"accepted":seq,"watermark_us":seq*100}))
+        }
+        fn committed(&self, through: i64) {
+            self.committed.lock().unwrap().push(through);
+        }
+    }
+    let (release, wait) = channel();
+    let (ready, event) = channel();
+    let probe = Arc::new(Probe {
+        wait: Mutex::new(wait),
+        ready,
+        committed: Mutex::new(vec![]),
+        threads: Mutex::default(),
+    });
+    let state = Arc::new(State::new(Arc::new(AtomicBool::new(false)), 100, false));
+    state.queued.store(100, Ordering::Relaxed);
+    let mut lanes = ["slow", "fast"].map(|token| Lane {
+        native: true,
+        native_plain: false,
+        agent: agent(),
+        config: Config {
+            local: Some(probe.clone()),
+            url: String::new(),
+            run_id: "run".into(),
+            token: token.into(),
+            location: "local".into(),
+            node_name: "test".into(),
+            error_details: false,
+            response_bodies: false,
+            queue_bytes: DEFAULT_QUEUE_BYTES,
+        },
+        incarnation: "test".into(),
+        sequence: 0,
+        watermark: i64::MIN,
+        precision: TimestampPrecision::default(),
+        totals: Totals::default(),
+        state: state.clone(),
+    });
+    native::Pipeline::run(&mut lanes, |pipeline| {
+        for t in [100, 200] {
+            pipeline.enqueue(2, vec![TypedBatch::default(); 2], Some(t), Some(t), 50)?;
+        }
+        event.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(state.queued.load(Ordering::Relaxed), 100);
+        assert!(probe.committed.lock().unwrap().is_empty());
+        release.send(()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(state.queued.load(Ordering::Relaxed), 0);
+    assert_eq!(*probe.committed.lock().unwrap(), [100, 200]);
+    assert!(
+        lanes
+            .iter()
+            .all(|lane| lane.sequence == 2 && lane.watermark == 200)
+    );
 }

@@ -126,28 +126,32 @@ def check_server(cli):
         check=True,
     )
     server = target / "debug/breaktest-db"
-    # The published crate omits the Python fixtures. Fetch their exact source
-    # revision from Cargo's packaged metadata, independently of the branch tip.
-    revision = json.loads((manifest.parent / ".cargo_vcs_info.json").read_text())[
-        "git"
-    ]["sha1"]
     with tempfile.TemporaryDirectory() as checkout:
-        subprocess.run(["git", "init", "-q", checkout], check=True)
-        subprocess.run(
-            [
-                "git",
-                "fetch",
-                "--depth=1",
-                "https://github.com/Breaking-IT/breaktest-db.git",
-                revision,
-            ],
-            cwd=checkout,
-            check=True,
-        )
-        subprocess.run(
-            ["git", "checkout", revision, "--", "tools"], cwd=checkout, check=True
-        )
-        sys.path.insert(0, str(Path(checkout) / "tools"))
+        # Git dependencies already include the fixtures at the pinned revision.
+        fixtures = manifest.parent / "tools"
+        if not (fixtures / "roundtrip.py").is_file():
+            # The published crate omits the Python fixtures. Fetch their exact source
+            # revision from Cargo's packaged metadata, independently of the branch tip.
+            revision = json.loads((manifest.parent / ".cargo_vcs_info.json").read_text())[
+                "git"
+            ]["sha1"]
+            subprocess.run(["git", "init", "-q", checkout], check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "fetch",
+                    "--depth=1",
+                    "https://github.com/Breaking-IT/breaktest-db.git",
+                    revision,
+                ],
+                cwd=checkout,
+                check=True,
+            )
+            subprocess.run(
+                ["git", "checkout", revision, "--", "tools"], cwd=checkout, check=True
+            )
+            fixtures = Path(checkout) / "tools"
+        sys.path.insert(0, str(fixtures))
         try:
             import roundtrip
         finally:

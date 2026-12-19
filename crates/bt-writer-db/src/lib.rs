@@ -1,10 +1,9 @@
-//! Writes results to BreakTest DB, speaking `breaktest-db-v1` as the JMeter writer does:
-//! PostgreSQL COPY binary rows per table, in a zstd-compressed multipart body, sent in
-//! numbered batches with a watermark that tells the store which seconds are complete.
-//!
-//! Rows are encoded on the worker thread that produced them ([`Rows`]). Once a second every
-//! worker hands its rows to the [`Writer`], which batches them across the configured sources.
-
+//! Production writer. Negotiate typed embedded or native binary ingestion
+//! before worker handoff. Older services use the binary COPY transport.
+mod feedback;
+mod native;
+pub use bt_ingest::Batch as TypedBatch;
+use native::{Cell, Fields, Pending};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender as Queue, channel};
 use std::sync::{Arc, Mutex};
@@ -24,6 +23,18 @@ const COPY_HEADER: [u8; 19] = *b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 
 /// In-process access to the same producer routes used by HTTP writers.
 pub trait LocalEndpoint: std::fmt::Debug + Send + Sync {
+    /// Opt in only if the embedded adapter forwards typed batches.
+    fn supports_typed(&self) -> bool {
+        false
+    }
+    fn ingest_typed(
+        &self,
+        _path: &str,
+        _headers: &std::collections::HashMap<String, String>,
+        _batch: &TypedBatch,
+    ) -> Result<serde_json::Value, String> {
+        Err("400 typed endpoint unavailable".into())
+    }
     /// Every active worker has handed over its samples through this clock and the
     /// writer has delivered those batches. Later script reports may be backdated.
     fn committed(&self, _through_us: i64) {}
@@ -56,6 +67,12 @@ pub struct Config {
 
 /// Default for [`Config::queue_bytes`].
 pub const DEFAULT_QUEUE_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Embedded runs reserve all eligible source identities up front. Cloud
+/// producers instead use only the identities assigned by the controller.
+pub fn standalone_lane_count() -> Result<usize, String> {
+    Ok(native::fixed_width()?.unwrap_or_else(native::core_limit))
+}
 
 fn lane_tokens(value: &str) -> Result<Vec<&str>, String> {
     let mut tokens = Vec::new();
@@ -114,28 +131,20 @@ impl TimestampPrecision {
     }
 }
 
-fn int32(out: &mut Vec<u8>, value: i32) {
-    out.extend_from_slice(&4i32.to_be_bytes());
-    out.extend_from_slice(&value.to_be_bytes());
+fn int32(out: &mut impl Cell, value: i32) {
+    out.cell(Some(&value.to_be_bytes()));
 }
-
-fn int64(out: &mut Vec<u8>, value: i64) {
-    out.extend_from_slice(&8i32.to_be_bytes());
-    out.extend_from_slice(&value.to_be_bytes());
+fn int64(out: &mut impl Cell, value: i64) {
+    out.cell(Some(&value.to_be_bytes()));
 }
-
-fn boolean(out: &mut Vec<u8>, value: bool) {
-    out.extend_from_slice(&1i32.to_be_bytes());
-    out.push(value as u8);
+fn boolean(out: &mut impl Cell, value: bool) {
+    out.cell(Some(&[value as u8]));
 }
-
-fn text(out: &mut Vec<u8>, value: &[u8]) {
-    out.extend_from_slice(&(value.len() as i32).to_be_bytes());
-    out.extend_from_slice(value);
+fn text(out: &mut impl Cell, value: &[u8]) {
+    out.cell(Some(value));
 }
-
-fn null(out: &mut Vec<u8>) {
-    out.extend_from_slice(&(-1i32).to_be_bytes());
+fn null(out: &mut impl Cell) {
+    out.cell(None);
 }
 
 fn millis(duration: Duration) -> i32 {
@@ -168,6 +177,7 @@ pub struct Rows {
     omit_request_body: bool,
     omit_screenshot: bool,
     response_bodies: bool,
+    native: Option<Box<Pending>>,
     requests: Vec<u8>,
     transactions: Vec<u8>,
     errors: Vec<u8>,
@@ -185,6 +195,7 @@ pub struct Rows {
 
 /// One hand-over from a worker.
 pub struct Chunk {
+    native: Option<Box<Pending>>,
     requests: Vec<u8>,
     transactions: Vec<u8>,
     errors: Vec<u8>,
@@ -207,6 +218,7 @@ impl Rows {
             omit_request_body: false,
             omit_screenshot: false,
             response_bodies: config.error_details && config.response_bodies,
+            native: None,
             requests: Vec::new(),
             transactions: Vec::new(),
             errors: Vec::new(),
@@ -256,35 +268,42 @@ impl Rows {
     }
 
     fn request_at(&mut self, time: i64, row: &RequestRow, error: Option<&ErrorDetail>) {
-        let out = &mut self.requests;
-        out.extend_from_slice(&12i16.to_be_bytes());
-        int64(out, time);
-        text(out, &self.run_id);
-        text(out, &self.location);
-        match row.transaction {
-            Some(name) => text(out, name.as_bytes()),
-            None => null(out),
+        if let Some(native) = &mut self.native {
+            native.request(&self.run_id, &self.location, time, row, self.precision);
+        } else {
+            let out = &mut self.requests;
+            out.extend_from_slice(&12i16.to_be_bytes());
+            int64(out, time);
+            text(out, &self.run_id);
+            text(out, &self.location);
+            match row.transaction {
+                Some(name) => text(out, name.as_bytes()),
+                None => null(out),
+            }
+            text(out, row.name.as_bytes());
+            boolean(out, row.ok);
+            int32(out, row.sent.min(i32::MAX as u64) as i32);
+            int32(out, row.received.min(i32::MAX as u64) as i32);
+            text(out, row.code.as_bytes());
+            match row.connect {
+                Some(connect) => int32(out, millis(connect)),
+                None => null(out),
+            }
+            int32(out, millis(row.latency));
+            int32(out, self.precision.elapsed_ms(row.elapsed));
         }
-        text(out, row.name.as_bytes());
-        boolean(out, row.ok);
-        int32(out, row.sent.min(i32::MAX as u64) as i32);
-        int32(out, row.received.min(i32::MAX as u64) as i32);
-        text(out, row.code.as_bytes());
-        match row.connect {
-            Some(connect) => int32(out, millis(connect)),
-            None => null(out),
-        }
-        int32(out, millis(row.latency));
-        int32(out, self.precision.elapsed_ms(row.elapsed));
-
         let Some(error) = error.filter(|_| self.error_details) else {
             return;
         };
         // `requests_error`: time, run_id, location, node_name, transaction_name, sampler_name,
         // response_code, response_time, connection_time, url, assertions, response_message,
         // request_headers, response_headers, response_data, id.
-        let out = &mut self.errors;
-        out.extend_from_slice(&16i16.to_be_bytes());
+        let out = &mut Fields::new(
+            &mut self.errors,
+            self.native.as_deref_mut(),
+            "requests_error",
+            16,
+        );
         int64(out, time);
         text(out, &self.run_id);
         text(out, &self.location);
@@ -325,8 +344,7 @@ impl Rows {
             Some(body) if self.response_bodies => text(out, body.as_bytes()),
             _ => text(out, b"null"),
         }
-        out.extend_from_slice(&16i32.to_be_bytes());
-        out.extend_from_slice(&uuid_v7(time));
+        text(out, &uuid_v7(time));
     }
 
     /// `transactions`: time, run_id, location, transaction_name, success, request_size,
@@ -341,8 +359,12 @@ impl Rows {
         elapsed: Duration,
     ) {
         let time = self.time(end);
-        let out = &mut self.transactions;
-        out.extend_from_slice(&8i16.to_be_bytes());
+        let out = &mut Fields::new(
+            &mut self.transactions,
+            self.native.as_deref_mut(),
+            "transactions",
+            8,
+        );
         int64(out, time);
         text(out, &self.run_id);
         text(out, &self.location);
@@ -376,8 +398,12 @@ impl Rows {
             hex
         });
         if let (Some(shot), Some(hash)) = (screenshot, &hash) {
-            let out = &mut self.screenshots;
-            out.extend_from_slice(&5i16.to_be_bytes());
+            let out = &mut Fields::new(
+                &mut self.screenshots,
+                self.native.as_deref_mut(),
+                "browser_screenshots",
+                5,
+            );
             int64(out, time);
             text(out, &self.run_id);
             text(out, hash.as_bytes());
@@ -395,15 +421,19 @@ impl Rows {
         } else {
             &line[..cut]
         };
-        let optional = |out: &mut Vec<u8>, value: &str| {
+        let optional = |out: &mut Fields, value: &str| {
             if value.is_empty() {
                 null(out)
             } else {
                 text(out, value.as_bytes())
             }
         };
-        let out = &mut self.errors;
-        out.extend_from_slice(&16i16.to_be_bytes());
+        let out = &mut Fields::new(
+            &mut self.errors,
+            self.native.as_deref_mut(),
+            "requests_error",
+            16,
+        );
         int64(out, time);
         text(out, &self.run_id);
         text(out, &self.location);
@@ -419,8 +449,7 @@ impl Rows {
         optional(out, detail.request_headers);
         optional(out, detail.response_headers);
         text(out, hash.as_deref().unwrap_or("null").as_bytes());
-        out.extend_from_slice(&16i32.to_be_bytes());
-        out.extend_from_slice(&uuid_v7(time));
+        text(out, &uuid_v7(time));
     }
 
     /// Encodes one result of the engine.
@@ -486,6 +515,7 @@ impl Rows {
     /// A retry may release more completed samples immediately after the first one.
     pub fn take_pending(&mut self) -> Chunk {
         Chunk {
+            native: self.native.as_mut().map(std::mem::take),
             requests: std::mem::take(&mut self.requests),
             transactions: std::mem::take(&mut self.transactions),
             errors: std::mem::take(&mut self.errors),
@@ -549,6 +579,9 @@ pub struct Totals {
     pub request_rows: u64,
     pub wire_bytes: u64,
     pub retries: u64,
+    /// Native flushes by number of lanes actually carrying data, excluding barriers.
+    /// Index zero counts one payload lane, index three counts four.
+    pub lane_flushes: [u64; 4],
 }
 
 /// Both standalone results and the managed writer use the same compiled-in
@@ -624,6 +657,8 @@ fn agent() -> ureq::Agent {
 
 /// The connection to the store for one source of one run.
 struct Lane {
+    native: bool,
+    native_plain: bool,
     agent: ureq::Agent,
     config: Config,
     incarnation: String,
@@ -641,6 +676,7 @@ impl Lane {
         path: &str,
         body: &[u8],
         mut headers: std::collections::HashMap<String, String>,
+        typed: Option<&TypedBatch>,
     ) -> Result<(u16, String), String> {
         let route = format!("/runs/{}{path}", self.config.run_id);
         headers.insert(
@@ -648,7 +684,11 @@ impl Lane {
             format!("Bearer {}", self.config.token),
         );
         if let Some(local) = &self.config.local {
-            return Ok(match local.post(&route, &headers, body) {
+            let response = match typed {
+                Some(batch) => local.ingest_typed(&route, &headers, batch),
+                None => local.post(&route, &headers, body),
+            };
+            return Ok(match response {
                 Ok(value) => (200, value.to_string()),
                 Err(error) => (
                     error
@@ -684,6 +724,7 @@ impl Lane {
                 "/hello",
                 body.to_string().as_bytes(),
                 [("content-type".into(), "application/json".into())].into(),
+                None,
             )
             .map_err(|e| format!("cannot reach BreakTest DB at {}: {e}", self.config.url))?;
         if status != 200 {
@@ -703,6 +744,14 @@ impl Lane {
                 self.config.run_id
             ));
         }
+        self.native = reply["native_v1"] == true
+            && self
+                .config
+                .local
+                .as_ref()
+                .is_none_or(|x| x.supports_typed());
+        // Old native servers only accept Zstd. Never send plain data to one.
+        self.native_plain &= self.native && reply["native_v1_plain"] == true;
         self.incarnation = reply["incarnation"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -723,8 +772,19 @@ impl Lane {
         path: &str,
         body: &[u8],
         content_type: &str,
+        sequence: u64,
+        watermark: Option<i64>,
+    ) -> Result<(), String> {
+        self.deliver(path, body, content_type, sequence, watermark, None)
+    }
+    fn deliver(
+        &mut self,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
         mut sequence: u64,
         watermark: Option<i64>,
+        typed: Option<&TypedBatch>,
     ) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut attempt = 0u32;
@@ -737,12 +797,14 @@ impl Lane {
                 ("content-type".into(), content_type.to_owned()),
             ]);
             if path == "/ingest/batch" {
-                headers.insert("content-encoding".into(), "zstd".into());
+                if content_type != bt_ingest::CONTENT_TYPE {
+                    headers.insert("content-encoding".into(), "zstd".into());
+                }
                 if let Some(watermark) = watermark {
                     headers.insert("x-watermark-us".into(), watermark.to_string());
                 }
             }
-            let response = self.request(path, body, headers);
+            let response = self.request(path, body, headers, typed);
             match response {
                 // A connection lost while reading the acknowledgement is ambiguous too.
                 Err(e) => last = e.to_string(),
@@ -771,6 +833,9 @@ impl Lane {
                                 return Err(
                                     "BreakTest DB did not acknowledge the finish barrier".into()
                                 );
+                            }
+                            if path == "/ingest/batch" {
+                                self.state.feedback.observe(&reply);
                             }
                             self.sequence = sequence;
                             self.state.progress(if path == "/finish" {
@@ -809,7 +874,12 @@ impl Lane {
                                 self.sequence
                             };
                         }
-                        429 | 500..=599 => last = format!("{status} {}", text.trim()),
+                        429 | 500..=599 => {
+                            if status == 429 && path == "/ingest/batch" {
+                                self.state.feedback.busy();
+                            }
+                            last = format!("{status} {}", text.trim());
+                        }
                         _ => {
                             return Err(format!(
                                 "BreakTest DB rejected sequence {sequence}: {status} {}",
@@ -974,6 +1044,7 @@ fn split(parts: Vec<Part>) -> Vec<Part> {
 }
 
 struct State {
+    feedback: feedback::Control,
     /// Byte budget of the queue; the only bound on it, so a send never blocks a worker.
     limit: usize,
     stop: Arc<AtomicBool>,
@@ -986,6 +1057,7 @@ struct State {
 impl State {
     fn new(stop: Arc<AtomicBool>, limit: usize, report_shutdown: bool) -> Self {
         Self {
+            feedback: feedback::Control::default(),
             report_shutdown,
             limit,
             stop,
@@ -1026,7 +1098,8 @@ impl Message {
         std::mem::size_of::<Self>()
             + match self {
                 Message::Rows { chunk, .. } => {
-                    chunk.requests.capacity()
+                    chunk.native.as_ref().map_or(0, |p| p.charge())
+                        + chunk.requests.capacity()
                         + chunk.transactions.capacity()
                         + chunk.errors.capacity()
                         + chunk.screenshots.capacity()
@@ -1060,6 +1133,7 @@ impl Sender {
 
 /// The writer thread and the way to feed it.
 pub struct Writer {
+    native: bool,
     sender: Sender,
     handle: std::thread::JoinHandle<Result<Totals, String>>,
 }
@@ -1089,11 +1163,47 @@ impl Writer {
         precision: TimestampPrecision,
         backdated_samples: bool,
     ) -> Result<Writer, String> {
+        Self::open(config, workers, stop, precision, backdated_samples, false)
+    }
+    /// Use the transport advertised by all sources. Pair with Writer::worker_rows.
+    pub fn negotiated(
+        config: Config,
+        workers: usize,
+        stop: Arc<AtomicBool>,
+        precision: TimestampPrecision,
+        backdated_samples: bool,
+    ) -> Result<Writer, String> {
+        Self::open(config, workers, stop, precision, backdated_samples, true)
+    }
+    pub fn uses_native(&self) -> bool {
+        self.native
+    }
+    pub fn worker_rows(&self, config: &Config, precision: TimestampPrecision) -> Rows {
+        let mut rows = Rows::with_precision(config, precision);
+        if self.native {
+            rows.native = Some(Box::default())
+        }
+        rows
+    }
+    fn open(
+        config: Config,
+        workers: usize,
+        stop: Arc<AtomicBool>,
+        precision: TimestampPrecision,
+        backdated_samples: bool,
+        negotiate: bool,
+    ) -> Result<Writer, String> {
         let state = Arc::new(State::new(
             stop,
             config.queue_bytes,
             config.local.is_none() || std::env::var_os("BT_DEBUG_DB_SHUTDOWN").is_some(),
         ));
+        let fixed = if negotiate {
+            native::fixed_width()?
+        } else {
+            None
+        };
+        let native_plain = negotiate && config.local.is_none() && native::plain_requested()?;
         let mut lanes = Vec::new();
         for token in lane_tokens(&config.token)? {
             let config = Config {
@@ -1101,6 +1211,8 @@ impl Writer {
                 ..config.clone()
             };
             let mut lane = Lane {
+                native: false,
+                native_plain,
                 agent: agent(),
                 config,
                 incarnation: String::new(),
@@ -1113,6 +1225,8 @@ impl Writer {
             lane.hello()?;
             lanes.push(lane);
         }
+        let native = negotiate && lanes.iter().all(|l| l.native);
+        let lanes_count = lanes.len();
         let (queue, receiver) = channel();
         let sender = Sender {
             queue,
@@ -1121,14 +1235,25 @@ impl Writer {
         let handle = std::thread::Builder::new()
             .name("bt-db-writer".into())
             .spawn(move || {
-                let result = pump(&mut lanes, receiver, workers, &state, backdated_samples);
+                let result = pump(
+                    &mut lanes,
+                    receiver,
+                    workers,
+                    &state,
+                    backdated_samples,
+                    native.then(|| native::Parallelism::new(lanes_count, fixed)),
+                );
                 if let Err(message) = &result {
                     state.fail(message);
                 }
                 result
             })
             .map_err(|e| e.to_string())?;
-        Ok(Writer { sender, handle })
+        Ok(Writer {
+            sender,
+            handle,
+            native,
+        })
     }
 
     pub fn sender(&self) -> Sender {
@@ -1200,7 +1325,7 @@ impl bt_sink::Sink for Sink {
             bt_sink::Precision::Milliseconds => TimestampPrecision::Milliseconds,
             bt_sink::Precision::Microseconds => TimestampPrecision::Microseconds,
         };
-        let writer = Writer::start_for_run(
+        let writer = Writer::negotiated(
             self.config.clone(),
             run.workers,
             run.stop.clone(),
@@ -1227,8 +1352,10 @@ struct Started {
 
 impl RunSink for Started {
     fn worker(&self, index: usize) -> Box<dyn WorkerSink> {
-        let mut rows =
-            Rows::with_precision(&self.config, self.precision).with_backdated(self.backdated);
+        let mut rows = self
+            .writer
+            .worker_rows(&self.config, self.precision)
+            .with_backdated(self.backdated);
         if let Some(capture) = self.mirror {
             rows.omit_request_body = !capture.request_bodies;
             rows.omit_screenshot = !capture.screenshots;
@@ -1318,162 +1445,246 @@ fn flush(
     })
 }
 
+// A small generator may take a full second to fill a batch. One such
+// generator holds back the stable window for the whole run. Bound the
+// wait from the first pending request, without adding idle heartbeats or
+// accelerating a writer that already has a full batch in flight.
+fn live_deadline(deadline: Instant, now: Instant, in_flight: usize) -> Instant {
+    if in_flight >= MAX_BATCH_BYTES {
+        deadline
+    } else {
+        deadline.min(now + Duration::from_millis(160))
+    }
+}
+
 fn pump(
     lanes: &mut [Lane],
     receiver: Receiver<Message>,
     workers: usize,
     state: &State,
     backdated_samples: bool,
+    parallelism: Option<native::Parallelism>,
 ) -> Result<Totals, String> {
-    let mut next_lane = 0;
-    let mut buffered = 0;
-    let mut request_rows = 0;
-    // The engine sends its baseline before workers start. Subsequent user rows
-    // are in event-time order, even when a delayed reporter sends several at once.
-    let mut users_through = None;
-    let mut published_users = false;
-    let mut published_active_user = false;
-    let mut requests = Vec::new();
-    let mut transactions = Vec::new();
-    let mut errors = Vec::new();
-    let mut screenshots = Vec::new();
-    let mut users = Vec::new();
-    let mut runtime = Vec::new();
-    let mut last_runtime_sample = None;
-    // Per worker: the time before which it will send nothing more; `None` until it reported.
-    let mut promised: Vec<Option<i64>> = vec![None; workers];
-    let mut finished = vec![false; workers];
-    let mut next_flush = Instant::now() + Duration::from_secs(1);
-    let mut open = true;
-    while open {
-        let received = receiver.recv_timeout(next_flush.saturating_duration_since(Instant::now()));
-        if let Some(reason) = state.failure.lock().unwrap().as_ref() {
-            return Err(reason.clone());
-        }
-        if let Ok(message) = &received {
-            buffered += message.charge();
-        }
-        let had_requests = request_rows != 0;
-        let first_active = !published_active_user
-            && matches!(&received, Ok(Message::Users { active, .. }) if *active > 0);
-        let first_users = !published_users && matches!(&received, Ok(Message::Users { .. }));
-        published_users |= first_users;
-        published_active_user |= first_active;
-        let startup_users = first_users || first_active;
-        match received {
-            Ok(Message::Rows {
-                worker,
-                chunk,
-                last,
-            }) => {
-                request_rows += count_rows(&chunk.requests);
-                requests.extend_from_slice(&chunk.requests);
-                transactions.extend_from_slice(&chunk.transactions);
-                errors.extend_from_slice(&chunk.errors);
-                screenshots.extend_from_slice(&chunk.screenshots);
-                promised[worker] = Some(chunk.before_us);
-                finished[worker] |= last;
-            }
-            Ok(Message::Resource {
-                at,
-                name,
-                value,
-                unit,
-            }) => {
-                let time = lanes[0].precision.time(at).max(lanes[0].watermark);
-                runtime_row(&mut runtime, &lanes[0].config, time, name, value, unit);
-            }
-            Ok(Message::Users {
-                at,
-                active,
-                started,
-                finished,
-            }) => {
-                // `virtual_users`: time, run_id, location, node_name, active, started, finished.
-                users.extend_from_slice(&7i16.to_be_bytes());
-                let time = lanes[0].precision.time(at);
-                users_through = Some(time);
-                int64(&mut users, time);
-                text(&mut users, lanes[0].config.run_id.as_bytes());
-                text(&mut users, lanes[0].config.location.as_bytes());
-                text(&mut users, lanes[0].config.node_name.as_bytes());
-                int32(&mut users, active);
-                int32(&mut users, started);
-                int32(&mut users, finished);
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => open = false,
-        }
-        let first_requests = !had_requests && request_rows != 0;
-        let now = Instant::now();
-        if open
-            && !startup_users
-            && !first_requests
-            && buffered < MAX_BATCH_BYTES
-            && now < next_flush
-        {
-            continue;
-        }
-        // Publish startup measurements immediately and preserve the regular flush deadline.
-        if !(startup_users || first_requests) || now >= next_flush {
-            next_flush = now + Duration::from_secs(1);
-        }
-        // Complete up to the earliest promise of the workers still running. At the very end
-        // everything is complete up to now.
-        let running: Vec<Option<i64>> = promised
-            .iter()
-            .zip(&finished)
-            .filter(|(_, done)| !**done)
-            .map(|(p, _)| *p)
-            .collect();
-        let drained = !open || running.is_empty();
-        let handover = if drained {
-            Some(lanes[0].precision.time(SystemTime::now()))
-        } else {
-            running.into_iter().min().flatten()
-        };
-        // Worker completion does not close the VU stream. Only disconnect means
-        // the final reporter rows have also arrived.
-        let handover = handover.map(|worker_time| match users_through {
-            Some(vu_time) if open => worker_time.min(vu_time),
-            _ => worker_time,
-        });
-        let watermark = handover.filter(|_| drained || !backdated_samples);
-        if last_runtime_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
-            let time = lanes[0]
-                .precision
-                .time(SystemTime::now())
-                .max(lanes[0].watermark);
-            runtime_metrics(&mut runtime, &lanes[0].config, time);
-            last_runtime_sample = Some(Instant::now());
-        }
-        let parts = vec![
-            ("runtime_metrics", std::mem::take(&mut runtime)),
-            ("requests_raw", std::mem::take(&mut requests)),
-            // A screenshot goes ahead of the error row that refers to it.
-            ("browser_screenshots", std::mem::take(&mut screenshots)),
-            ("requests_error", std::mem::take(&mut errors)),
-            ("transactions", std::mem::take(&mut transactions)),
-            ("virtual_users", std::mem::take(&mut users)),
-        ];
-        if !open {
-            if finished.contains(&false) || state.shutdown_progress.lock().unwrap().is_none() {
-                return Err("BreakTest DB writer closed before all workers finished".into());
-            }
-            state.progress("final_flush");
-        }
-        flush(lanes, &mut next_lane, parts, watermark)?;
-        if let (Some(local), Some(through)) = (&lanes[0].config.local, handover) {
-            local.committed(through);
-        }
-        state.queued.fetch_sub(buffered, Ordering::Relaxed);
-        buffered = 0;
+    if let Some(reason) = state.failure.lock().unwrap().clone() {
+        return Err(reason);
     }
-    state.progress("finish");
-    let mut totals = Totals {
-        request_rows,
-        ..Default::default()
+    let first = lanes.first().ok_or("missing storage source")?;
+    let config = first.config.clone();
+    let precision = first.precision;
+    let mut promised_watermark = first.watermark;
+    let native = parallelism.is_some();
+    let mut stream = |copy_lanes: &mut [Lane],
+                      pipeline: Option<native::Pipeline>|
+     -> Result<Totals, String> {
+        let mut pending = parallelism.as_ref().map(|_| Pending::default());
+        let mut lane_flushes = [0; 4];
+        let mut next_lane = 0;
+        let mut buffered = 0;
+        let mut request_rows = 0;
+        // The engine sends its baseline before workers start. Subsequent user rows
+        // are in event-time order, even when a delayed reporter sends several at once.
+        let mut users_through = None;
+        let mut published_users = false;
+        let mut published_active_user = false;
+        let mut requests = Vec::new();
+        let mut transactions = Vec::new();
+        let mut errors = Vec::new();
+        let mut screenshots = Vec::new();
+        let mut users = Vec::new();
+        let mut runtime = Vec::new();
+        let mut last_runtime_sample = None;
+        // Per worker: the time before which it will send nothing more; `None` until it reported.
+        let mut promised: Vec<Option<i64>> = vec![None; workers];
+        let mut finished = vec![false; workers];
+        let mut next_flush = Instant::now() + Duration::from_secs(1);
+        let mut open = true;
+        while open {
+            // Beyond the regular threshold, only drain handoffs already in the
+            // channel. Never wait for another worker just to fill a spare lane.
+            let timeout = if buffered >= MAX_BATCH_BYTES {
+                Duration::ZERO
+            } else {
+                next_flush.saturating_duration_since(Instant::now())
+            };
+            let received = receiver.recv_timeout(timeout);
+            let got_message = received.is_ok();
+            if let Some(reason) = state.failure.lock().unwrap().as_ref() {
+                return Err(reason.clone());
+            }
+            if let Ok(message) = &received {
+                buffered += message.charge();
+            }
+            let previous_rows = request_rows;
+            let first_active = !published_active_user
+                && matches!(&received, Ok(Message::Users { active, .. }) if *active > 0);
+            let first_users = !published_users && matches!(&received, Ok(Message::Users { .. }));
+            published_users |= first_users;
+            published_active_user |= first_active;
+            let startup_users = first_users || first_active;
+            match received {
+                Ok(Message::Rows {
+                    worker,
+                    chunk,
+                    last,
+                }) => {
+                    match (pending.as_mut(), chunk.native) {
+                        (Some(p), Some(data)) => request_rows += p.merge(*data),
+                        (None, None) => request_rows += count_rows(&chunk.requests),
+                        _ => return Err("BreakTest DB worker and writer transport mismatch".into()),
+                    }
+                    requests.extend_from_slice(&chunk.requests);
+                    transactions.extend_from_slice(&chunk.transactions);
+                    errors.extend_from_slice(&chunk.errors);
+                    screenshots.extend_from_slice(&chunk.screenshots);
+                    promised[worker] = Some(chunk.before_us);
+                    finished[worker] |= last;
+                }
+                Ok(Message::Resource {
+                    at,
+                    name,
+                    value,
+                    unit,
+                }) => {
+                    let time = precision.time(at).max(promised_watermark);
+                    runtime_row(
+                        pending.as_mut(),
+                        &mut runtime,
+                        &config,
+                        time,
+                        name,
+                        value,
+                        unit,
+                    );
+                }
+                Ok(Message::Users {
+                    at,
+                    active,
+                    started,
+                    finished,
+                }) => {
+                    // `virtual_users`: time, run_id, location, node_name, active, started, finished.
+                    let users = &mut Fields::new(&mut users, pending.as_mut(), "virtual_users", 7);
+                    let time = precision.time(at);
+                    users_through = Some(time);
+                    int64(users, time);
+                    text(users, config.run_id.as_bytes());
+                    text(users, config.location.as_bytes());
+                    text(users, config.node_name.as_bytes());
+                    int32(users, active);
+                    int32(users, started);
+                    int32(users, finished);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => open = false,
+            }
+            let first_requests = previous_rows == 0 && request_rows != 0;
+            // queued includes this flush until all its acknowledgements arrive.
+            let queued = state.queued.load(Ordering::Relaxed);
+            let width = parallelism
+                .as_ref()
+                .map_or(1, |p| p.width(queued, &state.feedback));
+            let now = Instant::now();
+            if native
+                && !backdated_samples
+                && !first_requests
+                && buffered < MAX_BATCH_BYTES
+                && request_rows > previous_rows
+            {
+                next_flush = live_deadline(next_flush, now, queued.saturating_sub(buffered));
+            }
+            if open
+                && !startup_users
+                && !first_requests
+                && now < next_flush
+                && (buffered < MAX_BATCH_BYTES
+                    || (got_message
+                        && buffered < MAX_BATCH_BYTES * width
+                        && pending.as_ref().is_some_and(|p| p.group_count() < width)))
+            {
+                continue;
+            }
+            // Publish startup measurements immediately and preserve the regular flush deadline.
+            if !(startup_users || first_requests) || now >= next_flush {
+                next_flush = now + Duration::from_secs(1);
+            }
+            // Complete up to the earliest promise of the workers still running. At the very end
+            // everything is complete up to now.
+            let running: Vec<Option<i64>> = promised
+                .iter()
+                .zip(&finished)
+                .filter(|(_, done)| !**done)
+                .map(|(p, _)| *p)
+                .collect();
+            let drained = !open || running.is_empty();
+            let handover = if drained {
+                Some(precision.time(SystemTime::now()))
+            } else {
+                running.into_iter().min().flatten()
+            };
+            // Worker completion does not close the VU stream. Only disconnect means
+            // the final reporter rows have also arrived.
+            let handover = handover.map(|worker_time| match users_through {
+                Some(vu_time) if open => worker_time.min(vu_time),
+                _ => worker_time,
+            });
+            let watermark = handover.filter(|_| drained || !backdated_samples);
+            if last_runtime_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
+                let time = precision.time(SystemTime::now()).max(promised_watermark);
+                runtime_metrics(pending.as_mut(), &mut runtime, &config, time);
+                last_runtime_sample = Some(Instant::now());
+            }
+            let parts = vec![
+                ("runtime_metrics", std::mem::take(&mut runtime)),
+                ("requests_raw", std::mem::take(&mut requests)),
+                // A screenshot goes ahead of the error row that refers to it.
+                ("browser_screenshots", std::mem::take(&mut screenshots)),
+                ("requests_error", std::mem::take(&mut errors)),
+                ("transactions", std::mem::take(&mut transactions)),
+                ("virtual_users", std::mem::take(&mut users)),
+            ];
+            if !open {
+                if finished.contains(&false) || state.shutdown_progress.lock().unwrap().is_none() {
+                    return Err("BreakTest DB writer closed before all workers finished".into());
+                }
+                state.progress("final_flush");
+            }
+            if let Some(p) = pending.as_mut() {
+                let used = p.group_count().min(width);
+                pipeline.as_ref().unwrap().enqueue(
+                    width,
+                    p.take(),
+                    watermark,
+                    handover,
+                    buffered,
+                )?;
+                if let Some(t) = watermark {
+                    promised_watermark = promised_watermark.max(t);
+                }
+                if used > 0 {
+                    lane_flushes[used - 1] += 1;
+                }
+            } else {
+                flush(copy_lanes, &mut next_lane, parts, watermark)?;
+                promised_watermark = copy_lanes[0].watermark;
+                if let (Some(local), Some(through)) = (&config.local, handover) {
+                    local.committed(through);
+                }
+                state.queued.fetch_sub(buffered, Ordering::Relaxed);
+            }
+            buffered = 0;
+        }
+        Ok(Totals {
+            request_rows,
+            lane_flushes,
+            ..Default::default()
+        })
     };
+    let mut totals = if native {
+        native::Pipeline::run(lanes, |pipeline| stream(&mut [], Some(pipeline)))?
+    } else {
+        stream(lanes, None)?
+    };
+    state.progress("finish");
     for lane in lanes {
         lane.post(
             "/finish",
@@ -1492,7 +1703,12 @@ fn pump(
 
 /// Native process counters in the store's nine-column runtime_metrics schema.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn runtime_metrics(rows: &mut Vec<u8>, config: &Config, time: i64) {
+fn runtime_metrics(
+    mut pending: Option<&mut Pending>,
+    rows: &mut Vec<u8>,
+    config: &Config,
+    time: i64,
+) {
     let mut usage = std::mem::MaybeUninit::uninit();
     // SAFETY: getrusage initializes the entire rusage on success.
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
@@ -1512,26 +1728,41 @@ fn runtime_metrics(rows: &mut Vec<u8>, config: &Config, time: i64) {
         ("process_cpu_seconds", cpu, "s"),
         ("process_peak_rss_bytes", peak_bytes, "bytes"),
     ] {
-        runtime_row(rows, config, time, name, value, unit);
+        runtime_row(
+            pending.as_deref_mut(),
+            rows,
+            config,
+            time,
+            name,
+            value,
+            unit,
+        );
     }
 }
 
-fn runtime_row(rows: &mut Vec<u8>, config: &Config, time: i64, name: &str, value: f64, unit: &str) {
-    rows.extend_from_slice(&9i16.to_be_bytes());
+fn runtime_row(
+    pending: Option<&mut Pending>,
+    rows: &mut Vec<u8>,
+    config: &Config,
+    time: i64,
+    name: &str,
+    value: f64,
+    unit: &str,
+) {
+    let rows = &mut Fields::new(rows, pending, "runtime_metrics", 9);
     int64(rows, time);
     text(rows, config.run_id.as_bytes());
     text(rows, config.location.as_bytes());
     text(rows, config.node_name.as_bytes());
     text(rows, b"breaktest");
     text(rows, name.as_bytes());
-    rows.extend_from_slice(&8i32.to_be_bytes());
-    rows.extend_from_slice(&value.to_be_bytes());
+    text(rows, &value.to_be_bytes());
     text(rows, unit.as_bytes());
     text(rows, b"bt-writer-db");
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn runtime_metrics(_: &mut Vec<u8>, _: &Config, _: i64) {}
+fn runtime_metrics(_: Option<&mut Pending>, _: &mut Vec<u8>, _: &Config, _: i64) {}
 
 fn count_rows(rows: &[u8]) -> u64 {
     let mut at = 0;
@@ -1551,6 +1782,19 @@ fn count_rows(rows: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_flush_deadline_does_not_slide_or_accelerate_backlog() {
+        let start = Instant::now();
+        let regular = start + Duration::from_secs(1);
+        let short = live_deadline(regular, start, 0);
+        assert_eq!(short, start + Duration::from_millis(160));
+        assert_eq!(
+            live_deadline(short, start + Duration::from_millis(80), 0),
+            short
+        );
+        assert_eq!(live_deadline(regular, start, MAX_BATCH_BYTES), regular);
+    }
 
     fn config() -> Config {
         Config {
@@ -1832,7 +2076,7 @@ mod tests {
         sender.send(users()).unwrap();
         assert!(sender.send(users()).is_err());
         assert!(stop.load(Ordering::Relaxed));
-        assert!(pump(&mut [], receiver, 0, &state, false).is_err());
+        assert!(pump(&mut [], receiver, 0, &state, false, None).is_err());
     }
 
     #[test]

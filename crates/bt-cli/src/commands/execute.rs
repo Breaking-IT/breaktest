@@ -141,6 +141,8 @@ struct Store {
     #[arg(long = "db-run-id", env = "BT_DB_RUN_ID")]
     run_id: Option<String>,
     /// Producer token, or up to four comma-separated lane tokens. Prefer BT_DB_TOKEN.
+    /// BT_DB_WRITER_LANES defaults to auto, adapting to available cores and queued data.
+    /// Set it to 1 through 4 for fixed parallelism, capped by the number of tokens.
     #[arg(long = "db-token", env = "BT_DB_TOKEN", hide_env_values = true)]
     token: Option<String>,
     /// Admin token of the store: creates the run instead of expecting an existing one.
@@ -491,10 +493,14 @@ fn writer(
         match (store.run_id, store.token, store.admin_token) {
             (Some(run_id), Some(token), _) => (run_id, token),
             (run_id, None, Some(admin)) => {
-                let mut bytes = [0u8; 32];
-                getrandom::fill(&mut bytes)
-                    .map_err(|e| format!("cannot generate a DB producer token: {e}"))?;
-                let token = hex::encode(bytes);
+                let mut tokens = Vec::new();
+                for _ in 0..bt_writer_db::standalone_lane_count()? {
+                    let mut bytes = [0u8; 32];
+                    getrandom::fill(&mut bytes)
+                        .map_err(|e| format!("cannot generate a DB producer token: {e}"))?;
+                    tokens.push(hex::encode(bytes));
+                }
+                let token = tokens.join(",");
                 let run_id = match run_id {
                     Some(id) => id,
                     None => {

@@ -455,11 +455,28 @@ mod dependencies {
                 .next()
                 .unwrap_or_default()
                 .to_owned();
-            if wanted && (name.starts_with("bt-") || name == "v8") {
+            // The DB's bt-ingest codec is a Git dependency, not a local
+            // workspace member. Still reject a direct engine or V8 dependency
+            // regardless of where Cargo obtains it.
+            let local = name.starts_with("bt-") && !line.contains("git =");
+            if wanted && (local || name == "bt-engine" || name == "v8") {
                 found.push(name);
             }
         }
         found
+    }
+
+    #[test]
+    fn external_codec_does_not_hide_workspace_or_forbidden_dependencies() {
+        let manifest = r#"
+[dependencies]
+bt-ingest = { git = "https://example.test/db" }
+bt-plan.workspace = true
+bt-engine = { git = "https://example.test/engine" }
+[target.'cfg(unix)'.dependencies]
+v8 = "1"
+"#;
+        assert_eq!(dependencies(manifest), ["bt-plan", "bt-engine", "v8"]);
     }
 
     #[test]
