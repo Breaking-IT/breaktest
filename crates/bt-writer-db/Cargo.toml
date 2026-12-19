@@ -8,7 +8,7 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
-bt-ingest = { git = "https://github.com/Breaking-IT/breaktest-db.git", rev = "8b0cebaf86b6245440fa1879e1499a418ff6f843" }
+bt-ingest = { git = "https://github.com/Breaking-IT/breaktest-db.git", rev = "77e09bacd3c461b4f312f726773408b8fbe981d4" }
 bt-sink.workspace = true
 fastrand.workspace = true
 serde_json.workspace = true

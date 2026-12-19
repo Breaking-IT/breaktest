@@ -95,6 +95,9 @@ pub(super) struct Pending {
     batch: Typed,
     series: HashMap<u64, Vec<u32>>,
     keys: RandomState,
+    // Speculative series indices for common sampler names. Only an exact
+    // comparison can hit, so the hint never needs to own worker strings.
+    recent: [u32; 32],
     used: usize,
     queued: usize,
     rows: usize,
@@ -139,6 +142,66 @@ impl Pending {
             self.series.clear();
         }
     }
+    fn request_series(&mut self, run: &[u8], location: &[u8], r: &RequestRow) -> u32 {
+        let size = std::mem::size_of::<Request>();
+        if self.used + size > MAX_BATCH_BYTES {
+            self.close();
+        }
+        let key = (r.name, r.transaction, r.ok, r.code);
+        let matches = |s: &Series| {
+            (
+                s.sampler.as_str(),
+                s.transaction.as_deref(),
+                s.success,
+                s.code.as_str(),
+            ) == key
+        };
+        // Most worker batches reuse a small sampler set. Use the name suffix
+        // and length to pick a hint, falling back to the keyed map on a miss.
+        // Old hints after a batch rotation are harmless because we check both
+        // the index and the entire series key against the current batch.
+        let suffix = match r.name.as_bytes() {
+            [.., a, b] => usize::from(*a) * 11 + usize::from(*b),
+            [a] => usize::from(*a),
+            [] => 0,
+        };
+        let slot = (suffix ^ r.name.len()) % self.recent.len();
+        let hint = self.recent[slot];
+        if self.batch.series.get(hint as usize).is_some_and(matches) {
+            return hint;
+        }
+        let hash = self.keys.hash_one(key);
+        if let Some(id) = self.series.get(&hash).and_then(|ids| {
+            ids.iter()
+                .copied()
+                .find(|i| matches(&self.batch.series[*i as usize]))
+        }) {
+            self.recent[slot] = id;
+            return id;
+        }
+        let cost = std::mem::size_of::<Series>()
+            + run.len()
+            + location.len()
+            + r.name.len()
+            + r.transaction.map_or(0, str::len)
+            + r.code.len();
+        if self.used + size + cost > MAX_BATCH_BYTES {
+            self.close();
+        }
+        let idx = self.batch.series.len() as u32;
+        self.series.entry(hash).or_default().push(idx);
+        self.batch.series.push(Series {
+            run_id: std::str::from_utf8(run).unwrap().to_owned(),
+            location: std::str::from_utf8(location).unwrap().to_owned(),
+            sampler: r.name.into(),
+            transaction: r.transaction.map(str::to_owned),
+            success: r.ok,
+            code: r.code.into(),
+        });
+        self.used += cost;
+        self.recent[slot] = idx;
+        idx
+    }
     pub(super) fn request(
         &mut self,
         run: &[u8],
@@ -148,46 +211,7 @@ impl Pending {
         precision: TimestampPrecision,
     ) {
         let size = std::mem::size_of::<Request>();
-        let key = (r.name, r.transaction, r.ok, r.code);
-        let hash = self.keys.hash_one(key);
-        let existing = self.series.get(&hash).and_then(|ids| {
-            ids.iter().copied().find(|i| {
-                let s = &self.batch.series[*i as usize];
-                (
-                    s.sampler.as_str(),
-                    s.transaction.as_deref(),
-                    s.success,
-                    s.code.as_str(),
-                ) == key
-            })
-        });
-        let cost = std::mem::size_of::<Series>()
-            + run.len()
-            + location.len()
-            + r.name.len()
-            + r.transaction.map_or(0, str::len)
-            + r.code.len();
-        let id =
-            if self.used + size + if existing.is_some() { 0 } else { cost } > MAX_BATCH_BYTES {
-                self.close();
-                None
-            } else {
-                existing
-            }
-            .unwrap_or_else(|| {
-                let idx = self.batch.series.len() as u32;
-                self.series.entry(hash).or_default().push(idx);
-                self.batch.series.push(Series {
-                    run_id: std::str::from_utf8(run).unwrap().to_owned(),
-                    location: std::str::from_utf8(location).unwrap().to_owned(),
-                    sampler: r.name.into(),
-                    transaction: r.transaction.map(str::to_owned),
-                    success: r.ok,
-                    code: r.code.into(),
-                });
-                self.used += cost;
-                idx
-            });
+        let id = self.request_series(run, location, r);
         self.batch.requests.push(Request {
             series: id,
             time,
@@ -452,6 +476,51 @@ mod tests {
         assert_eq!(choose_width(4, 1, 1, 1, Some(3)), 3);
         assert_eq!(choose_width(2, 14, 1, 1, Some(4)), 2);
     }
+    #[test]
+    fn series_hints_verify_all_dimensions_and_batch_boundaries() {
+        let mut p = Pending::default();
+        let mut row = RequestRow {
+            end: UNIX_EPOCH,
+            transaction: None,
+            name: "add",
+            ok: true,
+            sent: 0,
+            received: 0,
+            code: "200",
+            connect: None,
+            latency: Duration::ZERO,
+            elapsed: Duration::ZERO,
+        };
+        for (name, transaction, ok, code) in [
+            ("add", None, true, "200"),
+            ("odd", None, true, "200"),
+            ("add", Some(""), true, "200"),
+            ("add", None, false, "200"),
+            ("add", None, true, "201"),
+            ("add", None, true, "200"),
+            ("add", None, true, "200"),
+        ] {
+            row.name = name;
+            row.transaction = transaction;
+            row.ok = ok;
+            row.code = code;
+            p.request(b"r", b"x", 0, &row, TimestampPrecision::default());
+        }
+        assert_eq!(
+            p.batch
+                .requests
+                .iter()
+                .map(|r| r.series)
+                .collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, 0, 0]
+        );
+        p.used = MAX_BATCH_BYTES;
+        p.request(b"r", b"x", 0, &row, TimestampPrecision::default());
+        assert_eq!(p.ready.len(), 1);
+        assert_eq!(p.batch.series.len(), 1);
+        assert_eq!(p.batch.requests[0].series, 0);
+    }
+
     #[test]
     fn merged_workers_keep_series_and_batch_sizes() {
         let mut pending = Pending::default();

@@ -1445,6 +1445,18 @@ fn flush(
     })
 }
 
+// A small generator may take a full second to fill a batch. One such
+// generator holds back the stable window for the whole run. Bound the
+// wait from the first pending request, without adding idle heartbeats or
+// accelerating a writer that already has a full batch in flight.
+fn live_deadline(deadline: Instant, now: Instant, in_flight: usize) -> Instant {
+    if in_flight >= MAX_BATCH_BYTES {
+        deadline
+    } else {
+        deadline.min(now + Duration::from_millis(160))
+    }
+}
+
 fn pump(
     lanes: &mut [Lane],
     receiver: Receiver<Message>,
@@ -1502,7 +1514,7 @@ fn pump(
             if let Ok(message) = &received {
                 buffered += message.charge();
             }
-            let had_requests = request_rows != 0;
+            let previous_rows = request_rows;
             let first_active = !published_active_user
                 && matches!(&received, Ok(Message::Users { active, .. }) if *active > 0);
             let first_users = !published_users && matches!(&received, Ok(Message::Users { .. }));
@@ -1565,12 +1577,21 @@ fn pump(
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => open = false,
             }
-            let first_requests = !had_requests && request_rows != 0;
+            let first_requests = previous_rows == 0 && request_rows != 0;
             // queued includes this flush until all its acknowledgements arrive.
-            let width = parallelism.as_ref().map_or(1, |p| {
-                p.width(state.queued.load(Ordering::Relaxed), &state.feedback)
-            });
+            let queued = state.queued.load(Ordering::Relaxed);
+            let width = parallelism
+                .as_ref()
+                .map_or(1, |p| p.width(queued, &state.feedback));
             let now = Instant::now();
+            if native
+                && !backdated_samples
+                && !first_requests
+                && buffered < MAX_BATCH_BYTES
+                && request_rows > previous_rows
+            {
+                next_flush = live_deadline(next_flush, now, queued.saturating_sub(buffered));
+            }
             if open
                 && !startup_users
                 && !first_requests
@@ -1761,6 +1782,19 @@ fn count_rows(rows: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_flush_deadline_does_not_slide_or_accelerate_backlog() {
+        let start = Instant::now();
+        let regular = start + Duration::from_secs(1);
+        let short = live_deadline(regular, start, 0);
+        assert_eq!(short, start + Duration::from_millis(160));
+        assert_eq!(
+            live_deadline(short, start + Duration::from_millis(80), 0),
+            short
+        );
+        assert_eq!(live_deadline(regular, start, MAX_BATCH_BYTES), regular);
+    }
 
     fn config() -> Config {
         Config {
