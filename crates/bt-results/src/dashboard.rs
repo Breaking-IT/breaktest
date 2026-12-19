@@ -154,19 +154,12 @@ pub(super) fn scatter(
             "transaction" => {
                 Box::new(|visit| db.visit_transaction_timings(id, start, end, name, visit))
             }
-            "request" | "custom" => {
-                // A request and a custom sample may share a name: the store marks a custom
-                // sample that has no HTTP status with this response code.
-                let custom = kind == "custom";
-                Box::new(move |visit| {
-                    let wanted = |sampler: &str, transaction: Option<&str>, code: Option<&str>| {
-                        sampler == name.as_str()
-                            && transaction == parent.as_deref()
-                            && (code == Some("CUSTOM")) == custom
-                    };
-                    db.visit_series_timings(id, start, end, wanted, visit)
-                })
-            }
+            "request" | "custom" => Box::new(move |visit| {
+                let wanted = |sampler: &str, transaction: Option<&str>, _: Option<&str>| {
+                    sampler == name.as_str() && transaction == parent.as_deref()
+                };
+                db.visit_series_timings(id, start, end, wanted, visit)
+            }),
             _ => return Err("Unknown scatter series kind".into()),
         };
     series_points(start, end, SCATTER_LIMIT, scan)
@@ -1102,6 +1095,24 @@ mod tests {
         let writer = bt_writer_db::Writer::start(config.clone(), 1, stop).unwrap();
         let mut rows = bt_writer_db::Rows::new(&config);
         let start = SystemTime::now();
+        // A custom sample may carry an explicit status or the default CUSTOM code.
+        for (code, ms) in [("200", 10), ("CUSTOM", 20)] {
+            rows.custom_metric(
+                &bt_writer_db::RequestRow {
+                    end: start + Duration::from_millis(ms),
+                    transaction: Some("Call"),
+                    name: "Timing",
+                    ok: true,
+                    sent: 0,
+                    received: 0,
+                    code,
+                    connect: None,
+                    latency: Duration::ZERO,
+                    elapsed: Duration::from_millis(ms),
+                },
+                None,
+            );
+        }
         // 1,000 requests and transactions over ten minutes, every hundredth failing.
         for n in 0..1000u64 {
             let end = start + Duration::from_millis(600 * n);
@@ -1133,22 +1144,24 @@ mod tests {
         drop(config);
         // Studio queries the live writer before sealing. Only the beginning of
         // this synthetic ten-minute series has reached wall-clock time.
-        let (send, receive) = std::sync::mpsc::channel();
-        let selection = run.scatter_history(move |_, points| {
-            let _ = send.send(points);
-        });
-        selection
-            .send(Some((
-                "request".into(),
-                "Invite".into(),
-                Some("Call".into()),
-            )))
-            .unwrap();
-        drop(selection);
-        let live = receive
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
+        let live_points = |kind: &str, name: &str| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let selection = run.scatter_history(move |_, points| {
+                let _ = send.send(points);
+            });
+            selection
+                .send(Some((kind.into(), name.into(), Some("Call".into()))))
+                .unwrap();
+            drop(selection);
+            receive
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap()
+        };
+        let timing = live_points("custom", "Timing");
+        assert_eq!(timing.len(), 2);
+        assert_eq!(live_points("request", "Timing"), timing);
+        let live = live_points("request", "Invite");
         assert!(!live.is_empty());
         let outcome = super::super::Outcome {
             fields: vec![],
@@ -1161,6 +1174,9 @@ mod tests {
             let series = (kind.into(), name.into(), parent.map(Into::into));
             super::super::scatter(tmp.path(), &id, &series, None).unwrap()
         };
+        for kind in ["custom", "request"] {
+            assert_eq!(read(kind, "Timing", Some("Call")).points, timing);
+        }
         let started = start
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
