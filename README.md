@@ -468,7 +468,16 @@ first 64 KiB on the wire, undecoded, until the request passes or fails.
 Set `BT_DB_ERROR_DETAILS=false` to omit the diagnostic rows and keep the failure counts. For a standalone run against a remote
 service, set `BT_DB_URL` and `BREAKTEST_DB_ADMIN_TOKEN` and `bt` creates a run and prints its ID.
 
-The writer sends zstd-compressed PostgreSQL COPY batches over HTTP using `breaktest-db-v1`.
+The embedded writer passes typed batches directly to the store. Over HTTP, the writer
+uses native binary batches when all lanes advertise support. Older servers continue to
+receive zstd-compressed PostgreSQL COPY batches. Native HTTP compression defaults to
+Zstandard. Set `BT_DB_NATIVE_COMPRESSION=off` to request uncompressed batches when supported.
+
+By default, `BT_DB_WRITER_LANES=auto` adjusts parallelism to available CPUs, queued data
+and server pressure. Set it to 1, 2, 3 or 4 for a fixed limit. A managed run can only
+use the lane tokens assigned to its generator.
+
+The writer uses the `breaktest-db-v1` run profile.
 It writes requests, transactions, error details, and VU counts. On Linux and macOS it also
 writes process CPU time and peak resident memory to `runtime_metrics`. Each lane registers,
 acknowledges its numbered batches, advances a watermark, and acknowledges a final barrier.

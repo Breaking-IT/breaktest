@@ -1,0 +1,500 @@
+//! Build typed requests directly on workers. Auxiliary values keep the storage
+//! schema's binary cell representation without a COPY or multipart envelope.
+use super::*;
+use bt_ingest::{Batch as Typed, Request, Series};
+use std::collections::{HashMap, hash_map::RandomState};
+use std::hash::BuildHasher;
+
+// Only writers in this process share its CPU allowance. Each writer owns
+// independent source tokens, even if several are replaying the same run.
+static ACTIVE_WRITERS: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn core_limit() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4)
+}
+
+pub(super) fn plain_requested() -> Result<bool, String> {
+    match std::env::var("BT_DB_NATIVE_COMPRESSION") {
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Ok(v) if v == "on" => Ok(false),
+        Ok(v) if v == "off" => Ok(true),
+        _ => Err("BT_DB_NATIVE_COMPRESSION must be on or off".into()),
+    }
+}
+
+pub(super) fn fixed_width() -> Result<Option<usize>, String> {
+    match std::env::var("BT_DB_WRITER_LANES") {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Ok(v) if v == "auto" => Ok(None),
+        Ok(v) if matches!(v.as_str(), "1" | "2" | "3" | "4") => {
+            Ok(Some(usize::from(v.as_bytes()[0] - b'0')))
+        }
+        _ => Err("BT_DB_WRITER_LANES must be auto or 1 through 4".into()),
+    }
+}
+
+pub(super) struct Parallelism {
+    sources: usize,
+    cores: usize,
+    fixed: Option<usize>,
+}
+impl Parallelism {
+    pub(super) fn new(sources: usize, fixed: Option<usize>) -> Self {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        ACTIVE_WRITERS.fetch_add(1, Ordering::Relaxed);
+        Self {
+            sources,
+            cores,
+            fixed,
+        }
+    }
+    pub(super) fn width(&self, queued: usize, control: &feedback::Control) -> usize {
+        let writers = ACTIVE_WRITERS.load(Ordering::Relaxed);
+        if !control.probing && self.fixed.is_none() {
+            return choose_width(
+                self.sources.min(control.cap(self.sources)),
+                self.cores,
+                writers,
+                queued,
+                None,
+            );
+        }
+        let width = choose_width(self.sources, self.cores, writers, queued, self.fixed);
+        if self.fixed.is_some() {
+            return width;
+        }
+        let ceiling = choose_width(self.sources, self.cores, writers, usize::MAX, None);
+        width.min(control.cap(ceiling))
+    }
+}
+impl Drop for Parallelism {
+    fn drop(&mut self) {
+        ACTIVE_WRITERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+// One lane per batch budget of outstanding work. Only drain handoffs
+// already in the queue, so sparse traffic keeps the normal flush deadline.
+fn choose_width(
+    sources: usize,
+    cores: usize,
+    writers: usize,
+    queued: usize,
+    fixed: Option<usize>,
+) -> usize {
+    let share = cores.div_ceil(writers.max(1));
+    let demand = queued.div_ceil(MAX_BATCH_BYTES);
+    fixed.unwrap_or_else(|| share.min(demand)).clamp(1, sources)
+}
+
+#[derive(Default)]
+pub(super) struct Pending {
+    ready: Vec<(Typed, usize)>,
+    batch: Typed,
+    series: HashMap<u64, Vec<u32>>,
+    keys: RandomState,
+    used: usize,
+    queued: usize,
+    rows: usize,
+}
+impl Pending {
+    pub(super) fn group_count(&self) -> usize {
+        self.ready.len() + usize::from(self.used != 0)
+    }
+    pub(super) fn charge(&self) -> usize {
+        // The channel owns the worker buffers until the pump drains them.
+        // Count unused vector space and the worker's series lookup too.
+        fn spare<T>(v: &Vec<T>) -> usize {
+            (v.capacity() - v.len()) * std::mem::size_of::<T>()
+        }
+        fn extra(b: &Typed) -> usize {
+            spare(&b.requests)
+                + spare(&b.series)
+                + b.tables.capacity() * std::mem::size_of::<(String, Vec<bt_ingest::Row>)>()
+                + b.tables
+                    .iter()
+                    .map(|(k, rows)| k.capacity() + spare(rows))
+                    .sum::<usize>()
+        }
+        self.queued
+            + self.used
+            + std::mem::size_of::<Self>()
+            + extra(&self.batch)
+            + self.ready.capacity() * std::mem::size_of::<(Typed, usize)>()
+            + self.ready.iter().map(|(b, _)| extra(b)).sum::<usize>()
+            + self.series.capacity() * 2 * std::mem::size_of::<(u64, Vec<u32>)>()
+            + self
+                .series
+                .values()
+                .map(|ids| ids.capacity() * 4)
+                .sum::<usize>()
+    }
+    fn close(&mut self) {
+        if self.used > 0 {
+            self.ready
+                .push((std::mem::take(&mut self.batch), self.used));
+            self.queued += std::mem::take(&mut self.used);
+            self.series.clear();
+        }
+    }
+    pub(super) fn request(
+        &mut self,
+        run: &[u8],
+        location: &[u8],
+        time: i64,
+        r: &RequestRow,
+        precision: TimestampPrecision,
+    ) {
+        let size = std::mem::size_of::<Request>();
+        let key = (r.name, r.transaction, r.ok, r.code);
+        let hash = self.keys.hash_one(key);
+        let existing = self.series.get(&hash).and_then(|ids| {
+            ids.iter().copied().find(|i| {
+                let s = &self.batch.series[*i as usize];
+                (
+                    s.sampler.as_str(),
+                    s.transaction.as_deref(),
+                    s.success,
+                    s.code.as_str(),
+                ) == key
+            })
+        });
+        let cost = std::mem::size_of::<Series>()
+            + run.len()
+            + location.len()
+            + r.name.len()
+            + r.transaction.map_or(0, str::len)
+            + r.code.len();
+        let id =
+            if self.used + size + if existing.is_some() { 0 } else { cost } > MAX_BATCH_BYTES {
+                self.close();
+                None
+            } else {
+                existing
+            }
+            .unwrap_or_else(|| {
+                let idx = self.batch.series.len() as u32;
+                self.series.entry(hash).or_default().push(idx);
+                self.batch.series.push(Series {
+                    run_id: std::str::from_utf8(run).unwrap().to_owned(),
+                    location: std::str::from_utf8(location).unwrap().to_owned(),
+                    sampler: r.name.into(),
+                    transaction: r.transaction.map(str::to_owned),
+                    success: r.ok,
+                    code: r.code.into(),
+                });
+                self.used += cost;
+                idx
+            });
+        self.batch.requests.push(Request {
+            series: id,
+            time,
+            sent: r.sent.min(i32::MAX as u64) as i32,
+            received: r.received.min(i32::MAX as u64) as i32,
+            connect: r.connect.map(millis),
+            latency: millis(r.latency),
+            elapsed: precision.elapsed_ms(r.elapsed),
+        });
+        self.used += size;
+        self.rows += 1;
+    }
+    fn aux(&mut self, name: &str, row: bt_ingest::Row) {
+        let size = std::mem::size_of::<bt_ingest::Row>()
+            + row.capacity() * std::mem::size_of::<Option<Vec<u8>>>()
+            + row.iter().flatten().map(Vec::capacity).sum::<usize>();
+        if self.used + size > MAX_BATCH_BYTES {
+            self.close()
+        }
+        self.used += size;
+        let tables = &mut self.batch.tables;
+        if let Some((_, rows)) = tables.iter_mut().find(|(t, _)| t == name) {
+            rows.push(row)
+        } else {
+            tables.push((name.into(), vec![row]))
+        }
+    }
+    pub(super) fn merge(&mut self, mut other: Self) -> u64 {
+        let rows = other.rows;
+        other.close();
+        for (mut b, bytes) in other.ready {
+            if self.used + bytes > MAX_BATCH_BYTES {
+                self.close();
+            }
+            if self.used == 0 {
+                self.batch = b
+            } else {
+                let base = self.batch.series.len() as u32;
+                for r in &mut b.requests {
+                    r.series += base;
+                }
+                self.batch.requests.append(&mut b.requests);
+                self.batch.series.append(&mut b.series);
+                for (name, mut rows) in b.tables {
+                    if let Some((_, dst)) = self.batch.tables.iter_mut().find(|(t, _)| *t == name) {
+                        dst.append(&mut rows)
+                    } else {
+                        self.batch.tables.push((name, rows))
+                    }
+                }
+            }
+            self.used += bytes;
+        }
+        rows as u64
+    }
+    pub(super) fn take(&mut self) -> Vec<Typed> {
+        self.close();
+        self.queued = 0;
+        std::mem::take(&mut self.ready)
+            .into_iter()
+            .map(|(b, _)| b)
+            .collect()
+    }
+}
+
+pub(super) enum Fields<'a> {
+    Copy(&'a mut Vec<u8>),
+    Native(&'a mut Pending, &'static str, bt_ingest::Row),
+}
+impl<'a> Fields<'a> {
+    pub(super) fn new(
+        dst: &'a mut Vec<u8>,
+        p: Option<&'a mut Pending>,
+        name: &'static str,
+        width: i16,
+    ) -> Self {
+        if let Some(p) = p {
+            Self::Native(p, name, Vec::with_capacity(width as usize))
+        } else {
+            dst.extend_from_slice(&width.to_be_bytes());
+            Self::Copy(dst)
+        }
+    }
+}
+impl Drop for Fields<'_> {
+    fn drop(&mut self) {
+        if let Self::Native(p, name, row) = self {
+            p.aux(name, std::mem::take(row))
+        }
+    }
+}
+pub(super) trait Cell {
+    fn cell(&mut self, v: Option<&[u8]>);
+}
+impl Cell for Vec<u8> {
+    fn cell(&mut self, v: Option<&[u8]>) {
+        self.extend_from_slice(&v.map_or(-1, |b| b.len() as i32).to_be_bytes());
+        if let Some(b) = v {
+            self.extend_from_slice(b);
+        }
+    }
+}
+impl Cell for Fields<'_> {
+    fn cell(&mut self, v: Option<&[u8]>) {
+        match self {
+            Self::Copy(b) => b.cell(v),
+            Self::Native(_, _, r) => r.push(v.map(<[u8]>::to_vec)),
+        }
+    }
+}
+
+impl Lane {
+    fn send_native(
+        &mut self,
+        groups: Vec<Typed>,
+        watermark: Option<i64>,
+        encoder: &mut bt_ingest::Encoder,
+    ) -> Result<(), String> {
+        let watermark = watermark.filter(|w| *w > self.watermark);
+        if groups.is_empty()
+            && let Some(w) = watermark
+        {
+            return self.advance(w);
+        }
+        let count = groups.len();
+        for (i, batch) in groups.into_iter().enumerate() {
+            let seq = self.sequence + 1;
+            let barrier = if i + 1 == count { watermark } else { None };
+            if self.config.local.is_some() {
+                self.deliver(
+                    "/ingest/batch",
+                    b"",
+                    bt_ingest::CONTENT_TYPE,
+                    seq,
+                    barrier,
+                    Some(&batch),
+                )?;
+            } else {
+                let body = if self.native_plain {
+                    encoder.encode_plain(&batch)?
+                } else {
+                    encoder.encode(&batch)?
+                };
+                self.post("/ingest/batch", body, bt_ingest::CONTENT_TYPE, seq, barrier)?;
+                self.totals.wire_bytes += body.len() as u64;
+            }
+            self.totals.batches += 1;
+        }
+        Ok(())
+    }
+}
+// One persistent worker owns each ordered source until all its work drains.
+// At most one extra handoff can wait behind a request in flight per source.
+// Queue bytes remain charged until the last lane acknowledges a flush.
+struct Completion {
+    remaining: AtomicUsize,
+    width: usize,
+    rows: usize,
+    bytes: usize,
+    through: Option<i64>,
+}
+
+struct Job {
+    groups: Vec<Typed>,
+    watermark: Option<i64>,
+    completion: Arc<Completion>,
+}
+
+pub(super) struct Pipeline(Vec<std::sync::mpsc::SyncSender<Job>>);
+
+impl Pipeline {
+    pub(super) fn run<T>(
+        lanes: &mut [Lane],
+        submit: impl FnOnce(Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            let mut senders = Vec::new();
+            for lane in lanes {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(1);
+                senders.push(tx);
+                workers.push(scope.spawn(move || {
+                    let mut encoder = bt_ingest::Encoder::default();
+                    for job in rx {
+                        if let Some(reason) = lane.state.failure.lock().unwrap().clone() {
+                            return Err(reason);
+                        }
+                        if let Err(e) = lane.send_native(job.groups, job.watermark, &mut encoder) {
+                            lane.state.fail(&e);
+                            return Err(e);
+                        }
+                        // Even idle lanes receive a FIFO marker. Thus no later
+                        // flush can complete before this flush is acknowledged.
+                        let ack = job.completion;
+                        if ack.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                            lane.state.feedback.completed(ack.width, ack.rows);
+                            lane.state.queued.fetch_sub(ack.bytes, Ordering::Relaxed);
+                            if let (Some(local), Some(t)) = (&lane.config.local, ack.through) {
+                                local.committed(t);
+                            }
+                        }
+                    }
+                    Ok(())
+                }));
+            }
+            // Dropping the pipeline closes every FIFO, including on early errors.
+            let result = submit(Self(senders));
+            for worker in workers {
+                worker.join().map_err(|_| "native writer lane panicked")??;
+            }
+            result
+        })
+    }
+
+    pub(super) fn enqueue(
+        &self,
+        width: usize,
+        groups: Vec<Typed>,
+        watermark: Option<i64>,
+        through: Option<i64>,
+        bytes: usize,
+    ) -> Result<(), String> {
+        let mut assigned: Vec<Vec<Typed>> = (0..self.0.len()).map(|_| vec![]).collect();
+        // Keep payloads on the active prefix. Rotating across idle sources
+        // would exceed a reduced width when successive flushes overlap.
+        let rows = groups.iter().map(|batch| batch.requests.len()).sum();
+        for (i, b) in groups.into_iter().enumerate() {
+            assigned[i % width].push(b);
+        }
+        let completion = Arc::new(Completion {
+            remaining: AtomicUsize::new(self.0.len()),
+            width,
+            rows,
+            bytes,
+            through,
+        });
+        for (tx, groups) in self.0.iter().zip(assigned) {
+            tx.send(Job {
+                groups,
+                watermark,
+                completion: completion.clone(),
+            })
+            .map_err(|_| "native writer lane closed")?;
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn adaptive_width_tracks_backlog_and_shared_cpu_budget() {
+        let width = |queued| choose_width(4, 14, 1, queued, None);
+        assert_eq!(width(0), 1);
+        assert_eq!(width(MAX_BATCH_BYTES), 1);
+        assert_eq!(width(MAX_BATCH_BYTES + 1), 2);
+        assert_eq!(width(usize::MAX), 4);
+        assert_eq!(width(1), 1);
+        assert_eq!(choose_width(4, 14, 8, usize::MAX, None), 2);
+        assert_eq!(choose_width(4, 1, 8, usize::MAX, None), 1);
+        assert_eq!(choose_width(2, 14, 1, usize::MAX, None), 2);
+        assert_eq!(choose_width(4, 1, 1, 1, Some(3)), 3);
+        assert_eq!(choose_width(2, 14, 1, 1, Some(4)), 2);
+    }
+    #[test]
+    fn merged_workers_keep_series_and_batch_sizes() {
+        let mut pending = Pending::default();
+        for name in ["login", "checkout"] {
+            let mut worker = Pending::default();
+            let row = RequestRow {
+                end: SystemTime::now(),
+                transaction: Some("Buy"),
+                name,
+                ok: true,
+                sent: 120,
+                received: 2048,
+                code: "200",
+                connect: None,
+                latency: Duration::from_millis(12),
+                elapsed: Duration::from_millis(15),
+            };
+            for t in 1..=2 {
+                worker.request(b"run", b"ams", t, &row, TimestampPrecision::default());
+            }
+            assert_eq!(worker.batch.series.len(), 1);
+            assert_eq!(pending.merge(worker), 2);
+        }
+        assert_eq!(
+            pending
+                .batch
+                .requests
+                .iter()
+                .map(|r| r.series)
+                .collect::<Vec<_>>(),
+            [0, 0, 1, 1]
+        );
+        assert_eq!(pending.batch.series[1].sampler, "checkout");
+        let mut worker = Pending::default();
+        worker.aux("a", vec![None, Some(vec![1; MAX_BATCH_BYTES])]);
+        worker.aux("a", vec![Some(vec![])]);
+        let total = pending.used + worker.queued + worker.used;
+        pending.merge(worker);
+        assert_eq!(pending.used + pending.queued, total);
+        let batches = pending.take();
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[1].tables[0].1[0][0], None);
+        assert_eq!(batches[2].tables[0].1[0][0], Some(vec![]));
+        assert!(pending.take().is_empty());
+    }
+}
