@@ -807,12 +807,13 @@ fn chart_ticks(
                 .entry(kind)
                 .or_default() += row[3].as_i64().unwrap_or(0);
         }
+        // Older runs stored the CLI runtime under its former name.
         let metrics = query(
             "runtime_metrics",
             left,
             right,
             json!({
-                "columns":["time","metric_name","metric_value"], "filters":{"runtime":"breaktest",
+                "columns":["time","metric_name","metric_value"], "filters":{"runtime":["breaktest","breaktest-rs"],
                 "metric_name":["generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes",
                     "browser_cpu_percent","browser_pss_bytes","browser_footprint_bytes","browser_rss_bytes","browser_processes"]}
             }),
@@ -941,6 +942,68 @@ pub(super) fn chart_window(root: &Path, id: &str, range: [f64; 2], width: f64) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_graphs_include_legacy_and_current_breaktest_samples_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Embedded::open(tmp.path(), "a".repeat(48), false).unwrap();
+        let token = "b".repeat(48);
+        let run = db
+            .admin(
+                "/runs/create",
+                &json!({
+                    "run_id":"test", "source_tokens":[token], "origin_us":0,
+                }),
+            )
+            .unwrap();
+        let sample = |runtime: &str, name: &str, value: f64| {
+            vec![
+                Some(1000_i64.to_be_bytes().to_vec()),
+                Some(b"test".to_vec()),
+                None,
+                None,
+                Some(runtime.as_bytes().to_vec()),
+                Some(name.as_bytes().to_vec()),
+                Some(value.to_be_bytes().to_vec()),
+                None,
+                None,
+            ]
+        };
+        let metrics = vec![
+            sample("breaktest-rs", "generator_cpu_percent", 32.5),
+            sample("breaktest", "generator_rss_bytes", 4096.0),
+            sample("other", "controller_cpu_percent", 99.0),
+        ];
+        db.ingest_typed(
+            "/runs/test/ingest/batch",
+            &std::collections::HashMap::from([
+                ("authorization".into(), format!("Bearer {token}")),
+                (
+                    "x-incarnation".into(),
+                    run["incarnation"].as_str().unwrap().into(),
+                ),
+                ("x-sequence".into(), "1".into()),
+                ("x-watermark-us".into(), SECOND.to_string()),
+            ]),
+            &bt_writer_db::TypedBatch {
+                tables: vec![("runtime_metrics".into(), metrics)],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let window = Window {
+            origin: 0,
+            end: SECOND,
+            width: SECOND,
+        };
+        let chart = chart_ticks(&db, "test", &window, 0, &BTreeSet::new(), 0, false).unwrap();
+        assert_eq!(
+            chart.ticks[0]["resources"],
+            json!({
+                "generator_cpu_percent":32.5, "generator_rss_bytes":4096.0
+            })
+        );
+    }
 
     #[test]
     fn errors_of_a_type_are_found_by_the_codes_and_messages_the_chart_counts_them_by() {

@@ -339,11 +339,11 @@ dependencies = [
 [[package]]
 name = "breaktest-db"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60aabe39327a4ae5496b0be73fde0d1b134f4caa3dddfe00b5630a7b4ad78a2a"
+source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=e31bb9ce0f3b43a8f25416275192d757c2aa9466#e31bb9ce0f3b43a8f25416275192d757c2aa9466"
 dependencies = [
  "base64 0.22.1",
  "bigdecimal",
+ "bt-ingest",
  "chrono",
  "hex",
  "hmac",
@@ -542,6 +542,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-ingest"
+version = "0.1.0"
+source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=e31bb9ce0f3b43a8f25416275192d757c2aa9466#e31bb9ce0f3b43a8f25416275192d757c2aa9466"
+dependencies = [
+ "sha2 0.10.9",
+ "zstd",
+]
+
+[[package]]
 name = "bt-local-db"
 version = "0.1.8"
 dependencies = [
@@ -696,6 +705,7 @@ dependencies = [
 name = "bt-writer-db"
 version = "0.1.8"
 dependencies = [
+ "bt-ingest",
  "bt-sink",
  "fastrand",
  "libc",

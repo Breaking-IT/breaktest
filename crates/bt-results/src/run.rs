@@ -15,6 +15,17 @@ impl std::fmt::Debug for Database {
     }
 }
 impl bt_writer_db::LocalEndpoint for Database {
+    fn supports_typed(&self) -> bool {
+        true
+    }
+    fn ingest_typed(
+        &self,
+        path: &str,
+        headers: &HashMap<String, String>,
+        batch: &bt_writer_db::TypedBatch,
+    ) -> Result<Value, String> {
+        self.store.ingest_typed(path, headers, batch)
+    }
     fn committed(&self, through_us: i64) {
         self.committed_through_us
             .fetch_max(through_us, std::sync::atomic::Ordering::Release);
@@ -78,7 +89,10 @@ impl Run {
             committed_through_us: Default::default(),
         });
         let id = format!("bt-{}", key()?);
-        let token = key()?;
+        let token = (0..bt_writer_db::standalone_lane_count()?)
+            .map(|_| key())
+            .collect::<Result<Vec<_>>>()?
+            .join(",");
         let mut entry = json!({"id":id,"test":test,"name":name,"description":description,"startedMs":millis(),"status":"unfinalized"});
         if let Some(settings) = scenario {
             entry["scenario"] = settings;
