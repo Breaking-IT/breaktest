@@ -295,7 +295,7 @@ fn scatter_points(
     end: i64,
 ) -> Result<Vec<ScatterPoint>> {
     let (kind, name, parent) = series;
-    let (table, mut filters) = match kind.as_str() {
+    let (table, filters) = match kind.as_str() {
         "transaction" => ("transactions", json!({"transaction_name":name})),
         "request" | "custom" => (
             "requests_raw",
@@ -303,15 +303,6 @@ fn scatter_points(
         ),
         _ => return Err("Unknown scatter series kind".into()),
     };
-    // A request and a custom sample may share a name. The store marks a custom sample
-    // that has no HTTP status with this response code.
-    let mut columns = vec!["time", "response_time", "success"];
-    if kind == "custom" {
-        filters["response_code"] = json!("CUSTOM");
-    } else if kind == "request" {
-        columns.push("response_code");
-    }
-    let wanted = |row: &Value| kind != "request" || row[3] != "CUSTOM";
     let mut points = Vec::new();
     let mut span = 1_000_000i64;
     // Read consecutive windows. A limited store query sorts only its returned rows,
@@ -320,24 +311,22 @@ fn scatter_points(
         let right = start.saturating_add(span).min(end);
         let remaining = SCATTER_LIMIT - points.len();
         let batch = remaining.min(8192);
-        let mut query = json!({"table":table, "filters":filters, "columns":columns,
-            "start_us":start, "end_us":right});
-        // At a single timestamp HTTP and custom samples may share a name.
-        // Apply the HTTP-only predicate before truncating those ties.
-        if right - start > 1 || kind != "request" {
-            query["limit"] = json!(if right - start == 1 {
-                remaining
-            } else {
-                batch + 1
-            });
-        }
+        let limit = if right - start == 1 {
+            remaining
+        } else {
+            batch + 1
+        };
+        let query = json!({
+            "table": table, "filters": filters, "columns": ["time", "response_time", "success"],
+            "start_us": start, "end_us": right, "limit": limit,
+        });
         let answer = db.admin(path, &query)?;
         let rows = answer["rows"].as_array().ok_or("Missing scatter rows")?;
         if rows.len() > batch && right - start > 1 {
             span = ((right - start) / 2).max(1);
             continue;
         }
-        for row in rows.iter().filter(|row| wanted(row)).take(remaining) {
+        for row in rows.iter().take(remaining) {
             let time = row[0].as_i64().ok_or("Missing sample timestamp")?;
             let duration = row[1].as_i64().ok_or("Missing sample duration")?;
             let ok = row[2].as_bool().ok_or("Missing sample outcome")?;
