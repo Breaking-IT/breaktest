@@ -438,9 +438,12 @@ fn custom_metric_outcomes_and_optional_fields() {
         vu.sample("reported failure", 12, false, {error: "bad input", timestamp: new Date(1234)});
         vu.sample("override", 12, true, {status: 404});
         vu.sample("status only", 12, {status: 504});
+        vu.sample("status and time", 12, false, {timestamp:2345, status:599});
+        vu.sample("with fields", 12, {status:100, latencyMs:3, sentBytes:17});
         vu.sample("explicit failure", 12, false);
         vu.sample("omitted flag", 12, undefined, {error:"metadata only"});
-        for (const options of [{successful:false}, {error:null}, {status:99}, {latencyMs:NaN},
+        for (const options of [{successful:false}, {error:null}, {status:99}, {status:600},
+                               {status:200.1}, {status:"200"}, {status:65736}, {status:200,unknown:true}, {latencyMs:NaN},
                                {connectMs:-1}, {sentBytes:0.5}, {receivedBytes:-1}, {unknown:true}]) {
             let threw = false;
             try { vu.sample("invalid", 0, options); } catch { threw = true; }
@@ -451,7 +454,7 @@ fn custom_metric_outcomes_and_optional_fields() {
     let summary = run_with_csv(&f, Some(csv.clone()));
     assert_eq!(summary.script_errors, 0);
     assert_eq!(summary.requests(), 0);
-    assert_eq!(summary.errors(), 2);
+    assert_eq!(summary.errors(), 3);
     assert_eq!(
         summary.entries[&(Kind::Custom, "status only".into())].errors,
         0
@@ -463,6 +466,8 @@ fn custom_metric_outcomes_and_optional_fields() {
     let rows = std::fs::read_to_string(csv).unwrap();
     assert!(rows.contains("1234,custom,reported failure,,false,,12,0,,0,0,bad input"));
     assert!(rows.contains("custom,override,,true,404,12"));
+    assert!(rows.contains("2345,custom,status and time,,false,599,12"));
+    assert!(rows.contains("custom,with fields,,true,100,12,3,,17,0"));
 }
 
 #[test]

@@ -600,11 +600,18 @@ const FlowVu = freeze({
                 throw new TypeError("sample expects an options object");
             const {timestamp: end, ...metadata} = options;
             timestamp = end;
-            for (const [key, value] of Object.entries(metadata)) {
-                if (value === undefined || typeof value === "boolean" || typeof value === "string" || Number.isFinite(value)) continue;
-                throw new TypeError("Invalid sample option: " + key);
+            // A standalone HTTP status can cross the host boundary as a number.
+            const keys = Object.keys(metadata);
+            if (keys.length === 1 && keys[0] === "status" && Number.isInteger(metadata.status)) {
+                fields = metadata.status;
+            } else {
+                for (const key of keys) {
+                    const value = metadata[key];
+                    if (value === undefined || typeof value === "boolean" || typeof value === "string" || Number.isFinite(value)) continue;
+                    throw new TypeError("Invalid sample option: " + key);
+                }
+                fields = JSON.stringify(metadata);
             }
-            fields = JSON.stringify(metadata);
         }
         __sample(name, responseTimeMs, timestamp instanceof Date ? timestamp.getTime() : timestamp, c.tx, retryId(c), fields, successful);
     },

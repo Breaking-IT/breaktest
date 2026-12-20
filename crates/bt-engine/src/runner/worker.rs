@@ -466,35 +466,29 @@ impl Worker {
         }
     }
 
-    pub(super) async fn closed_user(&self, index: usize, after: Duration, until: Option<Duration>) {
+    /// The ramp and permit waits only live until the slot starts. Return the
+    /// permits to the slot so it keeps them through sleeps and pacing.
+    async fn start_slot(
+        &self,
+        index: usize,
+        after: Duration,
+        until: Option<Duration>,
+    ) -> Option<(Option<Permits>, Option<tokio::time::Instant>)> {
         let workload = self.workload(index);
-        let steps = &self.program.flows[&workload.flow].steps;
-        let (user_duration, iterations, pacing) = match &workload.shape {
-            Shape::Closed {
-                loops,
-                user_duration,
-                pacing,
-                ..
-            } => (*user_duration, *loops, *pacing),
-            Shape::Open { .. } => (None, Some(1), None),
-        };
         let base = if self.validate {
             tokio::time::Instant::now()
         } else {
-            match self.start_of(index).await {
-                Some(base) => base,
-                None => return,
-            }
+            self.start_of(index).await?
         };
         // The test's duration is the hard stop; a stage that removes this user, or the user's
         // own duration, ends it after its iteration.
-        let (deadline, stage_end, iterations, pacing) = if self.validate {
-            (None, None, Some(1), None)
+        let (deadline, stage_end) = if self.validate {
+            (None, None)
         } else {
-            (self.deadline(), until.map(|u| base + u), iterations, pacing)
+            (self.deadline(), until.map(|u| base + u))
         };
         if deadline.is_some_and(|d| base + after >= d) {
-            return;
+            return None;
         }
         if self.validate {
             if self.recorder.borrow().json {
@@ -507,7 +501,7 @@ impl Worker {
             }
         }
         if !self.wait_schedule(base + after).await {
-            return;
+            return None;
         }
         let limits = &self.limits[index];
         let permits = if let Some(end) = deadline
@@ -516,7 +510,7 @@ impl Worker {
             let expires = stage_end.map_or(end, |u| end.min(u));
             tokio::select! {
                 biased;
-                _ = self.wait_schedule(expires) => return,
+                _ = self.wait_schedule(expires) => return None,
                 permits = limits.acquire() => Some(permits),
             }
         } else {
@@ -528,22 +522,46 @@ impl Worker {
             && (!self.wait_schedule(base + after).await
                 || schedule_end.is_some_and(|end| self.schedule_now() >= end))
         {
-            return;
+            return None;
         }
+        Some((
+            permits,
+            stage_end.filter(|end| deadline.is_none_or(|hard| *end < hard)),
+        ))
+    }
+
+    pub(super) async fn closed_user(&self, index: usize, after: Duration, until: Option<Duration>) {
+        let Some((_permits, retire_at)) = Box::pin(self.start_slot(index, after, until)).await
+        else {
+            return;
+        };
+        let workload = self.workload(index);
+        let steps = &self.program.flows[&workload.flow].steps;
+        let (user_duration, iterations, pacing) = match &workload.shape {
+            Shape::Closed { .. } if self.validate => (None, Some(1), None),
+            Shape::Closed {
+                loops,
+                user_duration,
+                pacing,
+                ..
+            } => (*user_duration, *loops, *pacing),
+            Shape::Open { .. } => (None, Some(1), None),
+        };
         let hard_stop = self.schedule.as_ref().map(|s| s.hard_stop.end.as_ref());
         let local_hard_stop = self.local_hard_stop.as_ref();
-        let retire = self.schedule.as_ref().and_then(|s| {
-            stage_end
-                .filter(|end| deadline.is_none_or(|hard| *end < hard))
-                .map(|end| s.retire_at(end))
-        });
+        let retire = self
+            .schedule
+            .as_ref()
+            .and_then(|s| retire_at.map(|end| s.retire_at(end)));
         let leaving = retire.as_ref().map(|a| a.end.as_ref()).or(hard_stop);
         let mut interrupted = std::pin::pin!(wait_for_local_or_end(local_hard_stop, hard_stop));
-        let mut leave_pacing = std::pin::pin!(wait_for_leaving(
-            retire.as_ref().map(|a| a.end.as_ref()),
-            local_hard_stop,
-            hard_stop,
-        ));
+        let mut leave_pacing = pacing.map(|_| {
+            Box::pin(wait_for_leaving(
+                retire.as_ref().map(|a| a.end.as_ref()),
+                local_hard_stop,
+                hard_stop,
+            ))
+        });
         let own_end = user_duration
             .filter(|_| !self.validate)
             .map(|d| tokio::time::Instant::now() + d);
@@ -565,104 +583,109 @@ impl Worker {
         let slot = SlotNumbers::take(&self.slots, index);
         let mut first = true;
         loop {
-            let user = crate::exec::Held::new(self.user(workload, index, &slot, done));
-            if let Some(background) = &user.background {
-                background.keep.set(!workload.new_user_each_iteration);
-            }
-            if !std::mem::take(&mut first) {
-                progress.change_users(0, 1, 0);
-            }
-            // When the next iteration may start: after the pacing, within the test and stage.
-            let next_at = |began: tokio::time::Instant| {
-                pacing
-                    .map(|p| began + p.pick(&mut user.rng.borrow_mut()))
-                    .unwrap_or(began)
-            };
-            // A stopped user (a failed setup, `stopUser`, `vu.stop("user")`) ends only itself
-            // when every iteration has a new user anyway: the slot starts the next user after
-            // the pacing. A data file that ran out ends the slot, as every new user would stop
-            // on it too; so does a stopped returning user.
-            let slot_goes_on = |outcome: &Result<(), Abort>| {
-                matches!(outcome, Err(Abort::StopUser))
-                    && workload.new_user_each_iteration
-                    && !user.data_ended.get()
-            };
-            let setup_began = tokio::time::Instant::now();
-            let mut outcome = match user.profile_rows() {
-                Ok(()) => self.iteration(&user, &flow.setup).await,
-                error => error,
-            };
-            let mut next_user_at = None;
-            if slot_goes_on(&outcome) {
-                // The failed setup counts as this user's iteration, so an iteration limit ends
-                // a slot whose setup keeps failing.
-                done += 1;
-                next_user_at = Some(next_at(setup_began));
-            }
-            while outcome.is_ok() && can_continue(done) {
-                // Pacing is measured from the start of the iteration.
-                let began = (pacing.is_some() || workload.new_user_each_iteration)
-                    .then(tokio::time::Instant::now);
-                outcome = if hard_stop.is_some() {
-                    until_deadline(
-                        &user,
-                        interrupted.as_mut(),
-                        std::pin::pin!(self.iteration(&user, steps)),
-                    )
-                    .await
-                } else {
-                    self.iteration(&user, steps).await
+            // The slot outlives each fresh user. Release its execution future,
+            // including the setup, iteration and teardown state, before parking
+            // on a final sleep or pacing timer.
+            let (next_user_at, wait) = Box::pin(async {
+                let user = crate::exec::Held::new(self.user(workload, index, &slot, done));
+                if let Some(background) = &user.background {
+                    background.keep.set(!workload.new_user_each_iteration);
+                }
+                if !std::mem::take(&mut first) {
+                    progress.change_users(0, 1, 0);
+                }
+                // When the next iteration may start: after the pacing, within the test and stage.
+                let next_at = |began: tokio::time::Instant| {
+                    pacing
+                        .map(|p| began + p.pick(&mut user.rng.borrow_mut()))
+                        .unwrap_or(began)
                 };
-                done += 1;
-                if matches!(outcome, Err(Abort::StopTest)) || !can_continue(done) {
-                    break;
+                // A stopped user (a failed setup, `stopUser`, `vu.stop("user")`) ends only itself
+                // when every iteration has a new user anyway: the slot starts the next user after
+                // the pacing. A data file that ran out ends the slot, as every new user would stop
+                // on it too; so does a stopped returning user.
+                let slot_goes_on = |outcome: &Result<(), Abort>| {
+                    matches!(outcome, Err(Abort::StopUser))
+                        && workload.new_user_each_iteration
+                        && !user.data_ended.get()
+                };
+                let setup_began = tokio::time::Instant::now();
+                let mut outcome = match user.profile_rows() {
+                    Ok(()) => self.iteration(&user, &flow.setup).await,
+                    error => error,
+                };
+                let mut next_user_at = None;
+                if slot_goes_on(&outcome) {
+                    // The failed setup counts as this user's iteration, so an iteration limit ends
+                    // a slot whose setup keeps failing.
+                    done += 1;
+                    next_user_at = Some(next_at(setup_began));
                 }
-                if matches!(outcome, Err(Abort::StopUser)) && !slot_goes_on(&outcome) {
-                    break;
-                }
-                if let Some(began) = began {
-                    let next = next_at(began);
-                    if workload.new_user_each_iteration {
-                        next_user_at = Some(next);
+                while outcome.is_ok() && can_continue(done) {
+                    // Pacing is measured from the start of the iteration.
+                    let began = (pacing.is_some() || workload.new_user_each_iteration)
+                        .then(tokio::time::Instant::now);
+                    outcome = if hard_stop.is_some() {
+                        until_deadline(
+                            &user,
+                            interrupted.as_mut(),
+                            std::pin::pin!(self.iteration(&user, steps)),
+                        )
+                        .await
+                    } else {
+                        self.iteration(&user, steps).await
+                    };
+                    done += 1;
+                    if matches!(outcome, Err(Abort::StopTest)) || !can_continue(done) {
                         break;
                     }
-                    if pacing.is_some()
-                        && !user
-                            .drive(std::pin::pin!(self.wait_pacing(
-                                next,
-                                own_end,
-                                leave_pacing.as_mut()
-                            )))
-                            .await
-                    {
+                    if matches!(outcome, Err(Abort::StopUser)) && !slot_goes_on(&outcome) {
                         break;
                     }
+                    if let Some(began) = began {
+                        let next = next_at(began);
+                        if workload.new_user_each_iteration {
+                            next_user_at = Some(next);
+                            break;
+                        }
+                        if let Some(leaving) = &mut leave_pacing
+                            && !user
+                                .drive(std::pin::pin!(self.wait_pacing(
+                                    next,
+                                    own_end,
+                                    leaving.as_mut()
+                                )))
+                                .await
+                        {
+                            break;
+                        }
+                    }
+                    if !can_continue(done) {
+                        break;
+                    }
+                    user.iteration.set(done);
+                    slot.enter(&user, done);
+                    outcome = user.profile_rows();
                 }
-                if !can_continue(done) {
-                    break;
+                slot.ran.set(done);
+                if matches!(outcome, Err(Abort::StopTest)) {
+                    self.script_stop.store(true, Ordering::Relaxed);
                 }
-                user.iteration.set(done);
-                slot.enter(&user, done);
-                outcome = user.profile_rows();
-            }
-            slot.ran.set(done);
-            if matches!(outcome, Err(Abort::StopTest)) {
-                self.script_stop.store(true, Ordering::Relaxed);
-            }
-            let stopped = self.stopping();
-            let ending = stopped || hard_stop.is_some_and(schedule::End::reached);
-            end_background(&user, self.validate && stopped, ending).await;
-            let cleanup = self.iteration(&user, &flow.teardown).await;
-            if matches!(cleanup, Err(Abort::StopTest)) {
-                self.script_stop.store(true, Ordering::Relaxed);
-            }
-            // A user that ended normally hands its browser session to the slot's next user, or
-            // another's of this worker.
-            if next_user_at.is_some() && outcome.is_ok() && cleanup.is_ok() && !ending {
-                self.hand_over_browser(&user);
-            }
-            let wait = user.terminal_wait.take();
-            drop(user);
+                let stopped = self.stopping();
+                let ending = stopped || hard_stop.is_some_and(schedule::End::reached);
+                end_background(&user, self.validate && stopped, ending).await;
+                let cleanup = self.iteration(&user, &flow.teardown).await;
+                if matches!(cleanup, Err(Abort::StopTest)) {
+                    self.script_stop.store(true, Ordering::Relaxed);
+                }
+                // A user that ended normally hands its browser session to the slot's next user, or
+                // another's of this worker.
+                if next_user_at.is_some() && outcome.is_ok() && cleanup.is_ok() && !ending {
+                    self.hand_over_browser(&user);
+                }
+                (next_user_at, user.terminal_wait.take())
+            })
+            .await;
             if let Some(until) = wait {
                 // Like an ordinary vu.sleep, drain past stage retirement but
                 // interrupt on Stop or the test deadline. Keep the permit and VU.
@@ -674,8 +697,12 @@ impl Worker {
             }
             progress.change_users(0, 0, 1);
             let Some(next) = next_user_at else { break };
-            if !self.wait_pacing(next, own_end, leave_pacing.as_mut()).await || !can_continue(done)
+            if let Some(leaving) = &mut leave_pacing
+                && !Box::pin(self.wait_pacing(next, own_end, leaving.as_mut())).await
             {
+                break;
+            }
+            if !can_continue(done) {
                 break;
             }
         }

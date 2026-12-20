@@ -485,7 +485,7 @@ mod tests {
         let (b, rx) = std::sync::mpsc::channel();
         let mut slow = StudioReceiver::new(rx, Arc::new(OnceLock::from(0)));
         let window = |n: u64| {
-            let mut rows = std::collections::HashMap::new();
+            let mut rows = indexmap::IndexMap::new();
             rows.insert(
                 (bt_sink::Kind::Custom, "Timing".to_string(), None),
                 Window {

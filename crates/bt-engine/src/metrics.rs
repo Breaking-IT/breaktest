@@ -297,6 +297,36 @@ pub(crate) type SeriesKey = (Kind, String, Option<String>);
 pub(crate) type SeriesEntries = IndexMap<SeriesKey, Stats>;
 type Entries = IndexMap<(Kind, String), Stats>;
 
+// Workers receive the same labels millions of times. Hash the borrowed tuple
+// exactly like SeriesKey and only copy the strings when opening a series.
+#[derive(Hash)]
+struct SeriesRef<'a>(Kind, &'a str, Option<&'a str>);
+
+impl indexmap::Equivalent<SeriesKey> for SeriesRef<'_> {
+    fn equivalent(&self, key: &SeriesKey) -> bool {
+        self.0 == key.0 && self.1 == key.1 && self.2 == key.2.as_deref()
+    }
+}
+
+impl SeriesRef<'_> {
+    fn get_or_insert<'a, V>(
+        &self,
+        map: &'a mut IndexMap<SeriesKey, V>,
+        new: impl FnOnce() -> V,
+    ) -> &'a mut V {
+        use indexmap::map::RawEntryApiV1;
+        map.raw_entry_mut_v1()
+            .from_key(self)
+            .or_insert_with(|| {
+                (
+                    (self.0, self.1.to_owned(), self.2.map(str::to_owned)),
+                    new(),
+                )
+            })
+            .1
+    }
+}
+
 pub(crate) fn merge_series(target: &mut SeriesEntries, source: SeriesEntries) {
     for (key, stats) in source {
         match target.entry(key) {
@@ -439,7 +469,7 @@ pub struct Recorder {
     pub(crate) all_scatter: bool,
     pub(crate) scatter: Option<crate::runner::ScatterSeries>,
     pub recent_errors: std::collections::VecDeque<serde_json::Value>,
-    pub window: Option<std::collections::HashMap<(Kind, String, Option<String>), Window>>,
+    pub window: Option<IndexMap<SeriesKey, Window>>,
     pub(crate) on_first_request: Option<Box<dyn FnOnce(&mut Recorder) + Send>>,
     /// The plan has a `retry`: results carry their attempt, and `report: last` holds them.
     pub retry: bool,
@@ -1005,14 +1035,9 @@ impl Recorder {
             }
             self.recent_errors.push_back(error);
         }
+        let series = SeriesRef(sample.kind, sample.name, sample.parent);
         if let Some(window) = &mut self.window {
-            let entry = window
-                .entry((
-                    sample.kind,
-                    sample.name.to_owned(),
-                    sample.parent.map(str::to_owned),
-                ))
-                .or_default();
+            let entry = series.get_or_insert(window, Window::default);
             // The live event format carries microseconds for both precisions.
             let us = ticks * micros_per_tick(self.precision);
             if self.studio_details
@@ -1023,7 +1048,10 @@ impl Recorder {
                             && parent.as_deref() == sample.parent
                     }))
             {
-                if entry.points.len() == 128 {
+                // A selected series can see thousands of samples per worker
+                // between 40 ms handoffs. Keep the smaller all-series budget.
+                let capacity = if self.all_scatter { 128 } else { 4096 };
+                if entry.points.len() == capacity {
                     entry.points.pop_front();
                 }
                 // Scatter points keep their completion time even when a retry delays publication.
@@ -1082,12 +1110,7 @@ impl Recorder {
         }
         if self.retain_summary {
             // Thresholds and Studio both identify requests by their enclosing transaction.
-            let parent = sample.parent.map(str::to_owned);
-            let key = (sample.kind, sample.name.to_owned(), parent);
-            let stats = self
-                .entries
-                .entry(key)
-                .or_insert_with(|| Stats::new(self.precision));
+            let stats = series.get_or_insert(&mut self.entries, || Stats::new(self.precision));
             if self.track_rpm && sample.ok && sample.kind != Kind::Custom {
                 *stats
                     .successful_by_second
@@ -1551,6 +1574,29 @@ mod timing_tests {
                 (Handover::Last, 3),
             ]
         );
+    }
+
+    #[test]
+    fn live_and_summary_series_borrow_names_without_merging_kinds_or_parents() {
+        let mut recorder = Recorder::new(Default::default(), false, MetricsPrecision::Milliseconds);
+        recorder.window = Some(Default::default());
+        for kind in [Kind::Custom, Kind::Request, Kind::Transaction] {
+            for parent in [None, Some(""), Some("cart")] {
+                for _ in 0..3 {
+                    recorder.record(&Sample {
+                        parent,
+                        ..Sample::new(kind, "Timing")
+                    });
+                }
+            }
+        }
+        let window = recorder.window.unwrap();
+        assert_eq!(window.len(), 9);
+        assert_eq!(recorder.entries.len(), 9);
+        for (key, stats) in recorder.entries {
+            assert_eq!(stats.count, 3);
+            assert_eq!(window[&key].count, 3);
+        }
     }
 
     #[test]

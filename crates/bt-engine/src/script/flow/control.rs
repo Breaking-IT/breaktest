@@ -239,12 +239,21 @@ pub(in crate::script) fn custom_metric_callback(
         };
         time
     };
-    let fields = match host::optional_arg(scope, &args, 5) {
-        Some(json) => match serde_json::from_str::<CustomMetricFields>(&json) {
+    let fields = if let Some(status) = number(5) {
+        if status.fract() != 0.0 || !(100.0..=599.0).contains(&status) {
+            return host::throw(scope, "sample status must be between 100 and 599");
+        }
+        CustomMetricFields {
+            status: Some(status as u16),
+            ..Default::default()
+        }
+    } else if let Some(json) = host::optional_arg(scope, &args, 5) {
+        match serde_json::from_str::<CustomMetricFields>(&json) {
             Ok(fields) => fields,
             Err(e) => return host::throw(scope, &format!("Invalid sample options: {e}")),
-        },
-        None => CustomMetricFields::default(),
+        }
+    } else {
+        CustomMetricFields::default()
     };
     if fields.status.is_some_and(|s| !(100..=599).contains(&s)) {
         return host::throw(scope, "sample status must be between 100 and 599");

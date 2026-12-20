@@ -284,7 +284,7 @@ enum Task {
 }
 
 type LiveWindow = (
-    std::collections::HashMap<SeriesKey, Window>,
+    indexmap::IndexMap<SeriesKey, Window>,
     std::collections::VecDeque<serde_json::Value>,
     SeriesEntries,
 );
@@ -1121,23 +1121,24 @@ pub fn run_controlled(
                             break;
                         }
                         let user = worker.clone();
-                        let handle = tokio::task::spawn_local(async move {
-                            let index = match task {
-                                Task::User {
-                                    workload,
-                                    after,
-                                    until,
-                                } => {
-                                    user.closed_user(workload, after, until).await;
-                                    workload
-                                }
-                                Task::Arrivals { workload, share } => {
+                        // An open-model arrival loop has its own, larger task state.
+                        // Don't reserve that space in every closed user.
+                        let handle = match task {
+                            Task::User {
+                                workload,
+                                after,
+                                until,
+                            } => tokio::task::spawn_local(async move {
+                                user.closed_user(workload, after, until).await;
+                                user.task_ended(workload);
+                            }),
+                            Task::Arrivals { workload, share } => {
+                                tokio::task::spawn_local(async move {
                                     user.arrivals(workload, share).await;
-                                    workload
-                                }
-                            };
-                            user.task_ended(index);
-                        });
+                                    user.task_ended(workload);
+                                })
+                            }
+                        };
                         if validate && !parallel {
                             // A validation run shows one flow after the other.
                             worker.joined(handle.await);
