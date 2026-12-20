@@ -154,7 +154,7 @@ impl Project {
                 return Err(format!("flow module {module} is not in the project"));
             }
             let script = format!(
-                "\"use flow\";\nconst __btProvidedInputs = Object.freeze({});\n{}\nconst __btSelected = __btModules.require({})[{}];\nfunction main(vu) {{ return __btSelected(vu); }}\nmain.__options = __btSelected.__options;\n{}",
+                "\"use flow\";\nconst __btProvidedInputs = Object.freeze({});\n{}\nconst __btSelected = __btModules.require({})[{}];\nconst __btRun = globalThis.__btRunBody?.(__btSelected) ?? __btSelected;\nfunction main(vu) {{ return __btRun(vu); }}\nmain.__options = __btSelected.__options;\n{}",
                 inputs,
                 self.cached_bundle(&inputs),
                 q(module),

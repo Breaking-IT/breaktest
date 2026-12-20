@@ -440,6 +440,8 @@ pub enum Handover {
     /// Right after the worker's first request, so start-up shows at once. Promises nothing
     /// about the time of later results beyond the rows handed over.
     FirstRequest,
+    /// The batch filled before the next timer. More rows can still share this timestamp.
+    Capacity,
     /// The regular hand-over, once a second: no later result of this worker ends before now.
     Periodic,
     /// The worker's last hand-over.

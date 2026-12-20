@@ -97,11 +97,53 @@ impl ProcessSampler {
     }
 }
 
+/// Keep at most one window from each worker here. An early worker's next
+/// window stays on its own channel until every worker has closed this one.
+pub(super) struct StudioReceiver {
+    start: Arc<OnceLock<u64>>,
+    receiver: std::sync::mpsc::Receiver<(u64, LiveWindow)>,
+    through: u64,
+    pending: Option<LiveWindow>,
+}
+
+impl StudioReceiver {
+    pub(super) fn new(
+        receiver: std::sync::mpsc::Receiver<(u64, LiveWindow)>,
+        start: Arc<OnceLock<u64>>,
+    ) -> Self {
+        Self {
+            start,
+            receiver,
+            through: 0,
+            pending: None,
+        }
+    }
+
+    fn ready(&mut self, second: u64) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        if self.start.get().is_none_or(|start| second <= *start) {
+            return true;
+        }
+        if self.through < second {
+            match self.receiver.try_recv() {
+                Ok((through, window)) => {
+                    self.through = through;
+                    self.pending = Some(window);
+                }
+                Err(TryRecvError::Disconnected) => self.through = u64::MAX,
+                Err(TryRecvError::Empty) => return false,
+            }
+        }
+        true
+    }
+}
+
 /// What the reporter thread reads and how it reports.
 pub(super) struct Reporter {
     pub(super) progress: Arc<Progress>,
     /// The sinks that count users, when one does.
     pub(super) users_to: Option<Arc<Vec<(Role, Box<dyn RunSink>)>>>,
+    pub(super) studio_receivers: Vec<StudioReceiver>,
     pub(super) live_receiver: std::sync::mpsc::Receiver<LiveWindow>,
     pub(super) signals: std::sync::mpsc::Receiver<Report>,
     pub(super) events: bool,
@@ -119,6 +161,7 @@ impl Reporter {
             progress,
             users_to,
             live_receiver,
+            mut studio_receivers,
             signals,
             events,
             final_tick,
@@ -172,14 +215,31 @@ impl Reporter {
                 }
                 values
             };
-            let mut report_tick = |finished: bool, first_request: bool| {
+            let (mut requests, mut failures_seen) = (0u64, 0u64);
+            let mut report_tick = |finished: bool, first_request: bool, second: Option<u64>| {
+                if let Some(second) = second
+                    && !studio_receivers
+                        .iter_mut()
+                        .all(|worker| worker.ready(second))
+                {
+                    return false;
+                }
                 // Join what every worker saw in the last second.
                 let mut joined: std::collections::HashMap<SeriesKey, Window> = Default::default();
                 let mut interval = SeriesEntries::new();
                 let mut errors = Vec::new();
                 let mut error_types = BTreeMap::<String, u64>::new();
                 let (mut sent, mut received) = (0u64, 0u64);
-                while let Ok((window, failures, entries)) = live_receiver.try_recv() {
+                let studio = studio_receivers.iter_mut().flat_map(|worker| {
+                    worker.pending.take().into_iter().chain(
+                        worker
+                            .receiver
+                            .try_iter()
+                            .take(if finished { usize::MAX } else { 0 })
+                            .map(|(_, window)| window),
+                    )
+                });
+                for (window, failures, entries) in live_receiver.try_iter().chain(studio) {
                     merge_series(
                         if range_details {
                             &mut interval
@@ -190,6 +250,14 @@ impl Reporter {
                     );
                     errors.extend(failures);
                     for (key, value) in window {
+                        // Current atomics may already include the next interval
+                        // on faster workers. Keep Studio totals with their rows.
+                        if key.0 == bt_sink::Kind::Request {
+                            requests += value.count;
+                        }
+                        if key.0 != bt_sink::Kind::Transaction {
+                            failures_seen += value.errors;
+                        }
                         let entry = joined.entry(key).or_default();
                         sent += value.sent;
                         received += value.received;
@@ -216,11 +284,11 @@ impl Reporter {
                 merge_series(&mut cumulative, interval);
                 let users = progress.users.load(Ordering::Relaxed);
                 if first_request && joined.is_empty() {
-                    return;
+                    return true;
                 }
                 let resources = sample_resources();
                 if !events {
-                    return;
+                    return true;
                 }
                 errors.sort_by_key(|e| std::cmp::Reverse(e["endMs"].as_u64()));
                 errors.truncate(20);
@@ -264,17 +332,20 @@ impl Reporter {
                         "errorTypes": error_types,
                         "sentBytes": sent,
                         "receivedBytes": received,
-                        "seconds": run_started.elapsed().as_secs_f64(),
+                        "seconds": second.and_then(|n| progress.first_user.get().map(|first|
+                            first.duration_since(run_started).as_secs_f64() + n as f64))
+                            .unwrap_or_else(|| run_started.elapsed().as_secs_f64()),
                         "users": users,
                         "droppedArrivals": progress.dropped_arrivals.load(Ordering::Relaxed),
-                        "requests": progress.requests.load(Ordering::Relaxed),
-                        "errors": progress.errors.load(Ordering::Relaxed),
+                        "requests": if range_details { requests } else { progress.requests.load(Ordering::Relaxed) },
+                        "errors": if range_details { failures_seen } else { progress.errors.load(Ordering::Relaxed) },
                         "rows": rows,
                 });
                 if let Some(state) = browser_state {
                     tick["browserResources"] = state.into();
                 }
                 println!("{tick}");
+                true
             };
             let text_period = Duration::from_secs(5);
             let mut next_text = progress
@@ -282,6 +353,7 @@ impl Reporter {
                 .as_ref()
                 .map(|_| run_started + text_period);
             let mut next_users = report_users(false);
+            let mut studio_second = 1;
             let mut next_ui = ((events || users_to.is_some()) && !range_details)
                 .then(|| Instant::now() + Duration::from_secs(1));
             loop {
@@ -308,7 +380,7 @@ impl Reporter {
                         continue;
                     }
                     Ok(Report::FirstRequest) => {
-                        report_tick(false, true);
+                        report_tick(false, true, None);
                         continue;
                     }
                     Ok(Report::Finished) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -323,14 +395,21 @@ impl Reporter {
                 if let Some(ui) = next_ui
                     && now >= ui
                 {
-                    report_tick(false, false);
-                    // Keep Studio on the same whole seconds as its workers.
-                    // Adding a second to each wake accumulates timer jitter.
-                    next_ui = Some(if range_details {
-                        ui + Duration::from_secs((now - ui).as_secs() + 1)
+                    if range_details {
+                        if report_tick(false, false, Some(studio_second)) {
+                            studio_second += 1;
+                            next_ui = progress
+                                .first_user
+                                .get()
+                                .map(|first| *first + Duration::from_secs(studio_second));
+                        } else {
+                            // Wait for late workers without blocking stop or user sampling.
+                            next_ui = Some(now + SCATTER_PERIOD);
+                        }
                     } else {
-                        now + Duration::from_secs(1)
-                    });
+                        report_tick(false, false, None);
+                        next_ui = Some(now + Duration::from_secs(1));
+                    }
                 }
                 if next_text.is_some_and(|deadline| now >= deadline)
                     && let Some(workers) = &progress.text_workers
@@ -381,7 +460,14 @@ impl Reporter {
             report_users(true);
             // Flush the workers' partial interval, including runs shorter than one second.
             if final_tick || users_to.is_some() {
-                report_tick(true, false);
+                if range_details && let Some(first) = progress.first_user.get() {
+                    let elapsed = first.elapsed().as_secs();
+                    while studio_second <= elapsed && report_tick(false, false, Some(studio_second))
+                    {
+                        studio_second += 1;
+                    }
+                }
+                report_tick(true, false, None);
             }
             cumulative
         })
@@ -391,6 +477,42 @@ impl Reporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_worker_cannot_mix_two_reports_or_cause_a_false_empty_interval() {
+        let (a, rx) = std::sync::mpsc::channel();
+        let mut fast = StudioReceiver::new(rx, Arc::new(OnceLock::from(0)));
+        let (b, rx) = std::sync::mpsc::channel();
+        let mut slow = StudioReceiver::new(rx, Arc::new(OnceLock::from(0)));
+        let window = |n: u64| {
+            let mut rows = std::collections::HashMap::new();
+            rows.insert(
+                (bt_sink::Kind::Custom, "Timing".to_string(), None),
+                Window {
+                    count: n,
+                    ..Default::default()
+                },
+            );
+            (rows, Default::default(), Default::default())
+        };
+        a.send((1, window(10))).unwrap();
+        a.send((2, window(20))).unwrap();
+        assert!(fast.ready(1));
+        assert!(!slow.ready(1));
+        b.send((1, window(4))).unwrap();
+        b.send((2, window(8))).unwrap();
+        for (second, expected) in [(1, 14), (2, 28)] {
+            assert!(fast.ready(second) && slow.ready(second));
+            let total: u64 = [&mut fast, &mut slow]
+                .into_iter()
+                .map(|w| w.pending.take().unwrap().0.values().next().unwrap().count)
+                .sum();
+            assert_eq!(total, expected);
+        }
+        drop(b);
+        assert!(slow.ready(3));
+        assert!(slow.pending.is_none());
+    }
 
     /// The names one sample emits.
     fn emitted(sampler: &mut ProcessSampler) -> Vec<&'static str> {

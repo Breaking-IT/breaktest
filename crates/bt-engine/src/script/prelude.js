@@ -649,7 +649,7 @@ const FlowVu = freeze({
     sleep(duration) {
         const c = flowScope(this);
         const plain = typeof duration === "string";
-        return flowTrack(c, __sleep(plain ? duration : JSON.stringify(duration), c.tx, retryId(c), plain));
+        return flowTrack(c, __sleep(plain ? duration : JSON.stringify(duration), c.tx, retryId(c), plain, arguments[1] === terminalSleep));
     },
     async transaction(name, body, options = {}, source) {
         const timing = options.timing ?? "elapsed";
@@ -842,6 +842,15 @@ const flowVars = (vu, vars) => Object.defineProperty(vu, "vars", {value:vars, en
 globalThis.__flowVu = (id, slot, userStartedAt, flow, workload) => flowVars(Object.assign(Object.create(FlowVu), {id, iteration:0, slot, slotIteration:0, userStartedAt, iterationStartedAt:userStartedAt, flow, workload, state:{}}), Object.create(null));
 globalThis.__flowChild = parent => flowVars(Object.assign(Object.create(FlowVu), {id:parent.id,iteration:parent.iteration,slot:parent.slot,slotIteration:parent.slotIteration,userStartedAt:parent.userStartedAt,iterationStartedAt:parent.iterationStartedAt,flow:parent.flow,workload:parent.workload,state:parent.state,__initialized:true,__background:true}), parent.vars);
 const flowStates = new WeakSet();
+// A direct call to another flow still awaits its sleep inside the caller.
+const terminalSleep = Symbol();
+const terminalBodies = new WeakMap();
+globalThis.__btRunBody = body => terminalBodies.get(body) ?? body;
+globalThis.__btTailBody = make => {
+    const body = make();
+    terminalBodies.set(body, make(terminalSleep));
+    return body;
+};
 globalThis.__flowStart = (vu, main, iteration, phase, slotIteration) => {
     const previous = flowContextGet();
     const root = {closed:false, responses:null};

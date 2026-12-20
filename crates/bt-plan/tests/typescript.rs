@@ -302,6 +302,39 @@ fn explicit_assets_reject_missing_and_escaping_paths() {
 }
 
 #[test]
+fn only_a_final_await_in_the_flow_body_can_release_a_sleeping_user() {
+    let f = Fixture::new();
+    for (body, marked) in [
+        ("await vu.sleep({random: {min: '5s', max: '15s'}});", true),
+        ("await vu.sleep('1s'); vu.sample('after', 1);", false),
+        (
+            "try { await vu.sleep('1s'); } finally { vu.sample('done', 1); }",
+            false,
+        ),
+        (
+            "await vu.transaction('tx', async () => { await vu.sleep('1s'); });",
+            false,
+        ),
+        (
+            "await vu.background('bg', async bg => { await bg.sleep('1s'); });",
+            false,
+        ),
+        (
+            "const helper = async () => { await vu.sleep('1s'); }; await helper();",
+            false,
+        ),
+    ] {
+        f.write(
+            "breaktest.config.ts",
+            &format!("import {{ flow }} from 'breaktest'; export default flow({{}}, async vu => {{ {body} }});"),
+        );
+        let project = typescript::prepare(&f.0).unwrap();
+        let code = &project.files[0].code;
+        assert_eq!(code.contains("__btTailBody("), marked, "{code}");
+    }
+}
+
+#[test]
 fn receivers_follow_symbols_callbacks_and_aliases_not_spelling() {
     let f = Fixture::new();
     f.write(

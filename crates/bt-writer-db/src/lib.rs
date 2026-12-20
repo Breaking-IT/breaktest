@@ -1403,7 +1403,7 @@ impl WorkerSink for WorkerRows {
     fn hand_over(&mut self, batch: &Batch, handover: Handover) {
         batch.for_each(|row| self.rows.add(row));
         let chunk = match handover {
-            Handover::FirstRequest => self.rows.take_pending(),
+            Handover::FirstRequest | Handover::Capacity => self.rows.take_pending(),
             Handover::Periodic | Handover::Last => self.rows.take(),
         };
         let _ = self.sender.send(Message::Rows {

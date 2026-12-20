@@ -12,6 +12,10 @@ use std::time::Duration;
 pub use bt_sink::Kind;
 use bt_sink::{Batch, ErrorDetail, Handover, Wants, WorkerSink};
 
+// Bound the reusable staging buffer independently of throughput. A full batch
+// holds about 2 MiB of fixed records and typical request names per worker.
+const MAX_BATCH_ROWS: usize = 16 * 1024;
+
 #[derive(Clone, Copy)]
 pub struct Sample<'a> {
     pub recording_id: Option<&'a str>,
@@ -430,6 +434,7 @@ pub struct Recorder {
     pub json: bool,
     /// What happened since the last hand-over, per name, for the live view.
     pub studio_details: bool,
+    pub(crate) studio: Option<crate::runner::StudioStream>,
     pending_scatter_points: bool,
     pub(crate) all_scatter: bool,
     pub(crate) scatter: Option<crate::runner::ScatterSeries>,
@@ -536,6 +541,7 @@ impl Recorder {
             wants: Wants::default(),
             json: false,
             studio_details: false,
+            studio: None,
             pending_scatter_points: false,
             all_scatter: true,
             scatter: None,
@@ -908,6 +914,11 @@ impl Recorder {
         attempt: Option<u32>,
         event: Option<&str>,
     ) {
+        // The local timer can be starved by runnable users. A late timer must
+        // never roll another second of samples into the previous live interval.
+        if self.studio.is_some() {
+            self.close_studio_interval();
+        }
         let ticks = match self.precision {
             MetricsPrecision::Milliseconds => bt_sink::rounded_millis(sample.elapsed) as u64,
             MetricsPrecision::Microseconds => sample.elapsed.as_micros() as u64,
@@ -942,6 +953,9 @@ impl Recorder {
                 attempt,
                 detail,
             });
+            if batch.len() >= MAX_BATCH_ROWS {
+                self.hand_over(Handover::Capacity);
+            }
         }
         if sample.kind != Kind::Transaction && !sample.ok {
             self.progress.errors.fetch_add(1, Ordering::Relaxed);
@@ -1513,6 +1527,31 @@ impl fmt::Display for Summary {
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+
+    #[test]
+    fn large_worker_batches_flush_in_order_before_the_timer() {
+        struct Sink(std::sync::mpsc::Sender<(Handover, usize)>);
+        impl WorkerSink for Sink {
+            fn hand_over(&mut self, batch: &Batch, reason: Handover) {
+                self.0.send((reason, batch.len())).unwrap();
+            }
+        }
+        let mut recorder = Recorder::new(Default::default(), false, MetricsPrecision::Milliseconds);
+        let (tx, rx) = std::sync::mpsc::channel();
+        recorder.set_sinks(vec![Box::new(Sink(tx))], Wants::default());
+        for _ in 0..(2 * MAX_BATCH_ROWS + 3) {
+            recorder.record(&Sample::new(Kind::Custom, "Timing"));
+        }
+        recorder.hand_over(Handover::Last);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                (Handover::Capacity, MAX_BATCH_ROWS),
+                (Handover::Capacity, MAX_BATCH_ROWS),
+                (Handover::Last, 3),
+            ]
+        );
+    }
 
     #[test]
     fn recent_error_connect_time_uses_run_precision_without_changing_diagnostics() {

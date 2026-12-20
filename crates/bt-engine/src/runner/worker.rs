@@ -235,6 +235,7 @@ impl Worker {
     /// A user of `slot`; `done`: the iterations the slot ran before it.
     fn user(&self, workload: &Workload, index: usize, slot: &SlotLease, done: u64) -> User<'_> {
         let mut user = self.create_user(&workload.flow, None, index);
+        user.fresh_iteration = workload.new_user_each_iteration;
         if let Some(session) = user.browser.as_mut() {
             session.single_iteration = workload.new_user_each_iteration
                 || matches!(
@@ -660,7 +661,17 @@ impl Worker {
             if next_user_at.is_some() && outcome.is_ok() && cleanup.is_ok() && !ending {
                 self.hand_over_browser(&user);
             }
+            let wait = user.terminal_wait.take();
             drop(user);
+            if let Some(until) = wait {
+                // Like an ordinary vu.sleep, drain past stage retirement but
+                // interrupt on Stop or the test deadline. Keep the permit and VU.
+                tokio::select! {
+                    _ = tokio::time::sleep_until(until) => {},
+                    _ = self.run_stop.wait() => {},
+                    _ = interrupted.as_mut() => {},
+                }
+            }
             progress.change_users(0, 0, 1);
             let Some(next) = next_user_at else { break };
             if !self.wait_pacing(next, own_end, leave_pacing.as_mut()).await || !can_continue(done)

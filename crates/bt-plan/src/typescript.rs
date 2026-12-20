@@ -269,6 +269,7 @@ const __btSite = (source, discard, mode, changing, responseMask = 15) => ({id: +
 // A generated HTTP callback keeps its response when invoked normally. Only a parallel
 // batch whose result is unused receives the alternate callback and its discard site.
 const __btDiscardBranches = new WeakMap();
+const __btTailBody = globalThis.__btTailBody ?? (make => make());
 const __btParallelBranch = make => {
  const branch = make(0);
  __btDiscardBranches.set(branch, make(1));

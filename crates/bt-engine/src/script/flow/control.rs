@@ -321,6 +321,7 @@ pub(in crate::script) fn sleep_callback(
         return;
     };
     ops.ops.borrow_mut().push(Op::Sleep {
+        terminal: args.get(4).is_true(),
         resolver,
         delay,
         tx,
