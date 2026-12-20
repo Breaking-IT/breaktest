@@ -538,7 +538,15 @@ fn decode(read: impl Fn(&str) -> Result<Vec<u8>>) -> Result<Run> {
             continue;
         }
         match metrics(&bytes, &labels, start) {
-            Ok(mut series) => run.metrics.append(&mut series),
+            Ok((mut series, skipped)) => {
+                run.metrics.append(&mut series);
+                if skipped > 0 {
+                    let noun = if skipped == 1 { "record" } else { "records" };
+                    run.warnings.push(format!(
+                        "Skipped {skipped} metric {noun} in {file} with timestamps outside the supported range. Check the generator clocks."
+                    ));
+                }
+            }
             Err(e) => run
                 .warnings
                 .push(format!("{file} saved without decoding ({e})")),
@@ -1050,16 +1058,13 @@ impl Run {
 
 // Third-party values are floating-point observations, not HTTP timings. Retain
 // negative and fractional values without contributing to throughput.
-fn metrics(bytes: &[u8], labels: &BTreeMap<u32, &str>, start: u64) -> Result<Vec<Metric>> {
+fn metrics(bytes: &[u8], labels: &BTreeMap<u32, &str>, start: u64) -> Result<(Vec<Metric>, usize)> {
     let mut d = Data::open(bytes)?;
     let mut out = Vec::new();
+    let mut skipped = 0;
     while !d.0.is_empty() {
         let id = d.int()?;
         let offset = d.long()?;
-        let at = offset.checked_sub(start).unwrap_or(offset);
-        if at > 31 * 86400000 {
-            return Err("invalid metric timestamp".into());
-        }
         let present = d.take(1)?[0] != 0;
         let number = f64::from_bits(d.long()?);
         let state = d.take(1)?[0];
@@ -1067,6 +1072,13 @@ fn metrics(bytes: &[u8], labels: &BTreeMap<u32, &str>, start: u64) -> Result<Vec
         let message = d.string()?;
         let url = d.string()?;
         let instance = d.string()?;
+        // Consume the whole variable-length record before skipping it. Times
+        // may be relative or absolute, even within the same shard.
+        let at = offset.checked_sub(start).unwrap_or(offset);
+        if at > 31 * 86400000 {
+            skipped += 1;
+            continue;
+        }
         let name = labels
             .get(&id)
             .map_or_else(|| format!("Metric {id}"), |s| s.to_string());
@@ -1083,5 +1095,5 @@ fn metrics(bytes: &[u8], labels: &BTreeMap<u32, &str>, start: u64) -> Result<Vec
             error,
         });
     }
-    Ok(out)
+    Ok((out, skipped))
 }

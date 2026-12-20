@@ -56,6 +56,8 @@ original error file. Other matched diagnostics remain available in Studio.
   causal request. A transaction diagnostic does not add another request to RPS.
 * Third-party numeric observations go into the DB runtime metrics table. Studio charts
   the last value per bucket and uses a numeric ID when a label cannot be resolved.
+  If a timestamp falls before the run starts or beyond the 31-day limit, the importer
+  skips that observation, reports the count and keeps the original shard.
   Metric failures appear separately in the error list. Native units are not inferred.
   This path was tested with synthetic observations. The local runs had empty metric shards.
   Custom action timings use Breaktest custom samples. Other infrastructure counters and textual

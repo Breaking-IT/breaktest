@@ -802,12 +802,21 @@ fn check_results(version: &str, flag: u8) {
     string(&mut raw, "trace");
     ints(&mut raw, &[6, 2, 3, 2000, 50, 100, 0, 65536]);
     let mut metric = header.clone();
-    ints(&mut metric, &[15, 0, 2100]);
-    metric.push(1);
-    metric.extend((-2.75_f64).to_be_bytes());
-    metric.push(1);
-    for s in ["threshold", "low", "/queue", "node"] {
-        string(&mut metric, s);
+    // A generator clock behind the controller must not discard adjacent
+    // observations, whether their times are absolute or relative.
+    for (time, value, failed) in [
+        (start + 1100, 8.5_f64, false),
+        (start - 1000, 99., true),
+        (2100, -2.75, true),
+    ] {
+        ints(&mut metric, &[15]);
+        metric.extend(time.to_be_bytes());
+        metric.push(1);
+        metric.extend(value.to_be_bytes());
+        metric.push(u8::from(failed));
+        for s in ["threshold", "low", "/queue", "node"] {
+            string(&mut metric, s);
+        }
     }
 
     let mut interval = header.clone();
@@ -912,6 +921,8 @@ fn check_results(version: &str, flag: u8) {
     assert!(report.contains("Imported 3"), "{report}");
     assert!(report.contains("result_bad"));
     assert!(report.contains("Could not decode details"));
+    assert!(report.contains("Skipped 1 metric record"), "{report}");
+    assert!(!report.contains("saved without decoding"), "{report}");
     let root = bt_results::directory(tmp.path());
     let records = bt_results::list(&root).unwrap();
     assert_eq!(records.len(), 3);
@@ -936,9 +947,12 @@ fn check_results(version: &str, flag: u8) {
             continue;
         }
         assert_eq!(saved, errors);
+        let original = root.join(record.id()).join("neoload-thirdpartydata_db5.db");
+        assert_eq!(std::fs::read(original).unwrap(), metric);
         let window = bt_results::chart_window(&root, record.id(), [0., 3.], 1.)
             .unwrap()
             .0;
+        assert_eq!(window["ticks"][1]["resources"]["neoload/Queue depth"], 8.5);
         assert_eq!(
             window["ticks"][2]["resources"]["neoload/Queue depth"],
             -2.75
