@@ -314,7 +314,6 @@ pub(super) fn build(
         stages.push(key);
     }
     let active: Vec<_> = (0..parts.len()).filter(|&j| !maps[j].is_empty()).collect();
-    let weights: Vec<_> = active.iter().map(|&j| targets[j].weight).collect();
     let profiles: bt_plan::model::Map<bt_plan::model::Profile> =
         serde_json::from_value(value["profiles"].clone()).unwrap_or_default();
     let default = profiles
@@ -391,15 +390,26 @@ pub(super) fn build(
     }
     phase("packages");
     let mut assignments = Vec::new();
-    let caps = t.max_users.map(|n| shares(n as usize, &weights));
-    for (k, &j) in active.iter().enumerate() {
-        let lifecycle = parts[j].flows.is_empty();
-        if let Some(c) = &caps {
-            if c[k] == 0 {
+    // Setup and teardown do not use workload slots. Only divide the test
+    // cap among generators with real work, before adding placeholder flows.
+    let mut caps = vec![None; parts.len()];
+    if let Some(limit) = t.max_users {
+        let workloads: Vec<_> = active
+            .iter()
+            .copied()
+            .filter(|&j| !parts[j].flows.is_empty())
+            .collect();
+        let weights: Vec<_> = workloads.iter().map(|&j| targets[j].weight).collect();
+        for (j, cap) in workloads.into_iter().zip(shares(limit as usize, &weights)) {
+            if cap == 0 {
                 return Err("Test concurrency cap is too small for selected generators".into());
             }
-            parts[j].max_users = Some(c[k] as u32);
+            caps[j] = Some(cap as u32);
         }
+    }
+    for &j in &active {
+        let lifecycle = parts[j].flows.is_empty();
+        parts[j].max_users = caps[j];
         if lifecycle {
             // The archive checker requires a workload. Remove this placeholder after compilation.
             let id = parts[j]

@@ -297,6 +297,9 @@ export default flow({name:"Browser"},async(vu)=>{const page=await vu.page();awai
         self.wait("generators", lambda v: "B" in v["items"] and "A" not in v["items"])
 
     def test_lifecycle_only_generator(self):
+        # The heavier setup-only worker must not take A's only workload slot.
+        config = self.root / "breaktest.config.ts"
+        config.write_text(config.read_text().replace("sequence:{", "sequence:{maxUsers:1,"))
         self.listen("A")
         self.start(
             "sequence",
@@ -592,6 +595,30 @@ export default flow({name:"Step"},async(vu)=>{
         message = self.wait("error")["message"]
         self.assertIn("A: BreakTest DB writer queue is full (1 MiB limit)", message)
         self.assertEqual(self.wait("finished")["summary"]["status"], "incomplete")
+
+    def test_stop_allows_connected_worker_to_finish_slow_teardown(self):
+        config = self.root / "breaktest.config.ts"
+        config.write_text(
+            'import cleanup from "./cleanup";\n'
+            + config.read_text().replace("control:{", "control:{teardown:[cleanup],")
+        )
+        (self.root / "cleanup.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Cleanup"},async(vu)=>{
+  await vu.sleep("31s");
+  await vu.get("/cleaned");
+});
+""")
+        self.listen("A")
+        self.start("control", ["A"])
+        self.wait("stage")
+        self.wait("progress")
+        self.send("stop")
+        self.wait("stage", lambda e: e["stage"] == "teardown:0")
+        summary = self.wait("finished", timeout=45)["summary"]
+        self.assertEqual(summary["status"], "stopped")
+        self.assertFalse(summary["degraded"])
+        self.assertIn("/cleaned", self.http.calls)
 
     def test_controls(self):
         self.listen("A")

@@ -1213,12 +1213,12 @@ pub fn run_controlled(
                                 until,
                             } => tokio::task::spawn_local(async move {
                                 user.closed_user(workload, after, until).await;
-                                user.task_ended(workload);
+                                user.task_ended(workload).await;
                             }),
                             Task::Arrivals { workload, share } => {
                                 tokio::task::spawn_local(async move {
                                     user.arrivals(workload, share).await;
-                                    user.task_ended(workload);
+                                    user.task_ended(workload).await;
                                 })
                             }
                         };

@@ -136,7 +136,9 @@ in source control.
 - Weights are positive and may be fractional. For 100 users, weights of
   1.5 and 0.5 give 75 and 25. Adding a third generator at 0.5 gives 60, 20
   and 20. Whole users use largest remainders. Rates and ramps use proportional
-  shares. A generator receiving no work for a flow skips it.
+  shares. A generator receiving no work for a flow skips it. Only generators
+  running workloads share the test's `maxUsers` cap. A generator assigned
+  exclusively to setup or teardown takes no workload slots.
 - In **Configure → Test settings**, select **Choose** beside a flow to search by IP or name, filter by location and assign matching generators. **Reset to default** restores automatic assignment. This includes repeated flows and test-level setup and teardown.
   Automatic lifecycle entries run once on the first eligible generator.
   Explicit lifecycle entries execute once on each selected machine. Per-user
@@ -211,7 +213,9 @@ on the generator before starting it to change the limit. Use an optimized
 After reconnection the generator retries unacknowledged data and applies the
 current control state. A full writer queue stops the worker and Studio reports
 the generator ID and queue limit.
-After the deadline, the generator stops and cleans up. The controller marks the
+A graceful stop allows connected generators to run test-level teardown and
+flush their results. The 30-second deadline applies only to disconnections.
+After that deadline, the generator stops and cleans up. The controller marks the
 run incomplete and keeps surviving generators at their original shares. It
 does not transfer users or CSV rows. If a required sequential step loses every
 participant, the sequence stops. Inspect the lost IDs before interpreting

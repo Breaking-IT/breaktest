@@ -1,7 +1,9 @@
 //! One coordinator owns the run, including the barrier for all participating
 //! workers. Commands and results are scoped to a reservation, not the socket.
 use super::*;
-use std::path::Path;
+use std::{cell::RefCell, collections::VecDeque, path::Path};
+const MAX_PENDING: usize = 64;
+
 type Writes = tokio::task::JoinSet<(String, usize, Value)>;
 struct WriteLane {
     token: String,
@@ -37,7 +39,6 @@ struct Run {
     paused: bool,
     stopped: bool,
     failed: bool,
-    stop_time: Option<Instant>,
     original: Value,
 }
 fn emit(v: Value) {
@@ -88,6 +89,9 @@ fn local(bus: Bus) {
 }
 #[derive(Default)]
 struct Registry {
+    // Key by socket, not generator. Reattachment replays the current
+    // reservation and outstanding writes on a fresh socket.
+    pending: RefCell<HashMap<u64, VecDeque<Packet>>>,
     links: HashMap<u64, (Link, String, Option<std::net::IpAddr>)>,
     sockets: HashMap<String, u64>,
     info: HashMap<String, Value>,
@@ -96,18 +100,60 @@ struct Registry {
 }
 impl Registry {
     fn send(&self, id: &str, p: Packet) -> Result<()> {
-        let tx = &self
-            .links
-            .get(self.sockets.get(id).ok_or("offline")?)
-            .ok_or("offline")?
-            .0;
-        tx.try_send(p)
-            .map_err(|_| format!("{id}: connection unavailable").into())
+        let socket = *self.sockets.get(id).ok_or("offline")?;
+        let tx = &self.links.get(&socket).ok_or("offline")?.0;
+        let mut pending = self.pending.borrow_mut();
+        let packet = if pending.contains_key(&socket) {
+            p
+        } else {
+            match tx.try_send(p) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err("offline".into()),
+                Err(mpsc::error::TrySendError::Full(p)) => p,
+            }
+        };
+        // Scatter subscriptions already retry just the latest selection.
+        if packet.kind() == "scatter" {
+            return Err("busy".into());
+        }
+        pending.entry(socket).or_default().push_back(packet);
+        Ok(())
     }
+
+    // Never await a congested link in the coordinator. It also has to drain
+    // incoming messages and service other generators. Retry on every event
+    // and timer tick, even after finalization (release can still be queued).
+    fn flush(&mut self) -> Vec<u64> {
+        let mut failed = Vec::new();
+        self.pending.get_mut().retain(|&socket, queue| {
+            let tx = &self.links[&socket].0;
+            while let Some(packet) = queue.pop_front() {
+                match tx.try_send(packet) {
+                    Ok(()) => continue,
+                    Err(mpsc::error::TrySendError::Full(packet)) => {
+                        queue.push_front(packet);
+                        // A peer normally has at most four outstanding writes
+                        // and one barrier. Bound memory on a stalled socket
+                        // and use the normal disconnect/replay protocol.
+                        if queue.len() < MAX_PENDING {
+                            return true;
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                }
+                failed.push(socket);
+                break;
+            }
+            false
+        });
+        failed
+    }
+
     fn status(&self) {
         emit(json!({"type":"generators","items":self.info,"listeners":self.listeners}))
     }
     fn offline(&mut self, n: u64) -> Option<String> {
+        self.pending.get_mut().remove(&n);
         self.links.remove(&n);
         let id = self.sockets.iter().find(|(_, s)| **s == n)?.0.clone();
         self.sockets.remove(&id);
@@ -252,7 +298,6 @@ impl Run {
             paused: false,
             stopped: false,
             failed: false,
-            stop_time: None,
             original: plan.original,
         })
     }
@@ -268,7 +313,6 @@ impl Run {
         self.paused = action == "pause";
         if action == "stop" {
             self.stopped = true;
-            self.stop_time = Some(Instant::now());
             for source in self.workers.values_mut() {
                 if source
                     .waiting
@@ -494,19 +538,12 @@ impl Run {
     }
     fn advance(&mut self, reg: &Registry) {
         for (id, s) in &mut self.workers {
-            if !s.finished
-                && (s.lost.is_some_and(|t| t.elapsed() >= GRACE)
-                    || self.stop_time.is_some_and(|t| t.elapsed() >= GRACE))
-            {
+            // Stop still runs teardown and flushes every writer lane. Only a
+            // disconnected worker is subject to the reconnect deadline.
+            if !s.finished && s.lost.is_some_and(|t| t.elapsed() >= GRACE) {
                 s.finished = true;
                 s.removed = true;
                 emit(json!({"type":"degraded","generator":id}));
-                if self.stop_time.is_some() {
-                    let _ = reg.send(
-                        id,
-                        json!({"type":"release","claim":s.claim,"run":self.db.id()}).into(),
-                    );
-                }
             }
         }
         // Retry a full control queue with only the latest selection, including
@@ -716,6 +753,17 @@ async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -
             sender.send(series).map_err(|_| "Scatter reader stopped")?;
         }
         action @ ("pause" | "resume" | "stop") => {
+            // Reserve room for acknowledgments, stage releases and Stop.
+            // A local participant has no socket it could reconnect through.
+            if action != "stop"
+                && reg
+                    .pending
+                    .borrow()
+                    .values()
+                    .any(|q| q.len() >= MAX_PENDING / 2)
+            {
+                return Err("Generator control queue is busy. Retry when it drains.".into());
+            }
             run.as_mut().ok_or("No active test")?.control(reg, action)
         }
         _ if run.is_some() => return Err("A distributed test is already running".into()),
@@ -806,6 +854,16 @@ async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -
     Ok(())
 }
 
+fn disconnected(reg: &mut Registry, run: &mut Option<Run>, n: u64) {
+    if let Some(id) = reg.offline(n)
+        && let Some(s) = run.as_mut().and_then(|r| r.workers.get_mut(&id))
+        && !s.finished
+    {
+        s.lost.get_or_insert_with(Instant::now);
+        emit(json!({"type":"reconnecting","generator":id}));
+    }
+}
+
 pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()> {
     spawn_stdin(bus.clone());
     local(bus.clone());
@@ -857,15 +915,7 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
             Some(Event::Online(n, tx, label, addresses)) => {
                 reg.links.insert(n, (tx, label, addresses.peer));
             }
-            Some(Event::Offline(n)) => {
-                if let Some(id) = reg.offline(n)
-                    && let Some(s) = run.as_mut().and_then(|r| r.workers.get_mut(&id))
-                    && !s.finished
-                {
-                    s.lost.get_or_insert_with(Instant::now);
-                    emit(json!({"type":"reconnecting","generator":id}));
-                }
-            }
+            Some(Event::Offline(n)) => disconnected(&mut reg, &mut run, n),
             Some(Event::Message(n, p)) if reg.links.contains_key(&n) => {
                 if p.kind() == "busy" {
                     if let Some((id, _)) = reg.sockets.iter().find(|(_, s)| **s == n)
@@ -897,6 +947,9 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
             }
             _ => {}
         }
+        for n in reg.flush() {
+            disconnected(&mut reg, &mut run, n);
+        }
         if let Some(r) = run.as_mut() {
             r.advance(&reg);
             if writes.is_empty() && r.workers.values().all(|s| s.finished) {
@@ -912,4 +965,48 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stalled_socket_cannot_leak_commands_to_its_replacement() {
+        let mut reg = Registry::default();
+        let (tx, _rx) = mpsc::channel(1);
+        reg.links.insert(1, (tx, String::new(), None));
+        reg.sockets.insert("A".into(), 1);
+        for _ in 0..=MAX_PENDING {
+            reg.send("A", json!({"type":"ack"}).into()).unwrap();
+        }
+        assert_eq!(reg.flush(), [1]);
+        reg.offline(1);
+        let (tx, mut rx) = mpsc::channel(1);
+        reg.links.insert(2, (tx, String::new(), None));
+        reg.sockets.insert("A".into(), 2);
+        reg.send("A", json!({"type":"reattach"}).into()).unwrap();
+        assert_eq!(rx.try_recv().unwrap().kind(), "reattach");
+        assert!(reg.flush().is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn congested_link_retries_critical_packets_in_order() {
+        let mut reg = Registry::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        reg.links.insert(1, (tx, String::new(), None));
+        reg.sockets.insert("A".into(), 1);
+        for kind in ["pause", "ack", "start", "resume"] {
+            reg.send("A", json!({"type":kind}).into()).unwrap();
+        }
+        assert!(reg.send("A", json!({"type":"scatter"}).into()).is_err());
+        assert_eq!(rx.try_recv().unwrap().kind(), "pause");
+        reg.send("A", json!({"type":"release"}).into()).unwrap();
+        for kind in ["ack", "start", "resume", "release"] {
+            assert!(reg.flush().is_empty());
+            assert_eq!(rx.try_recv().unwrap().kind(), kind);
+        }
+        assert!(reg.pending.borrow().is_empty());
+    }
 }
