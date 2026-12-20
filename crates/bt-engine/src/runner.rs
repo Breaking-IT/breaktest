@@ -10,8 +10,8 @@ use bt_plan::model::{HttpVersion, MetricsPrecision};
 use bt_sink::{Handover, Role, RunInfo, RunSink, Sink, Wants, WorkerSink};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 mod browser_processes;
@@ -284,18 +284,22 @@ enum Task {
 }
 
 type LiveWindow = (
-    std::collections::HashMap<SeriesKey, Window>,
+    indexmap::IndexMap<SeriesKey, Window>,
     std::collections::VecDeque<serde_json::Value>,
     SeriesEntries,
 );
 
+fn take_live(recorder: &mut Recorder) -> Option<LiveWindow> {
+    Some((
+        std::mem::take(recorder.window.as_mut()?),
+        std::mem::take(&mut recorder.recent_errors),
+        std::mem::take(&mut recorder.entries),
+    ))
+}
+
 fn publish_live(recorder: &mut Recorder, live: &std::sync::mpsc::Sender<LiveWindow>) {
-    if let Some(window) = &mut recorder.window {
-        let _ = live.send((
-            std::mem::take(window),
-            std::mem::take(&mut recorder.recent_errors),
-            std::mem::take(&mut recorder.entries),
-        ));
+    if let Some(window) = take_live(recorder) {
+        let _ = live.send(window);
     }
 }
 
@@ -315,11 +319,11 @@ fn first_request_handover(
     }
     recorder.on_first_request = Some(Box::new(move |recorder| {
         recorder.hand_over(Handover::FirstRequest);
-        if let Some(live) = live {
+        if !recorder.studio_details
+            && let Some(live) = live
+        {
             publish_live(recorder, &live);
-            if !recorder.studio_details {
-                let _ = report.send(Report::FirstRequest);
-            }
+            let _ = report.send(Report::FirstRequest);
         }
     }));
 }
@@ -332,26 +336,78 @@ struct Gate {
     notify: tokio::sync::Notify,
 }
 
-// Let the reporter collect the first full second across workers, even if their
-// regular handover timers start later. Raw points are only for the scatter stream.
-async fn stream_studio(
-    recorder: Rc<RefCell<Recorder>>,
-    live: std::sync::mpsc::Sender<LiveWindow>,
-    mut scatter: Option<ScatterSubscription>,
-) {
+const SCATTER_PERIOD: Duration = Duration::from_millis(40);
+
+/// One ordered stream per Studio worker. The timestamp is the last whole
+/// interval closed by this handoff. A gap means no samples in the intervening
+/// seconds: recording a sample itself closes any previous window first.
+pub(crate) struct StudioStream {
+    start: Arc<OnceLock<u64>>,
+    through: u64,
+    sender: std::sync::mpsc::Sender<(u64, LiveWindow)>,
+}
+
+impl StudioStream {
+    fn channel(receivers: &mut Vec<reporter::StudioReceiver>) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let start = Arc::new(OnceLock::new());
+        receivers.push(reporter::StudioReceiver::new(receiver, start.clone()));
+        Self {
+            start,
+            through: 0,
+            sender,
+        }
+    }
+
+    // Setup, load and teardown run sequentially. A future phase must never
+    // hold up the current one or contribute samples to a previous interval.
+    fn activate(&mut self, progress: &Progress) {
+        self.through = *self.start.get_or_init(|| {
+            progress
+                .first_user
+                .get()
+                .map_or(0, |first| first.elapsed().as_secs())
+        });
+    }
+}
+
+impl Recorder {
+    fn finish_studio(&mut self) {
+        self.close_studio_interval();
+        self.close_studio_through(u64::MAX);
+        self.studio.take();
+    }
+
+    pub(crate) fn close_studio_interval(&mut self) {
+        if let Some(first) = self.progress.first_user.get() {
+            self.close_studio_through(first.elapsed().as_secs());
+        }
+    }
+
+    fn close_studio_through(&mut self, second: u64) {
+        if self
+            .studio
+            .as_ref()
+            .is_none_or(|stream| second <= stream.through)
+        {
+            return;
+        }
+        self.flush_studio_points();
+        if let Some(window) = take_live(self) {
+            let stream = self.studio.as_mut().unwrap();
+            stream.through = second;
+            let _ = stream.sender.send((second, window));
+        }
+    }
+}
+
+async fn stream_studio(recorder: Rc<RefCell<Recorder>>, mut scatter: Option<ScatterSubscription>) {
     loop {
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        tokio::time::sleep(SCATTER_PERIOD).await;
         let mut recorder = recorder.borrow_mut();
         recorder.flush_studio_points();
-        if recorder
-            .progress
-            .first_user
-            .get()
-            .is_some_and(|first| first.elapsed() < Duration::from_secs(1))
-            && recorder.window.as_ref().is_some_and(|w| !w.is_empty())
-        {
-            publish_live(&mut recorder, &live);
-        }
+        // Keep reporting idle workers, too.
+        recorder.close_studio_interval();
         if let Some(subscription) = &mut scatter
             && subscription.has_changed().unwrap_or(false)
         {
@@ -756,6 +812,14 @@ pub fn run_controlled(
             .iter()
             .any(|r| r.metric == bt_plan::model::ThresholdMetric::PeakRpm);
     let range_details = final_tick && options.run_details;
+    let mut studio_receivers = Vec::new();
+    let mut channel = || StudioStream::channel(&mut studio_receivers);
+    let setup_stream = (range_details && !test.setup.is_empty()).then(&mut channel);
+    let mut studio_streams: Vec<_> = (0..plans.len())
+        .filter(|_| range_details)
+        .map(|_| channel())
+        .collect();
+    let teardown_stream = (range_details && !test.teardown.is_empty()).then(channel);
     let users_to = counts_users.then(|| sinks.clone());
     let report = Arc::new(report);
     let progress = Arc::new(Progress {
@@ -783,6 +847,7 @@ pub fn run_controlled(
                 progress: progress.clone(),
                 users_to,
                 live_receiver,
+                studio_receivers,
                 signals,
                 events,
                 final_tick,
@@ -855,11 +920,17 @@ pub fn run_controlled(
             browsers: Default::default(),
         };
         let local = tokio::task::LocalSet::new();
-        if let Some(live) = live_sender.clone().filter(|_| range_details) {
-            local.spawn_local(stream_studio(recorder.clone(), live, scatter.clone()));
+        if let Some(mut stream) = setup_stream {
+            stream.activate(&progress);
+            recorder.borrow_mut().studio = Some(stream);
+        }
+        if range_details {
+            local.spawn_local(stream_studio(recorder.clone(), scatter.clone()));
         }
         local.block_on(&runtime, worker.lifecycle(&test.setup, false));
-        if let Some(live) = &live_sender {
+        if range_details {
+            recorder.borrow_mut().finish_studio();
+        } else if let Some(live) = &live_sender {
             publish_live(&mut recorder.borrow_mut(), live);
         }
         Some((runtime, local, worker, recorder, plans.len()))
@@ -873,6 +944,9 @@ pub fn run_controlled(
     };
 
     if range_details {
+        for stream in &mut studio_streams {
+            stream.activate(&progress);
+        }
         let workload_start_ms =
             start_ms + workload_start.duration_since(run_started).as_millis() as u64;
         println!(
@@ -894,6 +968,7 @@ pub fn run_controlled(
         .enumerate()
         .map(|(index, tasks)| {
             let sinks = worker_sinks(index);
+            let studio = studio_streams.pop();
             let scatter = scatter.clone();
             let script_stop = script_stop.clone();
             let (events, live_to) = (options.events, live_sender.clone());
@@ -994,6 +1069,7 @@ pub fn run_controlled(
                 if events {
                     let mut recorder = recorder.borrow_mut();
                     recorder.json = true;
+                    recorder.studio = studio;
                     recorder.all_scatter = scatter.is_none();
                     recorder.studio_details = range_details;
                     if !validate {
@@ -1016,21 +1092,16 @@ pub fn run_controlled(
                                 local.trigger();
                             })
                         });
-                    let points = live_to.clone().filter(|_| range_details).map(|live| {
-                        tokio::task::spawn_local(stream_studio(recorder.clone(), live, scatter))
-                    });
                     // For the live view: what this thread saw in the last second.
                     let live = live_to.clone().filter(|_| !validate).map(|live_to| {
                         let recorder = recorder.clone();
+                        if range_details {
+                            return tokio::task::spawn_local(stream_studio(recorder, scatter));
+                        }
                         tokio::task::spawn_local(async move {
                             loop {
                                 tokio::time::sleep(Duration::from_secs(1)).await;
-                                let mut recorder = recorder.borrow_mut();
-                                // Keep raw points on the faster stream before handing off the aggregates.
-                                if recorder.studio_details {
-                                    recorder.flush_studio_points();
-                                }
-                                publish_live(&mut recorder, &live_to);
+                                publish_live(&mut recorder.borrow_mut(), &live_to);
                             }
                         })
                     });
@@ -1050,23 +1121,24 @@ pub fn run_controlled(
                             break;
                         }
                         let user = worker.clone();
-                        let handle = tokio::task::spawn_local(async move {
-                            let index = match task {
-                                Task::User {
-                                    workload,
-                                    after,
-                                    until,
-                                } => {
-                                    user.closed_user(workload, after, until).await;
-                                    workload
-                                }
-                                Task::Arrivals { workload, share } => {
+                        // An open-model arrival loop has its own, larger task state.
+                        // Don't reserve that space in every closed user.
+                        let handle = match task {
+                            Task::User {
+                                workload,
+                                after,
+                                until,
+                            } => tokio::task::spawn_local(async move {
+                                user.closed_user(workload, after, until).await;
+                                user.task_ended(workload);
+                            }),
+                            Task::Arrivals { workload, share } => {
+                                tokio::task::spawn_local(async move {
                                     user.arrivals(workload, share).await;
-                                    workload
-                                }
-                            };
-                            user.task_ended(index);
-                        });
+                                    user.task_ended(workload);
+                                })
+                            }
+                        };
                         if validate && !parallel {
                             // A validation run shows one flow after the other.
                             worker.joined(handle.await);
@@ -1083,13 +1155,12 @@ pub fn run_controlled(
                     if let Some(handover) = handover {
                         handover.abort();
                     }
-                    if let Some(points) = points {
-                        points.abort();
-                        recorder.borrow_mut().flush_studio_points();
-                    }
                     if let Some(live) = live {
                         live.abort();
-                        if let Some(sender) = live_to {
+                        if range_details {
+                            // Include the last partial second, then disconnect this worker.
+                            recorder.borrow_mut().finish_studio();
+                        } else if let Some(sender) = live_to {
                             publish_live(&mut recorder.borrow_mut(), &sender);
                         }
                     }
@@ -1124,8 +1195,14 @@ pub fn run_controlled(
         }
     }
     if let Some((runtime, local, worker, recorder, _)) = lifecycle {
+        if let Some(mut stream) = teardown_stream {
+            stream.activate(&progress);
+            recorder.borrow_mut().studio = Some(stream);
+        }
         local.block_on(&runtime, worker.lifecycle(&test.teardown, true));
-        if let Some(live) = &live_sender {
+        if range_details {
+            recorder.borrow_mut().finish_studio();
+        } else if let Some(live) = &live_sender {
             publish_live(&mut recorder.borrow_mut(), live);
         }
         recorder.borrow_mut().hand_over(Handover::Last);
@@ -1259,5 +1336,62 @@ impl Drop for CancelOnWorkerPanic {
         if std::thread::panicking() {
             self.0.store(true, Ordering::Release);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::{Kind, Sample};
+
+    #[test]
+    fn studio_batches_custom_timings_once_per_second_from_startup() {
+        let mut recorder = Recorder::new(Default::default(), false, MetricsPrecision::Milliseconds);
+        recorder.window = Some(Default::default());
+        recorder.studio_details = true;
+        let (sender, received) = std::sync::mpsc::channel();
+        recorder.studio = Some(StudioStream {
+            start: Default::default(),
+            through: 0,
+            sender,
+        });
+        for ms in (40..=2000).step_by(40) {
+            recorder.close_studio_through(ms / 1000);
+            recorder.record(&Sample::new(Kind::Custom, "Dummy"));
+        }
+        let counts: Vec<_> = received
+            .try_iter()
+            .map(|(through, (window, _, entries))| {
+                let count = window.values().next().unwrap().count;
+                assert_eq!(entries.values().next().unwrap().count, count);
+                (through, count)
+            })
+            .collect();
+        assert_eq!(counts, [(1, 24), (2, 25)]);
+        assert_eq!(recorder.entries.values().next().unwrap().count, 1);
+    }
+
+    #[test]
+    fn recording_closes_the_previous_second_even_when_the_worker_timer_is_late() {
+        let mut recorder = Recorder::new(Default::default(), false, MetricsPrecision::Milliseconds);
+        recorder.window = Some(Default::default());
+        let (sender, received) = std::sync::mpsc::channel();
+        recorder.studio = Some(StudioStream {
+            start: Default::default(),
+            through: 0,
+            sender,
+        });
+        recorder.record(&Sample::new(Kind::Custom, "before"));
+        recorder
+            .progress
+            .first_user
+            .set(Instant::now() - Duration::from_secs(3))
+            .unwrap();
+        recorder.record(&Sample::new(Kind::Custom, "after"));
+        let (through, (_, _, entries)) = received.try_recv().unwrap();
+        assert!(through >= 3);
+        assert_eq!(entries.keys().next().unwrap().1, "before");
+        assert_eq!(recorder.entries.keys().next().unwrap().1, "after");
+        assert!(received.try_recv().is_err());
     }
 }

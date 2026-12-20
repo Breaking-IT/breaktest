@@ -338,21 +338,24 @@ dependencies = [
 
 [[package]]
 name = "breaktest-db"
-version = "0.3.0"
-source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=e31bb9ce0f3b43a8f25416275192d757c2aa9466#e31bb9ce0f3b43a8f25416275192d757c2aa9466"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "500e9a4e0b5bf147be8fd4e67fdb41daee67f097eb43732f8f42d92427316588"
 dependencies = [
  "base64 0.22.1",
  "bigdecimal",
  "bt-ingest",
  "chrono",
  "hex",
- "hmac",
+ "hmac 0.13.0",
+ "itoa",
  "libc",
  "num-bigint 0.5.1",
  "num-traits",
+ "regex-lite",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "windows-sys 0.61.2",
  "zstd",
 ]
@@ -544,9 +547,10 @@ dependencies = [
 [[package]]
 name = "bt-ingest"
 version = "0.1.0"
-source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=e31bb9ce0f3b43a8f25416275192d757c2aa9466#e31bb9ce0f3b43a8f25416275192d757c2aa9466"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "084902ab9a492a4ff3762edeed3bf14ff59e53bd12f8f2656a53d9a5e81f6b4c"
 dependencies = [
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "zstd",
 ]
 
@@ -964,6 +968,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
+name = "cmov"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
 name = "cobs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1250,6 +1260,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "914a755b7c2d4af2bdcff7ce1739e2db9a1b81a9b07123d8015786ae03c0980d"
 
 [[package]]
+name = "ctutils"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
+dependencies = [
+ "cmov",
+]
+
+[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1361,6 +1380,7 @@ dependencies = [
  "block-buffer 0.12.2",
  "const-oid",
  "crypto-common 0.2.2",
+ "ctutils",
 ]
 
 [[package]]
@@ -2304,6 +2324,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "hmac"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
+dependencies = [
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -3307,7 +3336,7 @@ version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "356c05d7a1def1ef3ab09a432e86e1f08a30ec5657f7dc022ebabfd901b31ad7"
 dependencies = [
- "hmac",
+ "hmac 0.12.1",
  "md-5",
  "md4",
  "rand 0.8.8",
@@ -4535,6 +4564,12 @@ dependencies = [
  "memchr",
  "regex-syntax",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "regex-syntax"

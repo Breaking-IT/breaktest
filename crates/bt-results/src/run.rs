@@ -297,15 +297,14 @@ pub(super) fn finalize(db: &bt_local_db::Embedded, id: &str, payload: &Value) ->
 }
 
 const PG_EPOCH_MS: i64 = 946_684_800_000;
-/// The most samples a live run's raw scatter reads from the store: the earliest, which the
-/// live samples continue.
-const SCATTER_LIMIT: usize = 100_000;
+/// Same rolling window as Studio's live scatter.
+const SCATTER_LIMIT: usize = 250_000;
 
 fn scatter_points(
     db: &bt_local_db::Embedded,
     path: &str,
     series: &Series,
-    mut start: i64,
+    start: i64,
     end: i64,
 ) -> Result<Vec<ScatterPoint>> {
     let (kind, name, parent) = series;
@@ -317,30 +316,43 @@ fn scatter_points(
         ),
         _ => return Err("Unknown scatter series kind".into()),
     };
+    latest_scatter(start, end, SCATTER_LIMIT, |left, right, limit| {
+        db.admin(
+            path,
+            &json!({
+                "table": table, "filters": filters, "columns": ["time", "response_time", "success"],
+                "start_us": left, "end_us": right, "limit": limit,
+            }),
+        )
+    })
+}
+
+fn latest_scatter(
+    start: i64,
+    mut end: i64,
+    capacity: usize,
+    mut query: impl FnMut(i64, i64, usize) -> Result<Value>,
+) -> Result<Vec<ScatterPoint>> {
     let mut points = Vec::new();
     let mut span = 1_000_000i64;
-    // Read consecutive windows. A limited store query sorts only its returned rows,
-    // so split an overflowing window before selecting its earliest timestamps.
-    while end > start && points.len() < SCATTER_LIMIT {
-        let right = start.saturating_add(span).min(end);
-        let remaining = SCATTER_LIMIT - points.len();
-        let batch = remaining.min(8192);
-        let limit = if right - start == 1 {
+    // Work backwards through disjoint [left, end) windows. The store sorts
+    // only the rows it returns, so retry an overflowing window from the right.
+    const BATCH: usize = 8192;
+    while end > start && points.len() < capacity {
+        let left = end.saturating_sub(span).max(start);
+        let remaining = capacity - points.len();
+        let limit = if end - left == 1 {
             remaining
         } else {
-            batch + 1
+            BATCH + 1
         };
-        let query = json!({
-            "table": table, "filters": filters, "columns": ["time", "response_time", "success"],
-            "start_us": start, "end_us": right, "limit": limit,
-        });
-        let answer = db.admin(path, &query)?;
+        let answer = query(left, end, limit)?;
         let rows = answer["rows"].as_array().ok_or("Missing scatter rows")?;
-        if rows.len() > batch && right - start > 1 {
-            span = ((right - start) / 2).max(1);
+        if rows.len() > BATCH && end - left > 1 {
+            span = (end - left) / 2;
             continue;
         }
-        for row in rows.iter().take(remaining) {
+        for row in rows.iter().rev().take(remaining) {
             let time = row[0].as_i64().ok_or("Missing sample timestamp")?;
             let duration = row[1].as_i64().ok_or("Missing sample duration")?;
             let ok = row[2].as_bool().ok_or("Missing sample outcome")?;
@@ -350,12 +362,43 @@ fn scatter_points(
                 ok,
             });
         }
-        start = right;
-        if rows.len() < batch / 2 || rows.is_empty() {
+        end = left;
+        if rows.len() < BATCH / 2 {
             span = span.saturating_mul(2);
         }
     }
+    points.reverse();
     Ok(points)
+}
+
+#[test]
+fn live_scatter_reads_newest_windows_and_preserves_timestamp_ties() {
+    let samples = [
+        (0, 1),
+        (999_999, 2),
+        (999_999, 3),
+        (1_000_000, 4),
+        (1_999_999, 5),
+    ];
+    let mut overflow = true;
+    let points = latest_scatter(0, 2_000_000, 4, |left, end, limit| {
+        if std::mem::take(&mut overflow) {
+            assert_eq!((left, end), (1_000_000, 2_000_000));
+            // A truncated store response does not necessarily include the newest rows.
+            return Ok(json!({"rows":vec![json!([left, 4, true]);limit]}));
+        }
+        let rows: Vec<_> = samples
+            .iter()
+            .filter(|(at, _)| (left..end).contains(at))
+            .map(|(at, ms)| json!([at, ms, true]))
+            .collect();
+        Ok(json!({"rows":rows}))
+    })
+    .unwrap();
+    assert_eq!(
+        points.iter().map(|p| p.duration_us).collect::<Vec<_>>(),
+        [2000, 3000, 4000, 5000]
+    );
 }
 
 fn hardware(location: &str) -> Value {

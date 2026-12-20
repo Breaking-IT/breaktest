@@ -80,7 +80,7 @@ export function samplesCaption(samples: RawSamples, total: number): string {
   const all = samples.total ?? Math.max(samples.length, total);
   if (samples.length >= all) return `${all.toLocaleString()} ${all === 1 ? "sample" : "samples"}`;
   const shown = `${samples.length.toLocaleString()} of ${all.toLocaleString()} samples`;
-  return samples.total === undefined ? shown : `${shown}, spread over the period with its errors and slowest kept`;
+  return samples.total === undefined ? `Latest ${shown}` : `${shown}, spread over the period with its errors and slowest kept`;
 }
 
 /**

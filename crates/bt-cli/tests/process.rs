@@ -285,6 +285,165 @@ fn load_run_uses_the_selected_tests_metrics_precision() {
 }
 
 #[test]
+fn terminal_sleep_preserves_iteration_time_and_background_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = project(dir.path(), "127.0.0.1", "", "{ flow: main, loops: 2 }");
+    for (body, name) in [
+        ("vu.sample('ready', 1); await vu.sleep('80ms');", "ready"),
+        (
+            r#"
+          await vu.background({key:'worker', onIterationEnd:'stop'}, async bg => {
+            await bg.sleep('10ms');
+            bg.sample('background', 1);
+          });
+          await vu.sleep('80ms');
+        "#,
+            "background",
+        ),
+    ] {
+        write_flow(&plan, body);
+        let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("run")
+            .arg(&plan)
+            .args(["--test", "load", "--events", "--no-db", "--workers", "1"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let events = events(output.stdout);
+        let summary = events.last().unwrap();
+        assert_eq!(summary["scriptErrors"], 0, "{events:?}");
+        assert!(summary["seconds"].as_f64().unwrap() >= 0.15, "{summary}");
+        assert!(
+            summary["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["name"] == name && row["count"] == 2),
+            "{summary}"
+        );
+    }
+}
+
+#[test]
+fn terminal_sleep_keeps_a_udp_socket_bound_until_iteration_end() {
+    use std::net::UdpSocket;
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let plan = project(
+        dir.path(),
+        "127.0.0.1",
+        &format!(
+            r#"
+            const socketId = 'media';
+            await vu.udpBind({{socketId, bindAddress:'127.0.0.1', bindPort:0}});
+            await vu.udpSend({{socketId, host:'127.0.0.1', port:{}, payload:'ready', timeout:'2s'}});
+            await vu.sleep('400ms');
+            "#,
+            server.local_addr().unwrap().port()
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--events", "--no-db", "--workers", "1"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (_, peer) = server.recv_from(&mut [0; 32]).unwrap();
+    server.send_to(b"ok", peer).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let during_sleep = UdpSocket::bind(peer);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let events = events(output.stdout);
+    assert_eq!(events.last().unwrap()["scriptErrors"], 0, "{events:?}");
+    assert_eq!(
+        during_sleep.unwrap_err().kind(),
+        std::io::ErrorKind::AddrInUse
+    );
+}
+
+#[test]
+fn calling_another_flow_keeps_its_final_sleep_inside_the_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = project(dir.path(), "127.0.0.1", "", "{ flow: main, loops: 1 }");
+    write_module(
+        &plan,
+        r#"
+        import {flow} from 'breaktest';
+        const helper = flow({name:'helper'}, async vu => { await vu.sleep('80ms'); });
+        export default flow({name:'main'}, async vu => {
+            const start = Date.now();
+            await helper(vu);
+            vu.sample('inside caller', Date.now()-start);
+        });
+    "#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--events", "--no-db", "--workers", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events = events(output.stdout);
+    let summary = events.last().unwrap();
+    assert!(
+        summary["rows"][0]["avgMs"].as_f64().unwrap() >= 70.0,
+        "{summary}"
+    );
+}
+
+#[test]
+fn studio_reports_during_setup_load_and_teardown() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = project(
+        dir.path(),
+        "127.0.0.1",
+        "vu.sample('started', 1); await vu.sleep('1100ms');",
+        "{ flow: main, loops: 1 }",
+    );
+    edit_config(
+        &plan,
+        "flows: [",
+        "setup: [main], teardown: [main], flows: [",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .env("BT_STUDIO_RUN_DETAILS", "1")
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--events", "--no-db", "--workers", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events = events(output.stdout);
+    let counts: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "tick")
+        .skip(1)
+        .take(3)
+        .map(|tick| tick["rows"][0]["count"].as_u64())
+        .collect();
+    assert_eq!(counts, [Some(1); 3], "{events:?}");
+}
+
+#[test]
 fn studio_starts_with_a_vu_and_reports_complete_intervals_from_the_first_second() {
     let (_dir, plan, _) = fixture_with_delay(Duration::from_millis(35));
     edit_config(&plan, "duration: '30s'", "duration: '3s'");
@@ -314,7 +473,9 @@ fn studio_starts_with_a_vu_and_reports_complete_intervals_from_the_first_second(
     assert!(events.iter().all(|event| event["type"] != "rawPoints"));
     let first_interval = ticks[1];
     assert!(
-        first_interval["seconds"].as_f64().unwrap() - ticks[0]["seconds"].as_f64().unwrap() >= 1.0
+        (first_interval["seconds"].as_f64().unwrap() - ticks[0]["seconds"].as_f64().unwrap() - 1.0)
+            .abs()
+            < 1e-6
     );
     let first_row = first_interval["rows"]
         .as_array()

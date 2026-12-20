@@ -16,7 +16,7 @@ const chartOrder: {key:string; unit?:Unit; title?:string}[] = [
   {key:"transaction-duration"}, {key:"transaction-rate"},
   {key:"request-duration"}, {key:"request-rate"},
   {key:"action-duration"},
-  {key:"custom-duration"}, {key:"custom-score"}, {key:"custom-rate"},
+  {key:"custom-score"}, {key:"score-rate"},
   {key:"network"},
 ];
 

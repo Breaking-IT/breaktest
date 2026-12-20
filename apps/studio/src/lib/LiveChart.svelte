@@ -435,21 +435,24 @@
     <div class="plot" bind:clientWidth={plotWidth} bind:clientHeight={plotHeight}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (Cmd/Ctrl-click is a pointer shortcut; pins and the chart's own controls are keyboard reachable) -->
     <svg use:dragTime={{left,right,top,bottom,range,select:onZoom}} onpointermove={hover} onpointerdown={()=>pointer=null} onclick={annotate} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + " by elapsed time"}>
-      {#each axes as {unit, scale},i}
+      {#each axes as {unit, scale},i (unit)}
         {@const labelX = i ? width - labelInset : labelInset}
         <text x={labelX} y={axisMidpoint} transform={`rotate(${i ? 90 : -90} ${labelX} ${axisMidpoint})`} text-anchor="middle" dominant-baseline="central">{unitLabel(unit)}</text>
-        <g clip-path={"url(#"+clip+"-axis)"}>
+        <!-- Test the animated tick position directly. An SVG clip shared by both
+             axes can hide the right labels when WebKit resizes the plot. -->
         {#each scale.current.ticks as {value, opacity} (value)}
-          {#if !i}<line x1={left} x2={right} y1={y(value,unit)} y2={y(value,unit)} {opacity}/>{/if}
-          <text x={i ? right + tickGap : left - tickGap} y={y(value,unit)+3} text-anchor={i ? "start" : "end"} {opacity}>{metric(value,unit)}</text>
+          {@const tickY = y(value,unit)}
+          {#if tickY >= top - 0.5 && tickY <= bottom + 0.5}
+            {#if !i}<line x1={left} x2={right} y1={tickY} y2={tickY} {opacity}/>{/if}
+            <text x={i ? right + tickGap : left - tickGap} y={tickY+3} text-anchor={i ? "start" : "end"} {opacity}>{metric(value,unit)}</text>
+          {/if}
         {/each}
-        </g>
       {/each}
       {#each ticks as t}
         {@const half = labelWidth(t.label) / 2}
         {#if t.seconds <= range[1]}<text x={Math.max(half, Math.min(width - half, x(t.seconds)))} y={bottom + 17} text-anchor="middle">{t.label}</text>{/if}
       {/each}
-      <defs><clipPath id={clip+"-axis"}><rect x="0" y={top-9} {width} height={bottom-top+18}/></clipPath><clipPath id={clip}><rect x={left} y={top-2} width={right-left} height={bottom-top+4}/></clipPath><clipPath id={clip+"-pins"}><rect x={left-9} y="0" width={right-left+18} height={bottom+2}/></clipPath></defs>
+      <defs><clipPath id={clip}><rect x={left} y={top-2} width={right-left} height={bottom-top+4}/></clipPath><clipPath id={clip+"-pins"}><rect x={left-9} y="0" width={right-left+18} height={bottom+2}/></clipPath></defs>
       <g clip-path={"url(#"+clip+")"}>
       <g transform={`translate(${left} 0) scale(${historyScale} 1)`}>
       {#each plotRows as row (row.name)}

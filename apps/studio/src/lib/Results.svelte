@@ -22,7 +22,7 @@
   import { ChartWindows, type WindowsState } from "./chart-windows";
   import RunErrors from "./RunErrors.svelte";
   import { errorsOfTypes, nothingPicked } from "./run-errors";
-  import { browserNote,formatChartMetric,runSeries,needsChartWindow,timeSeries,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
+  import { browserNote,formatChartMetric,runSeries,needsChartWindow,applyObservedTimings,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,dashboardRequests,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import ScreenshotView from "./ScreenshotView.svelte";
   import ConsoleList from "./ConsoleList.svelte";
@@ -396,6 +396,7 @@
     return { ...row, seriesName: row.name, name: metricLabel(row.kind, row.name) };
   });
 
+  const requestCount = $derived(dashboardRequests(ticks, summary));
   const latestValues = $derived(latestRequestValues(ticks));
   const historyInterval = $derived(history?.intervalSeconds ?? 1);
   const overviewEnd = $derived(ticks.at(-1)?.seconds ?? 0);
@@ -428,7 +429,7 @@
     return {
       range: sharedZoom, offset: resultOffset, seconds: displayedSeconds,
       users: history ? null : last?.users ?? 0, peakUsers: history?.peakVus ?? null,
-      requests: summary?.requests ?? last?.requests ?? 0, errors: summary?.errors ?? last?.errors ?? 0,
+      requests: requestCount, errors: summary?.errors ?? last?.errors ?? 0,
       rows: table, ticks, errorList: visibleErrors, errorTypes, summary,
     };
   }
@@ -481,10 +482,7 @@
     const data=chartWindows[rangeKey(range,width)];
     if(data) {
       const view=runSeries(data.ticks,data.width,precision,data.start,data.width,{alreadyBucketed:true});
-      for(const [kind,name,points] of data.observed ?? []) {
-        const series=timeSeries(view,kind,name);
-        if(series) {series.times=points.map(p=>p[0]);series.values=points.map(p=>p[1]);}
-      }
+      applyObservedTimings(view, data.observed ?? []);
       return view;
     }
     if (range === overviewRange) return graphs;
@@ -717,8 +715,8 @@
     <div class="live">
       <div class="tiles">
         <div class="tile"><span class="dim">{history ? "Peak users" : "Users"}</span><b>{history ? history.peakVus ?? "—" : last?.users ?? 0}</b></div>
-        <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : (summary?.requests ?? last?.requests ?? 0).toLocaleString()}</b></div>
-        <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(history?.loading ? null : history ? (summary?.requests ?? 0)/Math.max(1,summary?.seconds ?? 0) : latestValues.rate, "RPS", timingDecimals)}</b></div>
+        <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : requestCount.toLocaleString()}</b></div>
+        <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(history?.loading ? null : history ? requestCount/Math.max(1,summary?.seconds ?? 0) : latestValues.rate, "RPS", timingDecimals)}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{metricValue(history ? graphs.averageMs ?? NaN : latestValues.avgMs)} ms</b></div>
         <button class="tile failed-link" title="Show latest errors" onclick={showErrors} class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed requests</span><b>{history?.loading ? "—" : (summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></button>
 
@@ -726,7 +724,7 @@
           {#if running && !summary && !last?.finished}
             <progress aria-label="Elapsed workload time" max={liveWorkload?.duration || 1} value={liveWorkload ? workloadElapsed : undefined}></progress>
           {/if}
-          <div class="time-label"><span>{history ? ["finished","failed"].includes(history.status) ? "Duration" : history.status.charAt(0).toUpperCase()+history.status.slice(1) : running ? (stopping ? "Stopping" : runPausedAt !== undefined ? "Paused" : clockStart !== undefined || last ? "Running" : "Starting") : "Finished"}</span>
+          <div class="time-label"><span>{history ? ["finished","failed"].includes(history.status) ? "Duration" : history.status.charAt(0).toUpperCase()+history.status.slice(1) : running && last?.finished ? "Duration" : running ? (stopping ? "Stopping" : runPausedAt !== undefined ? "Paused" : clockStart !== undefined || last ? "Running" : "Starting") : "Finished"}</span>
             {#if liveWorkload}<small>{formatDuration(Math.ceil(liveWorkload.duration-workloadElapsed))} left</small>{/if}
           </div>
           {#if liveWorkload}<b>{formatDuration(Math.floor(workloadElapsed))} / {formatDuration(liveWorkload.duration)}</b>

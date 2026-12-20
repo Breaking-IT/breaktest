@@ -486,6 +486,57 @@ fn arrow_result<'e, 'a>(expression: &'e Expression<'a>) -> Option<&'e Expression
 }
 
 impl Scan<'_> {
+    // Only the last statement of the root callback can finish the script before
+    // its timer expires. In particular, never infer this from a pending promise:
+    // helpers, catch/finally blocks and transaction bodies can have continuations.
+    fn terminal_sleep(&mut self, call: &CallExpression<'_>) {
+        use oxc_ast::ast::VariableDeclarationKind::{AwaitUsing, Using};
+        if !self.receivers.host(&call.callee, "flow") {
+            return;
+        }
+        let Some(Expression::ArrowFunctionExpression(body)) =
+            call.arguments.get(1).and_then(|arg| arg.as_expression())
+        else {
+            return;
+        };
+        let Some(block) = body.get_function_body() else {
+            return;
+        };
+        if !body.r#async
+            || self.source.contains("__btTail")
+            || block.statements.iter().any(|statement| {
+                matches!(statement,
+                Statement::VariableDeclaration(decl) if matches!(decl.kind, Using | AwaitUsing))
+            })
+        {
+            return;
+        }
+        let Some(Statement::ExpressionStatement(last)) = block.statements.last() else {
+            return;
+        };
+        let Expression::AwaitExpression(wait) = last.expression.get_inner_expression() else {
+            return;
+        };
+        let Expression::CallExpression(sleep) = wait.argument.get_inner_expression() else {
+            return;
+        };
+        let Expression::StaticMemberExpression(method) = &sleep.callee else {
+            return;
+        };
+        let [duration] = sleep.arguments.as_slice() else {
+            return;
+        };
+        if method.property.name != "sleep"
+            || !self.receivers.is_vu(&method.object)
+            || duration.as_expression().is_none()
+        {
+            return;
+        }
+        self.insert(body.span.start as usize, "__btTailBody(__btTail => ".into());
+        self.insert(duration.span().end as usize, ", __btTail".into());
+        self.insert(body.span.end as usize, ")".into());
+    }
+
     fn source_location(&self, span: oxc_span::Span) -> String {
         serde_json::to_string(&[
             "@ts",
@@ -685,6 +736,7 @@ impl<'a> Visit<'a> for Scan<'_> {
                 self.error = Some("Destructuring a VU receiver loses host method context; keep the receiver and call receiver.method(...)".into());
             }
             AstKind::CallExpression(call) => {
+                self.terminal_sleep(call);
                 if let oxc_ast::ast::Expression::ComputedMemberExpression(member) = &call.callee
                     && self.receivers.known_vu(&member.object)
                 {

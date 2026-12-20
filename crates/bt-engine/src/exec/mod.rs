@@ -331,6 +331,10 @@ pub struct User<'p> {
     pub scripts: Option<Rc<RefCell<crate::script::Engine>>>,
     pub id: u64,
     pub iteration: Cell<u64>,
+    /// A closed slot creates a fresh user for every iteration.
+    pub(crate) fresh_iteration: bool,
+    /// The slot must finish this wait after dropping the completed script.
+    pub(crate) terminal_wait: Cell<Option<tokio::time::Instant>>,
     /// A data file with `onEnd: "stopUser"` ran out for this user.
     pub data_ended: Cell<bool>,
     pub verbose: bool,
@@ -436,6 +440,8 @@ impl<'p> User<'p> {
             numbered: RefCell::new(std::collections::HashMap::new()),
             id,
             iteration: Cell::new(0),
+            fresh_iteration: false,
+            terminal_wait: Cell::new(None),
             data_ended: Cell::new(false),
             verbose,
             script: (!program.scripts.is_empty()).then(Box::default),

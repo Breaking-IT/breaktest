@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
+import { applyObservedTimings, dashboardRequests, latestRequestValues, stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs, refineComparisonRun } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -165,14 +165,41 @@ test("browser actions have a separate chart and leave request totals alone", () 
   assert.ok(!view.charts.some(c => c.key.startsWith("custom-")));
 });
 
-test("custom timings have their own series even with the same request name", () => {
-  const first = tick(1, 1, 10);
-  first.rows.push({kind:"custom", name:"Cart", count:2, avgMs:42, maxMs:50, errors:0});
-  const {charts} = runSeries([first]);
-  assert.deepEqual(charts[1].series.map(s => s.values), [[1], [10]]);
-  assert.deepEqual(charts.find(c => c.title === "Custom sample response time")?.series[0].values, [42]);
-  assert.deepEqual(charts.find(c => c.title === "Custom samples per second")?.series,
-    [{name:"Cart", unit:"samples/s", avg:2, values:[2]}]);
+test("matching HTTP and custom timings share a weighted request line and preserve both raw series", () => {
+  const first = tick(1, 1, 12);
+  first.rows.push({kind:"custom", name:"Cart", count:2, avgMs:42, maxMs:50, errors:1});
+  const view = runSeries([first]);
+  assert.deepEqual(view.charts[1].series.map(s => s.values), [[3], [32]]);
+  assert.deepEqual(view.charts[2].series.map(s => [s.name, s.values, s.max]), [["Cart", [32], 50]]);
+  assert.deepEqual(view.charts[3].series.map(s => [s.name, s.values]), [["Cart", [3]]]);
+  assert.equal(view.charts[0].series[1].values[0], 1);
+  assert.deepEqual(latestRequestValues([first]), {rate:3,avgMs:32});
+  assert.equal(dashboardRequests([first]), 3);
+  assert.ok(!view.charts.some(c => c.key.startsWith("custom-")));
+  const series = timeSeries(view, "custom", "Cart")!;
+  assert.equal(series, timeSeries(view, "request", "Cart"));
+  applyObservedTimings(view, [["custom","Cart",[[.1,34],[.6,50]]],["request","Cart",[[.2,12]]]]);
+  assert.deepEqual(series.times,[.1,.2,.6]);
+  assert.deepEqual(series.values,[34,12,50]);
+});
+
+test("custom-only runs contribute to live, saved and comparison charts, including zero durations", () => {
+  const first = tick(2, 0, 0);
+  first.rows = [
+    {kind:"custom",name:"Decode",count:3,avgMs:40,maxMs:50,errors:0},
+    {kind:"custom",name:"Event",count:1,avgMs:0,maxMs:0,errors:0},
+    {kind:"transaction",name:"Checkout",count:1,avgMs:700,maxMs:700,errors:0},
+  ];
+  const run = savedRun([first]);
+  run.summary.rows = first.rows.map(r => ({...r,perSecond:r.count/2,p50Ms:null,p95Ms:null,p99Ms:null,reasons:{}}));
+  assert.equal(dashboardRequests(run.ticks, run.summary), 4);
+  assert.deepEqual(latestRequestValues(run.ticks), {rate:2,avgMs:30});
+  const view = runSeries(run.ticks, 2, "milliseconds", 0, 2, {alreadyBucketed:true});
+  assert.equal(view.averageMs, 30);
+  assert.deepEqual(view.charts[3].series.map(s => [s.name,s.avg]), [["Decode",1.5],["Event",.5]]);
+  const compared = comparisonGraphs([run,savedRun([tick(2,2,10)])]);
+  assert.deepEqual(compared.charts.find(c=>c.title==="Requests per second")?.series.map(s=>s.values),[[2],[1]]);
+  assert.deepEqual(compared.charts.find(c=>c.title==="Average response time")?.series.map(s=>s.values),[[30],[10]]);
 });
 
 const savedRun = (ticks: Tick[], intervalSeconds = 1, startMs = 0): RunDetail => ({
@@ -266,6 +293,26 @@ test("a DB backfill preserves live precision and repeated samples without counti
   const {mergeScatterSamples} = await import("../src/lib/live-chart.ts");
   assert.deepEqual(mergeScatterSamples([[1,9000,true],[2,10000,true],[2,10000,true],[2,10000,false]], [[2,10980,true],[3,2000,true]]),
     [[1,9000,true],[2,10000,true],[2,10000,false],[2,10980,true],[3,2000,true]]);
+});
+
+test("the live scatter rolls past a full DB snapshot and keeps the newest 250k", async () => {
+  const {LiveScatter, scatterLimit} = await import("../src/lib/live-chart.ts");
+  assert.equal(scatterLimit, 250_000);
+  const scatter = new LiveScatter();
+  const history = Array.from({length: scatterLimit}, (_,i): [number, number, boolean] => [i, 1000, true]);
+  scatter.snapshot(history);
+  const first = scatter.append([[250001, 3000, true], [250000, 2000, true]]);
+  assert.equal(first.length, scatterLimit);
+  assert.equal(first[0][0], 2);
+  assert.equal(first.at(-1)?.[0], 250001);
+  const refreshed = scatter.snapshot(history);
+  assert.equal(refreshed.length, scatterLimit);
+  assert.equal(refreshed[0][0], 2);
+  assert.equal(refreshed.at(-1)?.[0], 250001);
+  const later = scatter.append([[249999, 1532, true], [1, 2000, false], [250001, 3000, true]]);
+  assert.equal(later.length, scatterLimit);
+  assert.equal(later[0][0], 3);
+  assert.deepEqual(later.slice(-4), [[249999, 1532, true], [250000, 2000, true], [250001, 3000, true], [250001, 3000, true]]);
 });
 
 

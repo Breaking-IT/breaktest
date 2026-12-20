@@ -143,6 +143,7 @@ pub enum Op {
         retry: i32,
     },
     Sleep {
+        terminal: bool,
         tx: i32,
         resolver: Resolver,
         delay: crate::program::Delay,

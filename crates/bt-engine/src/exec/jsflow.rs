@@ -32,6 +32,7 @@ fn flow_error_abort(flow: &JsFlow, ops: &FlowOps, fallback: Option<Abort>) -> Op
 
 enum SingleOp {
     Sleep {
+        terminal: bool,
         resolver: Resolver,
         duration: Duration,
         skipped: bool,
@@ -297,8 +298,16 @@ impl<'p> User<'p> {
         let Some(engine) = self.scripts.clone() else {
             return self.execution_failed("flow", "no script engine", outer);
         };
+        let mut detachable = false;
         if callback.is_none() && self.browser.is_none() {
             let flags = engine.borrow().flow_flags(flow.script);
+            // Only a fresh, single-iteration user without lifecycle work can
+            // release its resources before the final timer expires.
+            detachable = self.fresh_iteration
+                && flow.phase == Phase::Iteration
+                && !flags.has_setup
+                && !flags.has_teardown
+                && !self.verbose;
             match flow.phase {
                 Phase::Teardown if !flags.has_teardown => return Ok(()),
                 Phase::Setup if !flags.has_setup && !flags.has_state && !self.verbose => {
@@ -478,6 +487,7 @@ impl<'p> User<'p> {
                     if let Some(op) = ($slot).take() {
                         match op {
                             SingleOp::Sleep {
+                                terminal: _,
                                 resolver,
                                 duration,
                                 skipped,
@@ -526,6 +536,18 @@ impl<'p> User<'p> {
                 };
             }
             for op in queued {
+                // A background task, socket, HTTP client or retry may own resources
+                // beyond the immediate operation. Keep its original lifetime even
+                // when nothing is currently awaiting I/O.
+                if !matches!(
+                    op,
+                    Op::CustomMetric { .. }
+                        | Op::TxBegin { .. }
+                        | Op::TxEnd { .. }
+                        | Op::Sleep { .. }
+                ) {
+                    detachable = false;
+                }
                 // Paused: the first transaction start or sleep holds, and all after it.
                 if paused
                     && !matches!(op, Op::BrowserWait { .. })
@@ -1055,6 +1077,7 @@ impl<'p> User<'p> {
                         }
                     }
                     Op::Sleep {
+                        terminal,
                         resolver,
                         delay,
                         tx,
@@ -1085,6 +1108,7 @@ impl<'p> User<'p> {
                             );
                         }
                         let op = SingleOp::Sleep {
+                            terminal,
                             resolver,
                             duration,
                             skipped,
@@ -1304,11 +1328,41 @@ impl<'p> User<'p> {
                 {
                     let (resolver, value, abort) = match op {
                         SingleOp::Sleep {
+                            terminal,
                             resolver,
                             duration,
                             skipped,
                             transaction,
                         } => {
+                            if terminal
+                                && detachable
+                                && !skipped
+                                && outer.is_none()
+                                && transaction.is_none()
+                                && txs.iter().all(Option::is_none)
+                            {
+                                // The compiler proved this await ends the root body.
+                                // Settle it now so cleanup can free the script. The slot
+                                // still stays active for the original sleep duration.
+                                let until = tokio::time::Instant::now() + duration;
+                                state = engine.borrow_mut().flow_resume(
+                                    &promise,
+                                    resolver,
+                                    Settle::Undefined,
+                                    &self.script_call(),
+                                    &ops,
+                                );
+                                if matches!(state, FlowState::Done) && ops.ops.borrow().is_empty() {
+                                    self.terminal_wait.set(Some(until));
+                                } else {
+                                    self.pause(
+                                        until
+                                            .saturating_duration_since(tokio::time::Instant::now()),
+                                    )
+                                    .await;
+                                }
+                                continue;
+                            }
                             self.exec_js_sleep(duration, skipped, transaction, outer, resolver)
                                 .await
                         }
