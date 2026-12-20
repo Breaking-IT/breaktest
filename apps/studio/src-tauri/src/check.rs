@@ -441,6 +441,7 @@ mod dependencies {
     /// The workspace crates and `v8` among what a manifest's program depends on (not its
     /// tests or its build script).
     fn dependencies(manifest: &str) -> Vec<String> {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates");
         let mut section = "";
         let mut found = Vec::new();
         for line in manifest.lines().map(str::trim) {
@@ -455,10 +456,9 @@ mod dependencies {
                 .next()
                 .unwrap_or_default()
                 .to_owned();
-            // The DB's bt-ingest codec is a Git dependency, not a local
-            // workspace member. Still reject a direct engine or V8 dependency
-            // regardless of where Cargo obtains it.
-            let local = name.starts_with("bt-") && !line.contains("git =");
+            // External crates such as bt-ingest share our prefix. Walk only
+            // workspace manifests and always flag the engine and V8.
+            let local = name.starts_with("bt-") && crates.join(&name).join("Cargo.toml").is_file();
             if wanted && (local || name == "bt-engine" || name == "v8") {
                 found.push(name);
             }
@@ -470,7 +470,9 @@ mod dependencies {
     fn external_codec_does_not_hide_workspace_or_forbidden_dependencies() {
         let manifest = r#"
 [dependencies]
-bt-ingest = { git = "https://example.test/db" }
+bt-ingest = "=0.1.0"
+bt-external.workspace = true
+bt-other = { git="https://example.test/other" }
 bt-plan.workspace = true
 bt-engine = { git = "https://example.test/engine" }
 [target.'cfg(unix)'.dependencies]

@@ -512,25 +512,29 @@ fn custom_keys(
     Ok(custom)
 }
 
-fn visit_seconds(
+fn visit_request_buckets(
     db: &Embedded,
     id: &str,
     start: i64,
     end: i64,
     series: usize,
+    width: i64,
     mut visit: impl FnMut(i64, &str, Option<&str>, &bt_local_db::RequestTiming),
 ) -> Result<()> {
-    if db.visit_request_seconds(id, start, end, &mut visit)? {
+    // For narrow intervals the typed visitor avoids building JSON rows. At
+    // five seconds and up, let the DB combine seconds before returning them.
+    // Retained SQL snapshots still return individual seconds. The caller
+    // also merges partial buckets that straddle two bounded reads.
+    let batch = (16_384 / series.max(1)).clamp(1, 3600) as i64 * SECOND;
+    if width.min(batch) < 5 * SECOND && db.visit_request_seconds(id, start, end, &mut visit)? {
         return Ok(());
     }
-    // Retained SQL snapshots use the public Enterprise table representation.
     let mut left = start;
-    let batch = (16_384 / series.max(1)).clamp(1, 3600) as i64 * SECOND;
     while left < end {
         let right = left.saturating_add(batch).min(end);
         let answer = db.admin(
             &format!("/runs/{id}/query"),
-            &json!({"table":"requests_aggregated_1s","start_us":left,"end_us":right}),
+            &json!({"table":"requests_aggregated_1s","start_us":left,"end_us":right,"bucket_us":width}),
         )?;
         for row in rows(&answer)? {
             let stats = bt_local_db::RequestTiming {
@@ -572,7 +576,7 @@ fn window_stats(
     if metadata["rawCleared"] == true || !Embedded::has_request_blocks(bundle)? {
         let mut groups = BTreeMap::<Series, Measures>::new();
         let first = start.div_euclid(SECOND) * SECOND;
-        visit_seconds(db, id, first, end, 1, |_, name, parent, s| {
+        visit_request_buckets(db, id, first, end, 1, SECOND, |_, name, parent, s| {
             let key = (name.to_owned(), parent.map(str::to_owned));
             let kind = if custom.contains(&key) {
                 "custom"
@@ -705,12 +709,13 @@ fn chart_ticks(
             },
         )?;
     } else {
-        visit_seconds(
+        visit_request_buckets(
             db,
             id,
             first_second,
             w.end,
             request_series,
+            w.width,
             |time, name, parent, stats| {
                 let key = (name.to_owned(), parent.map(str::to_owned));
                 if !custom.contains(&key) {
@@ -1136,8 +1141,7 @@ mod tests {
         assert_eq!((few.points.len(), few.total), (100_000, 100_000));
     }
 
-    #[test]
-    fn a_saved_run_has_every_sample_of_a_request_and_a_transaction_over_the_whole_run() {
+    fn ten_minute_run() -> (tempfile::TempDir, crate::Run, std::time::SystemTime) {
         use std::time::{Duration, SystemTime};
         let tmp = tempfile::tempdir().unwrap();
         let mut config = bt_writer_db::Config {
@@ -1153,7 +1157,6 @@ mod tests {
         };
         let run =
             super::super::Run::start(tmp.path().into(), "load", "Run", "", &mut config).unwrap();
-        let id = run.id().to_owned();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let writer = bt_writer_db::Writer::start(config.clone(), 1, stop).unwrap();
         let mut rows = bt_writer_db::Rows::new(&config);
@@ -1204,7 +1207,62 @@ mod tests {
         };
         writer.sender().send(message).unwrap();
         writer.finish().unwrap();
-        drop(config);
+        (tmp, run, start)
+    }
+
+    fn seal(run: crate::Run) {
+        let outcome = crate::Outcome {
+            fields: vec![],
+            delivered: Ok(()),
+            failed: false,
+            thresholds_failed: false,
+        };
+        run.finish(&Ok(outcome), false).unwrap();
+    }
+
+    #[test]
+    fn wide_chart_buckets_match_request_seconds_across_partial_reads() {
+        let (tmp, run, start) = ten_minute_run();
+        let id = run.id().to_owned();
+        seal(run);
+        let db = crate::stores::sealed(tmp.path(), &id).unwrap();
+        let origin = bt_writer_db::pg_micros(start);
+        let window = Window {
+            origin,
+            end: origin + 600 * SECOND,
+            width: 15 * SECOND,
+        };
+        let custom = BTreeSet::from([("Timing".to_string(), Some("Call".to_string()))]);
+        let chart =
+            |series| chart_ticks(&db, &id, &window, origin, &custom, series, false).unwrap();
+        // Force 64-second reads that split 15-second buckets. Compare every
+        // tick with the typed one-second visitor used for smaller batches.
+        let wide = chart(256);
+        let seconds = chart(4096);
+        assert_eq!(wide.ticks, seconds.ticks);
+        assert_eq!((wide.http, wide.failures), (1000, 10));
+        let mut rows = 0;
+        visit_request_buckets(
+            &db,
+            &id,
+            origin / SECOND * SECOND,
+            window.end,
+            256,
+            window.width,
+            |time, _, _, _| {
+                assert_eq!(time % window.width, 0);
+                rows += 1;
+            },
+        )
+        .unwrap();
+        assert!(rows > 0 && rows < 60, "expected grouped rows, got {rows}");
+    }
+
+    #[test]
+    fn a_saved_run_has_every_sample_of_a_request_and_a_transaction_over_the_whole_run() {
+        use std::time::{Duration, SystemTime};
+        let (tmp, run, start) = ten_minute_run();
+        let id = run.id().to_owned();
         // Studio queries the live writer before sealing. Only the beginning of
         // this synthetic ten-minute series has reached wall-clock time.
         let live_points = |kind: &str, name: &str| {
@@ -1226,13 +1284,7 @@ mod tests {
         assert_eq!(live_points("request", "Timing"), timing);
         let live = live_points("request", "Invite");
         assert!(!live.is_empty());
-        let outcome = super::super::Outcome {
-            fields: vec![],
-            delivered: Ok(()),
-            failed: false,
-            thresholds_failed: false,
-        };
-        run.finish(&Ok(outcome), false).unwrap();
+        seal(run);
         let read = |kind: &str, name: &str, parent: Option<&str>| {
             let series = (kind.into(), name.into(), parent.map(Into::into));
             super::super::scatter(tmp.path(), &id, &series, None).unwrap()
