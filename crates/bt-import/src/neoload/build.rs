@@ -217,7 +217,7 @@ pub(super) fn body_file(n: &N) -> String {
 }
 
 /// A request's label: its path with `${x}` as `{x}`, so a variable does not run in a name.
-fn label(path: &str) -> String {
+pub(super) fn label(path: &str) -> String {
     use std::sync::LazyLock;
     static VARIABLE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"\$\{([^}]*)\}").expect("pattern"));
@@ -1999,6 +1999,7 @@ pub(super) fn jmx(
     options: &Options,
     notes: &mut Vec<Note>,
     files: &mut Vec<(String, Vec<u8>)>,
+    progress: crate::ImportProgress<'_>,
 ) -> Result<String, Error> {
     let users = p.users(&options.user_paths)?;
     let mut doc = base(options);
@@ -2125,7 +2126,9 @@ pub(super) fn jmx(
         );
     }
     let mut replacements = BTreeMap::new();
-    for vu in users {
+    let total = users.len();
+    progress.count("Converting User Paths", 0, total);
+    for (index, vu) in users.into_iter().enumerate() {
         let actions = p.all_actions(vu)?;
         for n in &actions {
             if n.tag == "loop-action" {
@@ -2241,7 +2244,9 @@ pub(super) fn jmx(
             ctx.note(notes, n, "the end container runs when a user stops; the flow has no such place, so it is not converted");
         }
         pair(tree, group, kids);
+        progress.count("Converting User Paths", index + 1, total);
     }
+    progress.stage("Resolving variables and shared actions");
     doc.replace(&replacements);
     // What NeoLoad computes at each use, computed where it is used.
     doc.replace(&inline);

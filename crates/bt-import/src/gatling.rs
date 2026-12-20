@@ -492,6 +492,14 @@ fn method<'a>(calls: &'a [Call<'a>]) -> Option<&'a Call<'a>> {
 
 /// Read a project without executing or compiling any of its sources.
 pub fn read(root: &Path) -> Result<Imported, Error> {
+    read_with_progress(root, crate::ImportProgress::SILENT)
+}
+
+pub(crate) fn read_with_progress(
+    root: &Path,
+    progress: crate::ImportProgress<'_>,
+) -> Result<Imported, Error> {
+    progress.stage("Finding Gatling source files");
     let mut paths = vec![];
     discover(root, &mut paths).map_err(|e| format!("{}: {e}", root.display()))?;
     paths.sort();
@@ -504,6 +512,7 @@ pub fn read(root: &Path) -> Result<Imported, Error> {
         ..Default::default()
     };
     for (file, path) in paths.iter().enumerate() {
+        progress.count("Checking Gatling files", file, paths.len());
         if matches!(
             path.extension().and_then(|e| e.to_str()),
             Some("csv" | "tsv")
@@ -521,6 +530,8 @@ pub fn read(root: &Path) -> Result<Imported, Error> {
             ),
         }
     }
+    progress.count("Checking Gatling files", paths.len(), paths.len());
+    progress.stage("Indexing Gatling sources");
     let mut index = Index::default();
     for tokens in &trees {
         index.scan(tokens)
@@ -571,7 +582,10 @@ pub fn read(root: &Path) -> Result<Imported, Error> {
     }
     let mut flows = HashMap::new();
     let mut labels = HashSet::new();
-    for scenario in std::mem::take(&mut b.index.scenarios) {
+    let scenarios = std::mem::take(&mut b.index.scenarios);
+    let total = scenarios.len();
+    progress.count("Converting Gatling scenarios", 0, total);
+    for (i, scenario) in scenarios.into_iter().enumerate() {
         let mut name = b.value(&scenario[1].children).unwrap_or_else(|| {
             b.note(&scenario[0], "Restore dynamic scenario name");
             "Scenario".into()
@@ -592,7 +606,9 @@ pub fn read(root: &Path) -> Result<Imported, Error> {
             );
         }
         flows.insert(scenario[0].id(), b.flow(&name, steps));
+        progress.count("Converting Gatling scenarios", i + 1, total);
     }
+    progress.stage("Building workloads");
     b.tests(&flows);
     for expr in std::mem::take(&mut b.index.requests) {
         if !b.seen.contains(&expr[0].id()) {

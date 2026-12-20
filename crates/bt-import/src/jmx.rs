@@ -95,7 +95,7 @@ pub struct Source {
     pub recording_warnings: Vec<String>,
     /// The plan is correlated already (a NeoLoad project): its recordings are kept for the
     /// requests that have one, without proposing correlations from them or keeping the others.
-    pub correlated: bool,
+    pub from_neoload: bool,
 }
 
 /// A recorded response.
@@ -158,6 +158,7 @@ fn recordings<R: std::io::Read + std::io::Seek>(
     zip: &mut zip::ZipArchive<R>,
     plan: &Element,
     archive_manifests: &[String],
+    progress: crate::ImportProgress<'_>,
 ) -> ArchiveRecordings {
     let mut refs = RecordingRefs::default();
     refs.collect(plan, false);
@@ -166,7 +167,9 @@ fn recordings<R: std::io::Read + std::io::Seek>(
         manifests.extend(archive_manifests.iter().map(String::as_str));
     }
     let mut captures = ArchiveRecordings::default();
-    for manifest in manifests {
+    let total = manifests.len();
+    for (i, manifest) in manifests.into_iter().enumerate() {
+        progress.count("Reading recording manifests", i, total);
         let linked = refs.manifests.contains(manifest);
         if !(manifest.starts_with("recordings/manifests/") && manifest.ends_with(".json")) {
             captures
@@ -278,23 +281,39 @@ fn recordings<R: std::io::Read + std::io::Seek>(
             captures.history.push(entry);
         }
     }
+    progress.count("Reading recording manifests", total, total);
     captures
 }
 
 pub fn read(path: &std::path::Path) -> Result<Source, Error> {
+    read_with_progress(path, crate::ImportProgress::SILENT)
+}
+
+pub(crate) fn read_with_progress(
+    path: &std::path::Path,
+    progress: crate::ImportProgress<'_>,
+) -> Result<Source, Error> {
     let bytes = std::fs::read(path).map_err(crate::error::io("cannot read", path))?;
-    read_bytes(&bytes)
+    read_bytes_with_progress(&bytes, progress)
 }
 
 pub fn read_bytes(bytes: &[u8]) -> Result<Source, Error> {
+    read_bytes_with_progress(bytes, crate::ImportProgress::SILENT)
+}
+
+fn read_bytes_with_progress(
+    bytes: &[u8],
+    progress: crate::ImportProgress<'_>,
+) -> Result<Source, Error> {
     if !bytes.starts_with(b"PK") {
+        progress.stage("Parsing JMeter test plan");
         return Ok(Source {
             root: parse(bytes)?,
             archive: Vec::new(),
             recorded: Default::default(),
             history: Vec::new(),
             recording_warnings: Vec::new(),
-            correlated: false,
+            from_neoload: false,
         });
     }
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
@@ -310,7 +329,9 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, Error> {
             manifests.push(name.into_owned());
         }
     }
-    for name in paths {
+    let total = paths.len();
+    progress.count("Reading JMeter archive files", 0, total);
+    for (i, name) in paths.into_iter().enumerate() {
         let mut entry = zip.by_name(&name).map_err(|e| format!("{name}: {e}"))?;
         let mut content = Vec::new();
         entry
@@ -321,6 +342,7 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, Error> {
         } else {
             archive.push((name, content))
         }
+        progress.count("Reading JMeter archive files", i + 1, total);
     }
     let plan = plan.ok_or_else(|| {
         if zip.index_for_name("manifest.json").is_some() {
@@ -329,15 +351,16 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, Error> {
             "the archive has no testplan.jmx".into()
         }
     })?;
+    progress.stage("Parsing JMeter test plan");
     let root = parse(&plan)?;
-    let captures = recordings(&mut zip, &root, &manifests);
+    let captures = recordings(&mut zip, &root, &manifests, progress);
     Ok(Source {
         root,
         archive,
         recorded: captures.active,
         history: captures.history,
         recording_warnings: captures.warnings,
-        correlated: false,
+        from_neoload: false,
     })
 }
 

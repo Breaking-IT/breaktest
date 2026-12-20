@@ -6,17 +6,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// What kind of request an entry is, for its header set: a page navigation, an API call, or a
 /// static asset by type. From `Sec-Fetch-Dest`/`Sec-Fetch-Mode` when recorded, else from the
 /// browser's resource type, the `Accept` header and the file extension.
-fn kind(entry: &Entry) -> &'static str {
-    let header = |name: &str| {
-        entry
-            .headers
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.to_ascii_lowercase())
-            .unwrap_or_default()
-    };
-    let path = entry
-        .url
+pub(crate) fn kind(
+    url: &str,
+    resource_type: &str,
+    header: impl Fn(&str) -> String,
+) -> &'static str {
+    let path = url
         .split(['?', '#'])
         .next()
         .unwrap_or("")
@@ -30,7 +25,7 @@ fn kind(entry: &Entry) -> &'static str {
     match (
         header("sec-fetch-dest").as_str(),
         header("sec-fetch-mode").as_str(),
-        entry.resource_type.as_str(),
+        resource_type,
     ) {
         ("document" | "iframe" | "frame", ..) | ("", "navigate", _) | ("", _, "document") => "page",
         ("empty", ..) | ("", _, "xhr" | "fetch") => "api",
@@ -161,8 +156,37 @@ pub(super) fn header_sets(
         .iter()
         .map(|e| groupable(e, connection, correlated))
         .collect();
+    let kinds: Vec<_> = kept
+        .iter()
+        .map(|entry| {
+            kind(&entry.url, &entry.resource_type, |name| {
+                entry
+                    .headers
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.to_ascii_lowercase())
+                    .unwrap_or_default()
+            })
+        })
+        .collect();
+    let verbs: Vec<_> = kept.iter().map(|entry| entry.method.as_str()).collect();
+    let (sets, chains) = layers(&headers, &kinds, &verbs);
+    (
+        sets,
+        kept.iter()
+            .zip(chains)
+            .map(|(entry, chain)| (entry.index, chain))
+            .collect(),
+    )
+}
+
+pub(crate) fn layers(
+    headers: &[BTreeMap<String, String>],
+    kinds: &[&str],
+    verbs: &[&str],
+) -> (Vec<Set>, Vec<Vec<usize>>) {
     let mut sets: Vec<Set> = Vec::new();
-    let mut chains: Vec<Vec<usize>> = vec![Vec::new(); kept.len()];
+    let mut chains: Vec<Vec<usize>> = vec![Vec::new(); headers.len()];
     let add = |sets: &mut Vec<Set>,
                chains: &mut Vec<Vec<usize>>,
                name: String,
@@ -178,9 +202,9 @@ pub(super) fn header_sets(
             .for_each(|&user| chains[user].push(sets.len() - 1));
         sets.len() - 1
     };
-    let mut users: Vec<usize> = (0..kept.len()).collect();
+    let mut users: Vec<usize> = (0..headers.len()).collect();
     let mut skip = BTreeSet::new();
-    if let Some((base, based)) = shared(&users, &headers, &skip, true) {
+    if let Some((base, based)) = shared(&users, headers, &skip, true) {
         skip.extend(base.iter().map(|(name, _)| name.clone()));
         add(
             &mut sets,
@@ -193,17 +217,17 @@ pub(super) fn header_sets(
     }
     // The page a request comes from is a set of its own (below), not part of its kind.
     skip.insert("referer".to_owned());
-    let mut kinds: Vec<&str> = users.iter().map(|&user| kind(kept[user])).collect();
-    kinds.dedup();
+    let mut distinct: Vec<&str> = users.iter().map(|&user| kinds[user]).collect();
+    distinct.dedup();
     let mut seen = BTreeSet::new();
-    kinds.retain(|kind| seen.insert(*kind));
-    for name in kinds {
+    distinct.retain(|kind| seen.insert(*kind));
+    for name in distinct {
         let of_kind: Vec<usize> = users
             .iter()
             .copied()
-            .filter(|&user| kind(kept[user]) == name)
+            .filter(|&user| kinds[user] == name)
             .collect();
-        let Some((set, of_kind)) = shared(&of_kind, &headers, &skip, false) else {
+        let Some((set, of_kind)) = shared(&of_kind, headers, &skip, false) else {
             continue;
         };
         let mut skip = skip.clone();
@@ -218,7 +242,7 @@ pub(super) fn header_sets(
         // Requests of this kind that send a body, by method: what they send more.
         let mut methods: Vec<&str> = of_kind
             .iter()
-            .map(|&user| kept[user].method.as_str())
+            .map(|&user| verbs[user])
             .filter(|m| !matches!(*m, "GET" | "HEAD" | "OPTIONS"))
             .collect();
         methods.sort();
@@ -227,9 +251,9 @@ pub(super) fn header_sets(
             let senders: Vec<usize> = of_kind
                 .iter()
                 .copied()
-                .filter(|&user| kept[user].method == method)
+                .filter(|&user| verbs[user] == method)
                 .collect();
-            if let Some((set, senders)) = shared(&senders, &headers, &skip, false) {
+            if let Some((set, senders)) = shared(&senders, headers, &skip, false) {
                 add(
                     &mut sets,
                     &mut chains,
@@ -263,13 +287,7 @@ pub(super) fn header_sets(
         );
         users.iter().for_each(|&user| chains[user].insert(0, at));
     }
-    (
-        sets,
-        kept.iter()
-            .zip(chains)
-            .map(|(entry, chain)| (entry.index, chain))
-            .collect(),
-    )
+    (sets, chains)
 }
 
 /// A page by its address, for a set name: the last two segments of its path, `home` for `/`.

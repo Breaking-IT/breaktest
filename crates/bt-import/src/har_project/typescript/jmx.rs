@@ -1,6 +1,6 @@
 //! Merge the generated JMX flows, profiles and workloads into a TypeScript project.
 
-use super::{add_profile, write_all};
+use super::add_profile;
 use crate::Error;
 use crate::Report;
 use bt_codegen::config::{Config, Edits, Member, Object};
@@ -79,6 +79,15 @@ pub fn import_typescript_into_with_traces(
     manifest: &Path,
     ask: crate::TracePrompt,
 ) -> Result<(PathBuf, Report), Error> {
+    import_typescript_into_with_progress(source, manifest, ask, crate::ImportProgress::SILENT)
+}
+
+pub fn import_typescript_into_with_progress(
+    source: &Path,
+    manifest: &Path,
+    ask: crate::TracePrompt,
+    progress: crate::ImportProgress<'_>,
+) -> Result<(PathBuf, Report), Error> {
     let config_path = manifest
         .canonicalize()
         .map_err(|e| format!("cannot open {}: {e}", manifest.display()))?;
@@ -88,7 +97,13 @@ pub fn import_typescript_into_with_traces(
     let tests = target.tests.as_ref().map_err(Clone::clone)?;
     let profiles = target.profiles.as_ref().map_err(Clone::clone)?;
     // A subsequent import into the same manifest must get a fresh set of recording ids.
-    let mut imported = crate::read_project(source, &original, &crate::neoload::Options::default())?;
+    let mut imported = crate::read_project(
+        source,
+        &original,
+        &crate::neoload::Options::default(),
+        progress,
+    )?;
+    progress.stage("Generating TypeScript");
     let stem = source
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -255,10 +270,12 @@ pub fn import_typescript_into_with_traces(
             writes.push((root.join(relative), bytes));
         }
     }
+    progress.stage("Checking project file paths");
     for (path, _) in &writes {
         keep_within(root, path)?;
     }
-    let written = write_all(&writes)?;
+    let written = crate::har_project::write_with_progress(&writes, progress)?;
+    progress.stage("Validating the updated project");
     let finish = (|| {
         let buffers = bt_plan::load::Buffers::from([(config_path.clone(), updated)]);
         bt_plan::typescript::prepare_buffers(&config_path, buffers).map_err(|issues| {

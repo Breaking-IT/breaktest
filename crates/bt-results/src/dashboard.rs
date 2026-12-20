@@ -12,6 +12,8 @@ const PG_EPOCH_MS: i64 = 946_684_800_000;
 type Series = (&'static str, String, Option<String>);
 
 struct Window {
+    imported_metrics: bool,
+    include_failed: bool,
     origin: i64,
     end: i64,
     width: i64,
@@ -39,7 +41,13 @@ impl Window {
         // bounded chart data, independently of the number of physical samples.
         let target = (48_000 / series.max(1)).clamp(1, 3600) as i64;
         let width = (((end - origin - 1) / (target * SECOND)) + 1) * SECOND;
-        Ok(Self { origin, end, width })
+        Ok(Self {
+            origin,
+            end,
+            width,
+            include_failed: native::include_failed(metadata),
+            imported_metrics: metadata["neoLoadMetrics"] == true,
+        })
     }
     fn range(&self, [from, to]: [f64; 2]) -> Result<(i64, i64)> {
         if !from.is_finite() || !to.is_finite() || to <= from {
@@ -275,7 +283,7 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
             &super::archive::bundle_dir(root, id),
         );
     }
-    let detail = native::statistics(&db, id)?;
+    let detail = native::statistics(&db, id, &metadata)?;
     let requests = detail["requests"].as_array().ok_or("missing requests")?;
     let transactions = detail["transactions"]
         .as_array()
@@ -299,6 +307,7 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
     let elapsed = metadata["seconds"]
         .as_f64()
         .unwrap_or((w.end - w.origin) as f64 / SECOND as f64);
+    let rate_seconds = metadata["neoLoadRateSeconds"].as_f64().filter(|s| *s > 0.);
     let mut summary_rows = Vec::new();
     for (rows, is_tx) in [(requests, false), (transactions, true)] {
         for r in rows {
@@ -307,12 +316,15 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
                 r["parent"].as_str().map(str::to_owned),
             );
             summary_rows.push(json!({"kind":if is_tx{"transaction"}else{kind(&key)},"name":key.0,"parent":key.1,"count":r["count"],"errors":r["errors"],
-                "avgMs":r["avg"],"minMs":r["min"],"maxMs":r["max"],"p50Ms":r["p50"],"p95Ms":r["p95"],"p99Ms":r["p99"],"perSecond":r["count"].as_f64().unwrap_or(0.)/elapsed.max(0.001),"reasons":{}}));
+                "avgMs":r["avg"],"minMs":r["min"],"maxMs":r["max"],"p50Ms":r["p50"],"p95Ms":r["p95"],"p99Ms":r["p99"],"perSecond":r["count"].as_f64().unwrap_or(0.)/rate_seconds.unwrap_or(elapsed).max(0.001),"reasons":{}}));
         }
     }
     let errors = latest_errors(&db, id, w.origin / 1000 * 1000, w.end, &[])?;
     let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
         "summary":{"type":"summary","metricsPrecision":metadata["metricsPrecision"],"thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
+    if let Some(seconds) = rate_seconds {
+        dashboard["summary"]["rateSeconds"] = json!(seconds);
+    }
     if let Ok(hardware) = db.admin(
         &format!("/runs/{id}/query"),
         &json!({"table":"generator_hardware"}),
@@ -331,7 +343,10 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
 }
 fn stored_error_type(code: &str, reason: &str) -> String {
     match code {
-        "Read timeout" | "Connection timeout" => code.to_owned(),
+        "Read timeout" | "Connection timeout" | "NeoLoad transaction" | "NeoLoad metric" => {
+            code.to_owned()
+        }
+        c if c.starts_with("NL-") => c.to_owned(),
         _ => bt_sink::error_type(code.parse().unwrap_or(0), code == "CUSTOM", reason),
     }
 }
@@ -448,6 +463,7 @@ fn error_row(r: &Value) -> Value {
         });
     }
     let code = r[6].as_str().unwrap_or_default();
+    let transaction_error = code == "NeoLoad transaction";
     let status = code.parse::<u16>().unwrap_or(0);
     let reason = Some(message)
         .filter(|s| !s.is_empty())
@@ -458,9 +474,9 @@ fn error_row(r: &Value) -> Value {
         .or_else(|| request.split_once("\n\n"))
         .unwrap_or((request, ""));
     json!({
-        "type": "sample", "kind": "request", "ok": false,
+        "type": "sample", "kind": if transaction_error {"transaction"} else if code=="NeoLoad metric" {"custom"} else {"request"}, "ok": false,
         "endMs": r[0].as_i64().unwrap_or(0) / 1000 + PG_EPOCH_MS,
-        "transaction": r[4], "name": r[5], "ms": r[7], "connectMs": r[8], "url": r[9],
+        "transaction": if transaction_error {&Value::Null}else{&r[4]}, "name": if transaction_error {&r[4]}else{&r[5]}, "ms": r[7], "connectMs": r[8], "url": r[9],
         "status": status, "errorType": stored_error_type(code, message),
         "error": reason,
         "sent": null, "received": null, "requestHeaders": headers, "requestBody": body,
@@ -596,7 +612,12 @@ fn window_stats(
             result.push(row);
         }
     }
-    for row in db.window_histograms(id, start, end)? {
+    let histograms = if native::include_failed(metadata) {
+        native::inclusive_histograms(db, id, start, end)?
+    } else {
+        db.window_histograms(id, start, end)?
+    };
+    for row in histograms {
         let transaction = row["transaction"].as_str().map(str::to_owned);
         let sampler = row["sampler"].as_str().map(str::to_owned);
         // A sampler row is a request or custom sample under its transaction, if any.
@@ -681,7 +702,7 @@ fn chart_ticks(
     let raw_latency = w.width < SECOND && w.end - from <= 5 * SECOND;
     let mut observed = Observations::new();
     let first_second = from.div_euclid(SECOND) * SECOND;
-    if w.width < SECOND {
+    if w.width < SECOND || w.include_failed {
         db.visit_raw_timings(
             id,
             start,
@@ -817,11 +838,15 @@ fn chart_ticks(
             "runtime_metrics",
             left,
             right,
-            json!({
-                "columns":["time","metric_name","metric_value"], "filters":{"runtime":["breaktest","breaktest-rs"],
-                "metric_name":["generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes",
-                    "browser_cpu_percent","browser_pss_bytes","browser_footprint_bytes","browser_rss_bytes","browser_processes"]}
-            }),
+            if w.imported_metrics {
+                json!({"columns":["time","metric_name","metric_value"],"filters":{"runtime":["breaktest"]}})
+            } else {
+                json!({
+                    "columns":["time","metric_name","metric_value"], "filters":{"runtime":["breaktest","breaktest-rs"],
+                    "metric_name":["generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes",
+                        "browser_cpu_percent","browser_pss_bytes","browser_footprint_bytes","browser_rss_bytes","browser_processes"]}
+                })
+            },
         )?;
         for row in rows(&metrics)? {
             if let (Some(time), Some(name), Some(value)) =
@@ -997,6 +1022,8 @@ mod tests {
         )
         .unwrap();
         let window = Window {
+            imported_metrics: false,
+            include_failed: false,
             origin: 0,
             end: SECOND,
             width: SECOND,
@@ -1228,6 +1255,8 @@ mod tests {
         let db = crate::stores::sealed(tmp.path(), &id).unwrap();
         let origin = bt_writer_db::pg_micros(start);
         let window = Window {
+            imported_metrics: false,
+            include_failed: false,
             origin,
             end: origin + 600 * SECOND,
             width: 15 * SECOND,

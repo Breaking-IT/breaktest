@@ -292,6 +292,15 @@ impl Rows {
             int32(out, millis(row.latency));
             int32(out, self.precision.elapsed_ms(row.elapsed));
         }
+        self.diagnostic_at(time, row, error);
+    }
+
+    /// Attach a stored failure without adding a request to the throughput series.
+    pub fn diagnostic(&mut self, row: &RequestRow, detail: &ErrorDetail) {
+        self.diagnostic_at(self.precision.time(row.end), row, Some(detail));
+    }
+
+    fn diagnostic_at(&mut self, time: i64, row: &RequestRow, error: Option<&ErrorDetail>) {
         let Some(error) = error.filter(|_| self.error_details) else {
             return;
         };
@@ -554,7 +563,7 @@ fn uuid_v7(pg_us: i64) -> [u8; 16] {
 pub enum Message {
     Resource {
         at: SystemTime,
-        name: &'static str,
+        name: std::borrow::Cow<'static, str>,
         value: f64,
         unit: &'static str,
     },
@@ -1104,7 +1113,8 @@ impl Message {
                         + chunk.errors.capacity()
                         + chunk.screenshots.capacity()
                 }
-                Message::Users { .. } | Message::Resource { .. } => 0,
+                Message::Users { .. } => 0,
+                Message::Resource { name, .. } => name.len(),
             }
     }
 }
@@ -1163,7 +1173,15 @@ impl Writer {
         precision: TimestampPrecision,
         backdated_samples: bool,
     ) -> Result<Writer, String> {
-        Self::open(config, workers, stop, precision, backdated_samples, false)
+        Self::open(
+            config,
+            workers,
+            stop,
+            precision,
+            backdated_samples,
+            false,
+            None,
+        )
     }
     /// Use the transport advertised by all sources. Pair with Writer::worker_rows.
     pub fn negotiated(
@@ -1173,7 +1191,27 @@ impl Writer {
         precision: TimestampPrecision,
         backdated_samples: bool,
     ) -> Result<Writer, String> {
-        Self::open(config, workers, stop, precision, backdated_samples, true)
+        Self::open(
+            config,
+            workers,
+            stop,
+            precision,
+            backdated_samples,
+            true,
+            None,
+        )
+    }
+    /// Replay a completed run without recording this machine's live resource usage.
+    pub fn historical(config: Config, end: SystemTime) -> Result<Self, String> {
+        Self::open(
+            config,
+            1,
+            Arc::default(),
+            TimestampPrecision::default(),
+            true,
+            true,
+            Some(end),
+        )
     }
     pub fn uses_native(&self) -> bool {
         self.native
@@ -1192,6 +1230,7 @@ impl Writer {
         precision: TimestampPrecision,
         backdated_samples: bool,
         negotiate: bool,
+        historical_end: Option<SystemTime>,
     ) -> Result<Writer, String> {
         let state = Arc::new(State::new(
             stop,
@@ -1241,6 +1280,7 @@ impl Writer {
                     workers,
                     &state,
                     backdated_samples,
+                    historical_end,
                     native.then(|| native::Parallelism::new(lanes_count, fixed)),
                 );
                 if let Err(message) = &result {
@@ -1369,7 +1409,7 @@ impl RunSink for Started {
     fn resource(&self, at: SystemTime, name: &'static str, value: f64, unit: &'static str) {
         let _ = self.writer.sender.send(Message::Resource {
             at,
-            name,
+            name: name.into(),
             value,
             unit,
         });
@@ -1463,6 +1503,7 @@ fn pump(
     workers: usize,
     state: &State,
     backdated_samples: bool,
+    historical_end: Option<SystemTime>,
     parallelism: Option<native::Parallelism>,
 ) -> Result<Totals, String> {
     if let Some(reason) = state.failure.lock().unwrap().clone() {
@@ -1551,7 +1592,7 @@ fn pump(
                         &mut runtime,
                         &config,
                         time,
-                        name,
+                        &name,
                         value,
                         unit,
                     );
@@ -1617,7 +1658,7 @@ fn pump(
                 .collect();
             let drained = !open || running.is_empty();
             let handover = if drained {
-                Some(precision.time(SystemTime::now()))
+                Some(precision.time(historical_end.unwrap_or_else(SystemTime::now)))
             } else {
                 running.into_iter().min().flatten()
             };
@@ -1628,7 +1669,10 @@ fn pump(
                 _ => worker_time,
             });
             let watermark = handover.filter(|_| drained || !backdated_samples);
-            if last_runtime_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
+            if historical_end.is_none()
+                && last_runtime_sample
+                    .is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1))
+            {
                 let time = precision.time(SystemTime::now()).max(promised_watermark);
                 runtime_metrics(pending.as_mut(), &mut runtime, &config, time);
                 last_runtime_sample = Some(Instant::now());
@@ -2077,7 +2121,7 @@ mod tests {
         sender.send(users()).unwrap();
         assert!(sender.send(users()).is_err());
         assert!(stop.load(Ordering::Relaxed));
-        assert!(pump(&mut [], receiver, 0, &state, false, None).is_err());
+        assert!(pump(&mut [], receiver, 0, &state, false, None, None).is_err());
     }
 
     #[test]

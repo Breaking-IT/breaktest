@@ -1735,3 +1735,38 @@ fn swagger_with_a_host_inherits_the_retrieval_scheme() {
         Some("http://service.example:8080")
     );
 }
+
+#[test]
+fn pasted_json_creates_or_extends_a_project_without_a_source_file() {
+    use bt_import::openapi::project::import_pasted;
+    let dir = bt_test_support::TestDir::new("openapi-pasted");
+    let ask = bt_import::Traceparent::default;
+    assert!(import_pasted("{", None, Some(&dir), ask).is_err());
+    assert!(!dir.join("openapi-plan").exists());
+    let updates = std::cell::RefCell::new(Vec::new());
+    let first = bt_import::openapi::project::import_pasted_with_progress(
+        &shop().to_string(),
+        None,
+        Some(&dir),
+        ask,
+        bt_import::ImportProgress(&|stage, done, total| {
+            updates.borrow_mut().push((stage, done, total))
+        }),
+    )
+    .unwrap();
+    let total = first.modules.len();
+    assert!(
+        updates
+            .borrow()
+            .contains(&("Generating OpenAPI modules", total, total))
+    );
+    assert!(first.functions > 0);
+    let initial = fs::read_to_string(&first.config).unwrap();
+    assert!(import_pasted("{}", Some(&first.config), None, ask).is_err());
+    assert_eq!(fs::read_to_string(&first.config).unwrap(), initial);
+    let swagger = json!({"swagger":"2.0","paths":{"/health":{"get":{"operationId":"health"}}}});
+    let second = import_pasted(&swagger.to_string(), Some(&first.config), None, ask).unwrap();
+    assert_ne!(first.folder, second.folder);
+    assert_eq!(second.functions, 1);
+    bt_plan::typescript::prepare(&first.config).unwrap();
+}

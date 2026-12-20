@@ -36,3 +36,21 @@ test('removing the starter example leaves no blank lines behind', async () => {
   assert.doesNotMatch(after[''], /\n[ \t]*\n[ \t]*[}\]]/, after['']);
   assert.match(after[''], /profiles: \{\n {4}\},\n {4}tests: \{\n {4}\},/, after['']);
 });
+
+test("removing the starter commits the manifest before deleting main and keeps the imported test", async () => {
+  const {planFlowDeletion, prepareModuleRemoval} = await import('../src/lib/project-entities.ts');
+  const config = newTypeScriptProject("Shop")
+    .replace("export default", 'import { shop } from "./flows/shop";\nexport default')
+    .replace("tests: {", "tests: { checkout: { flows: [{ flow: shop }] },");
+  const sources = {"": config, [STARTER_FLOW_FILE]: starterFlow};
+  const [flow] = starterLeftovers(sources, outline(sources));
+  const {patches} = planFlowDeletion(sources, flow);
+  const [manifest, deletion] = prepareModuleRemoval([...patches].reverse(), config);
+  assert.equal(manifest.file, "");
+  assert.equal(manifest.persist, true);
+  assert.doesNotMatch(manifest.after!, /flows\/main|smoke:/);
+  assert.match(manifest.after!, /checkout:/);
+  assert.equal(deletion.file, STARTER_FLOW_FILE);
+  assert.equal(deletion.after, null);
+  assert.ok(prepareModuleRemoval(patches, "previous revision").every(p => !p.persist));
+});

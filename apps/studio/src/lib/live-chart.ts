@@ -7,7 +7,7 @@ export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "score" | "VU" | "errors
 export type ThroughputUnit = "KiB/s" | "MiB/s" | "GiB/s" | "Kibit/s" | "Mibit/s" | "Gibit/s";
 export const THROUGHPUT_UNITS: readonly ThroughputUnit[] = ["KiB/s", "MiB/s", "GiB/s", "Kibit/s", "Mibit/s", "Gibit/s"];
 export const isThroughputUnit = (unit: Unit): unit is ThroughputUnit => (THROUGHPUT_UNITS as readonly Unit[]).includes(unit);
-export type Series = { times?:number[]; name: string; displayName?: string; description?: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
+export type Series = { connectSamples?:boolean; times?:number[]; name: string; displayName?: string; description?: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
 
 /** Cumulative plot coordinates only. Keep the original values for legends and
  * tooltips. Comparison runs each have their own time grid and running total. */
@@ -302,7 +302,7 @@ export function applyObservedTimings(view: ChartView, observed: [string,string,[
 }
 
 export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-1)?.metricsPrecision, start = 0, minimumWidth = 1,
-  {alreadyBucketed = false, measuredIntervals = alreadyBucketed}: {alreadyBucketed?:boolean; measuredIntervals?:boolean} = {}) {
+  {alreadyBucketed = false, measuredIntervals = alreadyBucketed, rateSeconds}: {alreadyBucketed?:boolean; measuredIntervals?:boolean; rateSeconds?:number} = {}) {
   const timing = (ms: number) => precision === "milliseconds" ? Math.round(ms) : ms;
   const end = ticks.at(-1)?.seconds ?? 0;
   const autoWidth = Math.max(minimumWidth, autoChartInterval(ticks,start));
@@ -339,7 +339,7 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   const rates = (name?: string, group:Group="requests"): Series => {
     return {
       name: name ?? "Requests per second", unit: group === "custom" ? "samples/s" : group === "transactions" ? "TPS" : "RPS",
-      avg: end > start ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(measuredIntervals ? .000001 : 1,end-start) : null,
+      avg: end > start ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(measuredIntervals ? .000001 : 1,rateSeconds ?? (end-start)) : null,
       values: buckets.map(b => {
         const count = name === undefined ? b.count : b[group].get(name)?.count ?? 0;
         return b.vuOnly ? null : count / Math.max(measuredIntervals ? .000001 : 1,b.end - b.start);
@@ -416,6 +416,23 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
       : BROWSER_MEMORY.flatMap(([key, name, measure]) => series(key, name, `${BROWSER_PROCESSES} ${measure}${counted}`));
     return [...series("controller_"+metric, "BreakTest Studio"), ...series("generator_"+metric, "Load generator"), ...browser];
   };
+  const monitors = new Set<string>();
+  const imported = new Set<string>();
+  for (const bucket of buckets) {
+    for (const key of Object.keys(bucket.resources ?? {})) {
+      if (key.startsWith("neoload-monitor/")) monitors.add(key);
+      if (key.startsWith("neoload/")) imported.add(key);
+    }
+  }
+  const monitorCharts = [
+    ["cpu", "CPU load"], ["jvm", "JVM memory used"], ["os", "OS memory used"],
+  ].flatMap(([metric, title]) => {
+    const prefix = "neoload-monitor/" + metric + "/";
+    const series = [...monitors].sort().filter(key => key.startsWith(prefix)).map((key): Series => ({
+      name: key.slice(prefix.length), unit: "%", connectSamples: true, values: buckets.map(b => b.resources?.[key] ?? null),
+    }));
+    return series.length ? [{key: "neoload-" + metric, legendLabel: "Host", title, series, times: undefined}] : [];
+  });
   const categories = new Set<string>();
   for (const b of buckets) {
     const types = b.errorTypes ??= {};
@@ -445,9 +462,15 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     ...(pageScores.length ? [
       { key: "page-scores", legendLabel: "Transaction", title: "Page metrics · CLS", series: pageScores },
     ] : []),
+    ...[...imported].sort().map((key): { key: string; legendLabel: string; title: string; series: Series[]; times?: number[] } => ({
+      key, legendLabel: "Metric", title: "NeoLoad · " + key.slice(8),
+      series: [{ name: key.slice(8), unit: "score" as Unit, values: buckets.map(b => b.resources?.[key] ?? null) }],
+    })),
     { key: "network", legendLabel: "Direction", title: "Network throughput", series: network },
-    { key: "cpu", legendLabel: "Process", title: "Process CPU usage", series: gauges("cpu_percent", "%", 1) },
-    { key: "memory", legendLabel: "Process", title: "Process memory", series: gauges("rss_bytes", "MiB", 1024*1024) },
+    ...(monitorCharts.length ? monitorCharts : [
+      { key: "cpu", legendLabel: "Process", title: "Process CPU usage", series: gauges("cpu_percent", "%", 1) },
+      { key: "memory", legendLabel: "Process", title: "Process memory", series: gauges("rss_bytes", "MiB", 1024*1024) },
+    ]),
     { key: "error-types", legendLabel: "Error", title: "Errors by type", series: errorSeries },
   ] };
 }

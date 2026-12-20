@@ -16,7 +16,7 @@
   import { compactLiveTicks, dashboardRequests, LiveScatter } from "./lib/live-chart";
   import { rawSamples, type RawSamples } from "./lib/raw-samples";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
-  import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type ImportUpdate, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { nameError, renamedPath } from "./lib/file-actions";
@@ -31,7 +31,7 @@
   import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
-  import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
+  import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
   import ProjectSearch from "./lib/ProjectSearch.svelte";
@@ -83,6 +83,7 @@
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
+  import ImportProgress from "./lib/ImportProgress.svelte";
   import HarWizard from "./lib/HarWizard.svelte";
   import { reportPrompt, k6Prompt, type K6Import, type ReportImport } from "./lib/import-chat";
   import ImportReport from "./lib/ImportReport.svelte";
@@ -1780,7 +1781,7 @@
   }
   async function applyPatches(patches:Patch[], reverse=false) {
     await refreshFiles();
-    const edits=reverse ? patches.slice().reverse().map(p=>({file:p.file,before:p.after,after:p.before})) : patches;
+    const edits=reverse ? patches.slice().reverse().map(p=>({...p,before:p.after,after:p.before})) : patches;
     for(const p of edits){
       const present=p.file==="" || savedFiles.has(p.file);
       const value=present ? await editorProject!.read(p.file) : null;
@@ -1800,6 +1801,11 @@
         } else {
           await switchFile(p.file);
           if(activeFile!==p.file || text!==p.before)throw new Error("The active file changed.");
+          if (p.persist) {
+            if (savedText !== p.before) throw new Error("The saved configuration changed. Review it before continuing.");
+            await api!.save(target, p.after);
+            savedText = p.after;
+          }
           await tick(); codeEditor?.isolateNextChange(); changed(p.after); await tick();
         }
         applied.push(p);
@@ -1812,6 +1818,8 @@
   }
   async function editEntities(patches:Patch[], key="", testRename?: [string, string]) {
     const file=activeFile;
+    const savedManifest = path === plan ? savedText : (plan && others[plan]?.saved) ?? patches.find(p => p.file === "")?.before;
+    patches = prepareModuleRemoval(patches, savedManifest ?? undefined);
     await applyPatches(patches);
     if (testRename && selectedTest === testRename[0]) selectedTest = testRename[1];
     explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches, testRename });
@@ -1937,20 +1945,50 @@
   }
 
   /** Import into the open project, or open a converted project from the start screen. */
-  async function openJmx(source: string) {
+  let conversionProgress = $state<ImportUpdate>(["Reading the project", 0, 0]);
+  let neoLoadChoice = $state<{ source: string; progress?: [number, number]; available?: number; skipped?: number; error?: string; include: boolean } | null>(null);
+
+  async function openJmx(source: string, neoLoad = false) {
+    if (!neoLoad) return convertJmx(source, false);
+    if (!api || neoLoadChoice) return;
+    neoLoadChoice = { source, include: false };
+    const choice = neoLoadChoice;
+    try {
+      const preview = await api.neoLoadResultsPreview(source, counts => {
+        if (neoLoadChoice === choice) choice.progress = counts;
+      });
+      if (neoLoadChoice === choice) Object.assign(choice, preview);
+    } catch (error) {
+      if (neoLoadChoice === choice) choice.error = errorText(error);
+    }
+  }
+
+  function importNeoLoad() {
+    if (!neoLoadChoice) return;
+    const { source, include } = neoLoadChoice;
+    neoLoadChoice = null;
+    void convertJmx(source, include);
+  }
+
+  async function convertJmx(source: string, results: boolean) {
     if (!api || opening || jmxImport?.phase === "converting") return;
     const manifest = plan ?? undefined;
     const previousTests = new Set(manifest ? checked.tests.map(([id]) => id) : []);
+    conversionProgress = ["Preparing the project", 0, 0];
     const converted = await importJmxFile(source, {
       convert: async (file) => {
         opening = true;
         try {
           if (manifest && dirty && !(await save())) throw new Error(message || "The project could not be saved");
           if (manifest && plan !== manifest) throw new Error("The open project changed");
-          return await api!.jmxImport(file, manifest);
+          const attempt = jmxImport;
+          return await api!.jmxImport(file, manifest, results, update => {
+            if (jmxImport === attempt && opening) conversionProgress = update;
+          });
         } finally { opening = false; }
       },
       open: async (project) => {
+        conversionProgress = [manifest ? "Refreshing the project" : "Opening the project", 0, 0];
         message = "";
         if (manifest) {
           if (plan !== manifest) throw new Error("The open project changed");
@@ -2013,7 +2051,7 @@
       jmxImport = { phase: "failed", source: "", error: `The file dialog failed: ${errorText(error)}` };
       return;
     }
-    if (picked) await openJmx(picked);
+    if (picked) await openJmx(picked, kind === "neoload");
   }
 
   /** After an import the explorer shows every flow collapsed: an import can bring many. */
@@ -3825,6 +3863,37 @@
 {#if recordingsOpen && api && plan}<Recordings {api} {plan} buffers={currentBuffers} {text} fileName={activeFile || plan.replace(/^.*[\\/]/, "")} onEdit={changed} onClose={() => (recordingsOpen = false)} />{/if}
 {#if rulesOpen && ready && api}<CorrelationRules {api} project={root} onClose={() => (rulesOpen = false)} />{/if}
 
+{#if neoLoadChoice}
+  {@const count = neoLoadChoice.available}
+  <dialog class="preferences neo-choice" use:openDialog aria-labelledby="neo-title" oncancel={() => neoLoadChoice = null}>
+    <h3 id="neo-title">Import NeoLoad project</h3>
+    <p class="neo-file" title={neoLoadChoice.source}>{neoLoadChoice.source.split(/[\\/]/).pop()}</p>
+    <div aria-live="polite">
+      {#if neoLoadChoice.error !== undefined}
+        <p>Couldn’t check saved runs. You can still import the project without results.</p>
+        <p class="dim">{neoLoadChoice.error}</p>
+      {:else if count === undefined}
+        <ImportProgress update={["Checking saved test runs", ...(neoLoadChoice.progress ?? [0, 0])]} />
+      {:else if count === 0}
+        <p>{neoLoadChoice.skipped ? "No saved test runs could be read." : "This project has no saved test runs."}</p>
+      {:else}
+        <label class="neo-option">
+          <input type="checkbox" bind:checked={neoLoadChoice.include} aria-describedby="neo-note" />
+          <span>Also import results from {count.toLocaleString()} {count === 1 ? "test run" : "test runs"}</span>
+          <span id="neo-note" class="dim">Each run is saved separately. Request timings and percentiles are estimates. Original error files may contain sensitive headers, bodies and screenshots.</span>
+        </label>
+      {/if}
+      {#if neoLoadChoice.skipped}
+        <p class="dim">{neoLoadChoice.skipped} {neoLoadChoice.skipped === 1 ? "run is" : "runs are"} incomplete or unsupported.</p>
+      {/if}
+    </div>
+    <div class="actions">
+      <button onclick={() => neoLoadChoice = null}>Cancel</button>
+      <button class="primary" onclick={importNeoLoad} disabled={count === undefined && neoLoadChoice.error === undefined}>{neoLoadChoice.include ? "Import project and results" : "Import project"}</button>
+    </div>
+  </dialog>
+{/if}
+
 {#if jmxImport}
   {@const name = jmxImport.source.split(/[\\/]/).pop() || "the JMX"}
   <div class="backdrop">
@@ -3832,7 +3901,7 @@
     <div class="sheet jmx-report" role={jmxImport.phase === "failed" ? "alertdialog" : "dialog"} tabindex="-1" aria-labelledby="jmx-import-title" aria-busy={jmxImport.phase === "converting"} onclick={(event) => event.stopPropagation()}>
       {#if jmxImport.phase === "converting"}
         <h3 id="jmx-import-title">Converting {name}…</h3>
-        <p class="dim">{plan ? "Its flows and tests are added to the open project." : "The converted project opens when it is ready."}</p>
+        <ImportProgress update={conversionProgress} />
       {:else}
         <h3 id="jmx-import-title">Could not open {name}</h3>
         <pre class="jmx-error">{jmxImport.error}</pre>
@@ -4062,6 +4131,13 @@
   .update { color:var(--accent); font-weight:600 }
   .preferences fieldset { margin:14px 0; border:1px solid var(--line) }
   .preferences .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px }
+  .neo-choice { overflow-wrap: anywhere; }
+  .neo-choice h3 { margin: 0 0 6px; }
+  .neo-choice .neo-file { margin: 0 0 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+  .neo-choice .neo-option { grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 6px 9px; cursor: pointer; }
+  .neo-choice .neo-option input { width: auto; margin: 3px 0 0; padding: 0; }
+  .neo-choice .neo-option .dim { grid-column: 2; }
+  .neo-choice .dim { font-size: 13px; line-height: 1.5; }
   .preferences::backdrop { background:#0006 }
   .run-error { display: flex; align-items: center; gap: 6px; color: var(--dim); }
   .validation-actions { display: inline-flex; align-items: stretch; gap: 4px; flex-shrink: 0; }

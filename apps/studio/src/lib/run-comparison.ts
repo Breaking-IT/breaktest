@@ -34,7 +34,7 @@ export async function refineComparisonRun(run:RunDetail, width:number, query:(en
 export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval = 0) {
   const nativeWidth = Math.max(...runs.map(run => run.intervalSeconds));
   const chartsFor = (run: RunDetail, width: number) =>
-    runSeries(run.ticks, width, run.summary.metricsPrecision, 0, run.intervalSeconds, {alreadyBucketed:width === run.intervalSeconds, measuredIntervals:true});
+    runSeries(run.ticks, width, run.summary.metricsPrecision, 0, run.intervalSeconds, {alreadyBucketed:width === run.intervalSeconds, measuredIntervals:true, rateSeconds:run.summary.rateSeconds});
   const autoWidth = Math.max(nativeWidth, ...runs.map(run => autoChartInterval(run.ticks)));
   const width = Math.max(interval || autoWidth, nativeWidth);
   const graphs = runs.map(run => {
@@ -68,7 +68,7 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
     }));
     return [{key, title: title ?? panel.title, legendLabel: panel.legendLabel, series}];
   });
-  return { charts: pairCharts(chartOrder), resourceCharts: pairCharts([{key:"cpu"}, {key:"memory"}]), end: axis.end, times: axis.times, width, nativeWidth, autoWidth };
+  return { charts: pairCharts(chartOrder), resourceCharts: pairCharts([{key:"cpu"}, {key:"memory"}, {key:"neoload-cpu"}, {key:"neoload-jvm"}, {key:"neoload-os"}]), end: axis.end, times: axis.times, width, nativeWidth, autoWidth };
 }
 
 /** The resource charts' note for the runs whose browser ran elsewhere, by side. */

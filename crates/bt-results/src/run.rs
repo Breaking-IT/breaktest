@@ -60,6 +60,7 @@ pub struct Run {
     root: PathBuf,
     entry: Value,
     location: String,
+    publication: Option<(tempfile::TempDir, PathBuf)>,
 }
 impl Run {
     /// Opens the results directory `root`, creates the run in its database and lists it as
@@ -84,6 +85,42 @@ impl Run {
         config: &mut bt_writer_db::Config,
         scenario: Option<Value>,
     ) -> Result<Self, Error> {
+        Self::create(root, test, name, description, config, scenario, None)
+    }
+
+    /// Provision a replay with the same time origin in both the catalog and DB.
+    pub fn historical(
+        root: PathBuf,
+        test: &str,
+        name: &str,
+        description: &str,
+        config: &mut bt_writer_db::Config,
+        started_ms: i64,
+    ) -> Result<Self, Error> {
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let temp = tempfile::tempdir_in(&root).map_err(|e| e.to_string())?;
+        let mut run = Self::create(
+            temp.path().to_owned(),
+            test,
+            name,
+            description,
+            config,
+            None,
+            Some(started_ms),
+        )?;
+        run.publication = Some((temp, root));
+        Ok(run)
+    }
+
+    fn create(
+        root: PathBuf,
+        test: &str,
+        name: &str,
+        description: &str,
+        config: &mut bt_writer_db::Config,
+        scenario: Option<Value>,
+        started_ms: Option<i64>,
+    ) -> Result<Self, Error> {
         let db = Arc::new(Database {
             store: bt_local_db::Embedded::open(&root, key()?, false)?,
             committed_through_us: Default::default(),
@@ -93,11 +130,21 @@ impl Run {
             .map(|_| key())
             .collect::<Result<Vec<_>>>()?
             .join(",");
-        let mut entry = json!({"id":id,"test":test,"name":name,"description":description,"startedMs":millis(),"status":"unfinalized"});
+        let mut entry = json!({"id":id,"test":test,"name":name,"description":description,"startedMs":started_ms.unwrap_or_else(||millis() as i64),"status":"unfinalized"});
         if let Some(settings) = scenario {
             entry["scenario"] = settings;
         }
         bt_writer_db::provision_run(&id, &token, |path, body| {
+            if let Some(start) = started_ms {
+                let mut body = body.clone();
+                body["origin_us"] = json!(
+                    start
+                        .checked_sub(PG_EPOCH_MS)
+                        .and_then(|ms| ms.checked_mul(1000))
+                        .ok_or("invalid run origin")?
+                );
+                return db.store.admin(path, &body).map(|_| ());
+            }
             db.store.admin(path, body).map(|_| ())
         })?;
         persist(&root, &entry, true)?;
@@ -109,6 +156,7 @@ impl Run {
             root,
             entry,
             location: config.location.clone(),
+            publication: None,
         })
     }
 
@@ -238,10 +286,12 @@ impl Run {
             outcome.delivered.clone()
         });
         let result = (|| {
-            let hardware = hardware(&self.location);
-            let payload = json!({"coverage_only":true, "allow_incomplete":delivery.is_err(), "generator_hardware":hardware});
+            let mut payload = json!({"coverage_only":true, "allow_incomplete":delivery.is_err()});
+            if self.publication.is_none() {
+                payload["generator_hardware"] = hardware(&self.location);
+            }
             let coverage = finalize(&self.db.store, &id, &payload)?;
-            let totals = totals(&self.db.store, &id)?;
+            let totals = totals(&self.db.store, &id, &self.entry)?;
             self.entry["totals"] = totals;
             self.entry["coverage"] = coverage.clone();
             let bounds = self.db.store.admin(
@@ -273,6 +323,14 @@ impl Run {
             self.entry["error"] = json!(error);
         }
         persist(&self.root, &self.entry, true)?;
+        if let Some((stage, root)) = self.publication {
+            result?;
+            drop(self.db);
+            let _lock = lock_catalog(&root)?;
+            edit::ids_to_repair(&root, std::slice::from_ref(&id))?;
+            std::fs::rename(stage.path().join(&id), root.join(&id)).map_err(|e| e.to_string())?;
+            return edit::recover_index(&root).map_err(Error::from);
+        }
         if self.entry["totals"].is_object() {
             // The dashboard is derived. A failed cache write can be retried on open.
             let _ = super::dashboard(&self.root, &id);
@@ -463,17 +521,139 @@ fn aggregate(rows: &[Value], peak: &Value, timings: &Value, sampler: bool) -> Va
     }
     out
 }
-fn totals(db: &bt_local_db::Embedded, id: &str) -> Result<Value> {
-    let (requests, transactions) = series_statistics(db, id)?;
+// Native runs report successful durations. NeoLoad includes failures, even
+// when a timeout is the longest observation in the run.
+pub(super) fn include_failed(metadata: &Value) -> bool {
+    (metadata["includeFailedTimings"] == true || metadata["neoLoadMetrics"].is_boolean())
+        && metadata["rawCleared"] != true
+}
+
+pub(super) fn inclusive_histograms(
+    db: &bt_local_db::Embedded,
+    id: &str,
+    start: i64,
+    end: i64,
+) -> Result<Vec<Value>> {
+    let mut groups = Vec::new();
+    for source in ["requests", "transactions"] {
+        let result = db.admin(
+            &format!("/runs/{id}/query"),
+            &json!({"table":"window_statistics","source":source,"start_us":start,"end_us":end}),
+        )?;
+        for r in result["rows"]
+            .as_array()
+            .ok_or("missing window statistics")?
+        {
+            groups.push(
+                json!({"transaction":r[0],"sampler":r[1],"count":r[2],"failed":r[3],"bins":r[4]}),
+            );
+        }
+    }
+    Ok(groups)
+}
+
+fn apply_timings(row: &mut Value, bins: &[(i64, u64)]) {
+    let n: u64 = bins.iter().map(|b| b.1).sum();
+    if n == 0 {
+        return;
+    }
+    let sum: f64 = bins.iter().map(|b| b.0 as f64 * b.1 as f64).sum();
+    row["min"] = json!(bins[0].0);
+    row["max"] = json!(bins.last().unwrap().0);
+    row["avg"] = json!(sum / n as f64);
+    let at = |rank: u64| {
+        let mut seen = 0;
+        bins.iter()
+            .find(|b| {
+                seen += b.1;
+                seen > rank
+            })
+            .unwrap()
+            .0 as f64
+    };
+    for pct in [50, 75, 90, 95, 99] {
+        let pos = (n - 1) as f64 * pct as f64 / 100.;
+        let lo = at(pos.floor() as u64);
+        row[format!("p{pct}")] = json!((at(pos.ceil() as u64) - lo).mul_add(pos.fract(), lo));
+    }
+}
+
+fn include_failures(
+    db: &bt_local_db::Embedded,
+    id: &str,
+    metadata: &Value,
+    requests: &mut [Value],
+    transactions: &mut [Value],
+    mut totals: Option<&mut Value>,
+) -> Result<()> {
+    if !include_failed(metadata) {
+        return Ok(());
+    }
+    let bound = |key: &str, offset: i64| {
+        metadata[key]
+            .as_i64()
+            .and_then(|ms| ms.checked_sub(PG_EPOCH_MS))
+            .and_then(|ms| ms.checked_add(offset))
+            .and_then(|ms| ms.checked_mul(1000))
+            .ok_or("invalid timing bounds")
+    };
+    let start = bound("startedMs", 0)?;
+    let end = bound("endedMs", 1)?;
+    let mut groups = std::collections::BTreeMap::new();
+    for r in inclusive_histograms(db, id, start, end)? {
+        let bins: Vec<(i64, u64)> =
+            serde_json::from_value(r["bins"].clone()).map_err(|e| e.to_string())?;
+        let tx = r["transaction"].as_str().map(str::to_owned);
+        let key = match r["sampler"].as_str() {
+            Some(name) => (false, name.to_owned(), tx),
+            None => (true, tx.unwrap_or_default(), None),
+        };
+        groups.insert(key, bins);
+    }
+    for (kind, rows) in [("requests", requests), ("transactions", transactions)] {
+        let mut pooled = std::collections::BTreeMap::<i64, u64>::new();
+        for row in rows {
+            let key = (
+                kind == "transactions",
+                row["name"].as_str().unwrap_or_default().to_owned(),
+                row["parent"].as_str().map(str::to_owned),
+            );
+            if let Some(bins) = groups.remove(&key) {
+                apply_timings(row, &bins);
+                if totals.is_some() {
+                    for (ms, count) in bins {
+                        *pooled.entry(ms).or_default() += count;
+                    }
+                }
+            }
+        }
+        if let Some(out) = totals.as_deref_mut() {
+            apply_timings(&mut out[kind], &pooled.into_iter().collect::<Vec<_>>());
+        }
+    }
+    Ok(())
+}
+
+fn totals(db: &bt_local_db::Embedded, id: &str, metadata: &Value) -> Result<Value> {
+    let (mut requests, mut transactions) = series_statistics(db, id)?;
     let peaks = db.admin(
         &format!("/runs/{id}/query"),
         &json!({"table":"run_peaks","start_us":0,"end_us":i64::MAX/2}),
     )?;
     let (request_timings, transaction_timings) = db.pooled_timings(id)?;
-    Ok(json!({
+    let mut out = json!({
         "requests": aggregate(&requests, &peaks["requests_max_rpm"], &request_timings, true),
         "transactions": aggregate(&transactions, &peaks["transactions_max_rpm"], &transaction_timings, false),
-    }))
+    });
+    include_failures(
+        db,
+        id,
+        metadata,
+        &mut requests,
+        &mut transactions,
+        Some(&mut out),
+    )?;
+    Ok(out)
 }
 
 fn series_statistics(db: &bt_local_db::Embedded, id: &str) -> Result<(Vec<Value>, Vec<Value>)> {
@@ -499,19 +679,28 @@ fn series_statistics(db: &bt_local_db::Embedded, id: &str) -> Result<(Vec<Value>
     Ok((requests, transactions))
 }
 
-pub(super) fn statistics(db: &bt_local_db::Embedded, id: &str) -> Result<Value> {
-    let (requests, transactions) = series_statistics(db, id)?;
+pub(super) fn statistics(db: &bt_local_db::Embedded, id: &str, metadata: &Value) -> Result<Value> {
+    let (mut requests, mut transactions) = series_statistics(db, id)?;
+    include_failures(db, id, metadata, &mut requests, &mut transactions, None)?;
     Ok(json!({"requests":requests,"transactions":transactions}))
 }
 
 pub(super) fn detail(root: &Path, id: &str) -> Result<Value> {
     let db = super::stores::sealed(root, id)?;
-    statistics(&db, id)
+    statistics(
+        &db,
+        id,
+        &read(&root.join(id).join("run.json")).unwrap_or_default(),
+    )
 }
 pub(super) fn inspect(root: &Path, id: &str) -> Result<Value> {
     let db = bt_local_db::Embedded::open(root, key()?, true)?;
     let bundle = db.admin(&format!("/runs/{id}/bundle"), &json!({}))?;
-    let totals = totals(&db, id)?;
+    let totals = totals(
+        &db,
+        id,
+        &read(&root.join(id).join("run.json")).unwrap_or_default(),
+    )?;
     let vus = db.admin(&format!("/runs/{id}/query"), &json!({"table":"virtual_users_totals","bucket_us":1000000,"start_us":0,"end_us":i64::MAX/2}))?;
     let max_vus = vus["rows"]
         .as_array()

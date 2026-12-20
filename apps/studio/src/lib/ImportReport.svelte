@@ -80,13 +80,14 @@
     <header>
       <h3 id="import-report-title">Imported {name}</h3>
       <p class="dim">The {kind} is converted to <code>{imported.path}</code>; the original is not changed.</p>
+      {#if imported.results}<p class="results">{imported.results}</p>{/if}
       {#if stats.length}
         <p class="stats">{#each stats as [n, one, many], i (one)}{#if i}<span class="dot">·</span>{/if}<strong>{n.toLocaleString()}</strong> {n === 1 ? one : many}{/each}</p>
       {/if}
     </header>
 
     {#if !shown.length}
-      <p class="clean">Everything was converted; nothing to check.</p>
+      <p class="clean">No flow conversion issues to review.</p>
     {:else}
       <div class="tabs" role="tablist" aria-label="Import report">
         {#each shown as t (t.id)}
@@ -185,6 +186,7 @@
     background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
     user-select: text; overflow: hidden;
   }
+  .results { max-height: 7em; overflow: auto; overflow-wrap: anywhere; }
   header { padding: 16px 20px 0; }
   h3 { margin: 0 0 4px; font-size: 15px; overflow-wrap: anywhere; }
   header p { margin: 0 0 6px; font-size: 12px; }

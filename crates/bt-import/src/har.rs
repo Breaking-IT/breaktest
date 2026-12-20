@@ -9,7 +9,7 @@
 //! carries the flow's input data, which becomes variables, secrets and data-file reads.
 
 mod correlation;
-mod headers;
+pub(crate) mod headers;
 mod inputs;
 mod options;
 mod parse;

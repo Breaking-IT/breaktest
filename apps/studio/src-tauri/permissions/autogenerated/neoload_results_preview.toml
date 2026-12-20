@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-neoload-results-preview"
+description = "Enables the neoload_results_preview command without any pre-configured scope."
+commands.allow = ["neoload_results_preview"]
+
+[[permission]]
+identifier = "deny-neoload-results-preview"
+description = "Denies the neoload_results_preview command without any pre-configured scope."
+commands.deny = ["neoload_results_preview"]

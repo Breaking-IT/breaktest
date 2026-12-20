@@ -14,7 +14,16 @@ export type Patch = {
   before: string | null;
   after: string | null;
   cursor?: number;
+  persist?: boolean;
 };
+
+/** Removing a module changes disk immediately. Save the matching manifest first,
+ * and restore it after recreating the module on undo. Never auto-save unrelated edits. */
+export function prepareModuleRemoval(patches: Patch[], savedManifest: string | undefined): Patch[] {
+  if (!patches.some(p => p.after === null)) return patches;
+  return patches.map(p => p.file === "" && p.before === savedManifest && p.after !== null
+    ? { ...p, persist: true } : p).sort((a, b) => Number(a.after === null) - Number(b.after === null));
+}
 export type Entity =
   | "flows"
   | "tests"

@@ -2,8 +2,8 @@
 //! tag in `api/<document>/`, each imported by `breaktest.config.ts` so the project knows them.
 
 use super::{Converted, Group};
-use crate::Error;
 use crate::har_project::write_all;
+use crate::{Error, ImportProgress};
 use bt_codegen::config::{Config, Edits};
 use serde_json::{Map, json};
 use std::collections::BTreeSet;
@@ -140,10 +140,29 @@ pub fn import_into_with_traces(
     manifest: &Path,
     ask: crate::TracePrompt,
 ) -> Result<Imported, Error> {
+    import_into_with_progress(source, manifest, ask, ImportProgress::SILENT)
+}
+
+pub fn import_into_with_progress(
+    source: &Path,
+    manifest: &Path,
+    ask: crate::TracePrompt,
+    progress: ImportProgress<'_>,
+) -> Result<Imported, Error> {
+    add_to_manifest(source, manifest, ask, progress, || read(source))
+}
+
+fn add_to_manifest(
+    source: &Path,
+    manifest: &Path,
+    ask: crate::TracePrompt,
+    progress: ImportProgress<'_>,
+    convert: impl FnOnce() -> Result<Converted, Error>,
+) -> Result<Imported, Error> {
     let config_path = manifest
         .canonicalize()
         .map_err(|e| format!("cannot open {}: {e}", manifest.display()))?;
-    add(read(source)?, source, &config_path, false, ask)
+    add(convert()?, source, &config_path, false, ask, progress)
 }
 
 /// Creates the project `out`, which must not exist, with the request functions of the OpenAPI
@@ -157,6 +176,55 @@ pub fn import_with_traces(
     out: &Path,
     ask: crate::TracePrompt,
 ) -> Result<Imported, Error> {
+    import_with_progress(source, out, ask, ImportProgress::SILENT)
+}
+
+pub fn import_with_progress(
+    source: &Path,
+    out: &Path,
+    ask: crate::TracePrompt,
+    progress: ImportProgress<'_>,
+) -> Result<Imported, Error> {
+    create(source, out, ask, progress, || read(source))
+}
+
+/// Import pasted JSON in memory. The label is used for generated names only.
+pub fn import_pasted(
+    text: &str,
+    manifest: Option<&Path>,
+    folder: Option<&Path>,
+    ask: crate::TracePrompt,
+) -> Result<Imported, Error> {
+    import_pasted_with_progress(text, manifest, folder, ask, ImportProgress::SILENT)
+}
+
+pub fn import_pasted_with_progress(
+    text: &str,
+    manifest: Option<&Path>,
+    folder: Option<&Path>,
+    ask: crate::TracePrompt,
+    progress: ImportProgress<'_>,
+) -> Result<Imported, Error> {
+    let label = Path::new("openapi.json");
+    let convert = || Ok(super::convert(text, "the pasted OpenAPI document")?);
+    if let Some(manifest) = manifest {
+        add_to_manifest(label, manifest, ask, progress, convert)
+    } else {
+        let out = crate::free_folder(
+            folder.ok_or("Choose a folder for the new project")?,
+            "openapi",
+        );
+        create(label, &out, ask, progress, convert)
+    }
+}
+
+fn create(
+    source: &Path,
+    out: &Path,
+    ask: crate::TracePrompt,
+    progress: ImportProgress<'_>,
+    convert: impl FnOnce() -> Result<Converted, Error>,
+) -> Result<Imported, Error> {
     if out.exists() {
         return Err(Error::AlreadyExists {
             path: out.to_owned(),
@@ -164,7 +232,7 @@ pub fn import_with_traces(
         });
     }
     // Read first: a document that does not convert leaves no folder behind.
-    let converted = read(source)?;
+    let converted = convert()?;
     let mut config = bt_codegen::starter::config(&converted.title)?;
     if let Some(server) = &converted.server {
         // The profile's address, not a project that happens to be named like it.
@@ -244,7 +312,7 @@ pub fn import_with_traces(
     };
     // The document as it was read above: the profile and the requests are one reading.
     // When this fails it has taken back its own modules.
-    let imported = match add(converted, source, &config_path, true, ask) {
+    let imported = match add(converted, source, &config_path, true, ask, progress) {
         Ok(imported) => imported,
         Err(error) => {
             take_back(&[], starter);
@@ -412,6 +480,7 @@ fn add(
     config_path: &Path,
     new: bool,
     ask: crate::TracePrompt,
+    progress: ImportProgress<'_>,
 ) -> Result<Imported, Error> {
     // One import at a time in this process (Studio's windows share it): two that read the
     // same configuration would each write their own imports over the other's.
@@ -434,6 +503,8 @@ fn add(
     let mut modules = Vec::new();
     let mut choice = None;
     let mut hints = bt_codegen::Hints::default();
+    let total = converted.groups.len();
+    progress.count("Generating OpenAPI modules", 0, total);
     for group in &converted.groups {
         let name = free(&slug(&group.name, "endpoints"), |name| taken.contains(name));
         taken.insert(name.clone());
@@ -446,6 +517,7 @@ fn add(
             .into_bytes(),
         ));
         modules.push(path);
+        progress.count("Generating OpenAPI modules", modules.len(), total);
     }
     // The configuration imports each module, as it does a functions file made in Studio: a
     // module nothing imports is not part of the project.
@@ -461,7 +533,8 @@ fn add(
     // fails half-way leaves the project's own as it was.
     let staged = root.join(format!(".{namespace}-openapi-config.tmp"));
     writes.push((staged.clone(), updated.clone().into_bytes()));
-    let written = write_all(&writes)?;
+    let written = crate::har_project::write_with_progress(&writes, progress)?;
+    progress.stage("Validating the project");
     let finish = (|| -> Result<(), String> {
         let buffers = bt_plan::load::Buffers::from([(config_path.to_path_buf(), updated.clone())]);
         bt_plan::typescript::prepare_buffers(config_path, buffers).map_err(|issues| {
