@@ -1656,6 +1656,7 @@ fn pump(
                     watermark,
                     handover,
                     buffered,
+                    !open,
                 )?;
                 if let Some(t) = watermark {
                     promised_watermark = promised_watermark.max(t);

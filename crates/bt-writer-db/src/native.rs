@@ -328,12 +328,22 @@ impl Lane {
         &mut self,
         groups: Vec<Typed>,
         watermark: Option<i64>,
+        final_flush: bool,
         encoder: &mut bt_ingest::Encoder,
     ) -> Result<(), String> {
         let watermark = watermark.filter(|w| *w > self.watermark);
         if groups.is_empty()
             && let Some(w) = watermark
         {
+            // Remote coverage closes whole seconds. Keep the FIFO completion
+            // for this flush, but defer subsecond idle updates until the next
+            // boundary, payload or final flush. Only an ACK moves self.watermark.
+            if self.config.local.is_none()
+                && !final_flush
+                && w.div_euclid(1_000_000) == self.watermark.div_euclid(1_000_000)
+            {
+                return Ok(());
+            }
             return self.advance(w);
         }
         let count = groups.len();
@@ -377,6 +387,7 @@ struct Completion {
 struct Job {
     groups: Vec<Typed>,
     watermark: Option<i64>,
+    final_flush: bool,
     completion: Arc<Completion>,
 }
 
@@ -399,7 +410,12 @@ impl Pipeline {
                         if let Some(reason) = lane.state.failure.lock().unwrap().clone() {
                             return Err(reason);
                         }
-                        if let Err(e) = lane.send_native(job.groups, job.watermark, &mut encoder) {
+                        if let Err(e) = lane.send_native(
+                            job.groups,
+                            job.watermark,
+                            job.final_flush,
+                            &mut encoder,
+                        ) {
                             lane.state.fail(&e);
                             return Err(e);
                         }
@@ -433,6 +449,7 @@ impl Pipeline {
         watermark: Option<i64>,
         through: Option<i64>,
         bytes: usize,
+        final_flush: bool,
     ) -> Result<(), String> {
         let mut assigned: Vec<Vec<Typed>> = (0..self.0.len()).map(|_| vec![]).collect();
         // Keep payloads on the active prefix. Rotating across idle sources
@@ -452,6 +469,7 @@ impl Pipeline {
             tx.send(Job {
                 groups,
                 watermark,
+                final_flush,
                 completion: completion.clone(),
             })
             .map_err(|_| "native writer lane closed")?;

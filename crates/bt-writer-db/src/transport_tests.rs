@@ -252,9 +252,7 @@ fn native_retry_keeps_the_frame_sequence_and_watermark() {
     check_native_retry(true);
 }
 
-fn check_native_retry(plain: bool) {
-    use serde_json::json;
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+fn native_lane(listener: &TcpListener) -> Lane {
     let config = Config {
         local: None,
         url: format!("http://{}", listener.local_addr().unwrap()),
@@ -267,6 +265,102 @@ fn check_native_retry(plain: bool) {
         queue_bytes: DEFAULT_QUEUE_BYTES,
     };
 
+    Lane {
+        native: false,
+        native_plain: true,
+        agent: agent(),
+        config,
+        incarnation: String::new(),
+        sequence: 0,
+        watermark: i64::MIN,
+        precision: TimestampPrecision::default(),
+        totals: Totals::default(),
+        state: Arc::new(State::new(
+            Arc::new(AtomicBool::new(false)),
+            DEFAULT_QUEUE_BYTES,
+            true,
+        )),
+    }
+}
+
+fn native_transaction(lane: &Lane) -> Vec<TypedBatch> {
+    let mut rows = Rows::new(&lane.config);
+    rows.native = Some(Box::default());
+    rows.transaction(
+        SystemTime::now(),
+        "test",
+        true,
+        10,
+        20,
+        Duration::from_millis(5),
+    );
+    rows.native.as_mut().unwrap().take()
+}
+
+#[test]
+fn idle_remote_lanes_advance_once_per_second_and_at_the_final_barrier() {
+    use serde_json::json;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut lane = native_lane(&listener);
+    let server = std::thread::spawn(move || {
+        exchange(
+            &listener,
+            200,
+            json!({"native_v1":true, "incarnation":"a",
+            "accepted_sequence":0, "checkpoint_sequence":0, "sealed":false}),
+        );
+        let advance = |seq: u64, t: i64| {
+            let req = exchange(
+                &listener,
+                200,
+                json!({"accepted_sequence":seq,"watermark_us":t}),
+            );
+            assert_eq!(req.path, "/runs/run/watermark");
+            assert_eq!(req.headers["x-sequence"], seq.to_string());
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&req.body).unwrap()["before_us"],
+                t
+            );
+        };
+        advance(0, 100_000);
+        advance(0, 1_000_000);
+        let batch = exchange(
+            &listener,
+            200,
+            json!({"accepted":1,"watermark_us":1_200_000}),
+        );
+        assert_eq!(batch.path, "/runs/run/ingest/batch");
+        assert_eq!(batch.headers["x-watermark-us"], "1200000");
+        advance(1, 1_400_000);
+    });
+    lane.hello().unwrap();
+    lane.state.queued.store(70, Ordering::Relaxed);
+    native::Pipeline::run(std::slice::from_mut(&mut lane), |pipeline| {
+        for t in [100_000, 200_000, 999_999] {
+            pipeline.enqueue(1, vec![], Some(t), Some(t), 10, false)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(lane.watermark, 100_000);
+    assert_eq!(lane.state.queued.load(Ordering::Relaxed), 40);
+    let groups = native_transaction(&lane);
+    native::Pipeline::run(std::slice::from_mut(&mut lane), |pipeline| {
+        pipeline.enqueue(1, vec![], Some(1_000_000), None, 10, false)?;
+        pipeline.enqueue(1, groups, Some(1_200_000), None, 10, false)?;
+        pipeline.enqueue(1, vec![], Some(1_300_000), None, 10, false)?;
+        pipeline.enqueue(1, vec![], Some(1_400_000), None, 10, true)
+    })
+    .unwrap();
+    assert_eq!(lane.watermark, 1_400_000);
+    assert_eq!(lane.state.queued.load(Ordering::Relaxed), 0);
+    server.join().unwrap();
+}
+
+fn check_native_retry(plain: bool) {
+    use serde_json::json;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut lane = native_lane(&listener);
     let server = std::thread::spawn(move || {
         exchange(
             &listener,
@@ -290,39 +384,13 @@ fn check_native_retry(plain: bool) {
             "transactions"
         );
     });
-    let mut lane = Lane {
-        native: false,
-        native_plain: true,
-        agent: agent(),
-        config,
-        incarnation: String::new(),
-        sequence: 0,
-        watermark: i64::MIN,
-        precision: TimestampPrecision::default(),
-        totals: Totals::default(),
-        state: Arc::new(State::new(
-            Arc::new(AtomicBool::new(false)),
-            DEFAULT_QUEUE_BYTES,
-            true,
-        )),
-    };
     lane.hello().unwrap();
 
     assert!(lane.native);
     assert_eq!(lane.native_plain, plain);
-    let mut rows = Rows::new(&lane.config);
-    rows.native = Some(Box::default());
-    rows.transaction(
-        SystemTime::now(),
-        "test",
-        true,
-        10,
-        20,
-        Duration::from_millis(5),
-    );
-    let groups = rows.native.as_mut().unwrap().take();
+    let groups = native_transaction(&lane);
     native::Pipeline::run(std::slice::from_mut(&mut lane), |pipeline| {
-        pipeline.enqueue(1, groups, Some(123), None, 0)
+        pipeline.enqueue(1, groups, Some(123), None, 0, false)
     })
     .unwrap();
     assert_eq!(lane.sequence, 1);
@@ -343,11 +411,14 @@ fn pipeline_overlaps_sources_but_commits_each_flush_in_order() {
     impl LocalEndpoint for Probe {
         fn post(
             &self,
-            _: &str,
-            _: &HashMap<String, String>,
-            _: &[u8],
+            path: &str,
+            headers: &HashMap<String, String>,
+            body: &[u8],
         ) -> Result<serde_json::Value, String> {
-            unreachable!()
+            assert_eq!(path, "/runs/run/watermark");
+            let seq = headers["x-sequence"].parse::<u64>().unwrap();
+            let request: serde_json::Value = serde_json::from_slice(body).unwrap();
+            Ok(serde_json::json!({"accepted_sequence":seq, "watermark_us":request["before_us"]}))
         }
         fn ingest_typed(
             &self,
@@ -417,7 +488,14 @@ fn pipeline_overlaps_sources_but_commits_each_flush_in_order() {
     });
     native::Pipeline::run(&mut lanes, |pipeline| {
         for t in [100, 200] {
-            pipeline.enqueue(2, vec![TypedBatch::default(); 2], Some(t), Some(t), 50)?;
+            pipeline.enqueue(
+                2,
+                vec![TypedBatch::default(); 2],
+                Some(t),
+                Some(t),
+                50,
+                false,
+            )?;
         }
         event.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(state.queued.load(Ordering::Relaxed), 100);
@@ -428,9 +506,15 @@ fn pipeline_overlaps_sources_but_commits_each_flush_in_order() {
     .unwrap();
     assert_eq!(state.queued.load(Ordering::Relaxed), 0);
     assert_eq!(*probe.committed.lock().unwrap(), [100, 200]);
+    // Embedded consumers still see exact subsecond progress on idle lanes.
+    native::Pipeline::run(&mut lanes, |pipeline| {
+        pipeline.enqueue(1, vec![], Some(250), Some(250), 0, false)
+    })
+    .unwrap();
+    assert_eq!(*probe.committed.lock().unwrap(), [100, 200, 250]);
     assert!(
         lanes
             .iter()
-            .all(|lane| lane.sequence == 2 && lane.watermark == 200)
+            .all(|lane| lane.sequence == 2 && lane.watermark == 250)
     );
 }
