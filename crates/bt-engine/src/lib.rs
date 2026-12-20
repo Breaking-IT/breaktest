@@ -32,6 +32,7 @@ pub use browser::{
 };
 pub use bt_sink as sink;
 pub use error::EngineError;
+pub use metrics::distributed::{SeriesSnapshot, distributed_thresholds};
 pub use metrics::{Kind, Stats, Summary};
 pub use pause::Pause;
 pub use program::{

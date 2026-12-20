@@ -1,0 +1,253 @@
+# Distributed runs in BreakTest Studio
+
+One Studio controller can run a test on several machines, including its own
+local engine. Each generator runs one test at a time. Use the same build of
+`bt` and Studio on all machines. Studio checks the wire protocol and package
+format and warns about different engine versions.
+
+## Try it on one machine
+
+1. Run `bt load-generator --id worker-1` in a terminal. Leave the process
+   running. It tries `127.0.0.1:7358` first and prints a fresh bearer token
+   once to the console. The token changes on restart.
+2. Open the project in Studio and choose **Run → + Add**. Enter a host or IP, optionally followed by a port. The default is 7358.
+   Select **Use TLS** or paste a `wss://` URL to enable it. Choose **Generator token** under **Authentication**, paste the token and choose **Save and connect**.
+   The dialog closes and Studio selects each generator for this test when it connects.
+   Separate addresses with newlines, commas or semicolons. IPv4 blocks from
+   `/29` through `/32` include all addresses, including both ends. For example,
+   `192.0.2.4/30` adds four addresses. Repeated addresses reuse saved connections.
+3. On **Run**, check that **worker-1** is selected. A green dot means connected,
+   amber means busy, and a hollow dot means offline. Select **local** as well
+   to include the controller's engine. **Configure → Test settings** contains
+   flow assignments, CSV options and **Preview allocation**.
+4. Choose **Start test**. **Pause** holds the load schedule while active users
+   continue working. Use **Resume** to advance the schedule or **Stop** to end
+   the run. Choose **View results** to see the breakdown. Clear all generator
+   selections to run the test locally in standalone mode.
+
+The process stays in the foreground so a terminal, service manager or
+container can supervise it. Give each machine a unique, stable ID with up to
+128 ASCII letters, digits, dots, underscores or dashes. By default a generator uses
+the local IP of its first controller connection. Set an explicit ID for
+multiple generators on one host or if addresses can change. The ID `local` is reserved for the controller. An optional location
+groups several generators under one name. Use `--id` and `--location` or
+`BT_LOAD_GENERATOR_ID` and `BT_LOAD_GENERATOR_LOCATION`.
+
+In **Run**, locations start collapsed. Expand a location and use the gear
+beside a generator to edit its location and connection settings. Edit weights directly in **Run**.
+The location checkbox selects all available members or clears the entire group, including
+offline selections. **Copy IPs** copies the distinct IPs of connected remote
+generators, one per line, regardless of selection. The controller displays
+the peer address it sees, which may be shared behind NAT. When the controller
+dials through an HTTP proxy it uses the generator's reported address instead.
+
+**Configure → Cloud** previews AWS regions and two planned hosting options.
+The preview uses a bundled map. It cannot launch resources or purchase credits.
+
+## Connect to a fleet
+
+By default **the controller opens the connection**. Bind to a reachable
+interface and supply a certificate and private key in PEM format for WSS.
+Inject the same secret as `BT_LOAD_GENERATOR_TOKEN` on each machine through
+your service manager or container secret settings.
+
+```sh
+bt load-generator --id ams-01 --location Amsterdam \
+  --listen 0.0.0.0:7358 --cert /certs/chain.pem --key /certs/key.pem
+```
+
+In Studio set **Shared token** once. Add a URL such as
+`wss://ams-01.example.net:7358` for each machine, select **Shared token**
+and save. To use different tokens per endpoint, clear that checkbox.
+A fixed token can also be supplied with `--token`. Command arguments can be
+visible in process listings and shell history.
+
+**Only allow trusted controllers to reach a generator.** A controller can
+supply executable test scripts and generate traffic from the machine. Run the
+generator under a restricted account. Restrict its network access and keep
+unrelated secrets out of its environment. With `--no-auth`, anyone who can
+reach the listening socket can run tests. Use that option only in an isolated
+environment, with the token environment variable unset and **No authentication** selected in Studio.
+
+## Connect from behind a firewall
+
+In **Run → Configure → Connections**, enable **Accept generators connecting to this
+controller**. Choose a reachable listen address (the initial value is
+`127.0.0.1:7357`). Set PEM paths on the controller for WSS. Use **Generate
+new token** or set a token, then choose **Save and connect**.
+
+Under **Start a load generator**, pick Bash / Zsh or PowerShell and select
+**Copy command**. Run it on the generator. Studio includes the active port,
+WS or WSS scheme and token, even when the preview masks the token. If the
+controller listens on all interfaces, check the suggested hostname and edit it
+to a name or IP reachable from the generator. With WSS use a name covered by
+the certificate. Save any listener changes before copying a new command.
+
+The command includes a secret that may appear in shell history or the process
+list. For a service, provision `BT_LOAD_GENERATOR_TOKEN` separately and omit
+`--token`. For example, a generator behind an HTTP proxy can run
+
+```sh
+bt load-generator --id private-02 --location Dublin \
+  --connect wss://controller.example.net:7357 \
+  --proxy http://proxy.example.net:3128
+```
+
+With `--connect` the generator only dials out. No listening port opens.
+The controller defaults to port `7357` and listening generators default to `7358`.
+If the default port is busy, each tries successive ports on the same interface.
+A different configured port stays fixed. The console prints the bound address.
+Studio shows the active controller address under **Incoming connections** and
+the listening address for each connected generator that accepts connections.
+Use the active port in the connecting peer's URL. The saved preference stays
+unchanged, so the active port can change after a restart.
+All inbound generators use the controller's single token. To rotate it,
+save a replacement while idle and update the connecting machines.
+
+The dialing side can use an HTTP CONNECT proxy for either WS or WSS.
+Set **HTTP proxy** on a Studio endpoint or use `--proxy` or
+`BT_LOAD_GENERATOR_PROXY` on a dialing generator. Optional Basic credentials
+use the form `http://user:password@host:port`. These settings affect only
+the controller connection. Test traffic follows the project's profiles.
+
+Use WSS with certificate verification on shared networks. WS transmits
+tokens, packages and results in clear text. **Ignore certificate errors**
+in Studio or `--insecure` on a dialing generator disables peer verification
+for that connection and permits impersonation. Both directions negotiate
+WebSocket per-message compression.
+
+Studio saves controller endpoints, tokens and proxy settings in
+`~/.bt/load-generators.json` in the user's home directory. This file contains
+plaintext credentials. Protect it like any other secret file. Studio keeps
+the per-project, per-test allocation in its local settings. Neither belongs
+in source control.
+
+## Choose where work runs
+
+- **Run** groups generators by location and shows how many are selected in
+  each group. The globe indicates HTTP support and the browser window indicates
+  browser support. Hover over either icon for its label. Generators without
+  a location appear under **Unassigned**.
+- Use the gear beside a generator and edit **Location** to override a
+  generator's reported location for this test. Clear the override to use
+  the reported location. **Load share** updates as you edit the weights.
+  It uses all selected generators across locations. Each flow shows its
+  own percentages for the generators assigned to that flow.
+- Weights are positive and may be fractional. For 100 users, weights of
+  1.5 and 0.5 give 75 and 25. Adding a third generator at 0.5 gives 60, 20
+  and 20. Whole users use largest remainders. Rates and ramps use proportional
+  shares. A generator receiving no work for a flow skips it.
+- In **Configure → Test settings**, select **Choose** beside a flow to search by IP or name, filter by location and assign matching generators. **Reset to default** restores automatic assignment. This includes repeated flows and test-level setup and teardown.
+  Automatic lifecycle entries run once on the first eligible generator.
+  Explicit lifecycle entries execute once on each selected machine. Per-user
+  hooks stay with their user. Sequential steps wait at the controller until
+  all remaining participants have finished the previous step.
+- For browser flows, run `bt browser install` and `bt browser status` on the
+  chosen hosts before starting their generator. Automatic assignment skips
+  HTTP-only machines for those flows. Check version, operating system, CPU
+  capacity, memory and browser availability in the management dialog.
+- Each packaged CSV has independent **Split** and **Shuffle** choices. With
+  both off, each consumer receives an exact copy. Shuffle runs once before
+  weighted partitioning. Split assigns each data row to one consumer and keeps
+  headers. Files referenced through profiles use the union of their consumers.
+  For assets accessed dynamically, the planner assumes all participating
+  generators. Inspect **Preview allocation** before starting. Refresh assignments
+  after editing a test and recheck explicit selections after reordering flows.
+- Every assigned package must include its data files and fit within 128 MiB.
+  The controller transfers it in chunks up to 512 KiB. The generator verifies
+  its digest and uses a private temporary directory. Normal completion, stop,
+  and graceful daemon termination clean it up. A forced kill or machine crash
+  can leave temporary files for the operating system to reclaim.
+
+## Results and interruption
+
+Generators write engine messages to the console and forward batches to the
+controller. They do not create local result databases, CSV results, summaries
+or reports. The controller stores one run in the project's `results/` directory.
+The existing database location column carries the generator ID. Run metadata
+maps each ID to its display location and hardware. Results and the HTML report
+can filter the generator statistics table by ID or location. Request charts and
+thresholds use pooled observations. See [reports](REPORTS.md) for export commands.
+
+Studio shows startup progress through script compilation, data preparation,
+packaging, generator readiness and the first metric. During a run the time axis
+advances independently of WebSocket delivery. Late readings fill their original
+intervals. Each participating generator reports process CPU, resident memory,
+managed browser usage when available, and bytes sent and received by the test.
+These appear by generator ID in the live charts, saved results and HTML report.
+Process CPU percentages can be normalized to each generator's own CPU capacity.
+**Host CPU usage** shows total activity across all CPUs, split into user and
+system (kernel) time. This includes other applications. Generators sharing a
+machine observe the same host, so don't add their readings together. On Linux
+the chart uses the CPU counters visible in `/proc/stat`, which can cover the
+entire host even when the generator has a container CPU limit. Network
+throughput measures workload traffic only. Use the updated CLI on each
+generator to receive live resource samples. Open **View results** after the
+run for pooled percentiles and individual request samples.
+
+Opening a live scatter chart subscribes local and external generators to just
+the selected series. They send new samples about every 40 ms. Switching series
+replaces that subscription. Closing the chart stops it. If a link drops, the
+generator stops streaming and resumes the current selection on reconnect.
+
+Studio also reads the controller database every 500 ms while the chart is open
+for earlier samples and generators running older builds. Network delay and
+backpressure can slow or skip live previews without changing stored results.
+
+The dialing side reconnects automatically. A generator using `--connect`
+retries indefinitely, even when started before the controller. Connection
+attempts time out after three seconds. The retry delay doubles from 250 ms
+to a maximum of five seconds. The generator logs one warning per outage.
+During a run a disconnected
+generator retains its assignment for 30 seconds from connection loss detection.
+It keeps running unless paused. New workers negotiate native database
+batches and up to four independent writer lanes per generator, with one
+unacknowledged request per lane. Older peers default to one lane. The
+controller acknowledges writes independently and avoids replaying committed
+batches when reconnecting. All lanes share a bounded in-memory queue. Each generator uses the same queue limit as
+a standalone run (1 GiB by default, allocated on demand). Set `BT_DB_QUEUE_MB`
+on the generator before starting it to change the limit. Use an optimized
+`bt` build on the controller and generators for high-throughput tests.
+After reconnection the generator retries unacknowledged data and applies the
+current control state. A full writer queue stops the worker and Studio reports
+the generator ID and queue limit.
+After the deadline, the generator stops and cleans up. The controller marks the
+run incomplete and keeps surviving generators at their original shares. It
+does not transfer users or CSV rows. If a required sequential step loses every
+participant, the sequence stops. Inspect the lost IDs before interpreting
+partial counts. Keep Studio open throughout a run.
+
+For development, build with `cargo build --locked -p bt-cli` and run
+`python3 tools/test_load_generators.py -v`. The harness uses temporary projects
+and loopback HTTP servers. Set `BT_TEST_BIN` to select another executable.
+
+## Verification for the initial implementation
+
+| Check | Observed result |
+| --- | --- |
+| macOS arm64 | All 13 loopback integration tests passed, including mixed HTTP and Chromium flows. |
+| Linux arm64 container | 12 passed. The browser case skipped because the image lacked Chromium. The CLI reported the configured 1.5 CPUs and 2 GiB. |
+| Windows | No native test host was available. |
+| Rust | 724 tests passed and 2 were ignored across the CLI, engine, reports, results and database writer. Formatting and Clippy passed for the affected packages. |
+| Studio | 827 tests passed. Type checking and the production build passed. Chromium exercised Run, allocation preview and a 12-request run with the real controller through a substitute desktop bridge. A subsequent packaged macOS Studio check verified pause, resume, stop, and live and saved resource charts with three generators and 12 users. |
+| Results | Import, export, catalog, statistics and dashboard checks passed in both directions with the installed 0.1.8 CLI. The HTML report showed 12 requests and 0 errors for the selected generator. |
+| Recovery | Disconnect and replay produced exactly 140 requests. Terminating the controller during a separate test stopped its worker and removed its temporary package in 30.2 seconds. No files appeared in the generator's isolated home directory. |
+
+### Loopback measurement
+
+A debug build ran the integration fixture's `replay` test on macOS with four
+users, 35 iterations and a 100 ms delay per iteration. Standalone recorded 140
+requests in 3.87 s (36.1/s). Two generators at weights 1.5 and 0.5 recorded
+140 in 3.95 s (35.5/s), including dispatch and finalization. The controller
+used about 0.06 CPU seconds and peaked at 51.5 MiB sampled RSS. In a separate
+control run both workers acknowledged pause within 1.24 ms on loopback.
+Acknowledgment measures command delivery and does not imply that in-flight
+requests have finished.
+
+The two HTTP CONNECT tunnels carried 43,149 bytes outbound from the controller
+and 10,938 inbound during the run, excluding connection setup. The 14 ingest
+messages measured 12,611 bytes before WebSocket compression and 7,569 after,
+including metadata and the database batches. This measurement used one writer lane
+per worker. The writer's queue-full test passed. Actual queue high-water
+usage, sustained saturation, WAN throughput and fleet-scale memory consumption
+remain unmeasured. These figures describe a single small functional check.

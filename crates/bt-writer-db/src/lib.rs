@@ -23,6 +23,11 @@ const COPY_HEADER: [u8; 19] = *b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 
 /// In-process access to the same producer routes used by HTTP writers.
 pub trait LocalEndpoint: std::fmt::Debug + Send + Sync {
+    /// A forwarding endpoint can carry encoded native batches over post()
+    /// when the far end advertises native_v1 in its hello reply.
+    fn forwards_native(&self) -> bool {
+        false
+    }
     /// Opt in only if the embedded adapter forwards typed batches.
     fn supports_typed(&self) -> bool {
         false
@@ -63,6 +68,12 @@ pub struct Config {
     /// Memory the writer may hold for rows not yet delivered. A store that stays slower than
     /// the load for longer than this fails the run (default 1 GiB, see [`DEFAULT_QUEUE_BYTES`]).
     pub queue_bytes: usize,
+}
+
+impl Config {
+    fn uses_wire(&self) -> bool {
+        self.local.as_ref().is_none_or(|x| x.forwards_native())
+    }
 }
 
 /// Default for [`Config::queue_bytes`].
@@ -758,7 +769,7 @@ impl Lane {
                 .config
                 .local
                 .as_ref()
-                .is_none_or(|x| x.supports_typed());
+                .is_none_or(|x| x.supports_typed() || x.forwards_native());
         // Old native servers only accept Zstd. Never send plain data to one.
         self.native_plain &= self.native && reply["native_v1_plain"] == true;
         self.incarnation = reply["incarnation"]
@@ -1135,9 +1146,17 @@ impl Sender {
             }
             self.state.queued.fetch_sub(charge, Ordering::Relaxed);
         }
-        let reason = "BreakTest DB writer queue is full or closed; run incomplete";
-        self.state.fail(reason);
-        Err(reason.into())
+        let reason = if reserved.is_err() {
+            format!(
+                "BreakTest DB writer queue is full ({} MiB limit). Results could not be delivered fast enough. Run incomplete.",
+                self.state.limit.div_ceil(1024 * 1024)
+            )
+        } else {
+            "BreakTest DB writer queue closed before all results were delivered. Run incomplete."
+                .to_string()
+        };
+        self.state.fail(&reason);
+        Err(reason)
     }
 }
 
@@ -1242,7 +1261,7 @@ impl Writer {
         } else {
             None
         };
-        let native_plain = negotiate && config.local.is_none() && native::plain_requested()?;
+        let native_plain = negotiate && config.uses_wire() && native::plain_requested()?;
         let mut lanes = Vec::new();
         for token in lane_tokens(&config.token)? {
             let config = Config {
@@ -2119,7 +2138,7 @@ mod tests {
             state: state.clone(),
         };
         sender.send(users()).unwrap();
-        assert!(sender.send(users()).is_err());
+        assert!(sender.send(users()).unwrap_err().contains("queue is full"));
         assert!(stop.load(Ordering::Relaxed));
         assert!(pump(&mut [], receiver, 0, &state, false, None, None).is_err());
     }

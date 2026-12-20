@@ -1,6 +1,7 @@
 //! Results: every finished request and transaction is recorded on its worker thread and the
 //! per-worker results are merged when the run ends.
 
+pub(crate) mod distributed;
 use bt_plan::model::MetricsPrecision;
 use hdrhistogram::Histogram;
 use indexmap::IndexMap;
@@ -1040,13 +1041,12 @@ impl Recorder {
             let entry = series.get_or_insert(window, Window::default);
             // The live event format carries microseconds for both precisions.
             let us = ticks * micros_per_tick(self.precision);
-            if self.studio_details
-                && (self.all_scatter
-                    || self.scatter.as_ref().is_some_and(|(kind, name, parent)| {
-                        kind == sample.kind.as_str()
-                            && name == sample.name
-                            && parent.as_deref() == sample.parent
-                    }))
+            if (self.studio_details && self.all_scatter)
+                || self.scatter.as_ref().is_some_and(|(kind, name, parent)| {
+                    kind == sample.kind.as_str()
+                        && name == sample.name
+                        && parent.as_deref() == sample.parent
+                })
             {
                 // A selected series can see thousands of samples per worker
                 // between 40 ms handoffs. Keep the smaller all-series budget.

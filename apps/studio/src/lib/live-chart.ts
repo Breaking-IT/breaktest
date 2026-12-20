@@ -7,7 +7,7 @@ export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "score" | "VU" | "errors
 export type ThroughputUnit = "KiB/s" | "MiB/s" | "GiB/s" | "Kibit/s" | "Mibit/s" | "Gibit/s";
 export const THROUGHPUT_UNITS: readonly ThroughputUnit[] = ["KiB/s", "MiB/s", "GiB/s", "Kibit/s", "Mibit/s", "Gibit/s"];
 export const isThroughputUnit = (unit: Unit): unit is ThroughputUnit => (THROUGHPUT_UNITS as readonly Unit[]).includes(unit);
-export type Series = { connectSamples?:boolean; times?:number[]; name: string; displayName?: string; description?: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
+export type Series = { cpuCapacity?:number; connectSamples?:boolean; times?:number[]; name: string; displayName?: string; description?: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[]; comparison?: {side:0|1; starts:number[]; group:string} };
 
 /** Cumulative plot coordinates only. Keep the original values for legends and
  * tooltips. Comparison runs each have their own time grid and running total. */
@@ -38,6 +38,27 @@ export function stackStats(values:number[], starts:number[], end:number, factor=
     max=Math.max(max ?? 0,value*factor);
   });
   return {mean:duration?total/duration:null,max};
+}
+
+/** Draw the newest segment over one reporting interval. The dashboard clock
+ * drives every series, so a second generator revising the same interval
+ * doesn't restart an animation. History never moves relative to its samples. */
+export function liveSegment(times: number[], clock?: number) {
+  const end = times.at(-1) ?? 0;
+  const start = times.at(-2);
+  if (clock == null || start == null || start >= end)
+    return { time: end, fraction: 1 };
+  const time = Math.min(end, Math.max(start, clock - 1));
+  return { time, fraction: (time - start) / (end - start) };
+}
+
+/** Start with a full second in view so the first segment doesn't race
+ * across a sub-second axis. Smoothly approach the playhead plus 100 ms. */
+export function liveViewport(seconds: number, animate: boolean) {
+  if (!animate) return Math.max(0.025, seconds);
+  const initial = 1;
+  const delta = seconds - 0.9 - initial;
+  return initial + (delta + Math.hypot(delta, 0.6)) / 2;
 }
 
 /** Samples with no line on either side. The live endpoint has its own moving marker. */
@@ -312,7 +333,9 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   let previous = start, lastIndex = -1;
   for (const tick of ticks) {
     if (tick.seconds < previous || (tick.seconds === previous && (buckets.length || previous !== 0))) continue;
-    const index = Math.floor(previous / width);
+    // Distributed ticks are already aligned. A slightly early first
+    // measurement must not swallow the next interval.
+    const index = Math.floor((tick.generatorInterval == null ? previous : tick.generatorInterval - 1) / width);
     let b = buckets.at(-1);
     const vuOnly = !b && !!tick.startup && tick.users > 0 && !tick.requests && !tick.rows.length;
     if (!b || b.vuOnly || alreadyBucketed || (index !== lastIndex && !shortFinal(tick,previous))) {
@@ -404,17 +427,49 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     });
     return {name: key === "sentBytes" ? "Sent" : "Received", unit: "KiB/s", values, avg: seconds ? bytes/1024/seconds : null};
   });
+  // Distributed resource names are prefixed with the generator ID. IDs
+  // cannot contain a colon. Keep the unprefixed standalone series intact.
+  const capacities = new Map<string, number>();
+  for (const b of buckets) for (const [key,value] of Object.entries(b.resources ?? {})) {
+    if (key.endsWith(":cpu_capacity")) capacities.set(key.slice(0,-":cpu_capacity".length),value);
+  }
+  const sources = [...capacities.keys()].sort();
+  const generatorNetwork = sources.flatMap(id=>["sent","received"].map((direction):Series=>({
+    name: id + (direction==="sent" ? " · Sent" : " · Received"), unit:"KiB/s",
+    values: buckets.map(b=>{
+      const value=b.resources?.[id+":generator_"+direction+"_bytes_per_second"];
+      return value == null ? null : value/1024;
+    })
+  })).filter(s=>s.values.some(v=>v!=null)));
+  const resource = (unit: Unit, divisor: number) => (key: string, name: string, description?: string): Series[] => {
+    const values = buckets.map(b => b.resources?.[key] == null ? null : b.resources[key]/divisor);
+    return values.some(v => v != null) ? [{name, unit, values, ...(description ? {description} : {})}] : [];
+  };
+  const percent = resource("%", 1);
+  // These are already shares of the whole machine, including other processes.
+  const hostCpu = (sources.length ? sources : [""]).flatMap(id => {
+    const prefix = id ? id + ":" : "";
+    const label = id ? id + " · " : "";
+    return [
+      ...percent(prefix + "host_cpu_percent", label + "Total"),
+      ...percent(prefix + "host_user_cpu_percent", label + "User"),
+      ...percent(prefix + "host_system_cpu_percent", label + "System (kernel)"),
+    ];
+  });
   const gauges = (metric: string, unit: Unit, divisor: number): Series[] => {
-    const series = (key: string, name: string, description?: string): Series[] => {
-      const values = buckets.map(b => b.resources?.[key] == null ? null : b.resources[key]/divisor);
-      return values.some(v => v != null) ? [{name, unit, values, ...(description ? {description} : {})}] : [];
-    };
+    const series = resource(unit, divisor);
     const processes = [...buckets].reverse().find(b => b.resources?.browser_processes != null)?.resources?.browser_processes;
     const counted = processes == null ? "" : ` ${processes} at the last sample.`;
     const browser = metric === "cpu_percent"
       ? series("browser_cpu_percent", "Browsers", `${BROWSER_PROCESSES} 100% is one logical CPU.${counted}`)
       : BROWSER_MEMORY.flatMap(([key, name, measure]) => series(key, name, `${BROWSER_PROCESSES} ${measure}${counted}`));
-    return [...series("controller_"+metric, "BreakTest Studio"), ...series("generator_"+metric, "Load generator"), ...browser];
+    const distributed = sources.flatMap(id => [
+      ...series(id+":generator_"+metric, id),
+      ...(metric === "cpu_percent"
+        ? series(id+":browser_cpu_percent", id+" · Browsers")
+        : BROWSER_MEMORY.flatMap(([key,name,measure])=>series(id+":"+key,id+" · "+name,measure))),
+    ].map(s=>({...s,cpuCapacity:capacities.get(id)})));
+    return [...series("controller_"+metric, "BreakTest Studio"), ...series("generator_"+metric, "Load generator"), ...distributed, ...browser];
   };
   const monitors = new Set<string>();
   const imported = new Set<string>();
@@ -444,7 +499,9 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     name, unit: "errors", values: buckets.map(b => b.errorTypes?.[name] ?? 0),
   }));
   return { width, autoWidth, end, averageMs:latency.avg, starts: buckets.map(b => b.start),
-    times: buckets.map((b,i) => i === 0 ? b.start : b.end), charts: [
+    // A distributed first interval fills incrementally. Its point moves
+    // forward with each new measurement instead of staying pinned to zero.
+    times: buckets.map((b,i) => i === 0 && ticks[0]?.generatorInterval == null ? b.start : b.end), charts: [
     { key: "load-overview", legendLabel: "Metric", title: "Virtual users and errors", series: [users,{name:"Failed samples",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
     { key: "request-overview", legendLabel: "Metric", title: "RPS vs response time", times: buckets.at(-1)?.vuOnly ? [] : undefined, series: [overviewRate, latency] },
     { key: "request-duration", legendLabel: "Request", title: "Response time per request", series: requests.map(n=>times(n)) },
@@ -466,9 +523,10 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
       key, legendLabel: "Metric", title: "NeoLoad · " + key.slice(8),
       series: [{ name: key.slice(8), unit: "score" as Unit, values: buckets.map(b => b.resources?.[key] ?? null) }],
     })),
-    { key: "network", legendLabel: "Direction", title: "Network throughput", series: network },
+    { key: "network", legendLabel: "Direction", title: "Network throughput", series: generatorNetwork.length ? generatorNetwork : network },
     ...(monitorCharts.length ? monitorCharts : [
       { key: "cpu", legendLabel: "Process", title: "Process CPU usage", series: gauges("cpu_percent", "%", 1) },
+      ...(hostCpu.length ? [{ key: "host-cpu", legendLabel: "Host", title: "Host CPU usage", series: hostCpu }] : []),
       { key: "memory", legendLabel: "Process", title: "Process memory", series: gauges("rss_bytes", "MiB", 1024*1024) },
     ]),
     { key: "error-types", legendLabel: "Error", title: "Errors by type", series: errorSeries },
@@ -494,6 +552,7 @@ export function compactLiveTicks(ticks: Tick[]): Tick[] {
     }
     const merged = older[older.length - 1];
     addMetrics(merged, tick);
+    if (tick.generatorInterval != null) merged.generatorInterval = tick.generatorInterval;
     Object.assign(merged, {seconds:tick.seconds,users:tick.users,requests:tick.requests,errors:tick.errors,droppedArrivals:tick.droppedArrivals});
     for (const row of tick.rows) {
       const key = JSON.stringify([row.kind,row.name,row.parent]);

@@ -2,6 +2,7 @@
 // an `allow-<command>` permission of each, which a capability grants to a window; a test
 // keeps this list and main.rs the same.
 &[
+    "generator_settings", "generator_command",
     "bridge_publish", "bridge_action_done",
     "agent_list", "agent_send", "agent_follow_up", "agent_chat_state", "agent_chats", "agent_chat_new", "agent_chat_close", "agent_chat_reopen", "agent_chat_activate", "agent_chat_rename", "agent_chat_agent", "agent_stop", "agent_file_review", "agent_undo", "agent_permission", "agent_permissions_load", "agent_permissions_save", "chat_models",
     "configuration_check", "browser_pattern_check", "sampler_match_count", "browser_status", "browser_install", "browser_install_cancel", "update_check", "update_install", "update_install_cancel", "update_open_page", "update_reported", "read_file", "read_file_head", "create_project", "list_files", "enable_editor_support", "add_project_entry", "delete_file", "create_project_file", "rename_project_entry", "save_plan", "initial_path", "pick_project", "initial_editor",

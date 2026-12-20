@@ -315,7 +315,7 @@ function comparisonView(pair) {
         line.push({ source: samples.source, weights: samples.weights });
         if (!line[2].some(Number.isFinite)) return [];
         line[0] = tags[side] + " · " + label;
-        line[1] = palette[index];
+        line[1] = palette[index % palette.length];
         return [line];
       }),
     );
@@ -339,6 +339,22 @@ function comparisonView(pair) {
       },
     ]),
   );
+  const hosts = new Set();
+  for (const run of pair) for (const tick of run.ticks) {
+    for (const key of Object.keys(tick.resources)) {
+      if (key === "host_cpu_percent" || key.endsWith(":host_cpu_percent")) {
+        hosts.add(key.slice(0, -"host_cpu_percent".length));
+      }
+    }
+  }
+  resourcePlot("Host CPU Usage", "%", [...hosts].sort().flatMap(prefix => {
+    const label = prefix ? prefix.slice(0, -1) + " · " : "";
+    return [
+      [label + "Total", t => t.resources[prefix + "host_cpu_percent"]],
+      [label + "User", t => t.resources[prefix + "host_user_cpu_percent"]],
+      [label + "System (kernel)", t => t.resources[prefix + "host_system_cpu_percent"]],
+    ];
+  }));
   if (pair.some((r) => r.ticks.some((t) => t.sentBytes || t.receivedBytes))) {
     resourcePlot("Network Throughput", " Bytes/s", [
       ["Sent", (t, p, w) => t.sentBytes / w],

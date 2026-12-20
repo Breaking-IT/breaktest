@@ -36,6 +36,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Wait for a controller to send a distributed load test.
+    LoadGenerator(commands::generator::Args),
+    /// Studio's long-lived distributed run coordinator.
+    #[command(hide = true)]
+    Controller,
     /// Print the Apache License 2.0 shipped with BreakTest.
     License,
     /// Create a project in a folder (the current one by default), as Studio's New Project does.
@@ -119,6 +124,8 @@ fn main() -> ExitCode {
     bt_engine::startup::launched();
     let Cli { format, command } = Cli::parse();
     match command {
+        Command::LoadGenerator(args) => commands::generator::run(Some(args)),
+        Command::Controller => commands::generator::run(None),
         Command::License => {
             let text = include_str!("../../../LICENSE");
             match format {

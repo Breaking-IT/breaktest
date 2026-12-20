@@ -1,4 +1,7 @@
 <script lang="ts">
+  import RunStartup from "./lib/RunStartup.svelte";
+  import LoadGenerators from "./lib/LoadGenerators.svelte";
+  import { GeneratorSession } from "./lib/generators.svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { actionCall, actionLocation } from "./lib/action-source";
   import { isFindShortcut, openLocalFind } from "./lib/local-find";
@@ -190,20 +193,16 @@
   let errorHistory = $state.raw<import("./lib/backend").ErrorHistory | null>(null);
   let runErrors = $state.raw<import("./lib/backend").RunError[]>([]);
   let runStartMs=$state(0);
+  let localStartup=$state("engine");
   let runPausedAt = $state<number>();
   let workload = $state.raw<{start:number; duration:number}>();
   // Engine time places samples. The browser's monotonic clock advances the viewport between them.
   let metricClock = $state.raw<{engineSeconds:number; zeroAt:number} | null>(null);
   const metricStartMs = $derived(runStartMs + (metricClock?.engineSeconds ?? 0)*1000);
   function observeMetric(engineSeconds:number) {
-    const now = performance.now();
-    const origin = metricClock?.engineSeconds ?? engineSeconds;
-    const seconds = Math.max(0, engineSeconds-origin);
-    // A delayed first delivery can share a batch with later measurements.
-    // Catch up once if necessary, without moving the axis backwards on late deliveries.
-    const zeroAt = now - seconds*1000;
-    if (!metricClock || zeroAt < metricClock.zeroAt) metricClock = {engineSeconds:origin, zeroAt};
-    return seconds;
+    // Packet delivery must never rebase the viewport clock.
+    metricClock ??= {engineSeconds, zeroAt:performance.now()};
+    return Math.max(0,engineSeconds-metricClock.engineSeconds);
   }
   function addTick(event:Tick) {
     const {recentErrors,rows,...tick}=event;
@@ -1073,6 +1072,34 @@
       copyStatus = "Command selected. Press the copy shortcut to copy it.";
     }
   }
+  const generators = new GeneratorSession();
+
+  async function refreshAssignments() {
+    // A missing flow may have been restored outside Studio. Refresh the
+    // editor diagnostics as well as the controller's on-disk flow plan.
+    const project = plan, test = selectedRunTest;
+    generators.inspected = false;
+    try {
+      await refreshFiles();
+      await recheck();
+      if (project === plan && test === selectedRunTest && !generators.busy)
+        await generators.inspect();
+    } catch (error) {
+      generators.error = String(error);
+    }
+  }
+
+  onMount(()=>{
+    if(!isDesktop)return;
+    const cleanup=generators.open(()=>{historyRevision++});
+    return ()=>{void cleanup.then(stop=>stop())};
+  });
+  $effect(()=>{
+    const test=selectedRunTest, project=plan;
+    if(isDesktop && generators.loaded && project && section==="run"){
+      untrack(()=>generators.select(project,test));
+    }
+  });
   const runTestNode = $derived(checked.outline.find(n => n.kind === "test" && n.label === selectedRunTest));
   let plannedLoad = $state("");
   $effect(() => {
@@ -2335,6 +2362,7 @@
    * user's choices stay as they are); a lack of browser support is said to the chat, not by the
    * notice. Resolves to why nothing started, or "". */
   async function start(validate: boolean, test: string | null = null, supportChecked = false, chat: ChatRun | null = null): Promise<string> {
+    if (generators.busy) return "A distributed run is in progress";
     if (validate) openValidation(!chat);
     if (!api || path === null) return "No project is open in Studio";
     if (running) return runMode === "validate" ? "A validation is already running in Studio: wait for it, or stop it" : "A load test is running in Studio";
@@ -2345,6 +2373,13 @@
       message = errorsNotice(errors.length);
       if (validate) { noticeOfErrors = true; dispatch({ type: "patch", fields: { notice: message } }); }
       return `${message}: the project has errors (plan_check lists them)`;
+    }
+    if (!validate && section==="run" && test && test===selectedRunTest && !chat && generators.enabled) {
+      if (!generators.ready) return "Check generator selection and flow assignments";
+      if(dirty && !(await save()))return "Save the project before starting a distributed test";
+      closeValidation();
+      await generators.start(runTitle.trim()||test,description);
+      return generators.error;
     }
     const target = chat?.target ?? validationTarget;
     // A validation without a browser flow runs without the browser options chosen for those.
@@ -2382,6 +2417,7 @@
       eventQueue = [];
       dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, viewport: viewportArgument(options) ?? "", network: networkArgument(options) ?? "" });
     } else {
+      localStartup="engine";
       baselineKey = plan && test ? historyKey(plan, test) : "";
       section = "run"; lastRun = runTitle.trim() || test || ""; reviewLast=false; closeValidation();
 
@@ -2416,6 +2452,10 @@
   }
 
   async function stop() {
+    if (generators.busy) {
+      if(!generators.stopping) await generators.send({type:"stop"});
+      return;
+    }
     if (!running || forceStopping) return;
     const force = stopping && runMode === "run";
     if (stopping && !force) return;
@@ -3417,7 +3457,10 @@
     api.agents().then((found) => { chatAgents = found; translator = found.includes(defaultAgent) ? defaultAgent : (found[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
       for (const line of eventLogLines(event)) appendRunLog(line);
-      if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
+      if (event.type === "engine") {
+        engineInfo = `${event.path} · PID ${event.pid}`;
+        localStartup="scripts";
+      }
       else if (runMode === "validate") queueValidation(event);
       else if (event.type === "stopping") stopping = true;
       else if (event.type === "paused") runPausedAt ??= performance.now();
@@ -3428,7 +3471,7 @@
       else if(event.type==="workloadStarted") { workload={start:performance.now() - (Date.now()-event.startMs),duration:event.durationSeconds}; }
       else if(event.type==="savedRun") savedRun=event;
       else if(event.type==="runCreated") liveRunId=event.id;
-      else if(event.type==="runClock") { runStartMs=event.startMs; runPrecision=event.metricsPrecision; }
+      else if(event.type==="runClock") { localStartup="metrics"; runStartMs=event.startMs; runPrecision=event.metricsPrecision; }
       else if(event.type==="errorHistory") errorHistory=event;
       else if(event.type==="scatterHistory") {
         if(scatterKey && JSON.stringify(event.series)===scatterKey) {
@@ -3501,7 +3544,7 @@
     {#if path}
       <nav class="modes sections" aria-label="Project views">
         <button class:on={section==="design"} aria-current={section==="design" ? "page" : undefined} onclick={()=>section="design"}>Design</button>
-        <button class:on={section==="run"} aria-current={section==="run" ? "page" : undefined} onclick={openRun} class:active-run={activeRun} aria-label={activeRun ? "Run (active)" : "Run"}>Run</button>
+        <button class:on={section==="run"} aria-current={section==="run" ? "page" : undefined} onclick={openRun} class:active-run={activeRun || generators.busy} aria-label={activeRun ? "Run (active)" : "Run"}>Run</button>
         <button class:on={section==="results"} aria-current={section==="results" ? "page" : undefined} onclick={openResultsList}>Results</button>
       </nav>
     {/if}
@@ -3519,7 +3562,10 @@
         <button onclick={() => openValidation()} title="Open the validation window">Validate</button>
       </div>
     {/if}
-    {#if path && running}
+    {#if path && generators.busy}
+      <button disabled={generators.stopping} title="Pause or resume the load schedule. Active users continue working." onclick={()=>generators.send({type:generators.paused?"resume":"pause"})}>{generators.paused?"Resume":"Pause"}</button>
+      <button disabled={generators.stopping} onclick={stop}>{generators.stopping?"Stopping…":"Stop"} <kbd>{mod}.</kbd></button>
+    {:else if path && running}
       {#if finalising}
         <span class="finalising" role="status">Finalising results…</span>
       {:else if activeRun}
@@ -3595,8 +3641,29 @@
       {/snippet}
     </Workspace></div>
     {#if section==="run"}
-      <main class="run-screen" class:dashboard={activeRun || reviewLast} aria-label="Run">
-        {#if activeRun || reviewLast}
+      <main class="run-screen" class:dashboard={activeRun || reviewLast || generators.busy} aria-label="Run">
+        {#if generators.busy}
+          {#if !generators.ticks.length}
+            <RunStartup session={generators} step={generators.startup} name={runTitle.trim()||selectedRunTest} {stop} stopping={generators.stopping}/>
+          {:else}
+            <div class="distributed-summary">
+              <strong>{generators.paused?"Schedule paused · Active users continue working":generators.stage}</strong>
+              {#if generators.notice}<span role="status">{generators.notice}</span>{/if}
+              {#if generators.error}<span role="alert">{generators.error}</span>{/if}
+            </div>
+            <Results runName={runTitle.trim()||selectedRunTest} onNavigate={navigateSample}
+              mode="run" pending={NONE} phase="" running samples={NONE}
+              runStartMs={generators.startMs} liveClockStart={generators.clockStart}
+              runPausedAt={generators.pausedAt} stopping={generators.stopping}
+              onScatter={generators.selectScatter} rawPoints={generators.rawPoints}
+              scatterMessage={generators.scatterMessage || undefined}
+              ticks={generators.ticks} runErrors={generators.recentErrors}
+              summary={null} logs={NONE} exitCode={undefined}/>
+          {/if}
+        {:else if activeRun || reviewLast}
+          {#if activeRun && !metricClock && !summary}
+            <RunStartup step={localStartup} name={lastRun} {stop} {stopping}/>
+          {/if}
           <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
             window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
             section="results";
@@ -3605,18 +3672,24 @@
           <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
             <h1>Start a run</h1>
             <div class="test-choice"><label for="run-test-choice">Test</label>
-              <Dropdown id="run-test-choice" placeholder="Select a test" aria-label="Test" value={selectedRunTest} onchange={changeTest} options={checked.tests.map(([id])=>({value:id,label:id}))} />
+              <Dropdown disabled={generators.busy} id="run-test-choice" placeholder="Select a test" aria-label="Test" value={selectedRunTest} onchange={changeTest} options={checked.tests.map(([id])=>({value:id,label:id}))} />
               <button type="button" disabled={!runTestNode} onclick={viewRunTest}>View</button>
               {#if selectedRunTest}<small class="dim">{plannedLoad || "Load determined by test configuration"}</small>{/if}
             </div>
-            <label>Run name<input placeholder={selectedRunTest} bind:value={runTitle} /></label>
-            <label>Description<textarea rows="3" bind:value={description}></textarea></label>
+            <label>Run name<input disabled={generators.busy} placeholder={selectedRunTest} bind:value={runTitle} /></label>
+            <label>Description<textarea disabled={generators.busy} rows="3" bind:value={description}></textarea></label>
+            {#if isDesktop}
+              <LoadGenerators session={generators} refresh={refreshAssignments} showResults={()=>{
+                window.history.pushState({...window.history.state,studioResult:{plan,id:generators.result?.id}}, "");
+                section="results";
+              }}/>
+            {/if}
             {#if !checked.tests.length}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
-            <button type="submit" class="primary start-test" disabled={running || !selectedRunTest}>
+            <button type="submit" class="primary start-test" disabled={running || !selectedRunTest || generators.busy || (generators.enabled && !generators.ready)}>
               <span class="play-icon" aria-hidden="true"></span>Start test
             </button>
-            <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest} onclick={() => showRunCommand(commandFor(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description}))}>Command line</button>
+            <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest || generators.enabled} onclick={() => showRunCommand(commandFor(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description}))}>Command line</button>
           </form>
         {/if}
       </main>
@@ -4103,9 +4176,12 @@
   @media (prefers-reduced-motion: reduce) { .finalising::before { animation:none; } }
   .preferences.command-preview { width:min(620px,90vw); box-sizing:border-box; }
   .command-preview textarea { width:100%; box-sizing:border-box; font:13px/1.5 var(--mono); }
+  .distributed-summary {padding:8px 18px 0;border-bottom:1px solid var(--line);max-height:35%;overflow:auto}
+  .distributed-summary span {margin-left:12px;color:var(--warn)}
+  .distributed-summary [role=alert] {color:var(--bad)}
   .run-screen.dashboard {display:flex;flex-direction:column}
   .dashboard :global(.results) {flex:1;min-height:0}
-  .run-setup { max-width:520px; margin:32px auto; padding:0 20px }
+  .run-setup { max-width:740px; margin:32px auto; padding:0 20px }
   .command-link { display:block; margin:6px auto 0; padding:4px 6px; font-size:12px; background:transparent; border:0; color:var(--accent); text-decoration:underline; text-underline-offset:2px; }
   .command-link:hover:not(:disabled) { background:transparent; color:var(--text); }
   .start-test {

@@ -6,6 +6,7 @@ pub mod check;
 pub mod cloud;
 pub mod control;
 pub mod execute;
+pub mod generator;
 pub mod import;
 pub mod list;
 pub mod pack;

@@ -1,0 +1,43 @@
+{
+  "Europe": [
+    {"id":"eu-west-1","name":"Dublin","lon":-6.26,"lat":53.35},
+    {"id":"eu-west-2","name":"London","lon":-0.13,"lat":51.51},
+    {"id":"eu-west-3","name":"Paris","lon":2.35,"lat":48.86},
+    {"id":"eu-central-1","name":"Frankfurt","lon":8.68,"lat":50.11},
+    {"id":"eu-central-2","name":"Zurich","lon":8.54,"lat":47.38},
+    {"id":"eu-north-1","name":"Stockholm","lon":18.07,"lat":59.33},
+    {"id":"eu-south-1","name":"Milan","lon":9.19,"lat":45.46},
+    {"id":"eu-south-2","name":"Madrid","lon":-3.7,"lat":40.42}
+  ],
+  "North America": [
+    {"id":"us-east-1","name":"N. Virginia","lon":-77.49,"lat":39.04},
+    {"id":"us-east-2","name":"Columbus","lon":-82.99,"lat":39.96},
+    {"id":"us-west-1","name":"N. California","lon":-121.49,"lat":38.58},
+    {"id":"us-west-2","name":"Oregon","lon":-119.7,"lat":45.84},
+    {"id":"ca-central-1","name":"Montreal","lon":-73.57,"lat":45.5},
+    {"id":"ca-west-1","name":"Calgary","lon":-114.07,"lat":51.05}
+  ],
+  "Asia Pacific": [
+    {"id":"ap-east-1","name":"Hong Kong","lon":114.17,"lat":22.32},
+    {"id":"ap-south-1","name":"Mumbai","lon":72.88,"lat":19.08},
+    {"id":"ap-south-2","name":"Hyderabad","lon":78.49,"lat":17.39},
+    {"id":"ap-southeast-1","name":"Singapore","lon":103.82,"lat":1.35},
+    {"id":"ap-southeast-2","name":"Sydney","lon":151.21,"lat":-33.87},
+    {"id":"ap-southeast-3","name":"Jakarta","lon":106.85,"lat":-6.21},
+    {"id":"ap-southeast-4","name":"Melbourne","lon":144.96,"lat":-37.81},
+    {"id":"ap-northeast-1","name":"Tokyo","lon":139.69,"lat":35.68},
+    {"id":"ap-northeast-2","name":"Seoul","lon":126.98,"lat":37.57},
+    {"id":"ap-northeast-3","name":"Osaka","lon":135.5,"lat":34.69}
+  ],
+  "South America": [
+    {"id":"sa-east-1","name":"São Paulo","lon":-46.63,"lat":-23.55}
+  ],
+  "Middle East": [
+    {"id":"me-south-1","name":"Bahrain","lon":50.59,"lat":26.22},
+    {"id":"me-central-1","name":"UAE","lon":55.27,"lat":25.2},
+    {"id":"il-central-1","name":"Tel Aviv","lon":34.78,"lat":32.09}
+  ],
+  "Africa": [
+    {"id":"af-south-1","name":"Cape Town","lon":18.42,"lat":-33.93}
+  ]
+}

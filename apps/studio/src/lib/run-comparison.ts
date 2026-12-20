@@ -68,7 +68,7 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
     }));
     return [{key, title: title ?? panel.title, legendLabel: panel.legendLabel, series}];
   });
-  return { charts: pairCharts(chartOrder), resourceCharts: pairCharts([{key:"cpu"}, {key:"memory"}, {key:"neoload-cpu"}, {key:"neoload-jvm"}, {key:"neoload-os"}]), end: axis.end, times: axis.times, width, nativeWidth, autoWidth };
+  return { charts: pairCharts(chartOrder), resourceCharts: pairCharts([{key:"cpu"}, {key:"host-cpu"}, {key:"memory"}, {key:"neoload-cpu"}, {key:"neoload-jvm"}, {key:"neoload-os"}]), end: axis.end, times: axis.times, width, nativeWidth, autoWidth };
 }
 
 /** The resource charts' note for the runs whose browser ran elsewhere, by side. */

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-generator-command"
+description = "Enables the generator_command command without any pre-configured scope."
+commands.allow = ["generator_command"]
+
+[[permission]]
+identifier = "deny-generator-command"
+description = "Denies the generator_command command without any pre-configured scope."
+commands.deny = ["generator_command"]

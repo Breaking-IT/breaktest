@@ -196,6 +196,7 @@ pub(super) struct Worker {
     /// Numbers users across all workers, starting at 1.
     pub(super) users: Arc<std::sync::atomic::AtomicU64>,
     /// Per workload, when the test runs them in sequence.
+    pub(super) step_barrier: Option<super::StepBarrier>,
     pub(super) gates: Option<Arc<[Gate]>>,
     pub(super) limits: Arc<[UserLimits]>,
     /// Per workload, the numbers of its running slots.
@@ -341,6 +342,12 @@ impl Worker {
             if (self.validate || !teardown) && self.stopping() {
                 break;
             }
+            if let Some(wait) = &self.step_barrier {
+                wait(if teardown { "teardown" } else { "setup" }, i);
+                if !teardown && self.stopping() {
+                    break;
+                }
+            }
             let test = self.test();
             let index = test.workloads.len() + i + if teardown { test.setup.len() } else { 0 };
             let user =
@@ -461,6 +468,12 @@ impl Worker {
         if let Some(gate) = self.gates.as_ref().map(|gates| &gates[index])
             && gate.left.fetch_sub(1, Ordering::AcqRel) == 1
         {
+            if let Some(wait) = &self.step_barrier
+                && index + 1 < self.test().workloads.len()
+                && !self.stopping()
+            {
+                wait("flows", index + 1);
+            }
             let _ = gate.ended.set(self.schedule_now().into_std());
             gate.notify.notify_waiters();
         }

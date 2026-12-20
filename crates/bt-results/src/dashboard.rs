@@ -17,6 +17,7 @@ struct Window {
     origin: i64,
     end: i64,
     width: i64,
+    generator_cpus: BTreeMap<String, f64>,
 }
 impl Window {
     fn open(db: &Embedded, id: &str, metadata: &Value, series: usize) -> Result<Self> {
@@ -41,12 +42,19 @@ impl Window {
         // bounded chart data, independently of the number of physical samples.
         let target = (48_000 / series.max(1)).clamp(1, 3600) as i64;
         let width = (((end - origin - 1) / (target * SECOND)) + 1) * SECOND;
+        let generator_cpus = metadata["generators"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| Some((g["id"].as_str()?.to_owned(), g["cpu"].as_f64()?)))
+            .collect();
         Ok(Self {
             origin,
             end,
             width,
             include_failed: native::include_failed(metadata),
             imported_metrics: metadata["neoLoadMetrics"] == true,
+            generator_cpus,
         })
     }
     fn range(&self, [from, to]: [f64; 2]) -> Result<(i64, i64)> {
@@ -842,8 +850,9 @@ fn chart_ticks(
                 json!({"columns":["time","metric_name","metric_value"],"filters":{"runtime":["breaktest"]}})
             } else {
                 json!({
-                    "columns":["time","metric_name","metric_value"], "filters":{"runtime":["breaktest","breaktest-rs"],
-                    "metric_name":["generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes",
+                    "columns":["time","metric_name","metric_value","location"], "filters":{"runtime":["breaktest","breaktest-rs"],
+                    "metric_name":["generator_sent_bytes_per_second","generator_received_bytes_per_second","generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes",
+                        "host_cpu_percent","host_user_cpu_percent","host_system_cpu_percent",
                         "browser_cpu_percent","browser_pss_bytes","browser_footprint_bytes","browser_rss_bytes","browser_processes"]}
                 })
             },
@@ -852,7 +861,17 @@ fn chart_ticks(
             if let (Some(time), Some(name), Some(value)) =
                 (row[0].as_i64(), row[1].as_str(), number(&row[2]))
             {
-                resources[slot(time)].insert(name.to_owned(), value);
+                let bucket = &mut resources[slot(time)];
+                // For a distributed run the DB location column is the unique
+                // generator ID, even when several share one display location.
+                if let Some(id) = row[3].as_str()
+                    && let Some(cpu) = w.generator_cpus.get(id)
+                {
+                    bucket.insert(format!("{id}:cpu_capacity"), *cpu);
+                    bucket.insert(format!("{id}:{name}"), value);
+                } else {
+                    bucket.insert(name.to_owned(), value);
+                }
             }
         }
         left = right;
@@ -1027,6 +1046,7 @@ mod tests {
             origin: 0,
             end: SECOND,
             width: SECOND,
+            generator_cpus: BTreeMap::new(),
         };
         let chart = chart_ticks(&db, "test", &window, 0, &BTreeSet::new(), 0, false).unwrap();
         assert_eq!(
@@ -1257,6 +1277,7 @@ mod tests {
         let window = Window {
             imported_metrics: false,
             include_failed: false,
+            generator_cpus: BTreeMap::new(),
             origin,
             end: origin + 600 * SECOND,
             width: 15 * SECOND,
