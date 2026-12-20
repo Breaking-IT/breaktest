@@ -13,10 +13,10 @@
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
-  import { compactLiveTicks, dashboardRequests, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
+  import { compactLiveTicks, dashboardRequests, LiveScatter } from "./lib/live-chart";
   import { rawSamples, type RawSamples } from "./lib/raw-samples";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
-  import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { nameError, renamedPath } from "./lib/file-actions";
@@ -207,14 +207,14 @@
   function addTick(event:Tick) {
     const {recentErrors,rows,...tick}=event;
     if(recentErrors?.length) runErrors=[...recentErrors,...runErrors].sort((a,b)=>b.endMs-a.endMs).slice(0,20);
-    if (!metricClock && !event.users && !event.requests && !event.errors && !rows.length) return;
+    if (!event.finished && !metricClock && !event.users && !event.requests && !event.errors && !rows.length) return;
     const seconds = observeMetric(event.seconds);
     collectPoints(rows);
     const totals=rows.map(({points,...row})=>row);
     ticks = compactLiveTicks([...ticks, {...tick,seconds,rows:totals}]);
   }
   let scatterKey: string|null=null;
-  let historyScatter: RawPoint[] = [], liveScatter: RawPoint[] = [];
+  let liveScatter = new LiveScatter();
   let scatterCommands = Promise.resolve();
   let savedRun=$state<{id:string;startMs:number}|null>(null);
   // The stored run the engine is writing, from the moment it is created: notes can be pinned during the run.
@@ -231,7 +231,7 @@
       return;
     }
     savedScatter.select(null,null);
-    scatterKey=key; rawPoints=new Map(); pendingPoints=[]; historyScatter=[]; liveScatter=[];
+    scatterKey=key; rawPoints=new Map(); pendingPoints=[]; liveScatter=new LiveScatter();
     scatterCommands=scatterCommands.then(async()=>{
       if(activeRun) await api?.scatter(key ? JSON.parse(key) : null);
     }).catch(error=>appendRunLog(String(error)));
@@ -250,10 +250,7 @@
     if(!pendingPoints.length || pointFrame) return;
     pointFrame=requestAnimationFrame(()=>{
       const points = pendingPoints.flatMap(row=>row.points ?? []);
-      if (liveScatter.length < scatterLimit || points.some(p=>p[0] < liveScatter[liveScatter.length-1][0])) {
-        liveScatter = [...liveScatter, ...points].sort((a,b)=>a[0]-b[0]).slice(0,scatterLimit);
-      } else { pendingPoints=[]; pointFrame=0; return; }
-      if (scatterKey) rawPoints = new Map([[scatterKey, rawSamples(mergeScatterSamples(historyScatter, liveScatter))]]);
+      if (scatterKey && points.length) rawPoints = new Map([[scatterKey, rawSamples(liveScatter.append(points))]]);
       pendingPoints=[]; pointFrame=0;
     });
   }
@@ -1104,6 +1101,8 @@
     void select(runTestNode);
   }
   const activeRun = $derived(running && runMode==="run");
+  // The final tick ends the workload. The engine can still be sealing the results.
+  const finalising = $derived(activeRun && ticks.at(-1)?.finished && !summary && !savedRun);
   function openRun() { section="run"; reviewLast=false; }
   function changeTest(test: string) {
     const last = runSetups.find(row => row.test === test);
@@ -3395,8 +3394,7 @@
       else if(event.type==="errorHistory") errorHistory=event;
       else if(event.type==="scatterHistory") {
         if(scatterKey && JSON.stringify(event.series)===scatterKey) {
-          historyScatter=event.points;
-          rawPoints=new Map([[scatterKey,rawSamples(mergeScatterSamples(historyScatter,liveScatter))]]);
+          rawPoints=new Map([[scatterKey,rawSamples(liveScatter.snapshot(event.points))]]);
         }
       }
       else if(event.type==="rawPoints") {
@@ -3484,7 +3482,9 @@
       </div>
     {/if}
     {#if path && running}
-      {#if activeRun}
+      {#if finalising}
+        <span class="finalising" role="status">Finalising results…</span>
+      {:else if activeRun}
         <button disabled={stopping} onclick={() => api?.pause(runPausedAt === undefined).catch(error => { message = String(error); })} title="Pause or resume the load schedule. Active users continue working.">{runPausedAt === undefined ? "Pause" : "Resume"}</button>
       {/if}
       <button onclick={stop} disabled={forceStopping || (stopping && runMode==="validate")}>{stopping ? (activeRun ? "Force stop" : "Stopping…") : "Stop"} <kbd>{mod}.</kbd></button>
@@ -4028,6 +4028,10 @@
   .test-choice label, .test-choice small { grid-column:1/-1; }
   .bar-actions { max-width:100%; overflow-x:auto; scrollbar-width:none; }
   .bar-actions > * { flex-shrink:0; }
+  .finalising { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--dim); }
+  .finalising::before { content:""; width:10px; height:10px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:finalise-spin .8s linear infinite; }
+  @keyframes finalise-spin { to { transform:rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .finalising::before { animation:none; } }
   .preferences.command-preview { width:min(620px,90vw); box-sizing:border-box; }
   .command-preview textarea { width:100%; box-sizing:border-box; font:13px/1.5 var(--mono); }
   .run-screen.dashboard {display:flex;flex-direction:column}

@@ -295,6 +295,26 @@ test("a DB backfill preserves live precision and repeated samples without counti
     [[1,9000,true],[2,10000,true],[2,10000,false],[2,10980,true],[3,2000,true]]);
 });
 
+test("the live scatter rolls past a full DB snapshot and keeps the newest 250k", async () => {
+  const {LiveScatter, scatterLimit} = await import("../src/lib/live-chart.ts");
+  assert.equal(scatterLimit, 250_000);
+  const scatter = new LiveScatter();
+  const history = Array.from({length: scatterLimit}, (_,i): [number, number, boolean] => [i, 1000, true]);
+  scatter.snapshot(history);
+  const first = scatter.append([[250001, 3000, true], [250000, 2000, true]]);
+  assert.equal(first.length, scatterLimit);
+  assert.equal(first[0][0], 2);
+  assert.equal(first.at(-1)?.[0], 250001);
+  const refreshed = scatter.snapshot(history);
+  assert.equal(refreshed.length, scatterLimit);
+  assert.equal(refreshed[0][0], 2);
+  assert.equal(refreshed.at(-1)?.[0], 250001);
+  const later = scatter.append([[249999, 1532, true], [1, 2000, false], [250001, 3000, true]]);
+  assert.equal(later.length, scatterLimit);
+  assert.equal(later[0][0], 3);
+  assert.deepEqual(later.slice(-4), [[249999, 1532, true], [250000, 2000, true], [250001, 3000, true], [250001, 3000, true]]);
+});
+
 
 test("historical zoom follows the visible range and respects retained resolution", async () => {
   const {zoomWidth} = await import("../src/lib/live-chart.ts");

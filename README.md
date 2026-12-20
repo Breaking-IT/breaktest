@@ -357,7 +357,7 @@ bt run my-test --test load --no-db
 
 In Studio, **Design** opens the script editor. **Run** lets you choose a test, edit its run
 name and description, and start recording to BreakTest DB with live metrics. Return
-to Run during execution to view the active test. Open a metric row to load earlier raw samples from the database and stream new ones. Studio retains the first 100,000 points for the selected series and time range and coarsens older chart
+to Run during execution to view the active test. Open a metric row to load earlier raw samples from the database and stream new ones. Studio keeps the latest 250,000 points for the selected live series and coarsens older chart
 intervals. Open a stored run in **Results** to see the same dashboard with its saved time series, final statistics, and captured errors. Selecting a metric or zooming the table queries the sealed database for that series or time range.
 
 The network chart shows request bytes sent and received in KiB/s. The process charts show memory in MiB (resident memory for bt and Studio) and CPU usage for the load generator and, for Studio runs, BreakTest Studio; for a browser flow, also for the browsers bt started (all their processes, with the memory measure the platform offers: PSS on Linux, physical footprint on macOS, summed resident memory elsewhere). A browser behind `--browser-endpoint` is not measured, and the charts say so. One fully occupied logical core is 100% CPU. The stacked error chart counts failed samples by type in each interval. Drag across a chart and select **Zoom All** to see the latest 20 recorded errors within that period.

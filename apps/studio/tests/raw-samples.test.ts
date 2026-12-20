@@ -29,11 +29,10 @@ test('the samples of a saved run arrive as columns of completion times, microsec
   assert.throws(() => decodeRawSamples(encoded([[1, 1, true]], 1).slice(0, 30)));
 });
 
-test('the caption says whether the chart has every sample, the first of a live run or a spread', () => {
+test('the caption distinguishes all samples, the live tail and a saved spread', () => {
   const two = rawSamples([[1, 1000, true], [2, 1000, false]]);
   assert.equal(samplesCaption(two, 2), '2 samples');
-  // A live run's chart holds its earliest samples.
-  assert.equal(samplesCaption(two, 239_434), '2 of 239,434 samples');
+  assert.equal(samplesCaption(two, 239_434), 'Latest 2 of 239,434 samples');
   // A saved run says how many the period has: a zoom has fewer than the series.
   assert.equal(samplesCaption({ ...two, total: 2 }, 239_434), '2 samples');
   assert.equal(samplesCaption({ ...two, total: 3_000_000 }, 3_000_000), '2 of 3,000,000 samples, spread over the period with its errors and slowest kept');

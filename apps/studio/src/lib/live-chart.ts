@@ -496,26 +496,70 @@ export function compactLiveTicks(ticks: Tick[]): Tick[] {
   return [...older,...recent];
 }
 
-export const scatterLimit = 100_000;
+export const scatterLimit = 250_000;
 
-/** Merge the DB snapshot with the live tail. The store's durations are in
- * milliseconds. Preserve live microseconds and genuine same-millisecond twins. */
+/** Both inputs are chronological. A worker can report late, so merge the
+ * overlapping tail only. New arrivals win ties at the retention boundary. */
+function appendScatterSamples(previous: RawPoint[], incoming: RawPoint[]): RawPoint[] {
+  if (!incoming.length) return previous;
+  let split = previous.length;
+  while (split && previous[split - 1][0] > incoming[0][0]) split--;
+  const tail = split === previous.length ? incoming
+    : previous.slice(split).concat(incoming).sort((a,b) => a[0] - b[0]);
+  if (tail.length >= scatterLimit) return tail.slice(-scatterLimit);
+  if (split === previous.length && split + tail.length <= scatterLimit) return previous.concat(tail);
+  return previous.slice(Math.max(0, split + tail.length - scatterLimit), split).concat(tail);
+}
+
+/** Merge a refreshed DB snapshot with the live tail. Only the overlap
+ * needs matching. Keep live microseconds and genuine same-millisecond twins. */
 export function mergeScatterSamples(history: RawPoint[], live: RawPoint[]): RawPoint[] {
-  if (!history.length) return live.slice(0, scatterLimit);
-  if (history.length === scatterLimit && (!live.length || history[history.length - 1][0] < live[0][0])) return history;
-  if (!live.length || history[history.length - 1][0] < live[0][0]) return [...history, ...live].slice(0, scatterLimit);
+  if (!live.length) return history.slice(-scatterLimit);
+  const last = history.at(-1)?.[0];
+  if (last == null || last < live[0][0]) return appendScatterSamples(history, live);
   const identity = ([at, us, ok]: RawPoint) => at + "/" + Math.floor(us / 1000) + "/" + (ok !== false);
   const counts = new Map<string, number>();
   for (const sample of live) {
-    if (sample[0] > history[history.length - 1][0]) break;
+    if (sample[0] > last) break;
     const key = identity(sample);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const previous = history.filter(sample => {
+    if (sample[0] < live[0][0]) return true;
     const key = identity(sample), matches = counts.get(key) ?? 0;
     if (!matches) return true;
     counts.set(key, matches - 1);
     return false;
   });
-  return [...previous, ...live].sort((a,b) => a[0] - b[0]).slice(0, scatterLimit);
+  return appendScatterSamples(previous, live);
+}
+
+/** A live selection gets provisional and committed snapshots as the DB catches up.
+ * Keep the stream separate so a refreshed snapshot never discards later points. */
+export class LiveScatter {
+  private history: RawPoint[] = [];
+  private live: RawPoint[] = [];
+  private shown: RawPoint[] = [];
+
+  snapshot(points: RawPoint[]) {
+    this.history = points;
+    this.shown = mergeScatterSamples(points, this.live);
+    return this.shown;
+  }
+
+  append(points: RawPoint[]) {
+    if (!points.length) return this.shown;
+    points.sort((a,b) => a[0] - b[0]);
+    this.live = appendScatterSamples(this.live, points);
+    const last = this.history.at(-1)?.[0];
+    if (last == null || (this.live.length === scatterLimit && this.live[0][0] > last)) {
+      this.history = [];
+      this.shown = this.live;
+    } else if (points[0][0] <= last) {
+      this.shown = mergeScatterSamples(this.history, this.live);
+    } else {
+      this.shown = appendScatterSamples(this.shown, points);
+    }
+    return this.shown;
+  }
 }
