@@ -332,25 +332,41 @@ struct Gate {
     notify: tokio::sync::Notify,
 }
 
-// Let the reporter collect the first full second across workers, even if their
-// regular handover timers start later. Raw points are only for the scatter stream.
+// All workers share the reporter's first-user clock. Leave one scatter period
+// for the handoff so the reporter can collect the workers before each tick.
+const SCATTER_PERIOD: Duration = Duration::from_millis(40);
+
+fn publish_studio_interval(
+    recorder: &mut Recorder,
+    live: &std::sync::mpsc::Sender<LiveWindow>,
+    published: &mut u64,
+    elapsed: Duration,
+) -> Duration {
+    let ahead = elapsed + SCATTER_PERIOD;
+    let interval = ahead.as_secs();
+    if interval > *published {
+        *published = interval;
+        publish_live(recorder, live);
+    }
+    let until_next = Duration::from_secs(interval + 1) - ahead;
+    until_next.min(SCATTER_PERIOD)
+}
+
 async fn stream_studio(
     recorder: Rc<RefCell<Recorder>>,
     live: std::sync::mpsc::Sender<LiveWindow>,
     mut scatter: Option<ScatterSubscription>,
 ) {
+    let mut published = 0;
+    let mut delay = SCATTER_PERIOD;
     loop {
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        tokio::time::sleep(delay).await;
         let mut recorder = recorder.borrow_mut();
         recorder.flush_studio_points();
-        if recorder
-            .progress
-            .first_user
-            .get()
-            .is_some_and(|first| first.elapsed() < Duration::from_secs(1))
-            && recorder.window.as_ref().is_some_and(|w| !w.is_empty())
-        {
-            publish_live(&mut recorder, &live);
+        // Only raw points need the fast stream. Sending the full histograms
+        // every 40 ms can keep the reporter merging long past its first tick.
+        if let Some(elapsed) = recorder.progress.first_user.get().map(Instant::elapsed) {
+            delay = publish_studio_interval(&mut recorder, &live, &mut published, elapsed);
         }
         if let Some(subscription) = &mut scatter
             && subscription.has_changed().unwrap_or(false)
@@ -1016,21 +1032,18 @@ pub fn run_controlled(
                                 local.trigger();
                             })
                         });
-                    let points = live_to.clone().filter(|_| range_details).map(|live| {
-                        tokio::task::spawn_local(stream_studio(recorder.clone(), live, scatter))
-                    });
                     // For the live view: what this thread saw in the last second.
                     let live = live_to.clone().filter(|_| !validate).map(|live_to| {
                         let recorder = recorder.clone();
+                        if range_details {
+                            return tokio::task::spawn_local(stream_studio(
+                                recorder, live_to, scatter,
+                            ));
+                        }
                         tokio::task::spawn_local(async move {
                             loop {
                                 tokio::time::sleep(Duration::from_secs(1)).await;
-                                let mut recorder = recorder.borrow_mut();
-                                // Keep raw points on the faster stream before handing off the aggregates.
-                                if recorder.studio_details {
-                                    recorder.flush_studio_points();
-                                }
-                                publish_live(&mut recorder, &live_to);
+                                publish_live(&mut recorder.borrow_mut(), &live_to);
                             }
                         })
                     });
@@ -1083,12 +1096,11 @@ pub fn run_controlled(
                     if let Some(handover) = handover {
                         handover.abort();
                     }
-                    if let Some(points) = points {
-                        points.abort();
-                        recorder.borrow_mut().flush_studio_points();
-                    }
                     if let Some(live) = live {
                         live.abort();
+                        if range_details {
+                            recorder.borrow_mut().flush_studio_points();
+                        }
                         if let Some(sender) = live_to {
                             publish_live(&mut recorder.borrow_mut(), &sender);
                         }
@@ -1259,5 +1271,61 @@ impl Drop for CancelOnWorkerPanic {
         if std::thread::panicking() {
             self.0.store(true, Ordering::Release);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::{Kind, Sample};
+
+    #[test]
+    fn studio_batches_custom_timings_once_per_second_from_startup() {
+        let mut recorder = Recorder::new(Default::default(), false, MetricsPrecision::Milliseconds);
+        recorder.window = Some(Default::default());
+        recorder.studio_details = true;
+        let (live, received) = std::sync::mpsc::channel();
+        let mut published = 0;
+        for ms in (40..=2000).step_by(40) {
+            recorder.record(&Sample::new(Kind::Custom, "Dummy"));
+            publish_studio_interval(
+                &mut recorder,
+                &live,
+                &mut published,
+                Duration::from_millis(ms),
+            );
+        }
+        let counts: Vec<_> = received
+            .try_iter()
+            .map(|(window, _, entries)| {
+                let count = window.values().next().unwrap().count;
+                assert_eq!(entries.values().next().unwrap().count, count);
+                count
+            })
+            .collect();
+        assert_eq!(counts, [24, 25]);
+        // The last sample belongs to the next tick or the final handoff.
+        assert_eq!(recorder.entries.values().next().unwrap().count, 1);
+    }
+
+    #[test]
+    fn late_studio_worker_skips_missed_deadlines_without_empty_catch_up_reports() {
+        let mut recorder = Recorder::new(Default::default(), false, MetricsPrecision::Milliseconds);
+        recorder.window = Some(Default::default());
+        let (live, received) = std::sync::mpsc::channel();
+        let mut published = 0;
+        let mut wake = |ms| {
+            publish_studio_interval(
+                &mut recorder,
+                &live,
+                &mut published,
+                Duration::from_millis(ms),
+            )
+        };
+        assert_eq!(wake(2980), SCATTER_PERIOD);
+        assert_eq!(wake(3945), Duration::from_millis(15));
+        assert_eq!(received.try_iter().count(), 1);
+        wake(3960);
+        assert_eq!(received.try_iter().count(), 1);
     }
 }

@@ -324,7 +324,13 @@ impl Reporter {
                     && now >= ui
                 {
                     report_tick(false, false);
-                    next_ui = Some(now + Duration::from_secs(1));
+                    // Keep Studio on the same whole seconds as its workers.
+                    // Adding a second to each wake accumulates timer jitter.
+                    next_ui = Some(if range_details {
+                        ui + Duration::from_secs((now - ui).as_secs() + 1)
+                    } else {
+                        now + Duration::from_secs(1)
+                    });
                 }
                 if next_text.is_some_and(|deadline| now >= deadline)
                     && let Some(workers) = &progress.text_workers
