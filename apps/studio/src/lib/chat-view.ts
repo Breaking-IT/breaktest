@@ -5,7 +5,7 @@
 // what an agent's answer holds. A saved run is read further from disk by the agent's own tools
 // (result_show and the like), by the run's id and the range given here.
 import type { RunError, RunRecord, Summary, Tick } from "./backend.ts";
-import { selectTicks } from "./live-chart.ts";
+import { isRequestTiming, selectTicks } from "./live-chart.ts";
 import { errorSeries, reasonLine } from "./run-errors.ts";
 
 export type Section = "design" | "run" | "results";
@@ -127,7 +127,7 @@ export function timeline(ticks: Tick[], range: TimeRange | null, offset = 0, max
   for (let at = 0; at < picked.ticks.length; at += size) {
     const chunk = picked.ticks.slice(at, at + size), last = chunk.at(-1)!;
     let count = 0, errors = 0, time = 0, slowest = 0;
-    for (const tick of chunk) for (const r of tick.rows) if (r.kind === "request") {
+    for (const tick of chunk) for (const r of tick.rows) if (isRequestTiming(r)) {
       count += r.count; errors += r.errors; time += r.avgMs * r.count; slowest = Math.max(slowest, r.maxMs);
     }
     const span = Math.max(last.seconds - previous, 0);

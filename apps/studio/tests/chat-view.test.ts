@@ -139,3 +139,12 @@ test('a run that is going is summed from its ticks per transaction and request',
   assert.equal(rows[1].p95Ms, 80);
   assert.deepEqual(liveRows([]), []);
 });
+
+test("the Studio timeline combines custom samples with requests and ignores browser measurements", () => {
+  const rows = [
+    requests(2, 0, 10),
+    { ...requests(3, 1, 20), kind: "custom", name: "Decode" },
+    { ...requests(1, 0, 200), kind: "custom", name: "Page › LCP" },
+  ];
+  assert.deepEqual(timeline([tick(1, 1, rows)], null).points, [[1, 1, 5, 1, 16, 60]]);
+});

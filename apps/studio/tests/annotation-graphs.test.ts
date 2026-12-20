@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { axisForClick, fromTimestamp, graphIdFor, roundValue, toTimestamp } from "../src/lib/annotation-graphs.ts";
+import { axisForClick, fromTimestamp, graphIdFor, noteKeys, roundValue, toTimestamp } from "../src/lib/annotation-graphs.ts";
 
 test("chart keys map to enterprise graph ids, unknown keys stay as they are", () => {
   assert.equal(graphIdFor("load-overview"), "virtualUsers");
@@ -33,4 +33,10 @@ test("values round to two decimals", () => {
   assert.equal(roundValue(1.23456), 1.23);
   assert.equal(roundValue(2), 2);
   assert.equal(roundValue(0.005), 0.01);
+});
+
+test("combined request charts also read notes from the former custom charts", () => {
+  assert.deepEqual(noteKeys("request-duration").map(graphIdFor), ["responseTimesBySampler","customResponseTimes"]);
+  assert.deepEqual(noteKeys("request-rate").map(graphIdFor), ["successfulRequestsBySampler","customRPS"]);
+  assert.deepEqual(noteKeys("custom-score"), ["custom-score"]);
 });

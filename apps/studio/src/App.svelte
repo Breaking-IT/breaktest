@@ -13,7 +13,7 @@
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
-  import { compactLiveTicks, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
+  import { compactLiveTicks, dashboardRequests, mergeScatterSamples, scatterLimit } from "./lib/live-chart";
   import { rawSamples, type RawSamples } from "./lib/raw-samples";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type RawPoint, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
@@ -1246,7 +1246,7 @@
     const log = () => recentLogs(logs, 30).map((line) => (line.length > 400 ? `${line.slice(0, 400)}…` : line));
     if (activeRun && section !== "run") {
       const last = ticks.at(-1);
-      const going: DashboardShown = { range: null, offset: 0, seconds: last?.seconds ?? 0, users: last?.users ?? 0, peakUsers: null, requests: last?.requests ?? 0, errors: last?.errors ?? 0, rows: liveRows(ticks), ticks, errorList: runErrors, errorTypes: null, summary };
+      const going: DashboardShown = { range: null, offset: 0, seconds: last?.seconds ?? 0, users: last?.users ?? 0, peakUsers: null, requests: dashboardRequests(ticks, summary), errors: last?.errors ?? 0, rows: liveRows(ticks), ticks, errorList: runErrors, errorTypes: null, summary };
       view.run = { ...view.run!, ...dashboardDigest(going), log: log() } as ChatView["run"];
     }
     if (section === "design") return { ...view, design: { file: activeFile || (plan ? nameOf(plan) : null), selected: selected ? { kind: selected.kind, name: selected.label } : null, validation: validation.samples.length ? (running && runMode === "validate" ? "running" : "shown") : "none" }, hint };

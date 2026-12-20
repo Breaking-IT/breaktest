@@ -1,5 +1,5 @@
 import { untrack } from "svelte";
-import { graphIdFor, toTimestamp } from "./annotation-graphs";
+import { graphIdFor, noteKeys, toTimestamp } from "./annotation-graphs";
 import type { Annotation, Backend, GraphAnnotations, HistoryEdit } from "./backend";
 
 export type NewNote = {t:number; value:number; yAxisIndex:number; text:string};
@@ -21,6 +21,8 @@ export function runNotes(source:()=>Source|null, onError:(message:string)=>void,
     } catch (error) { if (same(from, source())) onError(String(error)); }
   }
   $effect(() => { source(); graphs = {}; untrack(() => { onError(""); void load(); }); });
+  const owner = (key:string, id:string) => noteKeys(key).find(k =>
+    graphs[graphOf(k)]?.annotations.some(a => a.id === id));
   async function edit(key:string, change:(list:Annotation[])=>Annotation[], request:(id:string, graph:string)=>HistoryEdit) {
     const from = source();
     if (!from) throw new Error("Notes need a saved run");
@@ -31,8 +33,8 @@ export function runNotes(source:()=>Source|null, onError:(message:string)=>void,
   }
   return {
     get enabled() { return source() !== null; },
-    for: (key:string):Annotation[] => graphs[graphOf(key)]?.annotations ?? [],
-    has: (key:string, id:string) => graphs[graphOf(key)]?.annotations.some(a => a.id === id) ?? false,
+    for: (key:string):Annotation[] => noteKeys(key).flatMap(k => graphs[graphOf(k)]?.annotations ?? []),
+    has: (key:string, id:string) => owner(key, id) !== undefined,
     /** `startMs` is the run start that the chart's seconds count from. On a chart of elapsed time
      *  (a comparison), `elapsed` also stores those seconds as the note's `xValue`. */
     add(key:string, startMs:number, n:NewNote, elapsed = false) {
@@ -40,8 +42,8 @@ export function runNotes(source:()=>Source|null, onError:(message:string)=>void,
       return edit(key, list => [...list, annotation], (id, graph) => ({action:"addAnnotation", id, graph, annotation}));
     },
     update: (key:string, annotationId:string, text:string) =>
-      edit(key, list => list.map(a => a.id === annotationId ? {...a, text} : a), (id, graph) => ({action:"updateAnnotation", id, graph, annotationId, text})),
+      edit(owner(key, annotationId) ?? key, list => list.map(a => a.id === annotationId ? {...a, text} : a), (id, graph) => ({action:"updateAnnotation", id, graph, annotationId, text})),
     remove: (key:string, annotationId:string) =>
-      edit(key, list => list.filter(a => a.id !== annotationId), (id, graph) => ({action:"deleteAnnotation", id, graph, annotationId})),
+      edit(owner(key, annotationId) ?? key, list => list.filter(a => a.id !== annotationId), (id, graph) => ({action:"deleteAnnotation", id, graph, annotationId})),
   };
 }

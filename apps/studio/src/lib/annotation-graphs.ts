@@ -20,6 +20,14 @@ const GRAPH_IDS: Record<string,string> = {
 };
 export const graphIdFor = (chartKey:string):string => Object.hasOwn(GRAPH_IDS, chartKey) ? GRAPH_IDS[chartKey] : chartKey;
 
+/** Keep existing custom chart notes on the combined request charts.
+ * Edits still target the graph that owns the note. */
+export function noteKeys(key: string) {
+  if (key === "request-duration") return [key, "custom-duration"];
+  if (key === "request-rate") return [key, "custom-rate"];
+  return [key];
+}
+
 /** The ISO UTC timestamp (with milliseconds) of `t` seconds after `startMs`. */
 export const toTimestamp = (startMs:number, t:number):string => new Date(startMs + t*1000).toISOString();
 

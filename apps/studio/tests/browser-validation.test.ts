@@ -263,7 +263,7 @@ test('page metrics are values of their transaction, CLS a score, and no rows of 
   assert.equal(copy.samples.length, state.samples.length);
 });
 
-test('a run’s page metrics have charts of their own per transaction, never the custom-sample ones', async () => {
+test('browser page metrics stay separate from the flow’s custom request timings', async () => {
   const { runSeries, timeSeries } = await import('../src/lib/live-chart.ts');
   const { isScore, pageMetricOf } = await import('../src/lib/page-metrics.ts');
   const row = (name: string, parent: string | null, avgMs: number) => ({ kind: 'custom', name, parent, count: 1, errors: 0, avgMs, minMs: avgMs, maxMs: avgMs, p50Ms: avgMs, p95Ms: avgMs, p99Ms: avgMs, points: [] });
@@ -274,9 +274,10 @@ test('a run’s page metrics have charts of their own per transaction, never the
   ] });
   const graphs = runSeries([tick(1), tick(2)] as never, 1, 'milliseconds');
   const chart = (key: string) => graphs.charts.find((c) => c.key === key);
-  assert.deepEqual(chart('custom-duration')!.series.map((s) => s.name), ['Basket total'], 'only the flow’s own');
+  assert.deepEqual(chart('request-duration')!.series.map((s) => s.name), ['Basket total'], 'only the flow’s own');
   assert.equal(chart('custom-score'), undefined);
-  assert.deepEqual(chart('custom-rate')!.series.map((s) => s.name), ['Basket total']);
+  assert.deepEqual(chart('request-rate')!.series.map((s) => s.name), ['Basket total']);
+  assert.deepEqual(chart('request-overview')!.series.map(s => s.values), [[1,1],[12,12]]);
   const pages = graphs.charts.filter((c) => c.key.startsWith('page-'));
   assert.deepEqual(pages.map((c) => [c.title, c.series.map((s) => [s.name, s.unit, s.avg])]), [
     ['Page metrics · /checkout', [['Load', 'ms', 900]]],
@@ -286,7 +287,7 @@ test('a run’s page metrics have charts of their own per transaction, never the
   ]);
   // Raw points of a page metric go to its transaction's chart.
   assert.equal(timeSeries(graphs, 'custom', 'Log in › LCP'), chart('page-times:Log in')!.series[1]);
-  assert.equal(timeSeries(graphs, 'custom', 'Basket total'), chart('custom-duration')!.series[0]);
+  assert.equal(timeSeries(graphs, 'custom', 'Basket total'), chart('request-duration')!.series[0]);
   assert.deepEqual(pageMetricOf('a › b › CLS'), { context: 'a › b', metric: 'CLS' });
   assert.equal(pageMetricOf('Checkout › total'), null);
   assert.equal(isScore('custom', 'Log in › CLS'), true);
@@ -303,12 +304,13 @@ test('a run recorded before page metrics had a context charts its bare CLS as a 
     { kind: 'custom', name: 'FCP', parent: 'Open', count: 2, errors: 0, avgMs: 120, minMs: 100, maxMs: 140, p50Ms: 120, p95Ms: 140, p99Ms: 140, points: [] },
   ] });
   const graphs = runSeries([tick(1), tick(2)] as never, 1, 'milliseconds');
-  const durations = graphs.charts.find((c) => c.key === 'custom-duration')!;
+  const durations = graphs.charts.find((c) => c.key === 'request-duration')!;
   assert.deepEqual(durations.series.map((s) => s.name), ['FCP']);
   const scores = graphs.charts.find((c) => c.key === 'custom-score')!;
   assert.deepEqual(scores.series.map((s) => [s.name, s.unit, s.avg]), [['CLS', 'score', 0.075]]);
   assert.equal(formatChartMetric(0.075, 'score', 0), '0.075');
-  assert.deepEqual(graphs.charts.find((c) => c.key === 'custom-rate')!.series.map((s) => s.name), ['CLS', 'FCP']);
+  assert.deepEqual(graphs.charts.find((c) => c.key === 'score-rate')!.series.map((s) => s.name), ['CLS']);
+  assert.deepEqual(graphs.charts[1].series.map(s => s.values), [[2,2],[120,120]]);
 });
 
 test('the browser console is kept per transaction, bounded, and crosses to the detached window', async () => {

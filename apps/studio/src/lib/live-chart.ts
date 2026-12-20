@@ -1,4 +1,4 @@
-import type { MetricsPrecision, RawPoint, Tick } from "./backend.ts";
+import type { MetricsPrecision, RawPoint, Summary, Tick } from "./backend.ts";
 import type { TimeRange } from "./chart-time.ts";
 import { isScore, PAGE_METRIC_ORDER, pageMetricOf } from "./page-metrics.ts";
 
@@ -213,7 +213,7 @@ export function latestRequestValues(ticks:Tick[]) {
   const start=ticks.at(merge ? -3 : -2)?.seconds ?? 0;
   let count=0,totalMs=0;
   for(const tick of merge ? [previous,last] : [last]) {
-    for(const row of tick.rows) if(row.kind==="request") {
+    for(const row of tick.rows) if(isRequestTiming(row)) {
       count+=row.count;
       totalMs+=row.count*row.avgMs;
     }
@@ -241,6 +241,24 @@ export const UNCLASSIFIED = "Unclassified";
 /** Reserved custom sample prefix shared with the engine's Playwright call recorder. */
 const ACTION_PREFIX = "Action › ";
 export const isBrowserAction = (name: string) => name.startsWith(ACTION_PREFIX);
+/** Browser telemetry has its own charts. Flow samples are timed like requests. */
+export function isRequestTiming({kind,name}: {kind:string; name:string}) {
+  return kind === "request" || (kind === "custom" && !isBrowserAction(name) && !pageMetricOf(name) && !isScore(kind,name));
+}
+
+/** The engine's live counter covers requests. Add each interval's custom
+ * timings once. Saved and completed runs have cumulative per-series rows. */
+export function dashboardRequests(ticks: Tick[], summary?: Summary | null) {
+  if (summary?.rows.length) {
+    return summary.rows.reduce((n,row) => n + (isRequestTiming(row) ? row.count : 0), 0);
+  }
+  let count = summary?.requests ?? ticks.at(-1)?.requests ?? 0;
+  for (const tick of ticks) for (const row of tick.rows) {
+    if (row.kind === "custom" && isRequestTiming(row)) count += row.count;
+  }
+  return count;
+}
+
 // Keep the full site in series keys, even when two steps have the same selector.
 const seriesName = (kind: string, name: string) =>
   kind === "custom" && isBrowserAction(name) ? name.slice(ACTION_PREFIX.length) : name;
@@ -256,12 +274,31 @@ export function metricLabel(kind: string, name: string): string {
 /** The key of a chart of page-metric times: this, then the transaction (or page). */
 export const PAGE_TIMES = "page-times:";
 
+type ChartView = { charts: { key: string; series: Series[] }[] };
+
 /** The series of a chart of `view` that shows sample `name` of `kind` over time, in ms: where
  * raw points of it go. A page metric's time is in its transaction's page-metrics chart. */
-export function timeSeries(view: { charts: { key: string; series: Series[] }[] }, kind: string, name: string): Series | undefined {
+export function timeSeries(view: ChartView, kind: string, name: string): Series | undefined {
   const page = kind === "custom" ? pageMetricOf(name) : null;
-  const key = kind === "custom" && isBrowserAction(name) ? "action-duration" : page ? PAGE_TIMES + page.context : ({ request: "request-duration", transaction: "transaction-duration", custom: "custom-duration" } as Record<string, string>)[kind];
+  const key = isRequestTiming({kind,name}) ? "request-duration" : kind === "transaction" ? "transaction-duration"
+    : isBrowserAction(name) ? "action-duration" : page ? PAGE_TIMES + page.context : undefined;
   return view.charts.find(c => c.key === key)?.series.find(s => s.name === (page ? page.metric : seriesName(kind, name)));
+}
+
+/** Deep zoom can deliver HTTP and custom points separately for the same
+ * plotted name. Preserve both sets in timestamp order. */
+export function applyObservedTimings(view: ChartView, observed: [string,string,[number,number][]][]) {
+  const merged = new Map<Series, [number,number][]>();
+  for (const [kind,name,points] of observed) {
+    const series = timeSeries(view,kind,name);
+    if (!series) continue;
+    const previous = merged.get(series);
+    merged.set(series, previous ? previous.concat(points).sort((a,b) => a[0]-b[0]) : points);
+  }
+  for (const [series,points] of merged) {
+    series.times = points.map(p => p[0]);
+    series.values = points.map(p => p[1]);
+  }
 }
 
 export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-1)?.metricsPrecision, start = 0, minimumWidth = 1,
@@ -288,7 +325,7 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     addMetrics(b, tick);
     for (const row of tick.rows) {
       if (row.kind !== "request" && row.kind !== "transaction" && row.kind !== "custom") continue;
-      const group = row.kind === "request" ? "requests" : row.kind === "custom" ? "custom" : "transactions";
+      const group = isRequestTiming(row) ? "requests" : row.kind === "custom" ? "custom" : "transactions";
       names[group].add(row.name);
       const stat = b[group].get(row.name) ?? empty();
       include(stat, row);
@@ -332,13 +369,9 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   };
   const requests = [...names.requests].sort();
   const transactions = [...names.transactions].sort();
-  // Page metrics of browser flows have charts of their own, one per transaction (or page);
-  // the flow's own custom samples keep theirs. Scores (CLS, held times 1000) get a chart of
-  // their own, as scores.
+  // Only browser actions, page metrics and legacy scores remain in the custom group.
   const actions = [...names.custom].filter(isBrowserAction).sort();
-  const own = [...names.custom].filter(n => !pageMetricOf(n) && !isBrowserAction(n));
-  const custom = own.filter(n => !isScore("custom", n)).sort();
-  const scores = own.filter(n => isScore("custom", n)).sort();
+  const scores = [...names.custom].filter(n => !pageMetricOf(n) && isScore("custom", n)).sort();
   const score = (name: string): Series => {
     const t = times(name, "custom"), of = (v: number | null | undefined) => v == null ? v ?? null : v / 1000;
     return { ...t, unit: "score", min: of(t.min), avg: of(t.avg), max: of(t.max), values: t.values.map(v => of(v)) };
@@ -404,14 +437,9 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     ...(actions.length ? [
       { key: "action-duration", legendLabel: "Action", title: "Browser action timings", series: actions.map(n => ({ ...times(n, "custom"), name: seriesName("custom", n), displayName: metricLabel("custom", n) })) },
     ] : []),
-    ...(custom.length ? [
-      { key: "custom-duration", legendLabel: "Sample", title: "Custom sample response time", series: custom.map(n => times(n, "custom")) },
-    ] : []),
     ...(scores.length ? [
       { key: "custom-score", legendLabel: "Sample", title: "Custom sample scores", series: scores.map(score) },
-    ] : []),
-    ...(custom.length || scores.length ? [
-      { key: "custom-rate", legendLabel: "Sample", title: "Custom samples per second", series: [...custom, ...scores].sort().map(n => rates(n, "custom")) },
+      { key: "score-rate", legendLabel: "Score", title: "Scores per second", series: scores.map(n => rates(n, "custom")) },
     ] : []),
     ...pageTimes,
     ...(pageScores.length ? [

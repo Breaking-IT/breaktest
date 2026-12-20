@@ -1,3 +1,4 @@
+import { dashboardRequests } from "./live-chart.ts";
 import type { EngineEvent } from "./backend.ts";
 
 export const logLevels = ["Info", "Warning", "Error"] as const;
@@ -23,7 +24,7 @@ export function eventLogLines(event: EngineEvent): string[] {
     case "diagnostic": return [`[${event.severity}] ${event.name}: ${event.message}`];
     case "phase": return [`[info] ${event.message}`];
     case "summary": {
-      const lines = [`[info] ${event.requests} requests completed, ${event.errors} failed`];
+      const lines = [`[info] ${dashboardRequests([], event)} requests completed, ${event.errors} failed`];
       if (event.droppedArrivals) lines.push(`[warn] ${event.droppedArrivals} arrivals dropped at the user limit`);
       return lines;
     }
