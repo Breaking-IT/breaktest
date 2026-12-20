@@ -9,6 +9,9 @@ license.workspace = true
 
 [dependencies]
 base64 = "0.22"
+bt-results.workspace = true
+bt-sink.workspace = true
+bt-writer-db.workspace = true
 bt-codegen.workspace = true
 bt-plan.workspace = true
 encoding_rs.workspace = true

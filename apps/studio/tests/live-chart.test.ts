@@ -501,3 +501,27 @@ test("stack statistics use simultaneous totals and actual interval lengths", () 
   assert.deepEqual(stackStats(sums[0],[0,1,3,4],5,0.5), {mean:5.5,max:8});
   assert.deepEqual(stackStats(sums[1],[],5),{mean:null,max:null});
 });
+
+test("imported NeoLoad gauges preserve fractional values and leave RPS unchanged", () => {
+  const first = tick(1, 3, 10);
+  first.resources = { "neoload/Queue depth": -2.75 };
+  const { charts } = runSeries([first, tick(2, 4, 20)], 1);
+  assert.deepEqual(charts.find(c => c.key === "neoload/Queue depth")?.series[0].values, [-2.75, null]);
+  assert.deepEqual(charts.find(c => c.key === "request-overview")?.series[0].values, [3, 4]);
+});
+
+test("NeoLoad resources keep per-host percentages and use the recorded rate period", () => {
+  const first = tick(1, 3, 10);
+  first.resources = {
+    "neoload-monitor/cpu/Controller": 39, "neoload-monitor/cpu/Load generator localhost:7100": 20,
+    "neoload-monitor/jvm/Controller": 0, "neoload-monitor/os/Controller": 82,
+  };
+  const { charts } = runSeries([first, tick(2, 4, 20)], 1, undefined, 0, 1, {rateSeconds:1.75});
+  assert.deepEqual(charts.filter(c => c.key.startsWith("neoload-")).flatMap(c => c.series), [
+    {name:"Controller", unit:"%", connectSamples:true, values:[39,null]},
+    {name:"Load generator localhost:7100", unit:"%", connectSamples:true, values:[20,null]},
+    {name:"Controller", unit:"%", connectSamples:true, values:[0,null]},
+    {name:"Controller", unit:"%", connectSamples:true, values:[82,null]},
+  ]);
+  assert.equal(charts.find(c => c.key === "request-overview")?.series[0].avg, 4);
+});

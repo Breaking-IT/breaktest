@@ -8,6 +8,7 @@
 
 mod build;
 mod java;
+pub mod results;
 mod tree;
 
 use crate::Error;
@@ -101,10 +102,19 @@ pub fn user_paths(path: &Path, project: Option<&str>) -> Result<Vec<UserPath>, E
 
 /// Converts the project at `path` into a BreakTest JMX.
 pub fn read(path: &Path, options: &Options) -> Result<Read, Error> {
+    read_with_progress(path, options, crate::ImportProgress::SILENT)
+}
+
+pub(crate) fn read_with_progress(
+    path: &Path,
+    options: &Options,
+    progress: crate::ImportProgress<'_>,
+) -> Result<Read, Error> {
     let project = Project::load(path, options.project.as_deref())?;
+    progress.stage("Preparing NeoLoad User Paths");
     let mut notes = Vec::new();
     let mut files = Vec::new();
-    let jmx = build::jmx(&project, options, &mut notes, &mut files)?;
+    let jmx = build::jmx(&project, options, &mut notes, &mut files, progress)?;
     // The files the JMX names, so that they land in the project like an archive's: bodies that
     // are not text, the recorded or uploaded parts of multipart bodies, and data files.
     let mut parts = BTreeSet::new();
@@ -142,7 +152,7 @@ pub fn read(path: &Path, options: &Options) -> Result<Read, Error> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let recordings = recordings(&project, &jmx, &source);
+    let recordings = recordings(&project, &jmx, &source, progress);
     Ok(Read {
         jmx,
         files,
@@ -159,6 +169,7 @@ fn recordings(
     project: &Project,
     jmx: &str,
     source: &str,
+    progress: crate::ImportProgress<'_>,
 ) -> Vec<(String, crate::recorded::Recording)> {
     let marked =
         regex::Regex::new(&format!(r#"name="{}">([^<]+)<"#, build::RECORDING)).expect("pattern");
@@ -166,12 +177,16 @@ fn recordings(
         .captures_iter(jmx)
         .map(|c| c.get(1).unwrap().as_str())
         .collect();
-    uids.into_iter()
-        .filter_map(|uid| {
-            let action = project.by_uid.get(uid)?;
-            Some((uid.to_owned(), recording(project, action, source)))
-        })
-        .collect()
+    let total = uids.len();
+    let mut records = Vec::with_capacity(total);
+    progress.count("Reading recorded exchanges", 0, total);
+    for (index, uid) in uids.into_iter().enumerate() {
+        if let Some(action) = project.by_uid.get(uid) {
+            records.push((uid.to_owned(), recording(project, action, source)));
+        }
+        progress.count("Reading recorded exchanges", index + 1, total);
+    }
+    records
 }
 
 fn recording(project: &Project, a: &N, source: &str) -> crate::recorded::Recording {

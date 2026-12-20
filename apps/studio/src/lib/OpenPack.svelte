@@ -5,6 +5,7 @@
   // then only the archive's files are replaced. The archive is verified before anything is
   // written.
   import { onMount } from "svelte";
+  import ImportProgress from "./ImportProgress.svelte";
   import type { Backend, PackUnpacked } from "./backend.ts";
 
   let { api, archive, beforeOpen, onOpen, onClose }: {
@@ -84,6 +85,7 @@
       </label>
     {/if}
     {#if error}<pre class="error">{error}</pre>{/if}
+    {#if phase === "unpacking"}<ImportProgress update={["Unpacking project files", 0, 0]} />{/if}
     <div class="actions">
       <button onclick={onClose} disabled={phase === "unpacking"}>Cancel</button>
       <button class="primary" onclick={unpack} disabled={phase === "unpacking" || !folder || (inUse && !replace)}>{phase === "unpacking" ? "Unpacking…" : "Unpack and open"}</button>

@@ -32,7 +32,10 @@ pub mod validation;
 pub use bt_codegen::Traceparent;
 pub use convert::{Imported, convert};
 pub use error::Error;
-pub use har_project::{import_typescript_into, import_typescript_into_with_traces};
+pub use har_project::{
+    import_typescript_into, import_typescript_into_with_progress,
+    import_typescript_into_with_traces,
+};
 pub use report::Report;
 
 use std::path::{Path, PathBuf};
@@ -78,6 +81,24 @@ pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), Er
     Ok((out.join("breaktest.config.ts"), imported))
 }
 
+/// Reports the current conversion stage and the number of items completed.
+/// A zero total means the stage has no known item count.
+#[derive(Clone, Copy)]
+pub struct ImportProgress<'a>(pub &'a dyn Fn(&'static str, usize, usize));
+
+impl ImportProgress<'_> {
+    pub const SILENT: Self = Self(&|_, _, _| {});
+    pub fn stage(self, label: &'static str) {
+        (self.0)(label, 0, 0);
+    }
+    pub fn count(self, label: &'static str, done: usize, total: usize) {
+        // Keep IPC bounded even when a project has thousands of recorded files.
+        if total > 0 && (done == total || done.is_multiple_of(total.div_ceil(200))) {
+            (self.0)(label, done, total);
+        }
+    }
+}
+
 /// Converts a JMX, NeoLoad project or Gatling source directory into a TypeScript
 /// project in `out`, which must not exist: `breaktest.config.ts`, each flow a module in `flows/`,
 /// and what the flows share in `flows/shared.ts`. What TypeScript cannot say as the JMX did is written
@@ -93,7 +114,16 @@ pub fn import_typescript_with_traces(
     out: &Path,
     ask: crate::TracePrompt,
 ) -> Result<Imported, Error> {
-    import_project(source, out, &neoload::Options::default(), ask)
+    import_typescript_with_progress(source, out, ask, ImportProgress::SILENT)
+}
+
+pub fn import_typescript_with_progress(
+    source: &Path,
+    out: &Path,
+    ask: TracePrompt,
+    progress: ImportProgress<'_>,
+) -> Result<Imported, Error> {
+    import_project(source, out, &neoload::Options::default(), ask, progress)
 }
 
 /// Converts a NeoLoad project into a TypeScript project in `out`, as [`import_typescript`]
@@ -119,7 +149,7 @@ pub fn import_neoload_with_traces(
         )
         .into());
     }
-    import_project(source, out, options, ask)
+    import_project(source, out, options, ask, ImportProgress::SILENT)
 }
 
 fn import_project(
@@ -127,6 +157,7 @@ fn import_project(
     out: &Path,
     options: &neoload::Options,
     ask: TracePrompt,
+    progress: ImportProgress<'_>,
 ) -> Result<Imported, Error> {
     if out.exists() {
         return Err(Error::AlreadyExists {
@@ -134,7 +165,8 @@ fn import_project(
             detail: "exists; give a new folder",
         });
     }
-    let mut imported = read_project(source, "", options)?;
+    let mut imported = read_project(source, "", options, progress)?;
+    progress.stage("Generating TypeScript");
     let hints = hints(&imported);
     let decoded = bt_codegen::ir::decode(&imported.plan)?;
     let hints = bt_codegen::Hints {
@@ -148,9 +180,12 @@ fn import_project(
     for (relative, source) in &emitted.modules {
         std::fs::write(out.join(relative), source).map_err(|e| e.to_string())?;
     }
-    for (relative, bytes) in &imported.files {
+    let total = imported.files.len();
+    progress.count("Writing project files", 0, total);
+    for (index, (relative, bytes)) in imported.files.iter().enumerate() {
         // A script's stand-in: the TypeScript says what is left to translate.
         if hints.scripts.contains_key(relative) {
+            progress.count("Writing project files", index + 1, total);
             continue;
         }
         let path = out.join(relative);
@@ -158,6 +193,7 @@ fn import_project(
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+        progress.count("Writing project files", index + 1, total);
     }
     bt_plan::editor_support::enable(out)?;
     std::fs::write(
@@ -174,14 +210,23 @@ pub fn read_source(
     source: &Path,
     options: &neoload::Options,
 ) -> Result<(jmx::Source, Vec<neoload::Note>), Error> {
+    read_source_with_progress(source, options, ImportProgress::SILENT)
+}
+
+fn read_source_with_progress(
+    source: &Path,
+    options: &neoload::Options,
+    progress: ImportProgress<'_>,
+) -> Result<(jmx::Source, Vec<neoload::Note>), Error> {
     if !neoload::is_project(source) {
-        return Ok((jmx::read(source)?, Vec::new()));
+        return Ok((jmx::read_with_progress(source, progress)?, Vec::new()));
     }
-    let converted = neoload::read(source, options)?;
+    let converted = neoload::read_with_progress(source, options, progress)?;
+    progress.stage("Building the test plan");
     let mut read = jmx::read_bytes(converted.jmx.as_bytes())?;
     read.archive = converted.files;
     // NeoLoad's recordings, linked by the uid each sampler names as its exchange id.
-    read.correlated = true;
+    read.from_neoload = true;
     for (uid, recording) in converted.recordings {
         let headers = recording
             .response
@@ -208,17 +253,24 @@ fn read_project(
     source: &Path,
     namespace: &str,
     options: &neoload::Options,
+    progress: ImportProgress<'_>,
 ) -> Result<Imported, Error> {
+    progress.stage("Reading the project");
     if source.is_dir() && !neoload::is_project(source) {
-        return gatling::read(source);
+        return gatling::read_with_progress(source, progress);
     }
-    let (read, notes) = read_source(source, options)?;
+    let (read, notes) = read_source_with_progress(source, options, progress)?;
+    progress.stage("Converting flows and requests");
     let name = source
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Imported".into());
-    let prefix = convert::recording_prefix(namespace);
-    let mut imported = convert::convert_for_project(&read, source.parent(), &name, &prefix);
+    let prefix = convert::recording_prefix(&read, namespace);
+    let mut imported =
+        convert::convert_for_project(&read, source.parent(), &name, &prefix, progress);
+    if read.from_neoload {
+        convert::neoload_headers(&mut imported.plan);
+    }
     promote_csv(&mut imported.plan, "default", "/steps");
     for note in notes {
         let outcome = if note.review {
@@ -230,7 +282,7 @@ fn read_project(
     }
     // Module expansion can produce several call sites for one original exchange.
     // Each gets its own request id. Also keep uncited exchanges from selected captures.
-    let mut linked = vec![read.correlated; read.history.len()];
+    let mut linked = vec![read.from_neoload; read.history.len()];
     for (_, index) in &imported.recording_links {
         linked[*index] = true;
     }
@@ -240,7 +292,9 @@ fn read_project(
             index,
         ));
     }
-    for (id, index) in &imported.recording_links {
+    let total = imported.recording_links.len();
+    progress.count("Preparing recordings", 0, total);
+    for (i, (id, index)) in imported.recording_links.iter().enumerate() {
         let mut record = read.history[*index].clone();
         record.id.clone_from(id);
         for (file, bytes) in recorded::files(std::slice::from_ref(&record))? {
@@ -248,6 +302,7 @@ fn read_project(
                 .files
                 .push((format!("recorded/history/{file}"), bytes));
         }
+        progress.count("Preparing recordings", i + 1, total);
     }
     if imported.report.flows == 0 {
         return Err(format!(

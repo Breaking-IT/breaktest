@@ -1,3 +1,6 @@
+export type ImportUpdate = [stage: string, done: number, total: number];
+export type ImportListener = (update: ImportUpdate) => void;
+
 import { confirmInApp, type ConfirmRequest } from "./confirm.ts";
 import { withTypeScript } from "./typescript-backend.ts";
 // The Studio's link to the desktop shell. Inside Tauri it calls the Rust commands; in a plain
@@ -163,7 +166,7 @@ export type BrowserResources = "measured" | "external";
 export type Tick = { logicalCpus?:number|null; browserResources?:BrowserResources;
   sentBytes?:number; receivedBytes?:number; resources?:Record<string,number>; errorTypes?:Record<string,number>; startup?:boolean; metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; minMs?: number | null; p50Ms: number|null; p95Ms: number|null; p99Ms: number|null; maxMs: number; perSecond: number; reasons: Record<string, number> };
-export type Summary = { logicalCpus?:number|null; browserResources?:BrowserResources; failure?:string; thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
+export type Summary = { rateSeconds?:number; logicalCpus?:number|null; browserResources?:BrowserResources; failure?:string; thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
 export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
 export type EngineEvent = ErrorHistory | {type:"runCreated";id:string} | {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null; flowId?: string; flowName?: string; transactionId?: string; transaction?: string } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string }
   /** A validation paused and resumed by hand (`pause` and `resume` control lines), and where
@@ -247,7 +250,7 @@ export type TranslateScriptRequest = TranslationJob & { project: string; agent: 
 /** The agent's validated reply (translate.rs): code to apply, and `raw`, the whole reply. */
 export type TranslatedScript = TranslationReply & { agent: string; seconds: number; raw: string };
 /** A JMX opened by converting it: `path` is the new breaktest.config.ts beside the JMX. */
-export type JmxImported = { path: string; module?: string; summary: string; report: ImportReport };
+export type JmxImported = { results?: string; path: string; module?: string; summary: string; report: ImportReport };
 
 /** A project packed into a `.btz` archive (`bt pack`): `files` are its paths in the project
  *  folder, `external` the data files left out, which a run reads from beside the archive. */
@@ -318,21 +321,22 @@ export interface Backend {
   chooseDataFile(): Promise<{ name: string; text: string } | null>;
   pickHar(): Promise<string | null>;
   pickK6(): Promise<string | null>;
-  k6Import(path: string, manifest: string): Promise<{ path: string; notes: string[]; tests: string[] }>;
+  k6Import(source: { path: string } | { text: string }, manifest: string, progress?: ImportListener): Promise<{ path: string; notes: string[]; tests: string[] }>;
   pickPlaywright(): Promise<string | null>;
   /** A Playwright test, as a file (`path`) or pasted (`text`), as flows of the open project. */
-  playwrightImport(source: { path?: string; text?: string }, manifest: string): Promise<{ path: string; notes: string[] }>;
+  playwrightImport(source: { path?: string; text?: string }, manifest: string, progress?: ImportListener): Promise<{ path: string; notes: string[] }>;
   pickJmx(): Promise<string | null>;
   /** A NeoLoad project: its .zip export or its .nlp file; converted by the same jmxImport. */
   pickNeoLoad(): Promise<string | null>;
-  jmxImport(path: string, manifest?: string): Promise<JmxImported>;
+  neoLoadResultsPreview(path: string, progress: (counts: [number, number]) => void): Promise<{ available: number; skipped: number }>;
+  jmxImport(path: string, manifest?: string, results?: boolean, progress?: ImportListener): Promise<JmxImported>;
   /** An OpenAPI 3.x or Swagger 2.0 document, as JSON. */
   pickOpenApi(): Promise<string | null>;
   /** Adds the document's operations as request functions to the project of `manifest`
    *  (`module` is then the first module of them, relative to the project), or makes a project:
-   *  beside the document, or for a URL in `folder`. `source` is a file or an http(s) URL;
+   *  beside a file or in `folder` for a URL or pasted JSON.
    *  `path` in the answer is the project's configuration. */
-  openapiImport(source: string, manifest?: string, folder?: string): Promise<{ path: string; module: string | null; notes: string[] }>;
+  openapiImport(source: { path: string } | { text: string }, manifest?: string, folder?: string, progress?: ImportListener): Promise<{ path: string; module: string | null; notes: string[] }>;
   /** Coding-agent CLIs on PATH that can translate scripts; none in the browser. */
   agents(): Promise<string[]>;
   /** Asks an agent, once and without tools, to translate an imported script; nothing is written. */
@@ -501,7 +505,7 @@ export type Transport = Omit<Backend, "open" | "check">;
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 async function tauriBackend(): Promise<Transport> {
-  const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke, Channel } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
   const dialog = await import("@tauri-apps/plugin-dialog");
   // The text each file had when it was last read or saved here: a save over a file that no
@@ -538,26 +542,27 @@ async function tauriBackend(): Promise<Transport> {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "k6 JavaScript", extensions: ["js", "mjs"] }] });
       return typeof picked === "string" ? picked : null;
     },
-    k6Import: (path, manifest) => invoke("k6_import", { path, manifest }),
+    k6Import: (source, manifest, progress) => invoke("k6_import", { ...source, manifest, progress: new Channel(progress) }),
     pickPlaywright: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Playwright tests", extensions: ["ts", "js", "mts", "mjs"] }] });
       return typeof picked === "string" ? picked : null;
     },
-    playwrightImport: ({ path, text }, manifest) => invoke("playwright_import", { path: path ?? null, text: text ?? null, manifest }),
+    playwrightImport: ({ path, text }, manifest, progress) => invoke("playwright_import", { path: path ?? null, text: text ?? null, manifest, progress: new Channel(progress) }),
     pickJmx: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "JMeter test plans", extensions: ["jmx"] }] });
       return typeof picked === "string" ? picked : null;
     },
+    neoLoadResultsPreview: (path, progress) => invoke("neoload_results_preview", { path, progress: new Channel(progress) }),
     pickNeoLoad: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "NeoLoad projects", extensions: ["zip", "nlp"] }] });
       return typeof picked === "string" ? picked : null;
     },
-    jmxImport: (path, manifest) => invoke("jmx_import", { path, manifest }),
+    jmxImport: (path, manifest, results, progress) => invoke("jmx_import", { path, manifest, results, progress: new Channel(progress) }),
     pickOpenApi: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "OpenAPI JSON", extensions: ["json"] }] });
       return typeof picked === "string" ? picked : null;
     },
-    openapiImport: (path, manifest, folder) => invoke("openapi_import", { path, manifest, folder }),
+    openapiImport: (source, manifest, folder, progress) => invoke("openapi_import", { ...source, manifest, folder, progress: new Channel(progress) }),
     agents: () => invoke("agent_list"),
     translateScript: (request) => invoke("translate_script", { request }),
     chatModels: (agent, refresh) => invoke("chat_models", { agent, refresh }),
@@ -899,6 +904,7 @@ function previewBackend(): Transport {
     playwrightImport: async () => { throw new Error("Playwright conversion requires desktop Studio."); },
     pickJmx: async () => "shop.jmx",
     pickNeoLoad: async () => "shop-neoload.zip",
+    neoLoadResultsPreview: async () => ({ available: 3, skipped: 0 }),
     pickOpenApi: async () => { throw new Error("Open Studio on your desktop to import a local OpenAPI document."); },
     openapiImport: async () => { throw new Error("OpenAPI import requires desktop Studio."); },
     jmxImport: async (_source, manifest) => {

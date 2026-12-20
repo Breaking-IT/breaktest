@@ -18,7 +18,10 @@ pub fn playwright_import(
     path: Option<PathBuf>,
     text: Option<String>,
     manifest: PathBuf,
+    progress: crate::ImportChannel,
 ) -> Result<Imported, String> {
+    let notify = crate::import_notifier(progress);
+    let progress = bt_import::ImportProgress(&notify);
     let (script, stem) = match (path, text) {
         (Some(path), _) => {
             let script =
@@ -33,10 +36,15 @@ pub fn playwright_import(
         (None, Some(text)) if !text.trim().is_empty() => (text, String::new()),
         _ => return Err("Choose a Playwright test or paste one".into()),
     };
-    import(&script, &stem, manifest)
+    import(&script, &stem, manifest, progress)
 }
 
-fn import(script: &str, stem: &str, manifest: PathBuf) -> Result<Imported, String> {
+fn import(
+    script: &str,
+    stem: &str,
+    manifest: PathBuf,
+    progress: bt_import::ImportProgress<'_>,
+) -> Result<Imported, String> {
     // Imports from different Studio windows can target the same manifest.
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -73,6 +81,7 @@ fn import(script: &str, stem: &str, manifest: PathBuf) -> Result<Imported, Strin
         }
     };
     let module = folder.join(format!("{id}.ts"));
+    progress.stage("Converting Playwright tests");
     let converted =
         bt_import::playwright::convert_script_with_traces(script, &taken, crate::ask_traceparent)
             .map_err(|e| e.join("\n"))?;
@@ -82,17 +91,18 @@ fn import(script: &str, stem: &str, manifest: PathBuf) -> Result<Imported, Strin
         "import {{ {} }} from \"./flows/{id}\";",
         exports.join(", ")
     )));
-    let runs: Vec<String> = converted
-        .flows
-        .iter()
-        .filter(|f| f.run)
-        .map(|f| {
-            format!(
+    let total = converted.flows.len();
+    progress.count("Preparing browser flows", 0, total);
+    let mut runs = Vec::new();
+    for (i, flow) in converted.flows.iter().enumerate() {
+        if flow.run {
+            runs.push(format!(
                 "{{ flow: {}, loops: 1, stages: [{{ users: 1 }}] }}",
-                f.export
-            )
-        })
-        .collect();
+                flow.export
+            ));
+        }
+        progress.count("Preparing browser flows", i + 1, total);
+    }
     if !runs.is_empty() {
         let names: std::collections::BTreeSet<_> =
             tests.members.iter().map(|m| m.key.clone()).collect();
@@ -114,6 +124,7 @@ fn import(script: &str, stem: &str, manifest: PathBuf) -> Result<Imported, Strin
         (manifest.clone(), updated.clone()),
         (module.clone(), converted.source.clone()),
     ]);
+    progress.stage("Validating the project");
     bt_plan::typescript::prepare_buffers(&manifest, buffers).map_err(|issues| {
         issues
             .iter()
@@ -121,6 +132,7 @@ fn import(script: &str, stem: &str, manifest: PathBuf) -> Result<Imported, Strin
             .collect::<Vec<_>>()
             .join("\n")
     })?;
+    progress.stage("Writing project files");
     let mut staged = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
     staged
         .as_file()
@@ -167,7 +179,13 @@ mod tests {
         let manifest = bt_codegen::starter::create(dir.path(), "example").unwrap();
         let spec = dir.path().join("shop.spec.ts");
         fs::write(&spec, SPEC).unwrap();
-        let file = playwright_import(Some(spec), None, manifest.clone()).unwrap();
+        let file = playwright_import(
+            Some(spec),
+            None,
+            manifest.clone(),
+            tauri::ipc::Channel::new(|_| Ok(())),
+        )
+        .unwrap();
         assert!(
             file.path.ends_with("flows/playwrightShop.ts"),
             "{:?}",
@@ -188,7 +206,13 @@ mod tests {
             file.notes
         );
         // The same script pasted: a module of its own, with names of its own.
-        let pasted = playwright_import(None, Some(SPEC.into()), manifest.clone()).unwrap();
+        let pasted = playwright_import(
+            None,
+            Some(SPEC.into()),
+            manifest.clone(),
+            tauri::ipc::Channel::new(|_| Ok(())),
+        )
+        .unwrap();
         assert!(
             pasted.path.ends_with("flows/playwright.ts"),
             "{:?}",
@@ -208,8 +232,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manifest = bt_codegen::starter::create(dir.path(), "example").unwrap();
         let original = fs::read_to_string(&manifest).unwrap();
-        assert!(playwright_import(None, Some("const a = 1;".into()), manifest.clone()).is_err());
-        assert!(playwright_import(None, Some("  ".into()), manifest.clone()).is_err());
+        assert!(
+            playwright_import(
+                None,
+                Some("const a = 1;".into()),
+                manifest.clone(),
+                tauri::ipc::Channel::new(|_| Ok(()))
+            )
+            .is_err()
+        );
+        assert!(
+            playwright_import(
+                None,
+                Some("  ".into()),
+                manifest.clone(),
+                tauri::ipc::Channel::new(|_| Ok(()))
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_to_string(&manifest).unwrap(), original);
     }
 }

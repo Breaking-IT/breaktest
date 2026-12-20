@@ -125,6 +125,110 @@ pub(super) fn factor_headers(flows: &mut Value) -> Map<String, Value> {
     shared
 }
 
+/// NeoLoad reaches codegen via JMX. The profile already owns universal headers.
+/// Factor the remaining literal headers after inheritance and variable translation.
+pub(crate) fn neoload_headers(plan: &mut Value) {
+    use crate::har::headers::{kind, layers};
+    use std::collections::BTreeMap;
+    let mut all = Vec::new();
+    requests(plan, &mut all);
+    let mut headers = Vec::new();
+    let mut kinds = Vec::new();
+    let mut verbs = Vec::new();
+    for request in &all {
+        let own: BTreeMap<_, _> = request
+            .get("headers")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| {
+                let value = value.as_str()?;
+                let key = name.to_ascii_lowercase();
+                if name.contains("${")
+                    || value.contains("${")
+                    || matches!(
+                        key.as_str(),
+                        "traceparent"
+                            | "tracestate"
+                            | "request-id"
+                            | "authorization"
+                            | "proxy-authorization"
+                            | "cookie"
+                    )
+                {
+                    return None;
+                }
+                Some((key, value.to_owned()))
+            })
+            .collect();
+        let url = request
+            .get("url")
+            .or_else(|| request.get("path"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        kinds.push(kind(url, "", |name| {
+            own.get(name)
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default()
+        }));
+        verbs.push(
+            request
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET"),
+        );
+        headers.push(own);
+    }
+    // User Paths may have been recorded with different browsers. Keep each
+    // repeated agent once, independently of the page and resource type.
+    let mut agents = BTreeMap::<String, Vec<usize>>::new();
+    for (i, own) in headers.iter_mut().enumerate() {
+        if let Some(agent) = own.remove("user-agent") {
+            agents.entry(agent).or_default().push(i);
+        }
+    }
+    let (mut sets, mut chains) = layers(&headers, &kinds, &verbs);
+    for (i, (agent, users)) in agents.into_iter().filter(|(_, u)| u.len() >= 2).enumerate() {
+        for user in users {
+            chains[user].push(sets.len());
+        }
+        sets.push((
+            format!("user-agent-{}", i + 1),
+            vec![("user-agent".into(), agent)],
+        ));
+    }
+    if sets.is_empty() {
+        return;
+    }
+    for (request, chain) in all.into_iter().zip(chains) {
+        if chain.is_empty() {
+            continue;
+        }
+        let inherited: BTreeMap<_, _> = chain
+            .iter()
+            .flat_map(|&i| sets[i].1.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .collect();
+        if let Some(Value::Object(own)) = request.get_mut("headers") {
+            own.retain(|name, value| {
+                inherited
+                    .get(name.to_ascii_lowercase().as_str())
+                    .is_none_or(|v| value != *v)
+            });
+            if own.is_empty() {
+                request.shift_remove("headers");
+            }
+        }
+        request.insert(
+            "useHeaders".into(),
+            chain.iter().map(|&i| json!(sets[i].0)).collect(),
+        );
+    }
+    plan["shared"]["headers"] = sets
+        .into_iter()
+        .map(|(name, set)| (name, json!(set.into_iter().collect::<BTreeMap<_, _>>())))
+        .collect();
+}
+
 struct Argument {
     name: String,
     value: String,
@@ -770,4 +874,67 @@ fn shared_trace_headers_stay_on_jmeter_requests() {
             json!({"TraceParent":"group","Request-ID":"id"})
         );
     }
+}
+
+#[test]
+fn neoload_header_sets_preserve_parallel_overrides_and_omissions() {
+    let scripts: Vec<_> = (0..5)
+        .map(|i| {
+            json!({"request":{
+                "path":format!("/{i}.js"),
+                "headers":{
+                    "User-Agent": if i<3 {"A"} else {"B"},
+                    "Sec-Fetch-Dest":"script",
+                    "Sec-Fetch-Mode":if i==4 {"no-cors"} else {"cors"},
+                    "Referer":"https://example.test/",
+                    "X-Token":"${token}",
+                    "Traceparent":"recorded",
+                }
+            }})
+        })
+        .collect();
+    let mut plan = json!({
+        "flows":{"browse":{"steps":[{"parallel":scripts},{"request":{"path":"/empty"}}]}},
+        "shared":{"transactions":{"page":{"steps":[{"request":{"path":"/","headers":{"user-agent":"A"}}}]}}}
+    });
+    neoload_headers(&mut plan);
+    let sets = &plan["shared"]["headers"];
+    assert_eq!(
+        sets.as_object()
+            .unwrap()
+            .values()
+            .filter(|s| s.get("user-agent").is_some())
+            .count(),
+        2
+    );
+    let steps = &plan["flows"]["browse"]["steps"];
+    assert!(steps[1]["request"].get("useHeaders").is_none());
+    for (before, after) in scripts.iter().zip(steps[0]["parallel"].as_array().unwrap()) {
+        let req = &after["request"];
+        let own = &req["headers"];
+        assert_eq!(own["X-Token"], "${token}");
+        assert_eq!(own["Traceparent"], "recorded");
+        assert!(own.get("User-Agent").is_none());
+        assert!(own.get("Referer").is_none());
+        let mut sent = Map::new();
+        for name in req["useHeaders"].as_array().unwrap() {
+            sent.extend(sets[name.as_str().unwrap()].as_object().unwrap().clone());
+        }
+        let lower = |headers: &Value| {
+            headers
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(n, v)| (n.to_ascii_lowercase(), v.clone()))
+                .collect::<Map<_, _>>()
+        };
+        sent.extend(lower(own));
+        assert_eq!(sent, lower(&before["request"]["headers"]));
+    }
+    let page = &plan["shared"]["transactions"]["page"]["steps"][0]["request"];
+    assert_eq!(page["useHeaders"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        sets[page["useHeaders"][0].as_str().unwrap()],
+        json!({"user-agent":"A"})
+    );
 }

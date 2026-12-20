@@ -446,7 +446,7 @@
     return () => clearInterval(timer);
   });
   const graphs = $derived(runSeries(ticks,overviewRange ? historyInterval : overviewWidth,precision,0,historyInterval,
-    {alreadyBucketed:!!history && (overviewRange !== null || overviewWidth === historyInterval), measuredIntervals:!!history}));
+    {alreadyBucketed:!!history && (overviewRange !== null || overviewWidth === historyInterval), measuredIntervals:!!history, rateSeconds:summary?.rateSeconds}));
   type WindowChart = Awaited<ReturnType<Backend["historicalChart"]>>;
   let chartState = $state.raw<WindowsState<WindowChart>>({windows:{},pending:new Set(),error:""});
   const chartRequests = new ChartWindows<WindowChart>(state => chartState = state);
@@ -481,7 +481,7 @@
   function graphsInRange(range: TimeRange, width = windowWidth(range)) {
     const data=chartWindows[rangeKey(range,width)];
     if(data) {
-      const view=runSeries(data.ticks,data.width,precision,data.start,data.width,{alreadyBucketed:true});
+      const view=runSeries(data.ticks,data.width,precision,data.start,data.width,{alreadyBucketed:true,rateSeconds:range === overviewRange ? summary?.rateSeconds : undefined});
       applyObservedTimings(view, data.observed ?? []);
       return view;
     }
@@ -716,7 +716,7 @@
       <div class="tiles">
         <div class="tile"><span class="dim">{history ? "Peak users" : "Users"}</span><b>{history ? history.peakVus ?? "—" : last?.users ?? 0}</b></div>
         <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : requestCount.toLocaleString()}</b></div>
-        <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(history?.loading ? null : history ? requestCount/Math.max(1,summary?.seconds ?? 0) : latestValues.rate, "RPS", timingDecimals)}</b></div>
+        <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(history?.loading ? null : history ? requestCount/(summary?.rateSeconds ?? Math.max(1,summary?.seconds ?? 0)) : latestValues.rate, "RPS", timingDecimals)}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{metricValue(history ? graphs.averageMs ?? NaN : latestValues.avgMs)} ms</b></div>
         <button class="tile failed-link" title="Show latest errors" onclick={showErrors} class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed requests</span><b>{history?.loading ? "—" : (summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></button>
 

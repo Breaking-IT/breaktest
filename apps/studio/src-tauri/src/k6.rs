@@ -13,11 +13,15 @@ pub struct Imported {
 #[tauri::command(async)]
 pub fn k6_import(
     checker: tauri::State<crate::check::Checker>,
-    path: PathBuf,
+    path: Option<PathBuf>,
+    text: Option<String>,
     manifest: PathBuf,
+    progress: crate::ImportChannel,
 ) -> Result<Imported, String> {
+    let notify = crate::import_notifier(progress);
+    let progress = bt_import::ImportProgress(&notify);
     let engine = crate::engine();
-    import(path, manifest, |plan, buffers| {
+    import(path, text, manifest, progress, |plan, buffers| {
         checker.test_names(&engine, plan, buffers)
     })
 }
@@ -25,8 +29,10 @@ pub fn k6_import(
 /// `test_names` gives the names of the tests a configuration resolves to
 /// (`bt_check::test_names`); Studio asks the engine for them.
 fn import(
-    path: PathBuf,
+    path: Option<PathBuf>,
+    text: Option<String>,
     manifest: PathBuf,
+    progress: bt_import::ImportProgress<'_>,
     test_names: impl Fn(&std::path::Path, bt_plan::Buffers) -> Result<Vec<String>, String>,
 ) -> Result<Imported, String> {
     // Imports from different Studio windows can target the same manifest.
@@ -36,11 +42,16 @@ fn import(
     let read =
         |p: &std::path::Path| fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     let original = read(&manifest)?;
-    let script = read(&path)?;
+    let script = match (&path, text) {
+        (Some(path), None) => read(path)?,
+        (None, Some(text)) if !text.trim().is_empty() => text,
+        _ => return Err("Choose a k6 script or paste one".into()),
+    };
     let config = Config::read(&original)?;
     let tests = config.tests.as_ref().map_err(Clone::clone)?;
     let stem = path
-        .file_stem()
+        .as_deref()
+        .and_then(std::path::Path::file_stem)
         .and_then(|s| s.to_str())
         .unwrap_or("script");
     let base = bt_codegen::identifier(&format!("k6-{stem}"), &Default::default());
@@ -71,6 +82,7 @@ fn import(
         }
     };
     let module = folder.join(format!("{export}.ts"));
+    progress.stage("Converting k6 script");
     let mut converted =
         bt_import::k6::convert_project_with_traces(&script, &export, crate::ask_traceparent)
             .map_err(|e| e.join("\n"))?;
@@ -84,6 +96,7 @@ fn import(
         ),
         (entry.clone(), preview_config.clone()),
     ]);
+    progress.stage("Checking k6 scenarios");
     let scenarios = test_names(&entry, preview)?;
     if scenarios.is_empty() {
         return Err("The k6 script defines no scenarios".into());
@@ -121,6 +134,7 @@ fn import(
         .iter()
         .map(|m| m.key.clone())
         .collect::<std::collections::BTreeSet<_>>();
+    progress.count("Adding k6 scenarios", 0, scenarios.len());
     for scenario in &scenarios {
         let base = if scenario == "default" {
             export.clone()
@@ -143,6 +157,7 @@ fn import(
         };
         members.push(format!("{}: {value}", property(&name)));
         added.push(name);
+        progress.count("Adding k6 scenarios", added.len(), scenarios.len());
     }
     edits.insert(tests.add(&members.join(&format!(",\n{indent}"))));
     let updated = edits.apply(&original)?;
@@ -150,6 +165,7 @@ fn import(
         (manifest.clone(), updated.clone()),
         (module.clone(), converted.source.clone()),
     ]);
+    progress.stage("Validating the project");
     bt_plan::typescript::prepare_buffers(&manifest, buffers).map_err(|issues| {
         issues
             .iter()
@@ -157,6 +173,7 @@ fn import(
             .collect::<Vec<_>>()
             .join("\n")
     })?;
+    progress.stage("Writing project files");
     let mut staged = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
     staged
         .as_file()
@@ -194,12 +211,53 @@ fn import(
 mod tests {
     use super::*;
     #[test]
+    fn imports_pasted_scripts_without_a_source_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = bt_codegen::starter::create(dir.path(), "sample").unwrap();
+        let events = std::cell::RefCell::new(Vec::new());
+        let paste = |text: &str| {
+            import(
+                None,
+                Some(text.to_owned()),
+                manifest.clone(),
+                bt_import::ImportProgress(&|stage, done, total| {
+                    events.borrow_mut().push((stage, done, total))
+                }),
+                bt_check::test_names,
+            )
+        };
+        let original = fs::read_to_string(&manifest).unwrap();
+        assert!(paste("  \n ").is_err());
+        assert!(paste("export default function(").is_err());
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), original);
+        let script = "import http from 'k6/http'; export default function () { http.get('https://example.test/'); }";
+        let first = paste(script).unwrap();
+        assert_eq!(first.tests, ["k6Script"]);
+        assert!(events.borrow().contains(&("Adding k6 scenarios", 1, 1)));
+        assert!(
+            fs::read_to_string(&first.path)
+                .unwrap()
+                .contains("https://example.test/")
+        );
+        let second = paste(script).unwrap();
+        assert_ne!(first.path, second.path);
+        assert_ne!(first.tests, second.tests);
+    }
+
+    #[test]
     fn imports_single_iteration_with_shared_headers_and_parallel_requests() {
         let dir = tempfile::tempdir().unwrap();
         let manifest = bt_codegen::starter::create(dir.path(), "example").unwrap();
         let script = dir.path().join("benchmark.js");
         fs::write(&script, "import http from 'k6/http'; export let options={vus:1,iterations:1,batch:100,batchPerHost:100}; const headers={Accept:'text/plain'}; export default function(){http.batch([{method:'GET',url:'/a',params:{headers}},{method:'POST',url:'/b',body:'data'}]);}").unwrap();
-        let imported = import(script, manifest.clone(), bt_check::test_names).unwrap();
+        let imported = import(
+            Some(script),
+            None,
+            manifest.clone(),
+            bt_import::ImportProgress::SILENT,
+            bt_check::test_names,
+        )
+        .unwrap();
         let code = fs::read_to_string(imported.path).unwrap();
         assert!(code.contains(r#""Accept":'text/plain'"#));
         assert!(code.contains("await vu.parallel("));
@@ -226,7 +284,14 @@ mod tests {
         let manifest = bt_codegen::starter::create(dir.path(), "sample").unwrap();
         let path = dir.path().join("shop.js");
         fs::write(&path, "export const options = {vus: Number(__ENV.USERS || 1), duration: '5m'}; export default function() {}").unwrap();
-        import(path.clone(), manifest.clone(), bt_check::test_names).unwrap();
+        import(
+            Some(path.clone()),
+            None,
+            manifest.clone(),
+            bt_import::ImportProgress::SILENT,
+            bt_check::test_names,
+        )
+        .unwrap();
         let inputs = std::collections::BTreeMap::from([("USERS".into(), "7".into())]);
         let (_, resolved) = bt_check::project(&manifest, Default::default(), &inputs);
         let plan = resolved.unwrap().plan.unwrap();
@@ -237,9 +302,15 @@ mod tests {
             "export const options = {vus: 3, iterations: 2}; export default function() {}",
         )
         .unwrap();
-        let error = import(path, manifest.clone(), bt_check::test_names)
-            .err()
-            .unwrap();
+        let error = import(
+            Some(path),
+            None,
+            manifest.clone(),
+            bt_import::ImportProgress::SILENT,
+            bt_check::test_names,
+        )
+        .err()
+        .unwrap();
         assert!(error.contains("iterations"), "{error}");
         assert_eq!(fs::read_to_string(&manifest).unwrap(), original);
     }
@@ -251,7 +322,15 @@ mod tests {
         fs::write(&manifest, "import { defineProject } from 'breaktest';\nexport default defineProject({name:'Open project', tests:{}});").unwrap();
         let path = dir.path().join("load.js");
         fs::write(&path,"import http from 'k6/http'; export const options={scenarios:{browse:{executor:'constant-vus',vus:3,duration:'5m'}}}; export default function(){http.get('https://example.test');}").unwrap();
-        let import = || import(path.clone(), manifest.clone(), bt_check::test_names);
+        let import = || {
+            import(
+                Some(path.clone()),
+                None,
+                manifest.clone(),
+                bt_import::ImportProgress::SILENT,
+                bt_check::test_names,
+            )
+        };
         let first = import().unwrap();
         let second = import().unwrap();
         assert_ne!(first.path, second.path);
@@ -276,7 +355,14 @@ mod tests {
             "import { browser } from 'k6/browser';\nimport { group, sleep } from 'k6';\nexport const options = { scenarios: { ui: { executor: 'per-vu-iterations', vus: 2, iterations: 3, options: { browser: { type: 'chromium' } } } }, blockHostnames: ['*.tracker.example.test'] };\nexport default async function () {\n  const page = await browser.newPage();\n  await group('Home', async () => { await page.goto('https://shop.example.test/'); });\n  sleep(1);\n  await page.screenshot({ path: 'home.png' });\n  await page.close();\n}\n",
         )
         .unwrap();
-        let imported = import(script, manifest.clone(), bt_check::test_names).unwrap();
+        let imported = import(
+            Some(script),
+            None,
+            manifest.clone(),
+            bt_import::ImportProgress::SILENT,
+            bt_check::test_names,
+        )
+        .unwrap();
         assert_eq!(imported.tests, ["k6Journey-ui"]);
         let code = fs::read_to_string(&imported.path).unwrap();
         assert!(
@@ -323,7 +409,14 @@ mod tests {
             "import { browser } from 'k6/browser';\nimport { Trend } from 'k6/metrics';\nimport { SharedArray } from 'k6/data';\nconst rows = new SharedArray('rows', () => []);\nconst startTimes = {};\nexport const pages = new Trend('pages', true);\nexport function start(name) { startTimes[name] = Date.now(); }\nexport function end(name) { pages.add(Date.now() - startTimes[name], { page: name }); }\nexport const options = { scenarios: { portal: { executor: 'per-vu-iterations', vus: 1, iterations: 1, options: { browser: { type: 'chromium' } } } } };\nexport default async function () {\n  const page = await browser.newPage();\n  start('home');\n  await page.goto('https://portal.example.test/');\n  end('home');\n  console.log(rows.length);\n}\n",
         )
         .unwrap();
-        let imported = import(script, manifest.clone(), bt_check::test_names).unwrap();
+        let imported = import(
+            Some(script),
+            None,
+            manifest.clone(),
+            bt_import::ImportProgress::SILENT,
+            bt_check::test_names,
+        )
+        .unwrap();
         let code = fs::read_to_string(&imported.path).unwrap();
         assert!(code.contains("pages.add(vu, "), "{code}");
         assert!(code.contains("vu.state.startTimes[name]"), "{code}");

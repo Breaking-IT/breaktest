@@ -11,7 +11,25 @@ fn sample() -> PathBuf {
 fn benchmart_generates_a_project_and_can_be_merged_twice() {
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("shop");
-    let imported = bt_import::import_typescript(&sample(), &out).unwrap();
+    let updates = std::cell::RefCell::new(Vec::new());
+    let imported = bt_import::import_typescript_with_progress(
+        &sample(),
+        &out,
+        bt_import::Traceparent::default,
+        bt_import::ImportProgress(&|stage, done, total| {
+            updates.borrow_mut().push((stage, done, total))
+        }),
+    )
+    .unwrap();
+    let updates = updates.into_inner();
+    assert!(updates.contains(&("Converting Gatling scenarios", 1, 1)));
+    assert!(
+        updates
+            .iter()
+            .any(|&(stage, done, total)| stage == "Checking Gatling files"
+                && done == total
+                && total > 0)
+    );
     assert_eq!(imported.report.requests, 2);
     assert_eq!(imported.report.flows, 1);
     assert_eq!(

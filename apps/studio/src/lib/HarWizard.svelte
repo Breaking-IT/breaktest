@@ -19,7 +19,8 @@
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { groupHosts, groupSelection } from "./host-groups";
   import { countCurl, curlPlanName, looksLikeCurl } from "./curl-paste";
-  import type { Backend, CorrelationProposal, HarAnalysis, HarOptions } from "./backend";
+  import ImportProgress from "./ImportProgress.svelte";
+  import type { Backend, ImportListener, ImportUpdate, CorrelationProposal, HarAnalysis, HarOptions } from "./backend";
   import { alwaysApplied, correlationChoice, groupProposals, groupState, setGroup } from "./correlation-review";
   import { flowIdFor, httpFlowId, projectFlowFile, takenFlowIds } from "./app-menu";
   import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
@@ -36,7 +37,7 @@
     /** Saves the open project before the import changes its files; false stops the import. */
     beforeImport?: () => Promise<boolean>;
     onCurl?: (source: string) => Promise<void>;
-    onJmx: (source: string) => Promise<void>;
+    onJmx: (source: string, neoLoad?: boolean) => Promise<void>;
     /** Opens a packed project as a project of its own (unpacked), when no project is open. */
     onPack?: (source: string) => void;
     onClose: () => void;
@@ -61,6 +62,19 @@
   const hostGroups = $derived(groupHosts(analysis?.hosts ?? []));
   let problem = $state("");
   let busy = $state(false);
+  let progress = $state<ImportUpdate | null>(null);
+  let attempt = 0;
+  async function track<T>(stage: string, task: (notify: ImportListener) => Promise<T>): Promise<T> {
+    const current = ++attempt;
+    progress = [stage, 0, 0];
+    try {
+      return await task(update => {
+        if (current === attempt && progress) progress = update;
+      });
+    } finally {
+      if (current === attempt) progress = null;
+    }
+  }
 
   let hosts = $state<Record<string, boolean>>({});
   const origins = $derived(analysis?.origins ?? []);
@@ -175,13 +189,29 @@
 
   let source = $state<"har" | "jmx" | "neoload" | "gatling" | "k6" | "playwright" | "openapi" | "btz" | "curl" | "record">("har");
 
-  let k6Path = $state("");
-  async function chooseK6() {
+  const pickers = {
+    jmx: { label: "JMX file", pick: () => api.pickJmx() },
+    neoload: { label: "NeoLoad project", pick: () => api.pickNeoLoad() },
+    gatling: { label: "Gatling project", pick: () => api.pickFolder(undefined, "Choose Gatling project") },
+    k6: { label: "k6 script", pick: () => api.pickK6() },
+    playwright: { label: "Playwright test", pick: () => api.pickPlaywright() },
+    openapi: { label: "OpenAPI file", pick: () => api.pickOpenApi() },
+    btz: { label: "packed project", pick: () => api.pickPack() },
+  };
+  type Picker = keyof typeof pickers;
+  let paths = $state<Partial<Record<Picker, string>>>({});
+  let k6Text = $state("");
+  let playwrightText = $state("");
+  async function chooseSource(kind: Picker) {
     busy = true;
     problem = "";
     try {
-      const picked = await api.pickK6();
-      if (picked) k6Path = picked;
+      const picked = await pickers[kind].pick();
+      if (!picked) return;
+      paths[kind] = picked;
+      if (kind === "k6") k6Text = "";
+      if (kind === "playwright") playwrightText = "";
+      if (kind === "openapi") { openapiUrl = ""; openapiText = ""; }
     } catch (error) { problem = String(error); }
     finally { busy = false; }
   }
@@ -192,23 +222,12 @@
     try {
       if (!k6Project) return;
       if (beforeImport && !(await beforeImport())) return;
-      const source = k6Path, project = k6Project;
-      const result = await api.k6Import(source, project);
-      onImported(result.path, result.notes, { k6: source, project, tests: result.tests });
-    } catch (error) { problem = String(error); }
-    finally { busy = false; }
-  }
-
-  // A Playwright test, chosen as a file or pasted: its tests become browser flows of the open
-  // project. A pasted script wins over a chosen file.
-  let playwrightPath = $state("");
-  let playwrightText = $state("");
-  async function choosePlaywright() {
-    busy = true;
-    problem = "";
-    try {
-      const picked = await api.pickPlaywright();
-      if (picked) playwrightPath = picked;
+      const file = paths.k6;
+      if (!file && !k6Text.trim()) return;
+      const source = file ? { path: file } : { text: k6Text };
+      const project = k6Project;
+      const result = await track("Reading k6 script", notify => api.k6Import(source, project, notify));
+      onImported(result.path, result.notes, file ? { k6: file, project, tests: result.tests } : undefined);
     } catch (error) { problem = String(error); }
     finally { busy = false; }
   }
@@ -219,29 +238,29 @@
     try {
       if (!k6Project) return;
       if (beforeImport && !(await beforeImport())) return;
-      const from = playwrightText.trim() ? { text: playwrightText } : { path: playwrightPath };
-      const result = await api.playwrightImport(from, k6Project);
+      const from = playwrightText.trim() ? { text: playwrightText } : { path: paths.playwright };
+      const result = await track("Reading Playwright test", notify => api.playwrightImport(from, k6Project, notify));
       onImported(result.path, result.notes);
     } catch (error) { problem = String(error); }
     finally { busy = false; }
   }
 
-  // An OpenAPI document: its operations become request functions, in the open project or a
-  // new one beside the document.
   let openapiUrl = $state("");
+  let openapiText = $state("");
   const openapiAddress = $derived(/^https?:\/\/\S+$/i.test(openapiUrl.trim()) ? openapiUrl.trim() : "");
-  /** Imports the document at the typed URL, or without one a file to choose. */
-  async function chooseOpenApi(fromUrl = false) {
+  const openapiSource = $derived(openapiText.trim() ? { text: openapiText }
+    : openapiAddress ? { path: openapiAddress } : paths.openapi ? { path: paths.openapi } : null);
+  async function importOpenApi() {
+    const document = openapiSource;
+    if (!document || busy) return;
     busy = true;
     problem = "";
     try {
-      const document = fromUrl ? openapiAddress : await api.pickOpenApi();
-      if (!document) return;
-      // A new project of a URL has no file to stand beside: its folder is chosen.
-      const folder = fromUrl && !project ? await api.pickFolder(undefined, "Folder for the new project") : undefined;
-      if (fromUrl && !project && !folder) return;
+      const needsFolder = !project && !paths.openapi;
+      const folder = needsFolder ? await api.pickFolder(undefined, "Folder for the new project") : undefined;
+      if (needsFolder && !folder) return;
       if (project && beforeImport && !(await beforeImport())) return;
-      const result = await api.openapiImport(document, project ?? undefined, folder ?? undefined);
+      const result = await track("Reading OpenAPI document", notify => api.openapiImport(document, project ?? undefined, folder ?? undefined, notify));
       onImported(result.path, result.notes, { file: result.module });
     } catch (error) { problem = String(error); }
     finally { busy = false; }
@@ -249,32 +268,25 @@
 
   // A packed project (.btz, Export pack or `bt pack`): its modules, data files, tests and
   // profiles are added to the open project; without one, it is unpacked and opened.
-  async function choosePack() {
+  async function importPack() {
     busy = true;
     problem = "";
     try {
-      const file = await api.pickPack();
+      const file = paths.btz;
       if (!file) return;
       if (!project) { onClose(); onPack?.(file); return; }
       if (beforeImport && !(await beforeImport())) return;
-      const result = await api.packImport(file, project);
+      const result = await track("Adding packed project", () => api.packImport(file, project));
       onImported(result.path, result.notes);
     } catch (error) { problem = String(error); }
     finally { busy = false; }
   }
 
-  async function chooseJmx() {
-    try {
-      const file = await api.pickJmx();
-      if (file) { onClose(); await onJmx(file); }
-    } catch (error) { problem = String(error); }
-  }
-
-  async function chooseProject(kind: "neoload" | "gatling") {
-    try {
-      const file = kind === "gatling" ? await api.pickFolder(undefined, "Choose Gatling project") : await api.pickNeoLoad();
-      if (file) { onClose(); await onJmx(file); }
-    } catch (error) { problem = String(error); }
+  async function continueProject(kind: "jmx" | "neoload" | "gatling") {
+    const file = paths[kind];
+    if (!file) return;
+    onClose();
+    await onJmx(file, kind === "neoload");
   }
 
   async function openStore(event: MouseEvent, store: string) {
@@ -393,9 +405,10 @@
     busy = true;
     problem = "";
     try {
-      if (onCurl) { await onCurl(curlText); return; }
+      const addRequests = onCurl;
+      if (addRequests) { await track("Adding curl requests", () => addRequests(curlText)); return; }
       const target = curlOut.trim();
-      const result = await api.curlImport(curlText, target, curlName);
+      const result = await track("Importing curl requests", () => api.curlImport(curlText, target, curlName));
       onImported(result.path, [`Imported ${result.requests} request${result.requests === 1 ? "" : "s"} from curl`, ...result.notes]);
     } catch (error) {
       problem = String(error);
@@ -437,7 +450,7 @@
     problem = "";
     busy = true;
     try {
-      analysis = await api.harAnalyze(picked);
+      analysis = await track("Analyzing recording", () => api.harAnalyze(picked));
       sourceChoice = "";
       baseChoice = null;
       customBase = "";
@@ -476,7 +489,8 @@
   }
 
   async function finish(skipCorrelations = false) {
-    if (!harPath || !analysis) return;
+    const recording = harPath;
+    if (!recording || !analysis) return;
     const options = baseOptions();
     if (skipCorrelations) {
       options.correlation = { noRules: true, generic: false, include: [], skip: [], ruleFiles: [] };
@@ -486,11 +500,11 @@
     try {
       if (project) {
         if (beforeImport && !(await beforeImport())) return;
-        const result = await api.harImportProject(harPath, project, flowId.trim(), options);
+        const result = await track("Adding recorded flow", () => api.harImportProject(recording, project, flowId.trim(), options));
         onImported(result.path, [`Imported ${result.requests} requests in ${result.transactions} transactions`, ...result.notes]);
         return;
       }
-      const result = await api.harImport(harPath, out, options);
+      const result = await track("Creating project from recording", () => api.harImport(recording, out, options));
       onImported(result.path, [`Imported ${result.requests} requests in ${result.transactions} transactions`, ...result.notes]);
     } catch (error) {
       problem = String(error);
@@ -499,6 +513,13 @@
     }
   }
 </script>
+
+{#snippet filePicker(kind: Picker)}
+  <div class="file">
+    <button onclick={() => chooseSource(kind)} disabled={busy || ((kind === "k6" || kind === "playwright") && !k6Project)}>Choose {pickers[kind].label}…</button>
+    {#if paths[kind]}<span class="mono">{paths[kind]}</span>{/if}
+  </div>
+{/snippet}
 
 {#snippet certificateFolderLink()}
   <button class="certificate-link" onclick={openCertificateFolder} disabled={busy}>Open certificate folder</button>
@@ -524,7 +545,6 @@
 
     <div class="body" class:sources={step === 1 && !recordingAt}>
       {#if step === 1 && !recordingAt}
-        {#if newProject && source !== "k6" && source !== "playwright" && !recordingAt}<p>Import a recording or test plan, or start with a plain project.</p>{/if}
         <div class="source" role="tablist" aria-orientation="vertical">
           <button role="tab" disabled={busy} class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
           <button role="tab" class:on={source === "jmx"} aria-selected={source === "jmx"} onclick={() => ((source = "jmx"), (problem = ""))} disabled={busy || !!recordingAt}><img src={jmeterIcon} alt="" width="18" height="18" /> Import JMX</button>
@@ -565,27 +585,43 @@
         {/if}
       {:else if step === 1 && source === "k6"}
         <p>{k6Project ? "Add the flows and tests from a k6 script to this project." : "Open a project to import a k6 script."}</p>
-        <div class="file"><button onclick={chooseK6} disabled={busy || !k6Project}>Choose k6 script…</button>{#if k6Path}<span class="mono">{k6Path}</span>{/if}</div>
+        {@render filePicker("k6")}
+        <label class="dim small" for="k6-paste">Or paste a k6 script</label>
+        <textarea id="k6-paste" class="mono curl" rows="10" spellcheck="false" disabled={busy || !k6Project}
+          placeholder={"import http from 'k6/http';\n\nexport default function () {\n  http.get('https://example.com/');\n}"}
+          oninput={(e) => { if (e.currentTarget.value.trim()) paths.k6 = undefined; }} bind:value={k6Text}></textarea>
       {:else if step === 1 && source === "playwright"}
         <p>{k6Project ? "Add the tests of a Playwright spec to this project as browser flows, with a test that runs each once." : "Open a project to import a Playwright test."}</p>
-        <div class="file"><button onclick={choosePlaywright} disabled={busy || !k6Project}>Choose Playwright test…</button>{#if playwrightPath}<span class="mono">{playwrightPath}</span>{/if}</div>
-        <p class="dim small">Or paste the test:</p>
-        <textarea class="mono curl" rows="10" spellcheck="false" disabled={busy || !k6Project} placeholder={"import { test, expect } from '@playwright/test';\n\ntest('checkout', async ({ page }) => {\n  await page.goto('https://shop.example.com/');\n  await expect(page.getByText('Welcome')).toBeVisible();\n});"} bind:value={playwrightText}></textarea>
+        {@render filePicker("playwright")}
+        <label class="dim small" for="playwright-paste">Or paste a Playwright test</label>
+        <textarea class="mono curl" rows="10" spellcheck="false" disabled={busy || !k6Project} placeholder={"import { test, expect } from '@playwright/test';\n\ntest('checkout', async ({ page }) => {\n  await page.goto('https://shop.example.com/');\n  await expect(page.getByText('Welcome')).toBeVisible();\n});"} id="playwright-paste" oninput={(e) => { if (e.currentTarget.value.trim()) paths.playwright = undefined; }} bind:value={playwrightText}></textarea>
         <p class="dim small">Steps become transactions; <span class="mono">expect</span> stays as written (bt has Playwright's). What cannot be converted is marked <span class="mono">TODO(bt import)</span> in the flow. For a whole Playwright folder with its configuration and page objects, use <span class="mono">bt import-playwright</span>.</p>
       {:else if step === 1 && source === "jmx"}
         <p>{project ? "Add the JMeter plan to the open project." : "Convert a JMeter plan into a BreakTest project."}</p>
+        {@render filePicker("jmx")}
       {:else if step === 1 && source === "gatling"}
         <p>Choose a Gatling project folder to {project ? "add flows to this project" : "create a BreakTest project beside it"}. Studio reads Scala, Java and Kotlin sources without running them.</p>
         <p>Scenarios become flows and setups become tests. Review the report for custom actions and workload settings.</p>
+        {@render filePicker("gatling")}
       {:else if step === 1 && source === "neoload"}
         <p>{project ? "Add the User Paths of a NeoLoad project, as a .zip export or its .nlp file, to the open project as flows." : "Convert the User Paths of a NeoLoad project, as a .zip export or its .nlp file, into flows of a BreakTest project beside it."}</p>
+        {@render filePicker("neoload")}
       {:else if step === 1 && source === "openapi"}
-        <p>{project ? "Add the operations of an OpenAPI document (OpenAPI 3 or Swagger 2, as JSON) to the open project as request functions with sample values, one module per tag. Call them from your flows." : "Make a BreakTest project of an OpenAPI document (OpenAPI 3 or Swagger 2, as JSON), with its operations as request functions with sample values, one module per tag."}</p>
-        <label class="row hostlist"><span>From a URL</span><input class="mono" style="flex: 1; min-width: 0" type="url" spellcheck="false" placeholder="https://api.example.com/swagger/v1/swagger.json" bind:value={openapiUrl} disabled={busy} onkeydown={(e) => e.key === "Enter" && openapiAddress && chooseOpenApi(true)} /></label>
-        <p class="dim small">Or choose a file. The document is only read: no request is sent to the API itself.</p>
+        <p>{project ? "Add request functions to this project" : "Create a project with request functions"} from OpenAPI 3 or Swagger 2 JSON. Studio creates one module per tag.</p>
+        {@render filePicker("openapi")}
+        <label class="dim small" for="openapi-url">Or enter a document URL</label>
+        <input id="openapi-url" class="mono" type="url" spellcheck="false" placeholder="https://api.example.com/openapi.json"
+          oninput={(e) => { if (e.currentTarget.value.trim()) paths.openapi = undefined; }} bind:value={openapiUrl}
+          disabled={busy || !!openapiText.trim()} onkeydown={(e) => e.key === "Enter" && openapiAddress && importOpenApi()} />
+        <label class="dim small" for="openapi-paste">Or paste JSON</label>
+        <textarea id="openapi-paste" class="mono curl" rows="8" spellcheck="false" disabled={busy || !!openapiUrl.trim()}
+          placeholder={'{\n  "openapi": "3.0.3",\n  "info": { "title": "Shop", "version": "1" },\n  "paths": {\n    "/pets": { "get": { "operationId": "listPets" } }\n  }\n}'}
+          oninput={(e) => { if (e.currentTarget.value.trim()) paths.openapi = undefined; }} bind:value={openapiText}></textarea>
+        <p class="dim small">Studio reads the document without calling its API operations.</p>
       {:else if step === 1 && source === "btz"}
         <p>{project ? "Add a packed project (.btz, from Export pack or bt pack) to this project: its flow modules go into a folder of their own under flows/, its data files keep their paths, and its tests and profiles are added to breaktest.config.ts." : "Open a packed project (.btz, from Export pack or bt pack): it is unpacked into a project folder of its own and opened."}</p>
         {#if project}<p class="dim small">A test or profile whose name the project already has is added under another name. A data file the project already has with other contents stops the import; nothing is changed then.</p>{/if}
+        {@render filePicker("btz")}
       {:else if step === 1 && source === "curl"}
         <p>Paste one or more curl commands, for example from the browser's network tab (Copy → Copy as cURL, or Copy all as cURL).</p>
         <textarea class="mono curl" rows="10" spellcheck="false" placeholder={"curl 'https://shop.example.com/api/cart' \\\n  -H 'accept: application/json' \\\n  --data-raw '{\"item\":7}'"} bind:value={curlText}></textarea>
@@ -721,8 +757,7 @@
       {:else if step === 4 && analysis}
         <p>Values the server hands out that later requests send back. A checked one is taken from the response when the plan runs, instead of being sent as recorded.</p>
         {#if proposing}
-          <p role="status">Checking correlation rules against the selected requests…</p>
-          <progress class="scan-progress" aria-label="Checking correlation rules"></progress>
+          <ImportProgress update={["Checking correlation rules against the selected requests", 0, 0]} />
         {:else if !proposals.length && !problem}
           <p class="dim">No correlations found. The recording may hold no response bodies, or nothing it receives is sent back.</p>
         {:else}
@@ -771,10 +806,11 @@
       {#if problem}<p class="bad">{problem}</p>{/if}
     </div>
 
+    {#if progress}<div class="import-status"><ImportProgress update={progress} /></div>{/if}
     <footer>
       <button class="ghost" onclick={close} disabled={busy}>{newProject && source !== "k6" && source !== "playwright" && step === 1 && !recordingAt ? "Start with a plain project" : "Cancel"}</button>
       <span class="spacer"></span>
-      <button onclick={() => (step -= 1)} disabled={step === 1 || busy || proposing || (fromValidation && step === 2)}>Back</button>
+      {#if step > 1}<button onclick={() => (step -= 1)} disabled={busy || proposing || (fromValidation && step === 2)}>Back</button>{/if}
       {#if source === "record"}
         {#if recordingAt}
           <button class="primary" onclick={stopRecording} disabled={busy}>{busy ? "Stopping…" : "Stop and import"}</button>
@@ -782,18 +818,16 @@
           <button class="primary" onclick={startRecording} disabled={busy}>Start recording</button>
         {/if}
       {:else if source === "k6"}
-        <button class="primary" onclick={importK6} disabled={busy || !k6Project || !k6Path}>{busy ? "Importing…" : "Import into project"}</button>
+        <button class="primary" onclick={importK6} disabled={busy || !k6Project || (!paths.k6 && !k6Text.trim())}>{busy ? "Importing…" : "Import into project"}</button>
       {:else if source === "playwright"}
-        <button class="primary" onclick={importPlaywright} disabled={busy || !k6Project || (!playwrightPath && !playwrightText.trim())}>{busy ? "Importing…" : "Import into project"}</button>
-      {:else if source === "jmx"}
-        <button class="primary" onclick={chooseJmx}>Choose JMX file…</button>
-      {:else if source === "neoload" || source === "gatling"}
-        <button class="primary" onclick={() => chooseProject(source === "gatling" ? "gatling" : "neoload")}>Choose {source === "gatling" ? "Gatling" : "NeoLoad"} project…</button>
+        <button class="primary" onclick={importPlaywright} disabled={busy || !k6Project || (!paths.playwright && !playwrightText.trim())}>{busy ? "Importing…" : "Import into project"}</button>
+      {:else if source === "jmx" || source === "neoload" || source === "gatling"}
+        {@const kind = source}
+        <button class="primary" onclick={() => continueProject(kind)} disabled={busy || !paths[kind]}>{kind === "neoload" ? "Continue" : project ? "Import into project" : "Create project"}</button>
       {:else if source === "btz"}
-        <button class="primary" onclick={choosePack} disabled={busy}>{busy ? "Importing…" : project ? "Choose pack…" : "Choose pack to open…"}</button>
+        <button class="primary" onclick={importPack} disabled={busy || !paths.btz}>{busy ? "Importing…" : project ? "Import into project" : "Open project"}</button>
       {:else if source === "openapi"}
-        <button class:primary={!openapiAddress} onclick={() => chooseOpenApi()} disabled={busy}>{busy && !openapiAddress ? "Importing…" : "Choose file…"}</button>
-        {#if openapiAddress}<button class="primary" onclick={() => chooseOpenApi(true)} disabled={busy}>{busy ? "Importing…" : "Import from URL"}</button>{/if}
+        <button class="primary" onclick={importOpenApi} disabled={busy || !openapiSource}>{busy ? "Importing…" : openapiAddress ? "Import from URL" : project ? "Import into project" : "Create project"}</button>
       {:else if source === "curl"}
         <button class="primary" onclick={finishCurl} disabled={busy || !curlCount || (!onCurl && !curlOut.trim())}>{busy ? "Importing…" : onCurl ? "Add requests" : "Create project"}</button>
       {:else if step < 3}
@@ -809,6 +843,7 @@
 </div>
 
 <style>
+  .import-status { flex: none; padding: 0 18px; border-top: 1px solid var(--line); }
   .certificate-help { margin-top: 10px; }
   .certificate-help summary { cursor: pointer; }
   .certificate-link { padding: 0; border: 0; background: transparent; color: var(--accent); text-decoration: underline; cursor: pointer; }
@@ -913,7 +948,12 @@
     grid-column: 2;
   }
 
-  .body.sources > :first-child {
+  .file button { flex: none; }
+  .file span { min-width: 0; overflow-wrap: anywhere; }
+  #openapi-url { min-width: 0; margin: 6px 0 12px; }
+  label + textarea.curl { margin-top: 6px; }
+
+  .body.sources > .source + p {
     margin-top: 0;
   }
 
@@ -997,7 +1037,6 @@
     border-bottom: none;
   }
 
-  .scan-progress { display: block; width: 100%; accent-color: var(--accent); }
 
   .correlations {
     max-height: 42vh;

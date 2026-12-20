@@ -390,7 +390,7 @@
     let start = true, d = "";
     s.values.forEach((v,i) => {
       if (!s.times && i === s.values.length-1) return;
-      if (v === null) { start = true; return; }
+      if (v === null) { if (!s.connectSamples) start = true; return; }
       const x = measuredX(s.times?.[i] ?? times[i]).toFixed(2);
       if (!start && s.comparison && s.unit === "VU") d += "H" + x + "V" + v;
       else d += (start ? "M" : "L") + x + " " + v;

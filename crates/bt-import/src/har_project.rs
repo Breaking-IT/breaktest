@@ -14,7 +14,10 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 mod typescript;
-pub use typescript::jmx::{import_typescript_into, import_typescript_into_with_traces};
+pub use typescript::jmx::{
+    import_typescript_into, import_typescript_into_with_progress,
+    import_typescript_into_with_traces,
+};
 pub use typescript::recording_flow_id;
 
 /// What is imported.
@@ -131,6 +134,13 @@ impl Written {
 /// far are removed again and the error is returned; a file that was there before is never
 /// written or removed.
 pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<Written, Error> {
+    write_with_progress(files, crate::ImportProgress::SILENT)
+}
+
+pub(crate) fn write_with_progress(
+    files: &[(PathBuf, Vec<u8>)],
+    progress: crate::ImportProgress<'_>,
+) -> Result<Written, Error> {
     use std::io::Write;
     if let Some((file, _)) = files.iter().find(|(file, _)| file.exists()) {
         return Err(Error::AlreadyExists {
@@ -140,7 +150,8 @@ pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<Written, Error> {
     }
     let mut written = Written::default();
     let result = (|| {
-        for (file, bytes) in files {
+        progress.count("Writing project files", 0, files.len());
+        for (i, (file, bytes)) in files.iter().enumerate() {
             if let Some(dir) = file.parent() {
                 let mut missing: Vec<PathBuf> = dir
                     .ancestors()
@@ -162,6 +173,7 @@ pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<Written, Error> {
             out.write_all(bytes)
                 .and_then(|()| out.sync_all())
                 .map_err(crate::error::io("cannot write", file))?;
+            progress.count("Writing project files", i + 1, files.len());
         }
         Ok(())
     })();

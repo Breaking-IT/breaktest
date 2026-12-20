@@ -158,10 +158,33 @@ fn archived_exchanges_are_available_offline_after_import() {
     let source = dir.path().join("shop.jmx");
     std::fs::write(&source, archive()).unwrap();
     let project = dir.path().join("project");
-    let imported = bt_import::import_typescript(&source, &project).unwrap();
+    let updates = std::cell::RefCell::new(Vec::new());
+    let imported = bt_import::import_typescript_with_progress(
+        &source,
+        &project,
+        bt_import::Traceparent::default,
+        bt_import::ImportProgress(&|stage, done, total| {
+            updates.borrow_mut().push((stage, done, total))
+        }),
+    )
+    .unwrap();
+    let updates = updates.into_inner();
+    for stage in [
+        "Reading JMeter archive files",
+        "Reading recording manifests",
+        "Converting flows",
+    ] {
+        assert!(
+            updates
+                .iter()
+                .any(|&(label, done, total)| label == stage && done == total && total > 0),
+            "{updates:?}"
+        );
+    }
     let id = imported.plan["flows"]["users"]["steps"][0]["request"]["id"]
         .as_str()
         .unwrap();
+    assert!(id.starts_with("jmx-"), "{id}");
     let store = project.join("recorded");
     let entry = bt_import::recorded::load(&store, id).unwrap();
     assert!(

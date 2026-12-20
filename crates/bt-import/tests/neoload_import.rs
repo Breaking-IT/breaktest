@@ -477,8 +477,26 @@ fn the_project_is_found_as_a_folder_its_nlp_or_a_zip_and_imports_like_a_jmx() {
     );
 
     // Into an open project: the flows get a folder of their own, a module each.
-    let (module, report) =
-        bt_import::import_typescript_into(&folder.join("shop.nlp"), &config).unwrap();
+    let updates = std::cell::RefCell::new(Vec::new());
+    let (module, report) = bt_import::import_typescript_into_with_progress(
+        &folder.join("shop.nlp"),
+        &config,
+        bt_import::Traceparent::default,
+        bt_import::ImportProgress(&|label, done, total| {
+            updates.borrow_mut().push((label, done, total))
+        }),
+    )
+    .unwrap();
+    let updates = updates.into_inner();
+    assert!(updates.contains(&("Converting User Paths", 2, 2)));
+    assert!(
+        updates
+            .iter()
+            .any(|&(stage, done, total)| stage == "Writing project files"
+                && done == total
+                && total > 0)
+    );
+    assert_eq!(updates.last().unwrap().0, "Validating the updated project");
     assert!(
         module.ends_with("flows/neoload-shop"),
         "{}",
@@ -650,6 +668,7 @@ fn what_neoload_recorded_becomes_the_requests_recordings() {
         assert_eq!(recordings.len(), 2, "{case}: {recordings:?}");
         let ts = project_text(&out);
         for recording in &recordings {
+            assert!(recording.id.starts_with("nl-"), "{}", recording.id);
             assert!(
                 ts.contains(&format!("id: \"{}\"", recording.id)),
                 "{case}: {} in {ts}",
@@ -692,4 +711,305 @@ fn what_neoload_recorded_becomes_the_requests_recordings() {
         assert_eq!(login.response.headers, ["location: /home"]);
         assert!(login.response.body.is_none());
     }
+}
+
+#[test]
+fn archived_results_are_sealed_separately_and_bad_runs_are_reported() {
+    check_results("2026.2.0", 1);
+}
+
+#[test]
+fn legacy_runs_support_descriptions_and_both_interval_flags() {
+    check_results("9.0.1", 0);
+    check_results("9.0.1", 1);
+}
+
+fn check_results(version: &str, flag: u8) {
+    fn string(out: &mut Vec<u8>, s: &str) {
+        out.extend((s.encode_utf16().count() as u32).to_be_bytes());
+        for c in s.encode_utf16() {
+            out.extend(c.to_be_bytes())
+        }
+    }
+    fn ints(out: &mut Vec<u8>, values: &[u32]) {
+        for n in values {
+            out.extend(n.to_be_bytes())
+        }
+    }
+    fn stats(out: &mut Vec<u8>, count: u32, sum: f64, min: f64, max: f64) {
+        ints(out, &[count]);
+        for v in [
+            sum,
+            min,
+            max,
+            sum / count as f64,
+            sum,
+            min,
+            max,
+            sum / count as f64,
+            0.,
+        ] {
+            out.extend(v.to_be_bytes());
+        }
+        out.push(0);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("archive.zip");
+    let snapshot=zipped(&[
+        ("project.xml",br#"<project><objectids-table>
+        <objectids-entry objectid="6" type="BASIC_LOGICAL_CONTAINER" value="t"/>
+        <objectids-entry objectid="8" type="ACTION" value="r"/>
+        <objectids-entry objectid="15" type="THIRD_PARTY_DATA" value="Queue depth"/>
+        <objectids-entry objectid="12" type="MONITOR" value="NeoLoad$NeoLoad$UserLoad"/>
+        <objectids-entry objectid="22" type="MONITOR" value="NeoLoad$NeoLoad$cpu"/>
+        <objectids-entry objectid="32" type="MONITOR" value="NeoLoad$NeoLoad$memoryos"/>
+        <objectids-entry objectid="42" type="MONITOR" value="LG localhost:7100$NeoLoad$lgmemory.localhost:7100"/>
+        </objectids-table><aggregation-period value="1000"/></project>"#),
+        ("repository.xml",br#"<repository><basic-logical-action-container uid="t" name="Buy"><weighted-embedded-action uid="r"/></basic-logical-action-container><http-action uid="r" name="http_request_" path="/"/></repository>"#)
+    ]);
+    let mut header = Vec::new();
+    string(&mut header, version);
+    let mut summary = header.clone();
+    string(&mut summary, "id");
+    summary.extend([0; 28]);
+    let start = 1_700_000_000_000u64;
+    summary.extend(start.to_be_bytes());
+    summary.extend(start.to_be_bytes());
+    string(
+        &mut summary,
+        if version == "9.0.1" {
+            "Older run with a description"
+        } else {
+            ""
+        },
+    );
+    summary.extend((start + 3000).to_be_bytes());
+    summary.extend((start + 4000).to_be_bytes());
+    for s in ["Friday", "Project", "Scenario"] {
+        string(&mut summary, s)
+    }
+    let mut users = header.clone();
+    ints(&mut users, &[12, 50]);
+    users.push(2);
+    ints(&mut users, &[7]);
+    for (id, value) in [(22, 39), (32, 82), (42, 0)] {
+        ints(&mut users, &[id, 2100]);
+        users.push(2);
+        ints(&mut users, &[value]);
+    }
+    let mut raw = header.clone();
+    ints(&mut raw, &[6, 1, 3, 1800, 30, 90, 300, 1]);
+    string(&mut raw, "trace");
+    ints(&mut raw, &[6, 2, 3, 2000, 50, 100, 0, 65536]);
+    let mut metric = header.clone();
+    // A generator clock behind the controller must not discard adjacent
+    // observations, whether their times are absolute or relative.
+    for (time, value, failed) in [
+        (start + 1100, 8.5_f64, false),
+        (start - 1000, 99., true),
+        (2100, -2.75, true),
+    ] {
+        ints(&mut metric, &[15]);
+        metric.extend(time.to_be_bytes());
+        metric.push(1);
+        metric.extend(value.to_be_bytes());
+        metric.push(u8::from(failed));
+        for s in ["threshold", "low", "/queue", "node"] {
+            string(&mut metric, s);
+        }
+    }
+
+    let mut interval = header.clone();
+    ints(&mut interval, &[8, 1000]);
+    interval.push(flag);
+    ints(&mut interval, &[0]);
+    stats(&mut interval, 1, 15., 15., 15.);
+    stats(&mut interval, 4, 80., 10., 30.);
+    if version == "9.0.1" {
+        // An invalid TTFB should not discard a valid elapsed time.
+        let ttfb = interval.len() - 1 - 5 * 8;
+        interval[ttfb..ttfb + 8].copy_from_slice(&(-1000_f64).to_be_bytes());
+        ints(&mut raw, &[6, 1, 3, u32::MAX, 0, 10, 0, 0]);
+    }
+    let mut errors = header.clone();
+    ints(&mut errors, &[8, 1, 1100, 1, 1, 1]);
+    errors.push(1);
+    for s in [
+        "NL-NETWORK-01",
+        "POST /pay HTTP/1.1",
+        "order=42",
+        "Accept: */*",
+        "HTTP/1.1 504 Timeout",
+        "Timeout",
+    ] {
+        string(&mut errors, s)
+    }
+    string(&mut errors, "Content-Type: text/plain");
+    errors.extend([0; 36]);
+    string(&mut errors, "Population");
+    string(&mut errors, "Shop");
+    ints(&mut errors, &[u32::MAX, 6, 15, 10, 7]);
+    errors.push(1);
+    string(&mut errors, "Missing value");
+    errors.extend([0, 1]);
+    string(&mut errors, "price");
+    ints(&mut errors, &[0]);
+    if version == "9.0.1" {
+        let mut unmatched = errors[header.len()..].to_vec();
+        unmatched[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        errors.extend(unmatched);
+    }
+    let mut truncated = errors.clone();
+    truncated.extend([0, 1]);
+    let mut entries = vec![
+        ("shop/shop.nlp".to_string(), &header),
+        ("shop/results/result_bad/summary.db".to_string(), &header),
+    ];
+    for dir in ["one", "two", "damaged"] {
+        let prefix = format!("shop/results/result_{dir}");
+        for (file, bytes) in [
+            ("summary.db", &summary),
+            ("project.zip", &snapshot),
+            ("monitors_db/monitors_db2.db", &users),
+            (
+                "errors.db",
+                if dir == "damaged" {
+                    &truncated
+                } else {
+                    &errors
+                },
+            ),
+            ("thirdpartydata_db/thirdpartydata_db5.db", &metric),
+        ] {
+            entries.push((format!("{prefix}/{file}"), bytes));
+        }
+        for i in 0..10 {
+            entries.push((
+                format!("{prefix}/results_db/results_db{i}.db"),
+                if i == 8 { &interval } else { &header },
+            ));
+            entries.push((
+                format!("{prefix}/rawresults_db/rawresults_db{i}.db"),
+                if i == 6 { &raw } else { &header },
+            ));
+        }
+    }
+    write_zip(
+        &source,
+        &entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_slice()))
+            .collect::<Vec<_>>(),
+    );
+    let mut progress = Vec::new();
+    let preview = bt_import::neoload::results::preview_with_progress(&source, |done, total| {
+        progress.push((done, total))
+    })
+    .unwrap();
+    assert_eq!(progress, [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]);
+    assert_eq!((preview.available, preview.skipped), (3, 1));
+    assert!(!bt_results::directory(tmp.path()).exists());
+    let mut saved = Vec::new();
+    let report =
+        bt_import::neoload::results::import_with_progress(&source, tmp.path(), |done, total| {
+            saved.push((done, total))
+        })
+        .unwrap();
+    assert_eq!(saved, progress);
+    assert_eq!(report.contains("negative times"), version == "9.0.1");
+    assert_eq!(report.contains("1 unmatched request"), version == "9.0.1");
+    assert!(report.contains("Imported 3"), "{report}");
+    assert!(report.contains("result_bad"));
+    assert!(report.contains("Could not decode details"));
+    assert!(report.contains("Skipped 1 metric record"), "{report}");
+    assert!(!report.contains("saved without decoding"), "{report}");
+    let root = bt_results::directory(tmp.path());
+    let records = bt_results::list(&root).unwrap();
+    assert_eq!(records.len(), 3);
+    let mut fallback_count = 0;
+    for record in records {
+        assert_eq!(record.started_ms(), Some(start as i64));
+        assert_eq!(record.max_users(), Some(7));
+        let v = serde_json::to_value(&record).unwrap();
+        assert_eq!(v["status"], "finished");
+        assert_eq!(v["totals"]["requests"]["count"], 5);
+        assert_eq!(v["totals"]["requests"]["errors"], 1);
+        assert_eq!(v["totals"]["transactions"]["count"], 2);
+        assert_eq!(v["totals"]["transactions"]["errors"], 1);
+        let saved = std::fs::read(root.join(record.id()).join("neoload-errors.db")).unwrap();
+        if saved == truncated {
+            fallback_count += 1;
+            assert!(
+                bt_results::window_errors(&root, record.id(), [1., 2.], &[])
+                    .unwrap()
+                    .is_empty()
+            );
+            continue;
+        }
+        assert_eq!(saved, errors);
+        let original = root.join(record.id()).join("neoload-thirdpartydata_db5.db");
+        assert_eq!(std::fs::read(original).unwrap(), metric);
+        let window = bt_results::chart_window(&root, record.id(), [0., 3.], 1.)
+            .unwrap()
+            .0;
+        assert_eq!(window["ticks"][1]["resources"]["neoload/Queue depth"], 8.5);
+        assert_eq!(
+            window["ticks"][2]["resources"]["neoload/Queue depth"],
+            -2.75
+        );
+        let resources = &window["ticks"][2]["resources"];
+        assert_eq!(
+            resources["neoload-monitor/cpu/Controller"].as_f64(),
+            Some(39.)
+        );
+        assert_eq!(
+            resources["neoload-monitor/os/Controller"].as_f64(),
+            Some(82.)
+        );
+        assert_eq!(
+            resources["neoload-monitor/jvm/Load generator localhost:7100"].as_f64(),
+            Some(0.)
+        );
+        let stats = bt_results::statistics(&root, record.id()).unwrap();
+        assert_eq!(stats.requests[0].name, "/");
+        assert_eq!(stats.requests[0].avg, Some(19.));
+        assert_eq!(stats.transactions[0].avg, Some(95.));
+        assert_eq!(stats.transactions[0].max, Some(100.));
+        let tx = bt_results::window_errors(
+            &root,
+            record.id(),
+            [1.9, 3.],
+            &["NeoLoad transaction".into()],
+        )
+        .unwrap();
+        assert_eq!(tx[0]["kind"], "transaction");
+        assert_eq!(tx[0]["ms"], 100);
+        let gauge =
+            bt_results::window_errors(&root, record.id(), [2., 3.], &["NeoLoad metric".into()])
+                .unwrap();
+        assert_eq!(gauge[0]["name"], "Queue depth");
+        let dashboard =
+            serde_json::to_value(bt_results::dashboard(&root, record.id()).unwrap()).unwrap();
+        assert_eq!(dashboard["summary"]["rows"][0]["perSecond"], 1.25);
+        let failures = bt_results::window_errors(&root, record.id(), [1., 2.], &[]).unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0]["transaction"], "Buy");
+        assert_eq!(failures[0]["name"], "/");
+        assert!(
+            failures[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("Missing value price")
+        );
+        assert_eq!(failures[0]["requestBody"], "order=42");
+        assert_eq!(failures[0]["responseBody"], "Timeout");
+        assert!(
+            failures[0]["responseHeaders"]
+                .as_str()
+                .unwrap()
+                .contains("504 Timeout")
+        );
+        assert_eq!(failures[0]["ms"], 15);
+    }
+    assert_eq!(fallback_count, 1);
 }

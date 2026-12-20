@@ -20,6 +20,7 @@ mod extract;
 mod flow;
 mod functions;
 mod request;
+pub(crate) use request::neoload_headers;
 mod sample_script;
 mod script;
 mod udp;
@@ -565,7 +566,12 @@ impl<'a> Converter<'a> {
             .map(|(origin, _)| origin)
     }
 
-    fn plan(&mut self, root: &'a Element, name: &str) -> Value {
+    fn plan(
+        &mut self,
+        root: &'a Element,
+        name: &str,
+        progress: crate::ImportProgress<'_>,
+    ) -> Value {
         self.path.push(if root.name.is_empty() {
             "Test Plan".into()
         } else {
@@ -674,6 +680,8 @@ impl<'a> Converter<'a> {
             .copied()
             .filter(|group| !group.enabled)
             .collect();
+        let total = groups.len() - disabled_groups.len();
+        progress.count("Converting flows", 0, total);
         for group in groups {
             if !group.enabled {
                 self.left_out(group);
@@ -720,7 +728,9 @@ impl<'a> Converter<'a> {
                 }
                 _ => flow_of.push((group, id)),
             }
+            progress.count("Converting flows", flows.len(), total);
         }
+        progress.stage("Building workloads");
         self.report.flows = flows.len();
 
         let mut plan = Map::new();
@@ -886,17 +896,24 @@ impl<'a> Converter<'a> {
 /// Converts a test plan. `source_dir` is where data files the plan refers to are looked up;
 /// `name` names the plan when the JMX does not.
 pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Imported {
-    convert_for_project(source, source_dir, name, &recording_prefix(name))
+    convert_for_project(
+        source,
+        source_dir,
+        name,
+        &recording_prefix(source, name),
+        crate::ImportProgress::SILENT,
+    )
 }
 
-pub(crate) fn recording_prefix(namespace: &str) -> String {
+pub(crate) fn recording_prefix(source: &Source, namespace: &str) -> String {
     use sha2::{Digest, Sha256};
     let prefix = format!("{:x}", Sha256::digest(namespace.as_bytes()));
-    prefix[..12].into()
+    let kind = if source.from_neoload { "nl" } else { "jmx" };
+    format!("{kind}-{}", &prefix[..12])
 }
 
 pub(crate) fn recording_id(prefix: &str, index: usize) -> String {
-    format!("jmx-{prefix}-{index}")
+    format!("{prefix}-{index}")
 }
 
 /// The names whose regex group variables (`${name_g2}`, `${name_g}`) some text of the plan
@@ -931,6 +948,7 @@ pub(crate) fn convert_for_project(
     source_dir: Option<&Path>,
     name: &str,
     namespace: &str,
+    progress: crate::ImportProgress<'_>,
 ) -> Imported {
     let mut converter = Converter {
         report: Report::default(),
@@ -957,7 +975,7 @@ pub(crate) fn convert_for_project(
         group_reads: group_reads(&source.root),
         comments: Vec::new(),
     };
-    let mut plan = converter.plan(&source.root, name);
+    let mut plan = converter.plan(&source.root, name, progress);
     for warning in &source.recording_warnings {
         converter
             .report
@@ -970,7 +988,7 @@ pub(crate) fn convert_for_project(
         &mut converter.report,
         &mut recording_links,
         namespace,
-        !source.correlated,
+        !source.from_neoload,
     );
     let text = serde_json::to_string(&plan).expect("json");
     let function = regex::Regex::new(r"\$\{__([A-Za-z0-9_]+)").expect("pattern");

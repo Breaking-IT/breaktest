@@ -285,7 +285,7 @@ fn save_plan(path: String, text: String, expected: Option<String>) -> Result<(),
 }
 
 /// What a HAR recording contains: requests per host, uploads, recorder markers.
-#[tauri::command]
+#[tauri::command(async)]
 fn har_analyze(path: String) -> Result<bt_import::har::Analysis, String> {
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
     Ok(bt_import::har::analyze(&bt_import::har::parse(&json)?))
@@ -474,8 +474,24 @@ fn curl_requests(text: String, plan: String) -> Result<serde_json::Value, String
     Ok(json!({"calls":calls,"notes":notes}))
 }
 
+#[tauri::command]
+async fn neoload_results_preview(
+    path: String,
+    progress: tauri::ipc::Channel<(usize, usize)>,
+) -> Result<bt_import::neoload::results::Preview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        bt_import::neoload::results::preview_with_progress(Path::new(&path), |done, total| {
+            let _ = progress.send((done, total));
+        })
+    })
+    .await
+    .map_err(|e| format!("Could not check the saved runs ({e})"))?
+}
+
 #[derive(Serialize)]
 struct JmxImported {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    results: Option<String>,
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     module: Option<PathBuf>,
@@ -484,28 +500,58 @@ struct JmxImported {
     report: bt_import::Report,
 }
 
+type ImportChannel = tauri::ipc::Channel<(&'static str, usize, usize)>;
+
+fn import_notifier(channel: ImportChannel) -> impl Fn(&'static str, usize, usize) {
+    move |stage, done, total| {
+        let _ = channel.send((stage, done, total));
+    }
+}
+
 /// Adds a JMeter plan to the supplied project or converts it beside the JMX from the start screen.
 ///
 /// A command that is not `async` runs on the main thread, where the window waits for it and
 /// cannot show that the conversion runs: the conversion runs on a thread of its own.
 #[tauri::command]
-async fn jmx_import(path: String, manifest: Option<String>) -> Result<JmxImported, String> {
+async fn jmx_import(
+    path: String,
+    manifest: Option<String>,
+    results: Option<bool>,
+    progress: ImportChannel,
+) -> Result<JmxImported, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(manifest) = manifest {
-            let (module, report) = bt_import::import_typescript_into_with_traces(
+        let notify = import_notifier(progress);
+        let observer = bt_import::ImportProgress(&notify);
+        let mut imported = if let Some(manifest) = manifest {
+            let (module, report) = bt_import::import_typescript_into_with_progress(
                 Path::new(&path),
                 Path::new(&manifest),
                 ask_traceparent,
+                observer,
             )?;
-            Ok(JmxImported {
+            JmxImported {
+                results: None,
                 path: manifest,
                 module: Some(module),
                 summary: report.summary(),
                 report,
-            })
+            }
         } else {
-            convert_jmx(&path)
+            convert_jmx(&path, observer)?
+        };
+        if results == Some(true) {
+            imported.results = Some(
+                bt_import::neoload::results::import_with_progress(
+                    Path::new(&path),
+                    Path::new(&imported.path),
+                    |done, total| {
+                        notify("Processing saved test runs", done, total);
+                    },
+                )
+                .unwrap_or_else(|e| format!("Could not import results. {e}")),
+            );
         }
+        Ok(imported)
     })
     .await
     .map_err(|e| format!("the conversion stopped: {e}"))?
@@ -521,60 +567,71 @@ struct OpenApiImported {
     notes: Vec<String>,
 }
 
-/// Adds the request functions of an OpenAPI or Swagger JSON document, a file or a URL, to the
-/// supplied project, or makes a project of them: beside the file, or for a URL in `folder`.
+/// Imports OpenAPI JSON from a file, URL or pasted text into an existing or new project.
 #[tauri::command]
 async fn openapi_import(
-    path: String,
+    path: Option<String>,
+    text: Option<String>,
     manifest: Option<String>,
     folder: Option<String>,
+    progress: ImportChannel,
 ) -> Result<OpenApiImported, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let source = Path::new(&path);
-        match manifest {
-            Some(manifest) => {
-                let imported = bt_import::openapi::project::import_into_with_traces(
-                    source,
-                    Path::new(&manifest),
-                    ask_traceparent,
-                )?;
-                Ok(OpenApiImported {
-                    path: manifest,
-                    module: imported.modules.first().cloned(),
-                    notes: imported.notes,
-                })
+        use bt_import::openapi::project;
+        let notify = import_notifier(progress);
+        let observer = bt_import::ImportProgress(&notify);
+        let imported = match (path, text) {
+            (None, Some(text)) if !text.trim().is_empty() => project::import_pasted_with_progress(
+                &text,
+                manifest.as_deref().map(Path::new),
+                folder.as_deref().map(Path::new),
+                ask_traceparent,
+                observer,
+            )?,
+            (Some(path), None) => {
+                let source = Path::new(&path);
+                if let Some(config) = &manifest {
+                    project::import_into_with_progress(
+                        source,
+                        Path::new(config),
+                        ask_traceparent,
+                        observer,
+                    )?
+                } else {
+                    let out = if project::url(source).is_some() {
+                        let folder = folder.ok_or("Choose a folder for the new project")?;
+                        bt_import::free_folder(Path::new(&folder), &project::names(source).1)
+                    } else {
+                        bt_import::folder_beside(source)
+                    };
+                    project::import_with_progress(source, &out, ask_traceparent, observer)?
+                }
             }
-            None => {
-                let out = match (bt_import::openapi::project::url(source), folder) {
-                    (Some(_), Some(folder)) => {
-                        let (_, name) = bt_import::openapi::project::names(source);
-                        bt_import::free_folder(Path::new(&folder), &name)
-                    }
-                    (Some(_), None) => {
-                        return Err("Choose a folder for the new project".into());
-                    }
-                    (None, _) => bt_import::folder_beside(source),
-                };
-                let imported =
-                    bt_import::openapi::project::import_with_traces(source, &out, ask_traceparent)?;
-                Ok(OpenApiImported {
-                    path: imported.config.to_string_lossy().into_owned(),
-                    module: None,
-                    notes: imported.notes,
-                })
-            }
-        }
+            _ => return Err("Choose an OpenAPI file, enter a URL or paste JSON".into()),
+        };
+        Ok(OpenApiImported {
+            module: manifest
+                .as_ref()
+                .and_then(|_| imported.modules.first().cloned()),
+            path: manifest.unwrap_or_else(|| imported.config.to_string_lossy().into_owned()),
+            notes: imported.notes,
+        })
     })
     .await
     .map_err(|e| format!("the conversion stopped: {e}"))?
 }
 
-fn convert_jmx(path: &str) -> Result<JmxImported, String> {
+fn convert_jmx(path: &str, progress: bt_import::ImportProgress<'_>) -> Result<JmxImported, String> {
     let out = bt_import::folder_beside(Path::new(path));
-    let imported =
-        bt_import::import_typescript_with_traces(Path::new(path), &out, ask_traceparent)?;
+    let imported = bt_import::import_typescript_with_progress(
+        Path::new(path),
+        &out,
+        ask_traceparent,
+        progress,
+    )?;
     let config = out.join(bt_plan::typescript::MANIFEST);
     Ok(JmxImported {
+        results: None,
         path: config.to_string_lossy().into_owned(),
         module: None,
         summary: imported.report.summary(),
@@ -1352,6 +1409,7 @@ fn main() {
             record::record_request_detail,
             record::record_stop,
             record::record_cancel,
+            neoload_results_preview,
             jmx_import,
             openapi_import,
             k6_import,
@@ -1584,7 +1642,11 @@ mod jmx_tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/bt-import/tests/fixtures");
         let source = dir.join("shop.jmx");
         std::fs::copy(fixtures.join("assertions.jmx"), &source).unwrap();
-        let imported = convert_jmx(&source.to_string_lossy()).unwrap();
+        let imported = convert_jmx(
+            &source.to_string_lossy(),
+            bt_import::ImportProgress(&|_, _, _| {}),
+        )
+        .unwrap();
         assert_eq!(
             Path::new(&imported.path),
             dir.join("shop-plan/breaktest.config.ts")
@@ -1602,8 +1664,15 @@ mod jmx_tests {
         assert!(dir.join("shop-plan/import-report.json").is_file());
         // A second open makes a second folder; the first, maybe edited, is left alone.
         assert!(
-            Path::new(&convert_jmx(&source.to_string_lossy()).unwrap().path)
-                .ends_with("shop-plan-2/breaktest.config.ts")
+            Path::new(
+                &convert_jmx(
+                    &source.to_string_lossy(),
+                    bt_import::ImportProgress(&|_, _, _| {})
+                )
+                .unwrap()
+                .path
+            )
+            .ends_with("shop-plan-2/breaktest.config.ts")
         );
         // The command, which converts on a thread of its own. What TypeScript cannot say as the
         // JMX did (a script, a disabled sampler) is marked in the project, not refused.
@@ -1613,6 +1682,8 @@ mod jmx_tests {
         let imported = tauri::async_runtime::block_on(jmx_import(
             classic.to_string_lossy().into_owned(),
             None,
+            None,
+            tauri::ipc::Channel::new(|_| Ok(())),
         ))
         .unwrap();
         // Each flow a module of its own; the report says which file holds each marker.
@@ -1636,6 +1707,8 @@ mod jmx_tests {
         let error = tauri::async_runtime::block_on(jmx_import(
             included.to_string_lossy().into_owned(),
             None,
+            None,
+            tauri::ipc::Channel::new(|_| Ok(())),
         ))
         .err()
         .unwrap();
