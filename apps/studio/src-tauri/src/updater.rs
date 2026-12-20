@@ -25,7 +25,7 @@ use tauri::{AppHandle, Emitter, State};
 
 const SITE: &str = "https://breaktest.io";
 const DOWNLOAD_PAGE: &str = "https://breaktest.io/download";
-const CHANGES_PAGE: &str = "https://breaktest.io/changes";
+const CHANGES_PAGE: &str = "https://github.com/Breaking-IT/breaktest/releases";
 /// The event an install reports on: `{type: "progress", phase: "download", done, total}`,
 /// `{type: "progress", phase: "install"}`, then one `{type: "done", ok, cancelled, restarting,
 /// handedOff, error}`. `handedOff` (Windows): the installer is only starting, after Studio
@@ -405,8 +405,7 @@ pub async fn update_check() -> Result<Check, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Opens the site's download page (`download`) or its list of changes (`changes`) in the
-/// browser.
+/// Opens the BreakTest download page or GitHub releases in the browser.
 #[tauri::command]
 pub fn update_open_page(page: String) -> Result<(), String> {
     let url = match page.as_str() {

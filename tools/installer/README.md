@@ -582,7 +582,7 @@ rpm and pacman.
 
 ## Updating from Studio
 
-Studio checks for a newer version 15 seconds after it starts, then every 4 hours and when its
+Studio checks for a newer version 1 second after startup, then every 4 hours and when its
 window is focused after a longer gap (Settings > Updates turns this off and has **Check for
 updates now**). It reads one line, the latest stable version, from
 `https://breaktest.io/downloads/latest.txt` (publish.sh's `latest.txt`) and compares it with
