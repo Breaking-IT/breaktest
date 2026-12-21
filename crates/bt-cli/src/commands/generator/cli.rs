@@ -141,6 +141,7 @@ struct Setup {
     commands: Vec<Value>,
     selected: Vec<Selection>,
     incoming: usize,
+    studio_listener: Option<std::net::SocketAddr>,
     start: Value,
 }
 impl Fleet {
@@ -334,11 +335,27 @@ impl Fleet {
             commands,
             selected,
             incoming,
+            // Studio exports the actual bound socket. Existing reverse workers
+            // will continue dialing it even if our fallback port is free.
+            studio_listener: self
+                .lg_listen
+                .as_deref()
+                .filter(|_| self.lg_studio)
+                .and_then(|addr| addr.parse().ok()),
             start,
         })
     }
 }
 impl Setup {
+    fn check_listener(&self, bound: &str) -> Result<()> {
+        if let Some(expected) = self.studio_listener
+            && bound != expected.to_string()
+        {
+            return Err(format!("Studio listener {expected} is busy. Close Studio or free that port before retrying.").into());
+        }
+        Ok(())
+    }
+
     // Match by controller connection, not a generator's self-reported name.
     fn ready(&mut self, items: &Value) -> Result<bool> {
         let peers = items.as_object().ok_or("Missing generator registry")?;
@@ -577,6 +594,11 @@ async fn drive(
                 let event: Value = serde_json::from_str(&line)?;
                 display(&event, quiet, events);
                 match event["type"].as_str().unwrap_or_default() {
+                    "configured" if event["label"] == "incoming" => {
+                        if let Some(bound) = event["listenAddress"].as_str() {
+                            setup.check_listener(bound)?;
+                        }
+                    }
                     "generators" if !started => peers = event["items"].clone(),
                     "error" if !running => {
                         return Err(event["message"].as_str().unwrap_or("Controller error").to_owned().into());
@@ -608,6 +630,27 @@ async fn drive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn studio_listener_requires_the_exported_address() {
+        let setup = Setup {
+            commands: vec![],
+            selected: vec![],
+            incoming: 1,
+            start: json!({}),
+            studio_listener: Some("127.0.0.1:7357".parse().unwrap()),
+        };
+        assert!(setup.check_listener("127.0.0.1:7357").is_ok());
+        assert!(setup.check_listener("127.0.0.1:7358").is_err());
+        assert!(
+            Setup {
+                studio_listener: None,
+                ..setup
+            }
+            .check_listener("127.0.0.1:7358")
+            .is_ok()
+        );
+    }
+
     #[test]
     fn listener_does_not_consume_the_project() {
         #[derive(clap::Parser)]
@@ -647,6 +690,7 @@ mod tests {
                         ..Default::default()
                     },
                 }],
+                studio_listener: None,
                 incoming: usize::from(label == "incoming"),
                 start: json!({"assign": {}}),
             };

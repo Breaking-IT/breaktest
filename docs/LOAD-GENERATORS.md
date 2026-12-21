@@ -62,6 +62,9 @@ incoming generator. Studio's **Run → Command line** copies the equivalent
 inline `--lg-config` with weights, flow assignments and CSV settings.
 Run it under the same user account so `--lg-studio` can read saved connection
 settings. Close Studio first to free the port for incoming connections.
+A copied command requires that exact listener address because existing
+generators will keep dialing it. If the port is busy, the command exits
+with an error.
 
 Use `--events` for JSON lines or `--report report.html` for an HTML report.
 Incomplete runs return a nonzero exit code. Distributed runs require a local
