@@ -1,0 +1,538 @@
+use super::*;
+use bt_plan::{
+    archive::{self, Archive},
+    model::{LoadTest, Rate},
+};
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Deserialize, Clone)]
+pub(super) struct Target {
+    pub id: String,
+    pub weight: f64,
+    #[serde(default)]
+    pub location: String,
+}
+pub(super) struct Assignment {
+    pub target: Target,
+    pub steps: HashMap<String, usize>,
+    pub packet: Packet,
+}
+pub(super) struct Plan {
+    pub assignments: Vec<Assignment>,
+    pub stages: Vec<String>,
+    pub original: Value,
+    pub scenario: Value,
+    pub preview: Vec<Value>,
+}
+fn package(path: &Path, request: &Value) -> Result<Archive> {
+    if archive::is_archive(path) {
+        return Ok(Archive::open(path)?);
+    }
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("test.btz");
+    // Inspection and allocation previews use Studio's unsaved source files.
+    // A real start always packages the project saved by Studio.
+    let buffers = if matches!(request["type"].as_str(), Some("inspect" | "preview")) {
+        request
+            .get("buffers")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()?
+            .unwrap_or_default()
+    } else {
+        bt_plan::Buffers::new()
+    };
+    crate::project::pack_with_buffers(
+        path,
+        &bt_plan::pack::Options {
+            engine: bt_plan::VERSION.into(),
+            output: Some(output.clone()),
+            ..Default::default()
+        },
+        buffers,
+    )
+    .map_err(|e| e.errors.join("\n"))?;
+    Ok(Archive::open(&output)?)
+}
+fn selected(p: &Archive, name: &str) -> Result<(Value, LoadTest)> {
+    if !p.manifest.external.is_empty() {
+        return Err("Repack with data files included".into());
+    }
+    let v: Value = serde_json::from_slice(p.get(&p.manifest.entry).ok_or("Missing plan")?)?;
+    let entry = v["tests"]
+        .get(name)
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| {
+            format!("Test “{name}” was not found. Check the selected test and refresh assignments.")
+        })?;
+    let test = serde_json::from_value(entry.clone())
+        .map_err(|e| format!("Cannot load test {name}: {e}"))?;
+    Ok((v, test))
+}
+pub(super) fn inspect(request: &Value) -> Result<Value> {
+    let path = Path::new(request["path"].as_str().ok_or("Missing path")?);
+    let test = request["test"].as_str().ok_or("Missing test")?;
+    let p = package(path, request)?;
+    let (v, t) = selected(&p, test)?;
+    let describe = |key: String, id: &str, label: Option<&str>| {
+        let flow = &v["flows"][id];
+        let name = label.or_else(|| flow["name"].as_str()).unwrap_or(id);
+        json!({"key":key,"flow":id,"name":name,"browser":flow["browser"]==true})
+    };
+    let mut flows = Vec::new();
+    for (i, id) in t.setup.iter().enumerate() {
+        flows.push(describe(format!("setup:{i}"), id, None))
+    }
+    for (i, w) in t.flows.iter().enumerate() {
+        flows.push(describe(format!("flows:{i}"), &w.flow, w.name.as_deref()))
+    }
+    for (i, id) in t.teardown.iter().enumerate() {
+        flows.push(describe(format!("teardown:{i}"), id, None))
+    }
+    let files = p
+        .files()
+        .filter(|s| s.to_ascii_lowercase().ends_with(".csv"))
+        .collect::<Vec<_>>();
+    Ok(json!({"type":"plan","path":path,"test":test,"flows":flows,"files":files}))
+}
+/// Largest remainder with a stable tie break in configured order.
+fn shares(total: usize, weights: &[f64]) -> Vec<usize> {
+    let sum: f64 = weights.iter().sum();
+    let exact: Vec<_> = weights.iter().map(|w| total as f64 * (w / sum)).collect();
+    let mut out: Vec<_> = exact.iter().map(|n| *n as usize).collect();
+    let mut order: Vec<_> = (0..weights.len()).collect();
+    order.sort_by(|&a, &b| exact[b].fract().total_cmp(&exact[a].fract()));
+    for i in order.into_iter().take(total - out.iter().sum::<usize>()) {
+        out[i] += 1
+    }
+    out
+}
+fn split_csv(options: &Value) -> bool {
+    options["split"].as_bool().unwrap_or(true)
+}
+
+fn csv_parts(
+    data: &[u8],
+    options: &Value,
+    weights: &[f64],
+    format: Option<&bt_plan::model::Csv>,
+) -> Result<Vec<Vec<u8>>> {
+    let split = split_csv(options);
+    let shuffle = options["shuffle"] == true;
+    if !split && !shuffle {
+        return Ok(vec![data.to_owned(); weights.len()]);
+    }
+    let delimiter = format.and_then(|c| c.delimiter.as_deref()).unwrap_or(",");
+    if delimiter.len() != 1 {
+        return Err("CSV delimiter must be one byte".into());
+    }
+    let delimiter = delimiter.as_bytes()[0];
+    let quoted = format.and_then(|c| c.quoted).unwrap_or(true);
+    let has_header = format.is_none_or(|c| c.header.unwrap_or(c.variables.is_empty()));
+    let mut reader = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .quoting(quoted)
+        .has_headers(has_header)
+        .flexible(true)
+        .from_reader(data);
+    let header = reader.byte_headers()?.clone();
+    let mut rows = reader
+        .byte_records()
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if shuffle {
+        fastrand::shuffle(&mut rows)
+    }
+    let counts = shares(rows.len(), weights);
+    let mut start = 0;
+    counts
+        .into_iter()
+        .map(|count| {
+            let mut w = csv::WriterBuilder::new()
+                .delimiter(delimiter)
+                .quote_style(if quoted {
+                    csv::QuoteStyle::Necessary
+                } else {
+                    csv::QuoteStyle::Never
+                })
+                .flexible(true)
+                .from_writer(Vec::new());
+            if has_header {
+                w.write_byte_record(&header)?;
+            }
+            let part = if split {
+                let from = start;
+                start += count;
+                &rows[from..start]
+            } else {
+                &rows
+            };
+            for r in part {
+                w.write_byte_record(r)?;
+            }
+            Ok(w.into_inner()?)
+        })
+        .collect()
+}
+fn describe_load(w: &bt_plan::model::Workload) -> String {
+    if w.stages.is_empty() {
+        return "1 user".to_string();
+    }
+    w.stages
+        .iter()
+        .map(|stage| {
+            if let Some(n) = stage.users {
+                return if n == 1 {
+                    "1 user".to_string()
+                } else {
+                    format!("{n} users")
+                };
+            }
+            let rate = |r: &Rate| format!("{:.3}/s", r.per_second().unwrap_or_default());
+            let start = stage.rate.as_ref().map(rate).unwrap_or_default();
+            match &stage.ramp_to {
+                Some(r) => format!("{start} to {}", rate(r)),
+                None => start,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" → ")
+}
+pub(super) fn build(
+    request: &Value,
+    peers: &HashMap<String, Value>,
+    phase: impl Fn(&str),
+) -> Result<Plan> {
+    let path = Path::new(request["path"].as_str().ok_or("Missing project")?);
+    let name = request["test"].as_str().ok_or("Missing test")?;
+    phase("scripts");
+    let p = package(path, request)?;
+    let (mut value, t) = selected(&p, name)?;
+    let targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
+    let mut ids = HashSet::new();
+    for target in &targets {
+        if !ids.insert(&target.id) || !target.weight.is_finite() || target.weight <= 0. {
+            return Err("Select distinct generators with positive weights".into());
+        }
+        let peer = peers
+            .get(&target.id)
+            .ok_or_else(|| format!("{} is offline", target.id))?;
+        if peer["busy"] == true {
+            return Err(format!("{} is busy", target.id).into());
+        }
+    }
+    if targets.is_empty() || !targets.iter().map(|t| t.weight).sum::<f64>().is_finite() {
+        return Err("Select generators with valid weights".into());
+    }
+    let choose = |key: &str, id: &str, lifecycle: bool| -> Result<Vec<usize>> {
+        let browser = value["flows"][id]["browser"] == true;
+        let explicit = request["assign"][key].as_array();
+        let mut indices = Vec::new();
+        for (i, target) in targets.iter().enumerate() {
+            if explicit.is_some_and(|v| !v.iter().any(|a| a == &target.id)) {
+                continue;
+            }
+            if browser && peers[&target.id]["browser"] != true {
+                if explicit.is_some() {
+                    return Err(format!("{} needs browser support for {id}", target.id).into());
+                }
+                continue;
+            }
+            indices.push(i)
+        }
+        if indices.is_empty() || explicit.is_some_and(|v| v.len() != indices.len()) {
+            return Err(format!("Check generator selection for {key} ({id})").into());
+        }
+        if lifecycle && explicit.is_none() {
+            indices.truncate(1)
+        }
+        Ok(indices)
+    };
+    let mut parts = vec![t.clone(); targets.len()];
+    let mut maps = vec![HashMap::new(); targets.len()];
+    let mut stages = Vec::new();
+    let mut preview = Vec::new();
+    for part in &mut parts {
+        part.setup.clear();
+        part.teardown.clear();
+        part.flows.clear();
+        part.thresholds.clear();
+    }
+    for (i, id) in t.setup.iter().enumerate() {
+        let key = format!("setup:{i}");
+        for j in choose(&key, id, true)? {
+            maps[j].insert(format!("setup:{}", parts[j].setup.len()), stages.len());
+            preview.push(json!({"label":format!("{key} · {id}"),"id":targets[j].id,"load":"once"}));
+            parts[j].setup.push(id.clone())
+        }
+        stages.push(key);
+    }
+    let sequence = t.order == Some(bt_plan::model::Order::Sequence);
+    for (i, flow) in t.flows.iter().enumerate() {
+        let key = format!("flows:{i}");
+        let selected = choose(&key, &flow.flow, false)?;
+        let weights: Vec<_> = selected.iter().map(|&j| targets[j].weight).collect();
+        let caps = flow.max_users.map(|n| shares(n as usize, &weights));
+        let effective: Vec<_> = weights
+            .iter()
+            .enumerate()
+            .map(|(k, &w)| {
+                if caps.as_ref().is_some_and(|c| c[k] == 0) {
+                    0.
+                } else {
+                    w
+                }
+            })
+            .collect();
+        let total: f64 = effective.iter().sum();
+        let mut any = false;
+        for (k, &j) in selected.iter().enumerate() {
+            if effective[k] == 0. {
+                continue;
+            }
+            let mut w = flow.clone();
+            let mut active = w.stages.is_empty() && shares(1, &effective)[k] > 0;
+            if let Some(c) = &caps {
+                w.max_users = Some(c[k] as u32)
+            }
+            for stage in &mut w.stages {
+                if let Some(n) = stage.users {
+                    let n = shares(n as usize, &effective)[k];
+                    stage.users = Some(n as u32);
+                    active |= n > 0;
+                }
+                for rate in [&mut stage.rate, &mut stage.ramp_to].into_iter().flatten() {
+                    let r = rate.per_second()? * (effective[k] / total);
+                    *rate = Rate::PerSecond(r);
+                    active |= r > 0.;
+                }
+            }
+            if !active {
+                continue;
+            }
+            any = true;
+            if sequence || parts[j].flows.is_empty() {
+                maps[j].insert(format!("flows:{}", parts[j].flows.len()), stages.len());
+            }
+            preview.push(json!({"label":format!("{key} · {}",w.name.as_ref().unwrap_or(&w.flow)), "id":targets[j].id,"load":describe_load(&w)}));
+            parts[j].flows.push(w);
+        }
+        if !any {
+            return Err(format!("Flow {key} has no work").into());
+        }
+        if sequence {
+            stages.push(key)
+        }
+    }
+    if !sequence {
+        stages.push("flows".into())
+    }
+    for (i, id) in t.teardown.iter().enumerate() {
+        let key = format!("teardown:{i}");
+        for j in choose(&key, id, true)? {
+            maps[j].insert(
+                format!("teardown:{}", parts[j].teardown.len()),
+                stages.len(),
+            );
+            preview.push(json!({"label":format!("{key} · {id}"),"id":targets[j].id,"load":"once"}));
+            parts[j].teardown.push(id.clone())
+        }
+        stages.push(key);
+    }
+    let active: Vec<_> = (0..parts.len()).filter(|&j| !maps[j].is_empty()).collect();
+    let profiles: bt_plan::model::Map<bt_plan::model::Profile> =
+        serde_json::from_value(value["profiles"].clone()).unwrap_or_default();
+    let default = profiles
+        .iter()
+        .find(|(_, p)| p.default)
+        .or_else(|| profiles.first())
+        .map(|(name, _)| name.as_str());
+    let test_profile = t.profile.as_deref().or(default);
+    phase("data");
+    let mut files = vec![BTreeMap::new(); parts.len()];
+    let copy = json!({"split":false});
+    for file in p.files() {
+        let data = p.get(file).unwrap();
+        let options = if file.to_ascii_lowercase().ends_with(".csv") {
+            &request["csv"][file]
+        } else {
+            &copy
+        };
+        let configured = profiles
+            .iter()
+            .filter_map(|(profile, settings)| {
+                settings
+                    .files
+                    .iter()
+                    .filter_map(|f| f.csv())
+                    .find(|c| c.file == file)
+                    .map(|csv| (profile.as_str(), csv))
+            })
+            .collect::<BTreeMap<_, _>>();
+        // Split only across workers using a profile that consumes this file. Dynamic
+        // script reads cannot be inferred, so assets use all participating workers.
+        let consumers: Vec<_> = active
+            .iter()
+            .copied()
+            .filter(|&j| {
+                let part = &parts[j];
+                configured.is_empty()
+                    || part.flows.iter().any(|flow| {
+                        flow.profile
+                            .as_deref()
+                            .or(test_profile)
+                            .is_some_and(|id| configured.contains_key(id))
+                    })
+                    || ((!part.setup.is_empty() || !part.teardown.is_empty())
+                        && test_profile.is_some_and(|id| configured.contains_key(id)))
+            })
+            .collect();
+        if file.to_ascii_lowercase().ends_with(".csv") {
+            preview.push(json!({"label":file,"id":consumers.iter().map(|&j|targets[j].id.as_str()).collect::<Vec<_>>().join(", "),"load":if split_csv(options){"split"}else{"copy"}}));
+        }
+        let shares: Vec<_> = consumers.iter().map(|&j| targets[j].weight).collect();
+        if !consumers.is_empty() {
+            for (&j, bytes) in consumers.iter().zip(csv_parts(
+                data,
+                options,
+                &shares,
+                configured.values().next(),
+            )?) {
+                files[j].insert(file.to_owned(), bytes);
+            }
+        }
+        for &j in &active {
+            if !files[j].contains_key(file) {
+                // The archive checker still resolves unused profiles. Avoid duplicating split data.
+                let bytes = if split_csv(options) {
+                    csv_parts(data, options, &[1., 0.], configured.values().next())?
+                        .pop()
+                        .unwrap()
+                } else {
+                    data.to_vec()
+                };
+                files[j].insert(file.to_owned(), bytes);
+            }
+        }
+    }
+    phase("packages");
+    let mut assignments = Vec::new();
+    // Setup and teardown do not use workload slots. Only divide the test
+    // cap among generators with real work, before adding placeholder flows.
+    let mut caps = vec![None; parts.len()];
+    if let Some(limit) = t.max_users {
+        let workloads: Vec<_> = active
+            .iter()
+            .copied()
+            .filter(|&j| !parts[j].flows.is_empty())
+            .collect();
+        let weights: Vec<_> = workloads.iter().map(|&j| targets[j].weight).collect();
+        for (j, cap) in workloads.into_iter().zip(shares(limit as usize, &weights)) {
+            if cap == 0 {
+                return Err("Test concurrency cap is too small for selected generators".into());
+            }
+            caps[j] = Some(cap as u32);
+        }
+    }
+    for &j in &active {
+        let lifecycle = parts[j].flows.is_empty();
+        parts[j].max_users = caps[j];
+        if lifecycle {
+            // The archive checker requires a workload. Remove this placeholder after compilation.
+            let id = parts[j]
+                .setup
+                .first()
+                .or(parts[j].teardown.first())
+                .unwrap()
+                .clone();
+            parts[j].flows.push(bt_plan::model::Workload {
+                flow: id,
+                ..Default::default()
+            });
+        }
+        value["tests"][name] = serde_json::to_value(&parts[j])?;
+        let bytes = archive::write(
+            &p.manifest.entry,
+            &serde_json::to_vec(&value)?,
+            &files[j],
+            bt_plan::VERSION,
+        )?;
+        if bytes.len() > MAX_PACKAGE {
+            return Err("Generator package exceeds 128 MiB".into());
+        }
+        let packet = Packet {
+            meta: json!({"type":"prepare","test":name,"lifecycleOnly":lifecycle,"statistics":!t.thresholds.is_empty(),"sha":archive::sha256(&bytes)}),
+            data: bytes.into(),
+        };
+        assignments.push(Assignment {
+            target: targets[j].clone(),
+            steps: std::mem::take(&mut maps[j]),
+            packet,
+        });
+    }
+    let workloads = t.flows.iter().map(|w| json!({
+        "name":w.name.as_ref().unwrap_or(&w.flow), "flow":w.flow, "open":w.is_open(),
+        "browser":value["flows"][&w.flow]["browser"]==true, "load":describe_load(w),
+        "maxUsers":w.max_users,"newUserEachIteration":w.new_user_each_iteration.unwrap_or(false)
+    })).collect::<Vec<_>>();
+    let scenario = json!({
+        "profile":test_profile,"durationSeconds":t.duration.0.as_secs_f64(),"maxUsers":t.max_users,
+        "sequence":sequence,"setup":t.setup,"teardown":t.teardown,"workloads":workloads
+    });
+    Ok(Plan {
+        preview,
+        assignments,
+        stages,
+        original: serde_json::to_value(t)?,
+        scenario,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_totals() {
+        assert_eq!(shares(100, &[1.5, 0.5]), [75, 25]);
+        assert_eq!(shares(100, &[1.5, 0.5, 0.5]), [60, 20, 20]);
+        for n in 0..500 {
+            assert_eq!(shares(n, &[0.2, 0.1, 0.4]).iter().sum::<usize>(), n);
+        }
+    }
+    #[test]
+    fn shuffled_partitions_cover_every_row_once() {
+        let mut data = "id\n".to_string();
+        for i in 0..1000 {
+            data.push_str(&format!("{i}\n"))
+        }
+        let weights = [1.5, 0.5, 0.5];
+        let parts = csv_parts(
+            data.as_bytes(),
+            &json!({"split":true,"shuffle":true}),
+            &weights,
+            None,
+        )
+        .unwrap();
+        let mut rows = Vec::new();
+        for (part, count) in parts.iter().zip([600, 200, 200]) {
+            let mut lines = std::str::from_utf8(part).unwrap().lines();
+            assert_eq!(lines.next(), Some("id"));
+            assert_eq!(lines.clone().count(), count);
+            rows.extend(lines.map(|s| s.parse::<usize>().unwrap()));
+        }
+        rows.sort_unstable();
+        assert_eq!(rows, (0..1000).collect::<Vec<_>>());
+        let copies = csv_parts(data.as_bytes(), &json!({"split":false}), &weights, None).unwrap();
+        assert!(copies.iter().all(|copy| copy == data.as_bytes()));
+    }
+    #[test]
+    fn split_quoted_rows_by_default() {
+        let p = csv_parts(
+            b"id,name\n1,\"a,b\"\n2,b\n3,c\n4,d\n",
+            &Value::Null,
+            &[1.5, 0.5],
+            None,
+        )
+        .unwrap();
+        assert_eq!(p[0], b"id,name\n1,\"a,b\"\n2,b\n3,c\n");
+        assert_eq!(p[1], b"id,name\n4,d\n");
+    }
+}

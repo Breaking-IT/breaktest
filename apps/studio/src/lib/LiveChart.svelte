@@ -1,11 +1,11 @@
 <script lang="ts">
   import Dropdown from "./Dropdown.svelte";
   import { untrack } from "svelte";
-  import { prefersReducedMotion, Tween } from "svelte/motion";
+  import { prefersReducedMotion } from "svelte/motion";
   import { sharedCrosshair, type createChartCursor } from "./chart-crosshair";
   import { ChartScale } from "./chart-scale";
   import ChartClock from "./ChartClock.svelte";
-  import { stackStats, stackedLines, formatChartMetric, inThroughputUnit, isolatedPoints, niceStep, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
+  import { liveSegment, liveViewport, stackStats, stackedLines, formatChartMetric, inThroughputUnit, isolatedPoints, niceStep, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
   import { axisForClick, fromTimestamp, roundValue } from "./annotation-graphs";
   import type { Annotation } from "./backend";
@@ -34,7 +34,7 @@
   const group = (s:Series) => s.comparison?.group ?? s.name;
   const visible = (name:string) => selected === null || selected.includes(name);
   let totalCpu = $state(true);
-  const canNormalize = $derived(!!cpuCounts?.length && rawSeries.length > 0 && rawSeries.every(s => (cpuCounts?.[s.comparison?.side ?? 0] ?? 0) > 0));
+  const canNormalize = $derived(!!cpuCounts?.length && rawSeries.length > 0 && rawSeries.every(s => (s.cpuCapacity ?? cpuCounts?.[s.comparison?.side ?? 0] ?? 0) > 0));
   let bitsPerSecond = $state(false);
   const isThroughput = $derived(rawSeries.some(s => s.unit === "KiB/s"));
   let stackLines = $state(false);
@@ -42,7 +42,7 @@
     rawSeries.slice(0,i).some(other => other.comparison?.side === s.comparison?.side)));
   const lineStack = $derived(stackable && stackLines);
   const normalized = $derived(totalCpu && canNormalize ? rawSeries.map(s => {
-    const count = cpuCounts![s.comparison?.side ?? 0]!;
+    const count = s.cpuCapacity ?? cpuCounts![s.comparison?.side ?? 0]!;
     return {...s, values: s.values.map(value => value === null ? null : value / count)};
   }) : rawSeries);
   const cumulative = $derived(lineStack ? stackedLines(normalized, visible) : null);
@@ -89,38 +89,18 @@
   const axisMidpoint = $derived((top + bottom) / 2);
   // SVG units match CSS pixels. Tick text, marker size and spacing stay fixed when enlarged.
   const labelWidth = (label: string) => [...label].length * 7;
-  // Only the moving endpoint is interpolated. History, legend and tooltip use measured data.
+  // Only the last line segment animates. Statistics and hover values use
+  // the measured data as soon as it arrives.
+  const motionClock = $derived(running && !zoom && !prefersReducedMotion.current ? liveSeconds : undefined);
+  const segment = $derived(liveSegment(times, motionClock));
   const latest = $derived(times.at(-1) ?? 0);
-  type Endpoint = { time: number; values: Map<string, number | null | undefined> };
-  const endpoint = new Tween<Endpoint>({time: 0, values: new Map()}, {
-    interpolate(from, to) {
-      return fraction => {
-        const values: Endpoint["values"] = new Map();
-        for (const [name, last] of to.values) {
-          const first = from.values.get(name);
-          values.set(name, first == null || last == null ? last : first + (last-first)*fraction);
-        }
-        return {time: from.time + (to.time-from.time)*fraction, values};
-      };
-    },
-  });
-  let previous: {time:number; end:number; startMs:number} | undefined;
-  $effect.pre(() => {
-    const live = running && !zoom && !prefersReducedMotion.current;
-    // Empty buckets still advance the axis. Only the values need samples to interpolate.
-    const duration = live && previous && previous.startMs === startMs
-      && reportedEnd > previous.end && latest >= previous.time && (times.at(-2) ?? 0) <= previous.time
-      ? Math.min(1000, (reportedEnd-previous.end)*1000) : 0;
-    previous = live && times.length ? {time:latest, end:reportedEnd, startMs} : undefined;
-    const values = new Map(plotted.map(s => [s.name, s.values.at(-1)]));
-    void endpoint.set({time:latest, values}, {duration});
-  });
   // Normalize saved paths against the measured domain once per report. Only their
   // transform and the live edge move between reports.
   const measuredEnd = $derived(running ? Math.max(0.1,reportedEnd) : reportedEnd || 1);
-  // Present the live axis just behind wall time so a one-second sample tween stays near the edge.
+  // Keep the viewport just ahead of the animated tip, even if a report
+  // is late. Packet arrival never sets or resets the time axis.
   const liveEdge = $derived(liveSeconds === undefined ? measuredEnd :
-    Math.max(0.025, endpoint.current.time, liveSeconds - Math.min(0.9, liveSeconds * 0.45)));
+    liveViewport(liveSeconds, motionClock !== undefined));
   const range=$derived<TimeRange>(zoom ?? [0, liveEdge]);
   const measuredRange=$derived<TimeRange>(zoom ?? [0,measuredEnd]);
   // Only label positions move per frame. Choose labels on a coarser clock.
@@ -317,7 +297,7 @@
     if(!times.length) return null;
     const [from,to] = untrack(() => range);
     const at = untrack(() => from + (px-left)*(to-from)/(right-left));
-    const lastTime = untrack(() => endpoint.current.time);
+    const lastTime = untrack(() => stacked ? latest : segment.time);
     const sampleTime = (i:number) => i === times.length-1 ? lastTime : times[i];
     let lo=0,hi=times.length-1;
     while(lo<hi){const mid=(lo+hi)>>1;if(sampleTime(mid)<at)lo=mid+1;else hi=mid;}
@@ -358,7 +338,7 @@
   }
   const localCursor = $derived.by(() => {
     if (!pointer || !times.length || !rows.length || right <= left || bottom <= top) return null;
-    const time = hovered ? (hovered.last ? endpoint.current.time : hovered.at)
+    const time = hovered ? (hovered.last ? segment.time : hovered.at)
       : range[0] + (pointer.x-left) / (right-left) * (range[1]-range[0]);
     return {time, heightFraction: Math.max(0, Math.min(1, (bottom-pointer.y)/(bottom-top)))};
   });
@@ -485,19 +465,20 @@
             <circle cx={x(point.time)} cy={y(point.value,row.unit)} r="2.8" fill={row.color}/>
           {/each}
         {/if}
-        {@const last = endpoint.current.values.get(row.name)}
+        {@const last = row.values.at(-1)}
         {@const prior = row.values.at(-2)}
         {@const before = times.at(-2)}
-        {@const cx = x(endpoint.current.time)}
         {#if !stacked && visible(group(row)) && !row.times && last != null}
           {#if row.unit === "errors"}
             {@const from = x(starts.at(-1) ?? 0)}
             {#if row.last && row.last > 0}<rect x={from+.5} y={y(row.last,row.unit)} width={Math.max(.6,x(bucketEnd ?? reportedEnd)-from-1)} height={bottom-y(row.last,row.unit)} fill={row.color}/>{/if}
           {:else}
+            {@const cx = x(prior == null ? latest : segment.time)}
+            {@const tip = prior == null ? last : prior + (last-prior)*segment.fraction}
             {#if before != null && prior != null}
-              <line x1={x(before)} y1={y(prior,row.unit)} x2={cx} y2={y(last,row.unit)} style:stroke={row.color} stroke-width="1.6"/>
+              <line x1={x(before)} y1={y(prior,row.unit)} x2={cx} y2={y(tip,row.unit)} style:stroke={row.color} stroke-width="1.6"/>
             {/if}
-            <circle cx={cx} cy={y(last,row.unit)} r="2.8" fill={row.color}/>
+            <circle cx={cx} cy={y(tip,row.unit)} r="2.8" fill={row.color}/>
           {/if}
         {/if}
       {/each}

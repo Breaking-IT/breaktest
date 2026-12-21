@@ -1025,12 +1025,21 @@ const memoryFields = [
   ["Browsers (RSS)", "browser_rss_bytes"],
 ];
 function resourceGraphs() {
+  const sources = new Map();
+  for (const t of ticks) {
+    for (const [field, value] of Object.entries(t.resources ?? {})) {
+      if (field.endsWith(":cpu_capacity")) sources.set(field.slice(0, -":cpu_capacity".length), value);
+    }
+  }
+  const ids = [...sources.keys()].sort();
+  const byGenerator = (fields) => ids.flatMap(id => fields.map(([label, field]) =>
+    [id + (label ? " · " + label : ""), id + ":" + field, field.endsWith("cpu_percent") ? sources.get(id) : undefined]));
   function gauges(id, title, unit, divisor, keys) {
     const lines = keys
-      .map(([label, field], i) => [
+      .map(([label, field, capacity], i) => [
         label,
-        palette[i],
-        ticks.map((t) => (t.resources[field] == null ? null : t.resources[field] / divisor)),
+        palette[i] ?? "hsl(" + ((i * 137.508) % 360) + ",64%,64%)",
+        ticks.map((t) => (t.resources[field] == null ? null : t.resources[field] / (capacity || divisor))),
         unit,
       ])
       .filter((line) => line[2].some(Number.isFinite));
@@ -1045,17 +1054,29 @@ function resourceGraphs() {
   gauges("browser", "Browser Processes", " processes", 1, [["Processes", "browser_processes"]]);
   gauges(
     "resources",
-    run.logicalCpus ? "CPU Usage · system" : "CPU Usage · per core (system size unknown)",
+    run.logicalCpus || ids.length ? "CPU Usage · system" : "CPU Usage · per core (system size unknown)",
     "%",
     run.logicalCpus || 1,
     [
       ["Load generator", "generator_cpu_percent"],
       ["Studio", "controller_cpu_percent"],
       ["Browsers", "browser_cpu_percent"],
+      ...byGenerator([["", "generator_cpu_percent"], ["Browsers", "browser_cpu_percent"]]),
     ],
   );
-  gauges("resources", "Memory Usage", " MiB", 1048576, memoryFields);
-  if (ticks.some((t) => t.sentBytes || t.receivedBytes)) {
+  // Host percentages already cover all CPUs, independent of generator capacity.
+  const hostFields = [["Total", "host_cpu_percent"], ["User", "host_user_cpu_percent"], ["System (kernel)", "host_system_cpu_percent"]];
+  gauges("resources", "Host CPU Usage", "%", 1, ids.length
+    ? ids.flatMap(id => hostFields.map(([label, field]) => [id + " · " + label, id + ":" + field]))
+    : hostFields);
+  gauges("resources", "Memory Usage", " MiB", 1048576, [
+    ...memoryFields,
+    ...byGenerator([["", "generator_rss_bytes"], ...memoryFields.slice(2)]),
+  ]);
+  if (ids.length && ticks.some(t=>ids.some(id=>t.resources[id+":generator_sent_bytes_per_second"] != null))) {
+    gauges("resources", "Network Throughput", " Bytes/s", 1,
+      byGenerator([["Sent","generator_sent_bytes_per_second"], ["Received","generator_received_bytes_per_second"]]));
+  } else if (ticks.some((t) => t.sentBytes || t.receivedBytes)) {
     plot(
       "resources",
       "Network Throughput",
@@ -1417,6 +1438,33 @@ if (comparing) comparisonView(pair);
 else {
   summary();
   scenarioTable();
+  if (report.generators?.length) {
+    const panel = document.createElement("section");
+    const title = document.createElement("h3");
+    title.textContent = report.generators.some(g=>g.lost) ? "Load generators · Degraded" : "Load generators";
+    const filter = document.createElement("select");
+    filter.setAttribute("aria-label","Filter generator statistics");
+    const data = document.createElement("table");
+    const machines = report.generators;
+    const groups = [["All generators", machines]];
+    for (const location of new Set(machines.map(g=>g.location).filter(Boolean)))
+      groups.push(["Location · "+location, machines.filter(g=>g.location===location)]);
+    for (const g of machines) groups.push(["Generator · "+g.id,[g]]);
+    groups.forEach(([name],i)=>filter.add(new Option(name,String(i))));
+    filter.onchange = () => {
+      const selected=groups[filter.selectedIndex][1];
+      data.innerHTML="<thead><tr><th>Generator</th><th>Location</th><th>Requests</th><th>Errors</th></tr></thead>";
+      const row = cells => {
+        const tr=data.insertRow();
+        for(const value of cells) tr.insertCell().textContent=value;
+      };
+      for(const g of selected) row([g.id+(g.lost?" (lost)":""),g.location||"—",g.requests,g.errors]);
+      row(["Selected total","",selected.reduce((sum,g)=>sum+g.requests,0),selected.reduce((sum,g)=>sum+g.errors,0)]);
+    };
+    filter.onchange();
+    panel.append(title,filter,data);
+    $("#overview").append(panel);
+  }
   thresholdTable();
   aggregateGraphs();
   for (const [id, kind, title, label] of [

@@ -1,0 +1,941 @@
+"""Loopback integration tests. Run after building bt. Set BT_TEST_BIN to override."""
+
+import base64
+import contextlib
+import errno
+import http.server
+import json
+import os
+from pathlib import Path
+import queue
+import select
+import shutil
+import socket
+import socketserver
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+BT = Path(os.environ.get("BT_TEST_BIN", "target/debug/bt")).resolve()
+
+
+def address():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return f"127.0.0.1:{sock.getsockname()[1]}"
+
+
+class Fixture(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.calls.append(self.path)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
+class Tunnel(socketserver.StreamRequestHandler):
+    """Only tunnel connections to our own test generator."""
+
+    def handle(self):
+        line = self.rfile.readline()
+        headers = http.client.parse_headers(self.rfile)
+        if headers.get("Proxy-Authorization") != "Basic dTpw":
+            self.wfile.write(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+            return
+        if line != f"CONNECT {self.server.target} HTTP/1.1\r\n".encode():
+            return
+        with (
+            contextlib.suppress(OSError),
+            socket.create_connection(
+                ("127.0.0.1", int(self.server.target.split(":")[1]))
+            ) as peer,
+        ):
+            self.server.tunnels += 1
+            self.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n")
+            while not self.server.drop.is_set():
+                for source in select.select([self.connection, peer], [], [], 0.05)[0]:
+                    throttle = getattr(self.server, "rate", 0) if source is self.connection else 0
+                    data = source.recv(2048 if throttle else 65536)
+                    if throttle:
+                        self.server.transferred += len(data)
+                        time.sleep(len(data) / throttle)
+                    if not data:
+                        return
+                    (peer if source is self.connection else self.connection).sendall(
+                        data
+                    )
+
+
+class Distribution(unittest.TestCase):
+    def server(self, cls, handler):
+        server = cls(("127.0.0.1", 0), handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def process(self, *args, stderr=None, **env):
+        proc = subprocess.Popen(
+            [BT, *args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            text=True,
+            env={**os.environ, **env},
+        )
+
+        def cleanup():
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=0.3)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait(timeout=5)
+            proc.stdout.close()
+
+        self.addCleanup(cleanup)
+        return proc
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.http = self.server(http.server.ThreadingHTTPServer, Fixture)
+        self.http.calls = []
+        (self.root / "breaktest.config.ts").write_text(
+            """
+import {defineProject} from "breaktest";
+import step from "./step";
+export default defineProject({
+ name: "Distributed", profiles: {local:{default:true,http:{baseUrl:"http://127.0.0.1:%s"}}},
+ tests:{
+  smoke:{duration:"10s",thresholds:[{scope:"request",metric:"failedCount",limit:0}],
+    flows:[{flow:step,loops:3,stages:[{users:4}]}]},
+  sequence:{duration:"10s",order:"sequence",setup:[step],teardown:[step],
+    flows:[{flow:step,loops:1,stages:[{users:4}]},{flow:step,name:"next",loops:1,stages:[{users:2}]}]},
+  control:{duration:"60s",flows:[{flow:step,stages:[{users:4}]}]},
+  replay:{duration:"12s",flows:[{flow:step,loops:35,stages:[{users:4}]}]},
+  five:{duration:"5s",flows:[{flow:step,loops:1,stages:[{users:5}]}]},
+ }
+});
+"""
+            % self.http.server_port
+        )
+        (self.root / "step.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Step"},async(vu)=>{await vu.get("/");await vu.sleep("100ms")});
+""")
+        self.controller = self.process("controller")
+        self.events = queue.Queue()
+
+        def receive():
+            for line in self.controller.stdout:
+                self.events.put(json.loads(line))
+
+        threading.Thread(target=receive, daemon=True).start()
+        self.wait("generators")
+
+    def send(self, kind, **kwargs):
+        print(
+            json.dumps(dict(type=kind, **kwargs)),
+            file=self.controller.stdin,
+            flush=True,
+        )
+
+    def wait(self, kind, test=lambda _: True, timeout=15):
+        until = time.monotonic() + timeout
+        last = None
+        while True:
+            try:
+                last = self.events.get(timeout=max(0, until - time.monotonic()))
+            except queue.Empty:
+                self.fail(f"timeout waiting for {kind}, last message {last}")
+            if last["type"] == kind and test(last):
+                return last
+            if last["type"] == "error":
+                self.fail(last["message"])
+
+    def listen(self, name, extra=(), **options):
+        addr = address()
+        p = self.process(
+            "load-generator",
+            "--id",
+            name,
+            "--listen",
+            addr,
+            *extra,
+            BT_LOAD_GENERATOR_TOKEN="swarm",
+        )
+        scheme = "wss" if "--cert" in extra else "ws"
+        self.send(
+            "connect", label=name, url=f"{scheme}://{addr}", token="swarm", **options
+        )
+        self.wait("generators", lambda v: name in v["items"])
+        return p
+
+    def start(self, test, ids=("A", "B"), assign=None):
+        self.send(
+            "start",
+            path=str(self.root),
+            test=test,
+            assign=assign or {},
+            targets=[
+                dict(
+                    id=name,
+                    weight=(1.5 if i == 0 else 0.5) if len(ids) == 2 else 1,
+                    location="Amsterdam",
+                )
+                for i, name in enumerate(ids)
+            ],
+        )
+        return self.wait("running")
+
+    def test_script_errors_do_not_remove_workers(self):
+        step = self.root / "step.ts"
+        step.write_text(step.read_text().replace('await vu.sleep("100ms")', 'throw new Error("fixture")'))
+        self.listen("A")
+        self.start("smoke", ["local", "A"])
+        result = self.wait("finished")["summary"]
+        self.assertEqual(result["status"], "failed")
+        self.assertGreater(result["scriptErrors"], 0)
+        self.assertFalse(result["degraded"])
+        for worker in result["generators"]:
+            self.assertFalse(worker["lost"])
+            self.assertGreater(worker["scriptErrors"], 0)
+
+    def test_both_directions_and_barriers(self):
+        self.listen("A")
+        addr = address()
+        self.send("listen", label="reverse", url=addr, token="controller")
+        self.wait("configured")
+        self.process(
+            "load-generator",
+            "--id",
+            "B",
+            "--connect",
+            "ws://" + addr,
+            "--token",
+            "controller",
+        )
+        peers = self.wait("generators", lambda v: "B" in v["items"])["items"]
+        for name in ("A", "B"):
+            self.assertEqual(peers[name]["ip"], "127.0.0.1")
+        self.start("smoke")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual(summary["totals"]["requests"]["count"], 12)
+        self.assertTrue(summary["thresholds"][0]["passed"])
+        self.assertEqual(
+            {g["id"]: g["requests"] for g in summary["generators"]}, {"A": 9, "B": 3}
+        )
+        report = self.root / "report.json"
+        html = self.root / "report.html"
+        subprocess.run(
+            [
+                BT,
+                "results",
+                "report",
+                summary["id"],
+                self.root,
+                "-o",
+                report,
+                "-o",
+                html,
+            ],
+            check=True,
+        )
+        recorded = json.loads(report.read_text())["generators"]
+        self.assertEqual(
+            [(v["id"], v["location"], v["requests"]) for v in recorded],
+            [("A", "Amsterdam", 9), ("B", "Amsterdam", 3)],
+        )
+        self.assertNotIn("swarm", report.read_text())
+        self.start(
+            "sequence", assign={"flows:1": ["B"], "setup:0": ["A"], "teardown:0": ["B"]}
+        )
+        for name in ("setup:0", "flows:0", "flows:1", "teardown:0"):
+            self.assertEqual(self.wait("stage")["stage"], name)
+        self.assertEqual(
+            self.wait("finished")["summary"]["totals"]["requests"]["count"], 8
+        )
+        self.assertEqual(len(self.http.calls), 20)
+
+    def test_more_than_four_sources_including_local(self):
+        for name in "ABCD":
+            self.listen(name)
+        self.start("five", ["A", "B", "C", "D", "local"])
+        self.assertEqual(
+            self.wait("finished")["summary"]["totals"]["requests"]["count"], 5
+        )
+
+    def test_browser_and_http(self):
+        if subprocess.run(
+            [BT, "browser", "status", "--no-probe"], stdout=subprocess.DEVNULL
+        ).returncode:
+            self.skipTest("Browser support unavailable")
+        config = self.root / "breaktest.config.ts"
+        config.write_text(
+            'import web from "./web";\n'
+            + config.read_text().replace(
+                "tests:{",
+                """
+tests:{mixed:{duration:"30s",flows:[{flow:web,loops:1},{flow:step,loops:1}]},
+""",
+            )
+        )
+        (self.root / "web.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Browser"},async(vu)=>{const page=await vu.page();await page.goto("/browser");});
+""")
+        self.listen("A")
+        self.send("inspect", path=str(self.root), test="mixed")
+        plan = self.wait("plan")
+        self.assertTrue(plan["flows"][0]["browser"])
+        self.start("mixed", ["A", "local"], {"flows:0": ["A"], "flows:1": ["local"]})
+        result = self.wait("finished", timeout=50)["summary"]
+        self.assertEqual(result["status"], "finished")
+        self.assertIn("/browser", self.http.calls)
+        self.assertIn("/", self.http.calls)
+
+    def test_auth_and_open_access(self):
+        addr = address()
+        self.process(
+            "load-generator", "--id", "A", "--listen", addr, "--token", "secret"
+        )
+        self.send("connect", label="denied", url="ws://" + addr, token="wrong")
+        self.wait("connectionError", lambda v: "bearer token" in v["message"].lower())
+        self.send("remove", label="denied")
+        addr = address()
+        self.process("load-generator", "--id", "B", "--listen", addr, "--no-auth")
+        self.send("connect", label="open", url="ws://" + addr)
+        self.wait("generators", lambda v: "B" in v["items"] and "A" not in v["items"])
+
+    def test_lifecycle_only_generator(self):
+        # The heavier setup-only worker must not take A's only workload slot.
+        config = self.root / "breaktest.config.ts"
+        config.write_text(config.read_text().replace("sequence:{", "sequence:{maxUsers:1,"))
+        self.listen("A")
+        self.start(
+            "sequence",
+            ["local", "A"],
+            {
+                "setup:0": ["local"],
+                "flows:0": ["A"],
+                "flows:1": ["A"],
+                "teardown:0": ["local"],
+            },
+        )
+        # The setup/teardown worker must report its resources even though
+        # only A will start workload users.
+        self.wait("stage", lambda e: e["stage"] == "setup:0")
+        self.wait("progress", lambda e: e["item"]["id"] == "local"
+                  and e.get("tick", {}).get("resources", {}).get("generator_rss_bytes", 0) > 0)
+        self.wait("stage", lambda e: e["stage"].startswith("flows:"))
+        result = self.wait("finished")["summary"]
+        self.assertEqual(result["totals"]["requests"]["count"], 8)
+
+    def test_inspect_and_preview_use_unsaved_studio_buffers(self):
+        config = self.root / "breaktest.config.ts"
+        original = config.read_text()
+        draft = original.replace("smoke:{", '"All flows":{')
+        args = dict(path=str(config), test="All flows", buffers={
+            str(config): draft,
+            str(self.root / "step.ts"): (self.root / "step.ts").read_text().replace('"Step"', '"Draft"'),
+        })
+        self.send("inspect", **args)
+        self.assertEqual(self.wait("plan")["flows"][0]["name"], "Draft")
+        self.send("preview", **args, targets=[dict(id="local", weight=1)])
+        self.assertEqual(self.wait("preview")["rows"][0]["load"], "4 users")
+        self.assertEqual(config.read_text(), original)
+        self.send("inspect", path=str(config), test="All flows")
+        self.assertIn("was not found", self.wait("error")["message"])
+
+    def test_preview_and_offline_selection(self):
+        self.listen("A")
+        args = dict(
+            path=str(self.root / "breaktest.config.ts"),
+            test="smoke",
+            targets=[dict(id="A", weight=1.5), dict(id="local", weight=0.5)],
+        )
+        self.send("preview", **args)
+        preview = self.wait("preview")
+        self.assertEqual(
+            {row["id"]: row["load"] for row in preview["rows"]},
+            {"A": "3 users", "local": "1 user"},
+        )
+        self.send("start", **args, assign={"flows:0": ["offline"]})
+        self.assertIn("flows:0", self.wait("error")["message"])
+        self.assertEqual(self.http.calls, [])
+
+    def test_busy_and_reuse(self):
+        addr = address()
+        self.process(
+            "load-generator", "--id", "A", "--listen", addr, "--token", "token"
+        )
+        args = dict(label="A", url="ws://" + addr, token="token")
+        self.send("connect", **args)
+        self.wait("generators", lambda v: "A" in v["items"])
+        self.start("control", ["A"])
+        self.wait("stage")
+        other = Distribution()
+        self.addCleanup(other.doCleanups)
+        other.setUp()
+        other.send("connect", **args)
+        self.assertTrue(
+            other.wait("generators", lambda v: "A" in v["items"])["items"]["A"]["busy"]
+        )
+        other.send(
+            "start",
+            path=str(other.root),
+            test="smoke",
+            targets=[dict(id="A", weight=1)],
+        )
+        self.assertIn("busy", other.wait("error")["message"])
+        self.send("stop")
+        self.wait("finished")
+        other.wait(
+            "generators", lambda v: "A" in v["items"] and not v["items"]["A"]["busy"]
+        )
+        other.start("smoke", ["A"])
+        self.assertEqual(
+            other.wait("finished")["summary"]["totals"]["requests"]["count"], 12
+        )
+
+    def test_live_and_saved_resources(self):
+        self.listen("A")
+        # Allow several sampling intervals for OS counters to advance.
+        self.send(
+            "start", path=str(self.root), test="replay",
+            targets=[dict(id=name, weight=1, location="Shared") for name in ("local", "A")],
+        )
+        for step in ("scripts", "data", "packages", "transfer"):
+            self.assertEqual(self.wait("startup")["step"], step)
+        self.wait("running")
+        self.assertEqual({self.wait("ready")["generator"] for _ in range(2)}, {"A", "local"})
+        self.wait("stage")
+        live = set()
+        while len(live) < 2:
+            event = self.wait("progress", lambda e: e.get("tick", {}).get("resources"))
+            values = event["tick"]["resources"]
+            self.assertGreater(values["generator_rss_bytes"], 0)
+            self.assertIn("generator_cpu_percent", values)
+            self.assertIn("generator_received_bytes_per_second", values)
+            if "host_cpu_percent" in values:
+                self.assertAlmostEqual(values["host_cpu_percent"],
+                                       values["host_user_cpu_percent"] + values["host_system_cpu_percent"])
+                self.assertTrue(0 <= values["host_cpu_percent"] <= 100)
+                live.add(event["item"]["id"])
+        sample = self.wait("progress", lambda e: e["item"]["id"] == "A"
+                           and e["item"].get("delivery") and e["item"].get("wsRxBps"))["item"]
+        self.assertGreater(sample["wsTxBps"], 0)
+        self.assertGreater(sample["delivery"]["limitBytes"], 0)
+        self.assertGreaterEqual(sample["delivery"]["queuedBytes"], 0)
+        summary = self.wait("finished")["summary"]
+        dashboard = json.loads(subprocess.check_output(
+            [BT, "results", "dashboard", summary["id"], self.root]
+        ))
+        for worker in summary["generators"]:
+            delivery = worker["delivery"]
+            self.assertEqual(delivery["outstanding"], 0)
+            self.assertEqual(delivery["retries"], 0)
+            self.assertGreater(delivery["ackMs"], 0)
+        saved = {k for t in dashboard["ticks"] for k in t["resources"]}
+        for generator in live:
+            for field in ("generator_rss_bytes", "generator_cpu_percent",
+                          "host_cpu_percent", "host_user_cpu_percent", "host_system_cpu_percent",
+                          "generator_sent_bytes_per_second", "generator_received_bytes_per_second",
+                          "cpu_capacity"):
+                self.assertIn(f"{generator}:{field}", saved)
+
+    def test_local_scatter_streams_between_db_refreshes(self):
+        self.check_scatter_stream("local")
+
+    def test_external_scatter_streams_between_db_refreshes(self):
+        self.listen("A")
+        self.check_scatter_stream("A")
+
+    def test_reverse_scatter_large_batch_and_parent_filter(self):
+        addr = address()
+        self.send("listen", label="reverse", url=addr, token="controller")
+        self.wait("configured")
+        self.process("load-generator", "--id", "B", "--connect", "ws://" + addr,
+                     BT_LOAD_GENERATOR_TOKEN="controller")
+        self.wait("generators", lambda v: "B" in v["items"])
+        (self.root / "step.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Step"},async(vu)=>{
+  await vu.transaction("Other", async()=>{vu.sample("Page", 9)});
+  await vu.transaction("Visit", async()=>{
+    for (let i=0; i<4096; i++) vu.sample("Page", 5);
+  });
+  await vu.sleep("200ms");
+});
+""")
+        run = self.start("control", ["B"])["run"]
+        self.wait("stage")
+        self.send("scatter", run=run, series=["custom", "Page", "Visit"])
+        # A full batch exceeds the 64 KiB WebSocket metadata limit.
+        event = self.wait("rawPoints", lambda e: len(e["rows"][0]["points"]) >= 3000, timeout=5)
+        self.assertEqual([(r["name"], r["parent"]) for r in event["rows"]], [("Page", "Visit")])
+        self.send("stop")
+        self.wait("finished")
+
+    def check_scatter_stream(self, generator):
+        (self.root / "step.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Step"},async(vu)=>{
+  vu.sample("Selected", 5);
+  vu.sample("Other", 10);
+  await vu.sleep("5ms");
+});
+""")
+        run = self.start("control", [generator])["run"]
+        self.wait("stage")
+
+        def no_stream():
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                try:
+                    event = self.events.get(timeout=max(0, deadline - time.monotonic()))
+                except queue.Empty:
+                    break
+                self.assertNotEqual(event["type"], "rawPoints")
+
+        no_stream()
+        self.send("scatter", run=run, series=["custom", "Selected", None])
+        arrivals = []
+        for _ in range(20):
+            event = self.wait("rawPoints", timeout=4)
+            arrivals.append(time.monotonic())
+            self.assertEqual(event["run"], run)
+            self.assertEqual([r["name"] for r in event["rows"]], ["Selected"])
+            self.assertTrue(event["rows"][0]["points"])
+        # Allow scheduling jitter, while catching a regression to 500 ms polling.
+        self.assertLess(arrivals[-1] - arrivals[0], 2)
+        self.send("scatter", run=run, series=["custom", "Other", None])
+        self.wait("rawPoints", lambda e: e["rows"][0]["name"] == "Other", timeout=3)
+        for _ in range(5):
+            self.assertEqual([r["name"] for r in self.wait("rawPoints")["rows"]], ["Other"])
+        self.send("scatter", run=run, series=None)
+        self.wait("progress", lambda e: "tick" in e)
+        no_stream()
+        self.send("stop")
+        self.wait("finished")
+
+    def test_live_scatter_from_controller(self):
+        self.listen("A")
+        run = self.start("replay", ["local", "A"])["run"]
+        tick = self.wait("progress", lambda e: any(
+            row["kind"] == "request" for row in e.get("tick", {}).get("rows", [])
+        ))["tick"]
+        row = next(r for r in tick["rows"] if r["kind"] == "request")
+        series = [row["kind"], row["name"], row.get("parent")]
+        self.send("scatter", run=run, series=series)
+        first = self.wait("scatter", lambda e: e.get("points") or e.get("message"))
+        self.assertNotIn("message", first)
+        self.assertEqual(first["series"], series)
+        self.assertEqual(first["run"], run)
+        more = self.wait("scatter", lambda e: len(e["points"]) > len(first["points"]))
+        times = [point[0] for point in more["points"]]
+        self.assertEqual(times, sorted(times))
+        self.send("scatter", run=run, series=None)
+        self.assertEqual(self.wait("finished")["summary"]["totals"]["requests"]["count"], 140)
+
+    def test_continuous_sampling_has_no_missing_live_intervals(self):
+        # The worker and reporter used to wake up once a second independently.
+        # Check actual row counts on every full tick, including the first one.
+        self.listen("A")
+        self.start("replay", ["A"])
+        live = 0
+        intervals = []
+        while True:
+            event = self.wait("progress", lambda e: "tick" in e)
+            tick = event["tick"]
+            n = sum(row["count"] for row in tick["rows"] if row["kind"] == "request")
+            live += n
+            if tick.get("finished"):
+                break
+            if tick["seconds"] >= 0.5:
+                intervals.append(n)
+        self.assertGreaterEqual(len(intervals), 3)
+        self.assertTrue(all(intervals), intervals)
+        saved = self.wait("finished")["summary"]["totals"]["requests"]["count"]
+        self.assertEqual(live, saved)
+        self.assertEqual(saved, 140)
+
+    def test_ten_flow_assignment_names(self):
+        workloads = ['{flow:step,stages:[{users:4}]}']
+        workloads.extend('{flow:step,name:"Step %d",stages:[{users:4}]}' % n for n in range(2, 11))
+        cfg = self.root / "breaktest.config.ts"
+        cfg.write_text(cfg.read_text().replace("{flow:step,loops:3,stages:[{users:4}]}", ",".join(workloads)))
+        self.send("inspect", path=str(self.root), test="smoke")
+        rows = self.wait("plan")["flows"]
+        self.assertEqual([r["key"] for r in rows], [f"flows:{n}" for n in range(10)])
+        self.assertEqual([r["name"] for r in rows], ["Step"] + [f"Step {n}" for n in range(2, 11)])
+
+    def test_mixed_writer_lanes(self):
+        (self.root / "step.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Step"},async(vu)=>{
+  await vu.get("/"); // The smoke test has an HTTP request threshold.
+  for (let i=0; i<35000; i++) vu.sample("batch", 2, {status:200});
+});
+""")
+        widths = {"A": 4, "B": 1}
+        for name, width in widths.items():
+            addr = address()
+            self.process("load-generator", "--id", name, "--listen", addr,
+                         BT_LOAD_GENERATOR_TOKEN="swarm", BT_DB_WRITER_LANES=str(width))
+            self.send("connect", label=name, url=f"ws://{addr}", token="swarm")
+            peers = self.wait("generators", lambda v: name in v["items"])["items"]
+            self.assertEqual(peers[name]["writerLanes"], width)
+        self.start("smoke")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual(summary["status"], "finished")
+        self.assertEqual(summary["totals"]["requests"]["count"], 12 * 35001)
+        self.assertEqual({g["id"]: g["requests"] for g in summary["generators"]},
+                         {"A": 9, "B": 3})
+
+    def test_reverse_retry_and_default_ip(self):
+        addr = address()
+        ip = "127.0.0.1"
+        with tempfile.TemporaryFile(mode="w+") as log:
+            proc = self.process("load-generator", "--connect", "ws://" + addr,
+                                BT_LOAD_GENERATOR_TOKEN="secret", stderr=log)
+            for outage in (1, 2):
+                # Multiple refused connections should produce only one warning.
+                time.sleep(1.6)
+                self.assertIsNone(proc.poll())
+                log.seek(0)
+                self.assertEqual(log.read().count("Retrying automatically"), outage)
+                self.send("listen", label="incoming", url=addr, token="secret")
+                peers = self.wait("generators", lambda v: ip in v["items"], timeout=6)["items"]
+                self.assertEqual(peers[ip]["ip"], ip)
+                self.assertEqual(peers[ip]["connection"], "incoming")
+                if outage == 1:
+                    time.sleep(1.1)
+                    self.send("remove", label="incoming")
+                    self.wait("generators", lambda v: ip not in v["items"])
+
+    def test_writer_failure_reaches_controller(self):
+        # A single synchronous iteration exceeds the configured queue limit.
+        # Do not rely on slow network timing to trigger the error.
+        (self.root / "step.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Step"},async(vu)=>{
+  for (let i=0; i<32000; i++) vu.sample("large batch", 2, {status:200});
+});
+""")
+        addr = address()
+        self.process("load-generator", "--id", "A", "--listen", addr,
+                     BT_LOAD_GENERATOR_TOKEN="swarm", BT_DB_QUEUE_MB="1")
+        self.send("connect", label="A", url=f"ws://{addr}", token="swarm")
+        self.wait("generators", lambda v: "A" in v["items"])
+        self.start("smoke", ["A"])
+        message = self.wait("error")["message"]
+        self.assertIn("A: BreakTest DB writer queue is full (1 MiB limit)", message)
+        self.assertEqual(self.wait("finished")["summary"]["status"], "incomplete")
+
+    def test_stop_allows_connected_worker_to_finish_slow_teardown(self):
+        config = self.root / "breaktest.config.ts"
+        config.write_text(
+            'import cleanup from "./cleanup";\n'
+            + config.read_text().replace("control:{", "control:{teardown:[cleanup],")
+        )
+        (self.root / "cleanup.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Cleanup"},async(vu)=>{
+  await vu.sleep("31s");
+  await vu.get("/cleaned");
+});
+""")
+        self.listen("A")
+        self.start("control", ["A"])
+        self.wait("stage")
+        self.wait("progress")
+        self.send("stop")
+        self.wait("stage", lambda e: e["stage"] == "teardown:0")
+        summary = self.wait("finished", timeout=45)["summary"]
+        self.assertEqual(summary["status"], "stopped")
+        self.assertFalse(summary["degraded"])
+        self.assertIn("/cleaned", self.http.calls)
+
+    def test_controls(self):
+        self.listen("A")
+        self.start("control", ["A", "local"])
+        self.wait("stage")
+        self.wait("progress")
+        for action in ("pause", "resume", "stop"):
+            self.send(action)
+            for _ in range(2):
+                self.wait("controlled", lambda v: v["action"] == action)
+        self.assertEqual(self.wait("finished")["summary"]["status"], "stopped")
+
+    @unittest.skipUnless(shutil.which("openssl"), "requires openssl")
+    def test_slow_package_keeps_one_connection(self):
+        # Poorly compressible script data makes transfer exceed both the
+        # heartbeat deadline and the old eight-second send timeout.
+        step = self.root / "step.ts"
+        blob = base64.b64encode(os.urandom(210000)).decode()
+        step.write_text(step.read_text().replace(
+            "await vu.get", f'const blob="{blob}"; if (blob.length > 1) await vu.get'
+        ))
+        proxy = self.server(socketserver.ThreadingTCPServer, Tunnel)
+        proxy.drop = threading.Event()
+        proxy.target = address()
+        proxy.tunnels = proxy.transferred = 0
+        proxy.rate = 40 * 1024
+        self.process("load-generator", "--id", "A", "--listen", proxy.target, "--token", "token")
+        self.send("connect", label="A", url="ws://" + proxy.target, token="token",
+                  proxy=f"http://u:p@127.0.0.1:{proxy.server_address[1]}")
+        self.wait("generators", lambda e: "A" in e["items"])
+        self.start("smoke", ["A"])
+        result = self.wait("finished", timeout=60)["summary"]
+        self.assertEqual(result["status"], "finished")
+        self.assertGreater(proxy.transferred, 8 * proxy.rate)
+        self.assertEqual(proxy.tunnels, 1)
+
+    def test_tls_proxy_reconnect(self):
+        cert, key = (str(self.root / f) for f in ("server.pem", "key.pem"))
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=localhost",
+                "-keyout",
+                key,
+                "-out",
+                cert,
+            ],
+            check=True,
+            stderr=subprocess.DEVNULL,
+        )
+        proxy = self.server(socketserver.ThreadingTCPServer, Tunnel)
+        proxy.drop = threading.Event()
+        proxy.target = address()
+        proxy.tunnels = 0
+        self.process(
+            "load-generator",
+            "--id",
+            "A",
+            "--listen",
+            proxy.target,
+            "--cert",
+            cert,
+            "--key",
+            key,
+            "--token",
+            "token",
+        )
+        args = dict(
+            label="A",
+            url="wss://" + proxy.target,
+            proxy=f"http://u:p@127.0.0.1:{proxy.server_address[1]}",
+            token="token",
+        )
+        self.send("connect", **args)
+        self.wait("connectionError", lambda v: "certificate" in v["message"].lower())
+        self.send("connect", **args, insecure=True)
+        self.wait("generators", lambda v: "A" in v["items"])
+        run = self.start("replay", ["A"])["run"]
+        self.wait("stage")
+        tick = self.wait("progress", lambda e: e.get("tick", {}).get("rows"))["tick"]
+        row = next(r for r in tick["rows"] if r["kind"] == "request")
+        self.send("scatter", run=run, series=["request", row["name"], row.get("parent")])
+        self.wait("rawPoints")
+        proxy.drop.set()
+        self.wait("reconnecting")
+        proxy.drop.clear()
+        self.wait("recovered")
+        self.assertEqual(self.wait("rawPoints")["rows"][0]["name"], row["name"])
+        summary = self.wait("finished")["summary"]
+        self.assertEqual(summary["totals"]["requests"]["count"], 140)
+        self.assertGreaterEqual(summary["generators"][0]["reconnects"], 1)
+        self.assertGreaterEqual(proxy.tunnels, 3)
+
+    def test_reject_own_controller_address(self):
+        addr = address()
+        self.send("listen", label="incoming", url=addr, token="reverse")
+        self.wait("configured")
+        self.send("connect", label="self", url=f"ws://{addr}", token="wrong")
+        error = self.wait("connectionError")
+        self.assertEqual(error["label"], "self")
+        self.assertIn("controller", error["message"])
+
+    def test_default_port_fallback(self):
+        # Keep the first two ports busy and verify that both listeners choose
+        # the next available port without changing the saved preference.
+        with contextlib.ExitStack() as stack:
+            for port in range(7357, 7361):
+                sock = stack.enter_context(socket.socket())
+                try:
+                    sock.bind(("127.0.0.1", port))
+                    sock.listen()
+                except OSError as exc:
+                    # An existing listener already provides the required conflict.
+                    if port < 7359 and exc.errno == errno.EADDRINUSE:
+                        continue
+                    self.skipTest(
+                        f"Port {port} unavailable for the fallback fixture: {exc}"
+                    )
+                if port >= 7359:
+                    sock.close()
+            self.send("listen", label="incoming", token="reverse")
+            self.assertEqual(self.wait("configured")["listenAddress"], "127.0.0.1:7359")
+            self.process(
+                "load-generator",
+                "--id",
+                "outbound",
+                "--connect",
+                "ws://127.0.0.1:7359",
+                BT_LOAD_GENERATOR_TOKEN="reverse",
+            )
+            self.wait("generators", lambda v: "outbound" in v["items"])
+            console = self.root / "listener.log"
+            with console.open("w") as log:
+                self.process(
+                    "load-generator",
+                    "--id",
+                    "listener",
+                    stderr=log,
+                    BT_LOAD_GENERATOR_TOKEN="fixed",
+                )
+            deadline = time.monotonic() + 10
+            while "Listening on 127.0.0.1:7360" not in console.read_text():
+                if time.monotonic() > deadline:
+                    self.fail("Generator did not announce the next available port")
+                time.sleep(0.05)
+            self.send(
+                "connect", label="remote", url="ws://127.0.0.1:7360", token="fixed"
+            )
+            peers = self.wait("generators", lambda v: "listener" in v["items"])
+            self.assertEqual(
+                peers["items"]["listener"]["listenAddress"], "127.0.0.1:7360"
+            )
+            self.assertEqual(peers["listeners"]["incoming"], "127.0.0.1:7359")
+            self.send("remove", label="incoming")
+            self.wait("configured", lambda v: v["label"] == "incoming")
+            self.send("status")
+            self.assertNotIn("incoming", self.wait("generators")["listeners"])
+
+    def test_explicit_nondefault_port_is_fixed(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            self.send(
+                "listen",
+                label="incoming",
+                token="reverse",
+                url=f"127.0.0.1:{sock.getsockname()[1]}",
+            )
+            self.assertEqual(self.wait("error")["type"], "error")
+
+    def test_reverse_token_rotation(self):
+        addr = address()
+        self.send("listen", label="reverse", url=addr, token="first")
+        self.wait("configured")
+        self.process(
+            "load-generator",
+            "--id",
+            "A",
+            "--connect",
+            "ws://" + addr,
+            "--token",
+            "first",
+        )
+        self.wait("generators", lambda v: "A" in v["items"])
+        self.send("listen", label="reverse", url=addr, token="second")
+        self.wait("generators", lambda v: "A" not in v["items"])
+        self.wait("configured")
+        self.process(
+            "load-generator",
+            "--id",
+            "B",
+            "--connect",
+            "ws://" + addr,
+            "--token",
+            "second",
+        )
+        self.wait("generators", lambda v: "B" in v["items"] and "A" not in v["items"])
+
+    def test_sequence_loss(self):
+        cfg = self.root / "breaktest.config.ts"
+        cfg.write_text(
+            cfg.read_text().replace(
+                "loops:1,stages:[{users:4}]", "loops:50,stages:[{users:4}]"
+            )
+        )
+        proc = self.listen("A")
+        self.start(
+            "sequence",
+            ["local", "A"],
+            {
+                "setup:0": ["local"],
+                "flows:0": ["A"],
+                "flows:1": ["local"],
+                "teardown:0": ["local"],
+            },
+        )
+        self.wait("stage", lambda v: v["stage"] == "flows:0")
+        proc.terminate()
+        self.wait("degraded", timeout=40)
+        msg = self.wait("error")
+        self.assertIn("lost all participants", msg["message"])
+        self.assertEqual(self.wait("stage")["stage"], "teardown:0")
+        self.assertTrue(self.wait("finished")["summary"]["degraded"])
+
+    @unittest.skipIf(os.name == "nt", "SIGTERM not available")
+    def test_termination_removes_package(self):
+        temp = self.root / "generator-temp"
+        temp.mkdir()
+        addr = address()
+        proc = self.process(
+            "load-generator",
+            "--id",
+            "A",
+            "--listen",
+            addr,
+            "--token",
+            "swarm",
+            TMPDIR=str(temp),
+        )
+        self.send("connect", label="A", url="ws://" + addr, token="swarm")
+        self.wait("generators", lambda v: "A" in v["items"])
+        self.start("control", ["A"])
+        self.wait("stage")
+        self.assertTrue(list(temp.rglob("test.btz")))
+        proc.terminate()
+        self.assertEqual(proc.wait(timeout=5), 0)
+        self.assertFalse(list(temp.rglob("*.btz")))
+
+    def test_loss_keeps_other_assignments(self):
+        proc = self.listen("A")
+        self.start("control", ["A", "local"])
+        self.wait("stage")
+        self.wait("progress")
+        proc.terminate()
+        self.wait("reconnecting")
+        start = time.monotonic()
+        self.wait("degraded", timeout=39)
+        self.assertGreaterEqual(time.monotonic() - start, 29)
+        self.send("stop")
+        result = self.wait("finished")["summary"]
+        self.assertTrue(result["degraded"])
+        self.assertEqual(result["status"], "incomplete")
+        self.assertGreater(result["totals"]["requests"]["count"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

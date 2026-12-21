@@ -23,6 +23,17 @@ const COPY_HEADER: [u8; 19] = *b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 
 /// In-process access to the same producer routes used by HTTP writers.
 pub trait LocalEndpoint: std::fmt::Debug + Send + Sync {
+    /// Optional queue gauge for a forwarding endpoint. Charged bytes include
+    /// buffered and in-flight data until the store acknowledges it.
+    fn queued_bytes(&self) -> Option<Arc<AtomicUsize>> {
+        None
+    }
+    fn retrying(&self) {}
+    /// A forwarding endpoint can carry encoded native batches over post()
+    /// when the far end advertises native_v1 in its hello reply.
+    fn forwards_native(&self) -> bool {
+        false
+    }
     /// Opt in only if the embedded adapter forwards typed batches.
     fn supports_typed(&self) -> bool {
         false
@@ -63,6 +74,12 @@ pub struct Config {
     /// Memory the writer may hold for rows not yet delivered. A store that stays slower than
     /// the load for longer than this fails the run (default 1 GiB, see [`DEFAULT_QUEUE_BYTES`]).
     pub queue_bytes: usize,
+}
+
+impl Config {
+    fn uses_wire(&self) -> bool {
+        self.local.as_ref().is_none_or(|x| x.forwards_native())
+    }
 }
 
 /// Default for [`Config::queue_bytes`].
@@ -758,7 +775,7 @@ impl Lane {
                 .config
                 .local
                 .as_ref()
-                .is_none_or(|x| x.supports_typed());
+                .is_none_or(|x| x.supports_typed() || x.forwards_native());
         // Old native servers only accept Zstd. Never send plain data to one.
         self.native_plain &= self.native && reply["native_v1_plain"] == true;
         self.incarnation = reply["incarnation"]
@@ -812,6 +829,11 @@ impl Lane {
                 if let Some(watermark) = watermark {
                     headers.insert("x-watermark-us".into(), watermark.to_string());
                 }
+            }
+            if attempt > 0
+                && let Some(local) = &self.config.local
+            {
+                local.retrying();
             }
             let response = self.request(path, body, headers, typed);
             match response {
@@ -1057,7 +1079,7 @@ struct State {
     /// Byte budget of the queue; the only bound on it, so a send never blocks a worker.
     limit: usize,
     stop: Arc<AtomicBool>,
-    queued: AtomicUsize,
+    queued: Arc<AtomicUsize>,
     failure: Mutex<Option<String>>,
     report_shutdown: bool,
     shutdown_progress: Mutex<Option<u64>>,
@@ -1070,7 +1092,7 @@ impl State {
             report_shutdown,
             limit,
             stop,
-            queued: AtomicUsize::new(0),
+            queued: Arc::default(),
             failure: Mutex::new(None),
             shutdown_progress: Mutex::new(None),
         }
@@ -1135,9 +1157,17 @@ impl Sender {
             }
             self.state.queued.fetch_sub(charge, Ordering::Relaxed);
         }
-        let reason = "BreakTest DB writer queue is full or closed; run incomplete";
-        self.state.fail(reason);
-        Err(reason.into())
+        let reason = if reserved.is_err() {
+            format!(
+                "BreakTest DB writer queue is full ({} MiB limit). Results could not be delivered fast enough. Run incomplete.",
+                self.state.limit.div_ceil(1024 * 1024)
+            )
+        } else {
+            "BreakTest DB writer queue closed before all results were delivered. Run incomplete."
+                .to_string()
+        };
+        self.state.fail(&reason);
+        Err(reason)
     }
 }
 
@@ -1232,17 +1262,25 @@ impl Writer {
         negotiate: bool,
         historical_end: Option<SystemTime>,
     ) -> Result<Writer, String> {
-        let state = Arc::new(State::new(
+        let mut state = State::new(
             stop,
             config.queue_bytes,
             config.local.is_none() || std::env::var_os("BT_DEBUG_DB_SHUTDOWN").is_some(),
-        ));
+        );
+        if let Some(counter) = config
+            .local
+            .as_ref()
+            .and_then(|endpoint| endpoint.queued_bytes())
+        {
+            state.queued = counter;
+        }
+        let state = Arc::new(state);
         let fixed = if negotiate {
             native::fixed_width()?
         } else {
             None
         };
-        let native_plain = negotiate && config.local.is_none() && native::plain_requested()?;
+        let native_plain = negotiate && config.uses_wire() && native::plain_requested()?;
         let mut lanes = Vec::new();
         for token in lane_tokens(&config.token)? {
             let config = Config {
@@ -2119,7 +2157,7 @@ mod tests {
             state: state.clone(),
         };
         sender.send(users()).unwrap();
-        assert!(sender.send(users()).is_err());
+        assert!(sender.send(users()).unwrap_err().contains("queue is full"));
         assert!(stop.load(Ordering::Relaxed));
         assert!(pump(&mut [], receiver, 0, &state, false, None, None).is_err());
     }

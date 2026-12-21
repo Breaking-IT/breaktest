@@ -338,7 +338,7 @@ impl Lane {
             // Remote coverage closes whole seconds. Keep the FIFO completion
             // for this flush, but defer subsecond idle updates until the next
             // boundary, payload or final flush. Only an ACK moves self.watermark.
-            if self.config.local.is_none()
+            if self.config.uses_wire()
                 && !final_flush
                 && w.div_euclid(1_000_000) == self.watermark.div_euclid(1_000_000)
             {
@@ -350,7 +350,7 @@ impl Lane {
         for (i, batch) in groups.into_iter().enumerate() {
             let seq = self.sequence + 1;
             let barrier = if i + 1 == count { watermark } else { None };
-            if self.config.local.is_some() {
+            if !self.config.uses_wire() {
                 self.deliver(
                     "/ingest/batch",
                     b"",

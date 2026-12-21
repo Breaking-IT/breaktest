@@ -85,7 +85,31 @@ impl Run {
         config: &mut bt_writer_db::Config,
         scenario: Option<Value>,
     ) -> Result<Self, Error> {
-        Self::create(root, test, name, description, config, scenario, None)
+        let (run, tokens) = Self::start_sources(
+            root,
+            test,
+            name,
+            description,
+            config,
+            scenario,
+            bt_writer_db::standalone_lane_count()?,
+        )?;
+        // A standalone writer owns all lanes. The controller splits them across generators.
+        config.token = tokens.join(",");
+        Ok(run)
+    }
+
+    /// Separate producer credentials for independently sequenced writer lanes.
+    pub fn start_sources(
+        root: PathBuf,
+        test: &str,
+        name: &str,
+        description: &str,
+        config: &mut bt_writer_db::Config,
+        scenario: Option<Value>,
+        count: usize,
+    ) -> Result<(Self, Vec<String>), Error> {
+        Self::create(root, test, name, description, config, scenario, count, None)
     }
 
     /// Provision a replay with the same time origin in both the catalog and DB.
@@ -99,19 +123,22 @@ impl Run {
     ) -> Result<Self, Error> {
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let temp = tempfile::tempdir_in(&root).map_err(|e| e.to_string())?;
-        let mut run = Self::create(
+        let (mut run, tokens) = Self::create(
             temp.path().to_owned(),
             test,
             name,
             description,
             config,
             None,
+            bt_writer_db::standalone_lane_count()?,
             Some(started_ms),
         )?;
+        config.token = tokens.join(",");
         run.publication = Some((temp, root));
         Ok(run)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create(
         root: PathBuf,
         test: &str,
@@ -119,45 +146,52 @@ impl Run {
         description: &str,
         config: &mut bt_writer_db::Config,
         scenario: Option<Value>,
+        count: usize,
         started_ms: Option<i64>,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Vec<String>), Error> {
+        if count == 0 {
+            return Err("no result sources".to_string().into());
+        }
         let db = Arc::new(Database {
             store: bt_local_db::Embedded::open(&root, key()?, false)?,
             committed_through_us: Default::default(),
         });
         let id = format!("bt-{}", key()?);
-        let token = (0..bt_writer_db::standalone_lane_count()?)
+        let tokens = (0..count)
             .map(|_| key())
-            .collect::<Result<Vec<_>>>()?
-            .join(",");
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let token = tokens[0].clone();
         let mut entry = json!({"id":id,"test":test,"name":name,"description":description,"startedMs":started_ms.unwrap_or_else(||millis() as i64),"status":"unfinalized"});
         if let Some(settings) = scenario {
             entry["scenario"] = settings;
         }
         bt_writer_db::provision_run(&id, &token, |path, body| {
+            let mut body = body.clone();
             if let Some(start) = started_ms {
-                let mut body = body.clone();
                 body["origin_us"] = json!(
                     start
                         .checked_sub(PG_EPOCH_MS)
                         .and_then(|ms| ms.checked_mul(1000))
                         .ok_or("invalid run origin")?
                 );
-                return db.store.admin(path, &body).map(|_| ());
             }
-            db.store.admin(path, body).map(|_| ())
+            body["source_tokens"] = json!(tokens);
+            db.store.admin(path, &body).map(|_| ())
         })?;
         persist(&root, &entry, true)?;
         config.token = token;
         config.run_id = id;
         config.local = Some(db.clone());
-        Ok(Self {
-            db,
-            root,
-            entry,
-            location: config.location.clone(),
-            publication: None,
-        })
+        Ok((
+            Self {
+                db,
+                root,
+                entry,
+                location: config.location.clone(),
+                publication: None,
+            },
+            tokens,
+        ))
     }
 
     pub fn id(&self) -> &str {
@@ -195,11 +229,54 @@ impl Run {
             move |db, id, series, until| {
                 points(
                     series,
-                    scatter_points(db, &format!("/runs/{id}/query"), series, origin, until)
-                        .map_err(Error::from),
+                    scatter_points(
+                        db,
+                        &format!("/runs/{id}/query"),
+                        series,
+                        origin,
+                        until,
+                        SCATTER_LIMIT,
+                    )
+                    .map_err(Error::from),
                 );
             },
         )
+    }
+
+    /// Distributed workers send raw samples through the DB lane. Refresh only
+    /// the selected series off the ingestion thread, with bounded IPC traffic.
+    pub fn live_scatter(
+        &self,
+        publish: impl Fn(&Series, Result<Vec<ScatterPoint>>) + Send + 'static,
+    ) -> std::sync::mpsc::Sender<Option<Series>> {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (send, receive) = channel::<Option<Series>>();
+        let db = self.db.clone();
+        let path = format!("/runs/{}/query", self.id());
+        let origin = (self.started_ms() - PG_EPOCH_MS) * 1000;
+        std::thread::spawn(move || {
+            let mut selected = receive.recv();
+            while let Ok(selection) = selected {
+                let Some(series) = selection else {
+                    selected = receive.recv();
+                    continue;
+                };
+                let mut previous = None;
+                selected = loop {
+                    let until = bt_writer_db::pg_micros(SystemTime::now()) + 250_000;
+                    let result = scatter_points(&db.store, &path, &series, origin, until, 8192);
+                    if previous.as_ref() != Some(&result) {
+                        publish(&series, result.clone());
+                        previous = Some(result);
+                    }
+                    match receive.recv_timeout(Duration::from_millis(500)) {
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        next => break next.map_err(|_| std::sync::mpsc::RecvError),
+                    }
+                };
+            }
+        });
+        send
     }
 
     /// Read the latest error details from an active run, bounded by epoch milliseconds, and
@@ -286,12 +363,19 @@ impl Run {
             outcome.delivered.clone()
         });
         let result = (|| {
-            let mut payload = json!({"coverage_only":true, "allow_incomplete":delivery.is_err()});
+            let mut payload = json!({"coverage_only":true, "allow_incomplete":delivery.is_err() || self.entry["degraded"] == true});
             if self.publication.is_none() {
-                payload["generator_hardware"] = hardware(&self.location);
+                payload["generator_hardware"] = self
+                    .entry
+                    .get("generatorHardware")
+                    .cloned()
+                    .unwrap_or_else(|| hardware(&self.location));
             }
             let coverage = finalize(&self.db.store, &id, &payload)?;
             let totals = totals(&self.db.store, &id, &self.entry)?;
+            if self.entry["generators"].is_array() {
+                self.entry["maxVus"] = json!(peak_users(&self.db.store, &id)?);
+            }
             self.entry["totals"] = totals;
             self.entry["coverage"] = coverage.clone();
             let bounds = self.db.store.admin(
@@ -301,7 +385,9 @@ impl Run {
             for (key, field) in [("firstSampleMs", "min_us"), ("lastSampleMs", "max_us")] {
                 self.entry[key] = json!(bounds[field].as_i64().map(|us| us / 1000 + 946684800000));
             }
-            self.entry["status"] = json!(if coverage["run_complete"] != true {
+            self.entry["status"] = json!(if coverage["run_complete"] != true
+                || self.entry["degraded"] == true
+            {
                 "incomplete"
             } else if outcome.as_ref().is_ok_and(|outcome| outcome.failed) {
                 "failed"
@@ -364,6 +450,7 @@ fn scatter_points(
     series: &Series,
     start: i64,
     end: i64,
+    capacity: usize,
 ) -> Result<Vec<ScatterPoint>> {
     let (kind, name, parent) = series;
     let (table, filters) = match kind.as_str() {
@@ -374,7 +461,7 @@ fn scatter_points(
         ),
         _ => return Err("Unknown scatter series kind".into()),
     };
-    latest_scatter(start, end, SCATTER_LIMIT, |left, right, limit| {
+    latest_scatter(start, end, capacity, |left, right, limit| {
         db.admin(
             path,
             &json!({
@@ -693,6 +780,17 @@ pub(super) fn detail(root: &Path, id: &str) -> Result<Value> {
         &read(&root.join(id).join("run.json")).unwrap_or_default(),
     )
 }
+fn peak_users(db: &bt_local_db::Embedded, id: &str) -> Result<Option<i64>> {
+    let vus = db.admin(&format!("/runs/{id}/query"), &json!({"table":"virtual_users_totals","bucket_us":1000000,"start_us":0,"end_us":i64::MAX/2}))?;
+    let max_vus = vus["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r[1].as_i64())
+        .max();
+    Ok(max_vus)
+}
+
 pub(super) fn inspect(root: &Path, id: &str) -> Result<Value> {
     let db = bt_local_db::Embedded::open(root, key()?, true)?;
     let bundle = db.admin(&format!("/runs/{id}/bundle"), &json!({}))?;
@@ -701,13 +799,7 @@ pub(super) fn inspect(root: &Path, id: &str) -> Result<Value> {
         id,
         &read(&root.join(id).join("run.json")).unwrap_or_default(),
     )?;
-    let vus = db.admin(&format!("/runs/{id}/query"), &json!({"table":"virtual_users_totals","bucket_us":1000000,"start_us":0,"end_us":i64::MAX/2}))?;
-    let max_vus = vus["rows"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r[1].as_i64())
-        .max();
+    let max_vus = peak_users(&db, id)?;
     let start = bundle["origin_us"].as_i64().ok_or("missing bundle start")?;
     Ok(
         json!({"id":id,"name":id,"description":"","test":"","rawCleared":totals["requests"]["count"].as_u64().unwrap_or(0)>0 && !bt_local_db::Embedded::has_request_blocks(&super::archive::bundle_dir(root,id))?,"seconds":bundle["frontier_us"].as_i64().map(|end|(end-start).max(0) as f64/1e6),"startedMs":start/1000+946684800000i64,"maxVus":max_vus,"totals":totals,

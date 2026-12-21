@@ -12,6 +12,8 @@ use std::{collections::BTreeMap, path::Path};
 pub struct Report {
     pub schema_version: u32,
     pub run: Run,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub generators: Vec<Generator>,
     pub scenario: Option<Scenario>,
     pub totals: Totals,
     pub thresholds: Vec<Threshold>,
@@ -20,6 +22,18 @@ pub struct Report {
     /// (kind, name, optional parent transaction), indexed by the interval rows.
     pub series: Vec<Series>,
     pub ticks: Vec<Tick>,
+}
+
+/// Only the public counters from the run record belong in an export.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Generator {
+    pub id: String,
+    pub location: String,
+    pub requests: u64,
+    pub errors: u64,
+    pub lost: bool,
+    pub weight: f64,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -37,7 +51,7 @@ pub struct Run {
     pub ended_ms: Option<i64>,
     pub seconds: f64,
     pub max_vus: Option<u64>,
-    pub logical_cpus: Option<u64>,
+    pub logical_cpus: Option<f64>,
     pub raw_cleared: bool,
     pub errors_cleared: bool,
     pub metrics_precision: Option<String>,
@@ -128,7 +142,7 @@ struct Dashboard {
 #[derive(Deserialize)]
 struct Summary {
     #[serde(rename = "logicalCpus")]
-    logical_cpus: Option<u64>,
+    logical_cpus: Option<f64>,
     seconds: f64,
 }
 
@@ -183,6 +197,10 @@ fn project(record: &RunRecord, dashboard: &str) -> Result<Report, String> {
     let text = |key| Some(record.get(key)?.as_str()?.to_owned());
     let mut report = Report {
         schema_version: 1,
+        generators: record
+            .get("generators")
+            .and_then(|v| Vec::deserialize(v).ok())
+            .unwrap_or_default(),
         scenario: record
             .get("scenario")
             .and_then(|v| Scenario::deserialize(v).ok()),
@@ -196,7 +214,7 @@ fn project(record: &RunRecord, dashboard: &str) -> Result<Report, String> {
             description: record.description().trim().to_owned(),
             seconds: record.seconds().unwrap_or(data.summary.seconds),
             max_vus: record.max_users(),
-            logical_cpus: data.summary.logical_cpus.filter(|n| *n > 0),
+            logical_cpus: data.summary.logical_cpus.filter(|n| *n > 0.),
             raw_cleared: flag("rawCleared"),
             errors_cleared: flag("errorsCleared"),
             metrics_precision: text("metricsPrecision"),

@@ -163,7 +163,10 @@ export type MetricsPrecision = "milliseconds" | "microseconds";
 export type ErrorHistory = {type:"errorHistory";range:[number,number];types?:string[];errors?:RunError[];message?:string};
 /** Whether a run's browsers were measured: bt started them, or they ran behind --browser-endpoint. Absent without a browser flow. */
 export type BrowserResources = "measured" | "external";
-export type Tick = { logicalCpus?:number|null; browserResources?:BrowserResources;
+export type Tick = {
+  /** Live generator reporting interval, independent of sub-second sampling jitter. */
+  generatorInterval?:number;
+  logicalCpus?:number|null; browserResources?:BrowserResources;
   sentBytes?:number; receivedBytes?:number; resources?:Record<string,number>; errorTypes?:Record<string,number>; startup?:boolean; metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; minMs?: number | null; p50Ms: number|null; p95Ms: number|null; p99Ms: number|null; maxMs: number; perSecond: number; reasons: Record<string, number> };
 export type Summary = { rateSeconds?:number; logicalCpus?:number|null; browserResources?:BrowserResources; failure?:string; thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
@@ -281,7 +284,7 @@ export type HistoryEdit =
 export type Annotation = {id:string; text:string; timestamp:string; value:number; yAxisIndex?:number; xValue?:number; createdBy?:string; createdAt?:string; updatedBy?:string; updatedAt?:string};
 /** A run's notes per graph id. */
 export type GraphAnnotations = Record<string,{comment:string; authors:unknown[]; annotations:Annotation[]}>;
-export type RunRecord = {recovered?:boolean;metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
+export type RunRecord = {generators?:import("./generators.svelte").Generator[];degraded?:boolean;recovered?:boolean;metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
 export function resultFilename(run:RunRecord):string {
   const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
   return (name || "result") + "-" + run.id.slice(-8) + ".btresult";

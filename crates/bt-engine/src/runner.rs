@@ -22,11 +22,18 @@ mod worker;
 use reporter::{Browsers, Reporter};
 use worker::Worker;
 
+/// Distributed workers wait for the controller between locally assigned steps.
+type StepBarrier = Arc<dyn Fn(&str, usize) + Send + Sync>;
+
 /// How to run a test. Start from [`Options::new`] (or `Default`) and set what differs;
 /// every field defaults to off or absent.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct Options {
+    /// Export mergeable observations for controller-side threshold evaluation.
+    pub send_statistics: Option<fn(Vec<crate::SeriesSnapshot>)>,
+    /// Called once per setup, workload group and teardown, outside request execution.
+    pub step_barrier: Option<StepBarrier>,
     /// Test to run. A load run needs one; a validation run without one runs every flow.
     pub test: Option<String>,
     /// Worker threads; one per core when absent.
@@ -290,6 +297,7 @@ type LiveWindow = (
 );
 
 fn take_live(recorder: &mut Recorder) -> Option<LiveWindow> {
+    recorder.flush_studio_points();
     Some((
         std::mem::take(recorder.window.as_mut()?),
         std::mem::take(&mut recorder.recent_errors),
@@ -303,7 +311,36 @@ fn publish_live(recorder: &mut Recorder, live: &std::sync::mpsc::Sender<LiveWind
     }
 }
 
+/// Feed the one-second reporter between its deadlines. Two independent
+/// one-second timers can otherwise give it an empty window followed by two.
+/// Smaller sink batches also spread out the work of encoding and sending rows.
+async fn stream_generator(
+    recorder: Rc<RefCell<Recorder>>,
+    live: std::sync::mpsc::Sender<LiveWindow>,
+    start: Instant,
+) {
+    let period = Duration::from_millis(100);
+    let mut timer = tokio::time::interval_at((start + period / 2).into(), period);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        let mut recorder = recorder.borrow_mut();
+        // Keep cumulative histograms on the worker for the final merge.
+        // The live distributed charts only consume interval totals.
+        // Preserve points collected since the most recent scatter flush
+        // before the independent generator timer takes the interval.
+        recorder.flush_studio_points();
+        if let Some(window) = recorder.window.as_mut().filter(|w| !w.is_empty()) {
+            let window = std::mem::take(window);
+            let errors = std::mem::take(&mut recorder.recent_errors);
+            let _ = live.send((window, errors, SeriesEntries::new()));
+        }
+        recorder.hand_over(Handover::Periodic);
+    }
+}
+
 pub(crate) enum Report {
+    GeneratorStarted { instant: Instant },
     FirstUser { instant: Instant },
     FirstRequest,
     Finished,
@@ -392,7 +429,6 @@ impl Recorder {
         {
             return;
         }
-        self.flush_studio_points();
         if let Some(window) = take_live(self) {
             let stream = self.studio.as_mut().unwrap();
             stream.through = second;
@@ -403,6 +439,18 @@ impl Recorder {
 
 async fn stream_studio(recorder: Rc<RefCell<Recorder>>, mut scatter: Option<ScatterSubscription>) {
     loop {
+        // Generator reporting has its own timer. Sleep until a series is
+        // requested instead of waking every worker at 25 Hz while idle.
+        if let Some(subscription) = &mut scatter
+            && recorder.borrow().studio.is_none()
+            && recorder.borrow().scatter.is_none()
+        {
+            if subscription.changed().await.is_err() {
+                return;
+            }
+            recorder.borrow_mut().scatter = subscription.borrow_and_update().clone();
+            continue;
+        }
         tokio::time::sleep(SCATTER_PERIOD).await;
         let mut recorder = recorder.borrow_mut();
         recorder.flush_studio_points();
@@ -851,6 +899,7 @@ pub fn run_controlled(
                 signals,
                 events,
                 final_tick,
+                distributed: options.step_barrier.is_some(),
                 range_details,
                 precision,
                 run_started,
@@ -863,6 +912,21 @@ pub fn run_controlled(
             .spawn(),
         )
     };
+
+    // A worker can be assigned only setup or teardown, or wait a long time
+    // for the first scheduled user. Sample from its first released step.
+    let step_barrier: Option<StepBarrier> = options.step_barrier.clone().map(|wait| {
+        let signal = report.clone();
+        let started = std::sync::Once::new();
+        Arc::new(move |group: &str, index| {
+            wait(group, index);
+            started.call_once(|| {
+                let _ = signal.send(Report::GeneratorStarted {
+                    instant: Instant::now(),
+                });
+            });
+        }) as StepBarrier
+    });
 
     // Lifecycle flows run on one coordinator before/after workload threads. Nothing is
     // allocated for this path when the test has no setup or teardown.
@@ -914,6 +978,7 @@ pub fn run_controlled(
             browser: browser.clone(),
             users: next_user.clone(),
             gates: None,
+            step_barrier: step_barrier.clone(),
             limits: limits.clone(),
             slots: slots.clone(),
             failure: Default::default(),
@@ -924,7 +989,7 @@ pub fn run_controlled(
             stream.activate(&progress);
             recorder.borrow_mut().studio = Some(stream);
         }
-        if range_details {
+        if range_details || (options.step_barrier.is_some() && scatter.is_some()) {
             local.spawn_local(stream_studio(recorder.clone(), scatter.clone()));
         }
         local.block_on(&runtime, worker.lifecycle(&test.setup, false));
@@ -936,7 +1001,12 @@ pub fn run_controlled(
         Some((runtime, local, worker, recorder, plans.len()))
     };
     // Workload durations start after setup, rather than consuming the setup time.
-    let workload_start = if lifecycle.is_some() {
+    if let Some(wait) = &step_barrier
+        && !plans.is_empty()
+    {
+        wait("flows", 0);
+    }
+    let workload_start = if lifecycle.is_some() || options.step_barrier.is_some() {
         started = schedule_now();
         Instant::now()
     } else {
@@ -991,6 +1061,7 @@ pub fn run_controlled(
             let script_runtime = script_runtime.clone();
             let browser = browser.clone();
             let pause = options.pause.clone();
+            let step_barrier = step_barrier.clone();
             let schedule = schedule.clone();
             std::thread::spawn(move || -> (Recorder, Option<String>) {
                 let _cancel_on_panic = CancelOnWorkerPanic(stop.clone());
@@ -1061,6 +1132,7 @@ pub fn run_controlled(
                     browser,
                     users: next_user,
                     gates,
+                    step_barrier,
                     limits,
                     slots,
                     failure: Default::default(),
@@ -1093,20 +1165,31 @@ pub fn run_controlled(
                             })
                         });
                     // For the live view: what this thread saw in the last second.
+                    let distributed = worker.step_barrier.is_some();
                     let live = live_to.clone().filter(|_| !validate).map(|live_to| {
                         let recorder = recorder.clone();
                         if range_details {
                             return tokio::task::spawn_local(stream_studio(recorder, scatter));
                         }
                         tokio::task::spawn_local(async move {
+                            if distributed {
+                                if scatter.is_some() {
+                                    tokio::select! {
+                                        _ = stream_studio(recorder.clone(), scatter) => (),
+                                        _ = stream_generator(recorder.clone(), live_to, workload_start) => (),
+                                    }
+                                    return;
+                                }
+                                return stream_generator(recorder, live_to, workload_start).await;
+                            }
                             loop {
                                 tokio::time::sleep(Duration::from_secs(1)).await;
                                 publish_live(&mut recorder.borrow_mut(), &live_to);
                             }
                         })
                     });
-                    // Hand this thread's results to the sinks once a second.
-                    let handover = has_sinks.then(|| {
+                    // The generator stream already hands off its own sink batches.
+                    let handover = (has_sinks && !(distributed && live.is_some())).then(|| {
                         let recorder = recorder.clone();
                         tokio::task::spawn_local(async move {
                             loop {
@@ -1130,12 +1213,12 @@ pub fn run_controlled(
                                 until,
                             } => tokio::task::spawn_local(async move {
                                 user.closed_user(workload, after, until).await;
-                                user.task_ended(workload);
+                                user.task_ended(workload).await;
                             }),
                             Task::Arrivals { workload, share } => {
                                 tokio::task::spawn_local(async move {
                                     user.arrivals(workload, share).await;
-                                    user.task_ended(workload);
+                                    user.task_ended(workload).await;
                                 })
                             }
                         };
@@ -1263,6 +1346,9 @@ pub fn run_controlled(
     } else {
         None
     };
+    if let Some(send) = options.send_statistics {
+        send(crate::metrics::distributed::snapshot(&merged.entries));
+    }
     let scoped = crate::thresholds::scoped_requests(
         &merged.entries,
         rules,

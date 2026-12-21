@@ -21,6 +21,7 @@ mod engine;
 mod file_head;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_limit;
+mod generators;
 mod har_project;
 mod k6;
 mod log_limit;
@@ -1304,6 +1305,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Running::default())
+        .manage(generators::Controller::default())
         .manage(record::Recorder::default())
         .manage(bridge::Bridge::default())
         .manage(menu::MenuState::default())
@@ -1334,6 +1336,8 @@ fn main() {
             )
         })
         .invoke_handler(tauri::generate_handler![
+            generators::generator_command,
+            generators::generator_settings,
             bridge::bridge_publish,
             bridge::bridge_action_done,
             bridge::chat::agent_list,

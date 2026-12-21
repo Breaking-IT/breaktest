@@ -1,5 +1,7 @@
 //! The reporter thread: progress lines, the Studio's ticks and the user counts for the store.
 
+mod host_cpu;
+
 use super::browser_processes;
 use super::*;
 use bt_sink::Users;
@@ -29,6 +31,7 @@ impl Browsers {
 }
 
 struct ProcessSampler {
+    host: host_cpu::Sampler,
     system: System,
     pids: Vec<Pid>,
     previous: BTreeMap<Pid, (Instant, u64)>,
@@ -46,6 +49,7 @@ impl ProcessSampler {
             pids.push(Pid::from_u32(pid));
         }
         let mut sampler = Self {
+            host: host_cpu::Sampler::default(),
             system: System::new().ok()?,
             pids,
             previous: BTreeMap::new(),
@@ -60,6 +64,11 @@ impl ProcessSampler {
     }
 
     fn sample(&mut self, mut emit: impl FnMut(&'static str, f64, &'static str)) {
+        if let Some((total, user, system)) = self.host.sample() {
+            emit("host_cpu_percent", total, "%");
+            emit("host_user_cpu_percent", user, "%");
+            emit("host_system_cpu_percent", system, "%");
+        }
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&self.pids),
             true,
@@ -148,6 +157,7 @@ pub(super) struct Reporter {
     pub(super) signals: std::sync::mpsc::Receiver<Report>,
     pub(super) events: bool,
     pub(super) final_tick: bool,
+    pub(super) distributed: bool,
     pub(super) range_details: bool,
     pub(super) precision: MetricsPrecision,
     pub(super) run_started: Instant,
@@ -165,6 +175,7 @@ impl Reporter {
             signals,
             events,
             final_tick,
+            distributed,
             range_details,
             precision,
             run_started,
@@ -200,21 +211,41 @@ impl Reporter {
                 .flatten();
             let browser_state = browsers.state();
             let logical_cpus = std::thread::available_parallelism().ok().map(usize::from);
-            let mut sample_resources = || {
+            let mut previous_sample = run_started;
+            let mut sample_resources = |sent: u64, received: u64| {
                 let mut values = BTreeMap::new();
                 let at = std::time::SystemTime::now();
-                if let Some(sampler) = &mut sampler {
-                    sampler.sample(|name, value, unit| {
-                        values.insert(name, value);
-                        if let Some(sinks) = &users_to {
-                            for (_, sink) in sinks.iter() {
-                                sink.resource(at, name, value, unit);
-                            }
+                let mut record = |name, value, unit| {
+                    values.insert(name, value);
+                    if let Some(sinks) = &users_to {
+                        for (_, sink) in sinks.iter() {
+                            sink.resource(at, name, value, unit);
                         }
-                    });
+                    }
+                };
+                if let Some(sampler) = &mut sampler {
+                    sampler.sample(&mut record);
+                }
+                if distributed {
+                    let now = Instant::now();
+                    let interval = now.duration_since(previous_sample).as_secs_f64();
+                    previous_sample = now;
+                    if interval > 0. {
+                        record(
+                            "generator_sent_bytes_per_second",
+                            sent as f64 / interval,
+                            "B/s",
+                        );
+                        record(
+                            "generator_received_bytes_per_second",
+                            received as f64 / interval,
+                            "B/s",
+                        );
+                    }
                 }
                 values
             };
+            let mut sent_first = false;
             let (mut requests, mut failures_seen) = (0u64, 0u64);
             let mut report_tick = |finished: bool, first_request: bool, second: Option<u64>| {
                 if let Some(second) = second
@@ -223,6 +254,11 @@ impl Reporter {
                         .all(|worker| worker.ready(second))
                 {
                     return false;
+                }
+                // Each engine thread can announce its first request. Only
+                // flush one early interval per generator, then use the timer.
+                if distributed && first_request && sent_first {
+                    return true;
                 }
                 // Join what every worker saw in the last second.
                 let mut joined: std::collections::HashMap<SeriesKey, Window> = Default::default();
@@ -286,7 +322,8 @@ impl Reporter {
                 if first_request && joined.is_empty() {
                     return true;
                 }
-                let resources = sample_resources();
+                sent_first |= !joined.is_empty();
+                let resources = sample_resources(sent, received);
                 if !events {
                     return true;
                 }
@@ -354,7 +391,7 @@ impl Reporter {
                 .map(|_| run_started + text_period);
             let mut next_users = report_users(false);
             let mut studio_second = 1;
-            let mut next_ui = ((events || users_to.is_some()) && !range_details)
+            let mut next_ui = ((events || users_to.is_some()) && !range_details && !distributed)
                 .then(|| Instant::now() + Duration::from_secs(1));
             loop {
                 let wake = next_ui
@@ -362,6 +399,11 @@ impl Reporter {
                     .chain(next_text)
                     .fold(next_users, Instant::min);
                 match signals.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+                    Ok(Report::GeneratorStarted { instant }) => {
+                        report_tick(false, false, None);
+                        next_ui = Some(instant + Duration::from_secs(1));
+                        continue;
+                    }
                     Ok(Report::FirstUser { instant }) => {
                         next_users = report_users(false);
                         if final_tick {
@@ -374,7 +416,7 @@ impl Reporter {
                                 })
                             );
                         }
-                        if range_details {
+                        if range_details && !distributed {
                             next_ui = Some(instant + Duration::from_secs(1));
                         }
                         continue;
@@ -408,7 +450,13 @@ impl Reporter {
                         }
                     } else {
                         report_tick(false, false, None);
-                        next_ui = Some(now + Duration::from_secs(1));
+                        // Do not accumulate scheduler jitter across a long distributed run.
+                        let period = Duration::from_secs(1);
+                        next_ui = Some(if distributed && now < ui + period {
+                            ui + period
+                        } else {
+                            now + period
+                        });
                     }
                 }
                 if next_text.is_some_and(|deadline| now >= deadline)

@@ -305,6 +305,22 @@ pub fn markdown(report: &Report) -> Result<String, String> {
             writeln!(out, "\nShowing 20 of {} transactions.", rows.len()).unwrap()
         }
     }
+    if !report.generators.is_empty() {
+        writeln!(out,"\n## Load generators\n\n| Generator | Location | Weight | Requests | Errors | Status |\n| --- | --- | ---: | ---: | ---: | --- |").unwrap();
+        for g in &report.generators {
+            writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} |",
+                label(&g.id),
+                label(&g.location),
+                g.weight,
+                g.requests,
+                g.errors,
+                if g.lost { "Lost" } else { "Connected" }
+            )
+            .unwrap();
+        }
+    }
     scenario(&mut out, report);
     Ok(out)
 }

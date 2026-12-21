@@ -12,6 +12,21 @@ name = "bt"
 path = "src/main.rs"
 
 [dependencies]
+subtle = "2.6"
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "io-util", "process", "net", "macros", "sync", "signal"] }
+tokio-rustls.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+hyper = { workspace = true, features = ["http1", "server"] }
+http-body-util.workspace = true
+hyper-util = { workspace = true, features = ["tokio"] }
+yawc.workspace = true
+serde = { workspace = true, features = ["derive"] }
+sysinfo = { version = "0.40", default-features = false, features=["system"] }
+csv.workspace = true
+fastrand.workspace = true
+
 bt-agent.workspace = true
 bt-check.workspace = true
 bt-results.workspace = true

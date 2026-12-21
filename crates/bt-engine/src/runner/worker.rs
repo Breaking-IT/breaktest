@@ -5,6 +5,15 @@ use super::*;
 use std::cell::Cell;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+// The controller may hold a generator at a barrier for the full duration
+// of a peer's flow. Keep the current-thread runtime available for telemetry.
+async fn wait_for_step(wait: &StepBarrier, group: &'static str, index: usize) {
+    let wait = wait.clone();
+    tokio::task::spawn_blocking(move || wait(group, index))
+        .await
+        .expect("step barrier failed");
+}
+
 /// Why a virtual-user task ended without finishing.
 fn user_failure(error: tokio::task::JoinError) -> String {
     if error.is_panic() {
@@ -196,6 +205,7 @@ pub(super) struct Worker {
     /// Numbers users across all workers, starting at 1.
     pub(super) users: Arc<std::sync::atomic::AtomicU64>,
     /// Per workload, when the test runs them in sequence.
+    pub(super) step_barrier: Option<super::StepBarrier>,
     pub(super) gates: Option<Arc<[Gate]>>,
     pub(super) limits: Arc<[UserLimits]>,
     /// Per workload, the numbers of its running slots.
@@ -341,10 +351,21 @@ impl Worker {
             if (self.validate || !teardown) && self.stopping() {
                 break;
             }
+            if let Some(wait) = &self.step_barrier {
+                wait_for_step(wait, if teardown { "teardown" } else { "setup" }, i).await;
+                if !teardown && self.stopping() {
+                    break;
+                }
+            }
             let test = self.test();
             let index = test.workloads.len() + i + if teardown { test.setup.len() } else { 0 };
-            let user =
-                crate::exec::Held::new(self.create_user(name, Some(OnError::StopTest), index));
+            let mut user = self.create_user(name, Some(OnError::StopTest), index);
+            // Graceful stop ends workload requests, but test-level cleanup
+            // must still issue its own requests. Validation cancels separately.
+            if teardown {
+                user.run_stop = None;
+            }
+            let user = crate::exec::Held::new(user);
             let flow = &self.program.flows[name];
             if self.validate && self.recorder.borrow().trace && !self.recorder.borrow().json {
                 let phase = if teardown { "teardown" } else { "setup" };
@@ -457,10 +478,16 @@ impl Worker {
         Some(tokio::time::Instant::from_std(base))
     }
 
-    pub(super) fn task_ended(&self, index: usize) {
+    pub(super) async fn task_ended(&self, index: usize) {
         if let Some(gate) = self.gates.as_ref().map(|gates| &gates[index])
             && gate.left.fetch_sub(1, Ordering::AcqRel) == 1
         {
+            if let Some(wait) = &self.step_barrier
+                && index + 1 < self.test().workloads.len()
+                && !self.stopping()
+            {
+                wait_for_step(wait, "flows", index + 1).await;
+            }
             let _ = gate.ended.set(self.schedule_now().into_std());
             gate.notify.notify_waiters();
         }
@@ -899,6 +926,26 @@ async fn end_background(user: &User<'_>, at_once: bool, ending: bool) {
 #[cfg(test)]
 mod failure_tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_delayed_peer_does_not_block_the_worker_runtime() {
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let ready = std::sync::Mutex::new(Some(ready));
+        let (release, continue_step) = std::sync::mpsc::channel();
+        let continue_step = std::sync::Mutex::new(continue_step);
+        let barrier: StepBarrier = Arc::new(move |_, _| {
+            ready.lock().unwrap().take().unwrap().send(()).unwrap();
+            continue_step
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap();
+        });
+        tokio::join!(wait_for_step(&barrier, "flows", 1), async {
+            started.await.unwrap();
+            release.send(()).unwrap();
+        });
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn an_arrival_panic_is_observed_before_the_next_arrival_and_releases_its_slot() {

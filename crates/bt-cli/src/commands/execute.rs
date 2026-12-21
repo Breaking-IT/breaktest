@@ -694,6 +694,12 @@ fn execute(
                     flow.on_error = policy;
                 }
             }
+            if std::env::var_os("BT_GENERATOR_LIFECYCLE_ONLY").is_some()
+                && store.as_ref().and_then(|s| s.url.as_deref()) == Some("generator:pipe")
+                && let Some(test) = target.test.as_ref().and_then(|t| program.tests.get_mut(t))
+            {
+                test.workloads.clear();
+            }
             // Without --test the run itself says which tests there are.
             if let Some(test) = &target.test
                 && let Err(message) = program.apply(test, &overrides)
@@ -949,7 +955,11 @@ fn execute(
         target.events,
         validate,
     ));
-    let registration = if validate {
+    let distributed = !validate
+        && target.control
+        && writer.as_ref().is_some_and(|c| c.url == "generator:pipe")
+        && std::env::var_os("BT_GENERATOR_WORKER").is_some();
+    let registration = if validate || distributed {
         None
     } else {
         let test = target
@@ -964,7 +974,8 @@ fn execute(
             }
         }
     };
-    if target.control {
+    if target.control && !distributed {
+        let scatter = scatter.clone();
         let errors = local_run.as_ref().map(|run| run.error_history(|(range, types), result| {
             let event = match result {
                 Ok(rows) => serde_json::json!({"type":"errorHistory","range":range,"types":types,"errors":rows}),
@@ -1041,7 +1052,16 @@ fn execute(
     options.network = target.network;
     options.filmstrip = target.filmstrip;
     options.pause = (target.control || registration.is_some()).then(|| switch.pause.clone());
-    if let Some(config) = writer {
+    let mut delivery = None;
+    if let Some(mut config) = writer {
+        if distributed {
+            delivery = Some(super::generator::worker::configure(
+                &mut config,
+                &mut options,
+                switch.clone(),
+                scatter,
+            ));
+        }
         options = options.sink(std::sync::Arc::new(bt_writer_db::Sink::new(config)));
     }
     if let Some(run) = &cloud {
@@ -1152,7 +1172,18 @@ fn execute(
             if let Some(failure) = &summary.failure {
                 eprintln!("error: {failure}");
             }
-            if events {
+            if distributed {
+                // Pass the worker's failure through to Studio even in quiet mode.
+                let failure = summary
+                    .written
+                    .as_ref()
+                    .and_then(|r| r.as_ref().err())
+                    .or(summary.failure.as_ref());
+                println!(
+                    "{}",
+                    serde_json::json!({"type":"counters","delivery":delivery.as_ref().map(|d| d.snapshot()),"failure":failure,"requests":summary.requests(),"errors":summary.errors(),"peak":summary.max_users,"scriptErrors":summary.script_errors,"droppedArrivals":summary.dropped_arrivals,"interrupted":summary.interrupted})
+                );
+            } else if events {
                 println!("{}", summary.to_json());
             } else if csv_stdout {
                 eprint!("{summary}");
@@ -1165,7 +1196,7 @@ fn execute(
                 // A validation fails on a failed sample, but not on a failed request of a
                 // browser: a browser flow fails only by what it throws (a script error).
                 || (validate && summary.errors() > summary.browser_errors)
-                || summary.script_errors > 0
+                || (!distributed && summary.script_errors > 0)
                 || summary.failure.is_some()
                 || unwritten
             {

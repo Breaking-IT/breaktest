@@ -525,3 +525,15 @@ test("NeoLoad resources keep per-host percentages and use the recorded rate peri
   ]);
   assert.equal(charts.find(c => c.key === "request-overview")?.series[0].avg, 4);
 });
+
+test("host CPU is whole-machine usage, independent of generator CPU capacity", () => {
+  const t = tick(1, 1, 1);
+  const host = (resources: Record<string, number>) =>
+    runSeries([{...t, resources}]).charts.find(c => c.key === "host-cpu");
+  assert.equal(host({generator_cpu_percent: 200}), undefined);
+  assert.deepEqual(host({host_cpu_percent: 99, host_user_cpu_percent: 61, host_system_cpu_percent: 38})
+    ?.series.map(s => [s.name, s.values[0]]), [["Total",99], ["User",61], ["System (kernel)",38]]);
+  assert.deepEqual(host({"a:cpu_capacity": 14, "a:host_cpu_percent": 99,
+    "b:cpu_capacity": 2, "b:host_cpu_percent": 99})
+    ?.series.map(s => [s.name, s.values[0], s.cpuCapacity]), [["a · Total",99,undefined], ["b · Total",99,undefined]]);
+});

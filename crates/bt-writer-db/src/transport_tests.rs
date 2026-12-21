@@ -298,6 +298,51 @@ fn native_transaction(lane: &Lane) -> Vec<TypedBatch> {
 }
 
 #[test]
+fn forwarding_endpoint_negotiates_encoded_native_batches_with_legacy_fallback() {
+    use serde_json::{Value, json};
+
+    #[derive(Debug)]
+    struct Forwarder(bool);
+    impl LocalEndpoint for Forwarder {
+        fn forwards_native(&self) -> bool {
+            true
+        }
+        fn post(
+            &self,
+            path: &str,
+            headers: &HashMap<String, String>,
+            body: &[u8],
+        ) -> Result<Value, String> {
+            if path == "/runs/run/hello" {
+                return Ok(json!({"native_v1":self.0,"incarnation":"a","sealed":false,
+                    "accepted_sequence":0,"checkpoint_sequence":0}));
+            }
+            assert_eq!(path, "/runs/run/ingest/batch");
+            assert_eq!(headers["content-type"], bt_ingest::CONTENT_TYPE);
+            assert_eq!(headers["x-watermark-us"], "123");
+            assert_eq!(bt_ingest::decode(body)?.tables[0].0, "transactions");
+            Ok(json!({"accepted":1,"watermark_us":123}))
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut lane = native_lane(&listener);
+    lane.config.local = Some(Arc::new(Forwarder(false)));
+    lane.hello().unwrap();
+    assert!(!lane.native);
+    lane.config.local = Some(Arc::new(Forwarder(true)));
+    lane.hello().unwrap();
+    assert!(lane.native);
+    let groups = native_transaction(&lane);
+    native::Pipeline::run(std::slice::from_mut(&mut lane), |pipeline| {
+        pipeline.enqueue(1, groups, Some(123), None, 0, false)
+    })
+    .unwrap();
+    assert_eq!(lane.sequence, 1);
+    assert!(lane.totals.wire_bytes > 0);
+}
+
+#[test]
 fn idle_remote_lanes_advance_once_per_second_and_at_the_final_barrier() {
     use serde_json::json;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
