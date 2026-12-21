@@ -1055,8 +1055,14 @@
   let commandField = $state<HTMLTextAreaElement>(null!);
   let commandPreview = $state("");
   let copyStatus = $state("");
-  function commandFor(project: string, setup: RunSetup) {
-    return runCommand(project, setup, onError, localStorage.getItem("bt-proxy") ?? "", windowsShell);
+  function showSelectedCommand() {
+    try {
+      showRunCommand(runCommand(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description},
+        generators.enabled ? "plan" : onError, localStorage.getItem("bt-proxy") ?? "", windowsShell,
+        generators.enabled ? generators : undefined));
+    } catch (error) {
+      generators.error = String(error);
+    }
   }
   function showRunCommand(command: string) {
     copyStatus = "";
@@ -3690,7 +3696,7 @@
             <button type="submit" class="primary start-test" disabled={running || !selectedRunTest || generators.busy || (generators.enabled && !generators.ready)}>
               <span class="play-icon" aria-hidden="true"></span>Start test
             </button>
-            <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest || generators.enabled} onclick={() => showRunCommand(commandFor(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description}))}>Command line</button>
+            <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest} onclick={showSelectedCommand}>Command line</button>
           </form>
         {/if}
       </main>
@@ -3725,6 +3731,12 @@
 {#if commandPreview}
   <dialog class="preferences command-preview" aria-labelledby="run-command-title" use:openDialog oncancel={()=>commandPreview=""}>
     <h2 id="run-command-title">Run from command line</h2>
+    {#if generators.enabled && commandPreview.includes("--lg-studio")}
+      <p class="dim">Uses this user’s saved generator credentials and connection settings.</p>
+      {#if commandPreview.includes("--lg-listen=")}
+        <p>Close Studio before running this command so the CLI can listen on the same port. Incoming generators reconnect automatically.</p>
+      {/if}
+    {/if}
     <label>{windowsShell ? "PowerShell 7.3+" : "Terminal"} command
       <textarea readonly rows="6" value={commandPreview} bind:this={commandField}></textarea>
     </label>

@@ -139,10 +139,10 @@ test("generator forms only accept WebSocket endpoints and optional HTTP proxies"
     assert.match(endpointProblem("ws://host", proxy), /HTTP proxy/);
 });
 
-test("generator hosts use 7358, honor pasted schemes and preserve saved URLs", () => {
-  assert.equal(generatorAddress("10.0.0.1",false).url,"ws://10.0.0.1:7358");
+test("generator hosts use 7357, honor pasted schemes and preserve saved URLs", () => {
+  assert.equal(generatorAddress("10.0.0.1",false).url,"ws://10.0.0.1:7357");
   assert.equal(generatorAddress("worker:7359",true).url,"wss://worker:7359");
-  assert.deepEqual(generatorAddress("wss://worker/path",false),{host:"worker/path",tls:true,url:"wss://worker:7358/path"});
+  assert.deepEqual(generatorAddress("wss://worker/path",false),{host:"worker/path",tls:true,url:"wss://worker:7357/path"});
   assert.equal(generatorAddress("ws://[::1]:80",true).url,"ws://[::1]:80");
   assert.equal(generatorAddress("wss://host",false,true).url,"wss://host:443");
   for (const host of ["http://host", "a:bad", "host:65536","", "x@y"])
@@ -175,17 +175,17 @@ test("the controller listener cannot be added as a generator", () => {
 });
 
 test("bulk entry expands small IPv4 networks, normalizes and deduplicates endpoints", () => {
-  const result = generatorAddresses("192.0.2.5/30, 192.0.2.7:7358;\r\n192.0.2.8/31:7360\nserver;wss://secure;192.0.2.1/32",false);
+  const result = generatorAddresses("192.0.2.5/30, 192.0.2.7:7357;\r\n192.0.2.8/31:7360\nserver;wss://secure;192.0.2.1/32",false);
   assert.equal(result.problem, "");
   assert.deepEqual(result.urls, [
-    ...[4,5,6,7].map(n => `ws://192.0.2.${n}:7358`),
+    ...[4,5,6,7].map(n => `ws://192.0.2.${n}:7357`),
     "ws://192.0.2.8:7360", "ws://192.0.2.9:7360",
-    "ws://server:7358", "wss://secure:7358", "ws://192.0.2.1:7358"
+    "ws://server:7357", "wss://secure:7357", "ws://192.0.2.1:7357"
   ]);
-  assert.equal(generatorAddresses("192.0.2.255/29", true).urls[0], "wss://192.0.2.248:7358");
+  assert.equal(generatorAddresses("192.0.2.255/29", true).urls[0], "wss://192.0.2.248:7357");
   assert.equal(generatorAddresses("192.0.2.255/29", true).urls.length, 8);
   assert.deepEqual(generatorAddresses("wss://192.0.2.1/ws;wss://192.0.2.2/", false).urls,
-    ["wss://192.0.2.1:7358/ws", "wss://192.0.2.2:7358/"]);
+    ["wss://192.0.2.1:7357/ws", "wss://192.0.2.2:7357/"]);
 });
 
 test("reject the entire list on unsupported ranges, bad addresses or the controller", () => {

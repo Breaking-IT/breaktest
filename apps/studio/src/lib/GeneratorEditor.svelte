@@ -92,9 +92,9 @@
       <label>IPs or hostnames
         <textarea bind:this={address} rows="3" placeholder={"192.0.2.10\n192.0.2.11:7359\n192.0.2.16/30"} value={host} oninput={e=>changeHost(e.currentTarget)} spellcheck="false"></textarea>
       </label>
-      <small>Separate with new lines, commas or semicolons. IPv4 ranges /29 to /32 include every address. Default port 7358.</small>
+      <small>Separate with new lines, commas or semicolons. IPv4 ranges /29 to /32 include every address. Default port 7357.</small>
     {:else}
-      <label>IP or hostname <input bind:this={address} placeholder="host or host:7358" value={host} oninput={e=>changeHost(e.currentTarget)} spellcheck="false"/></label>
+      <label>IP or hostname <input bind:this={address} placeholder="host or host:7357" value={host} oninput={e=>changeHost(e.currentTarget)} spellcheck="false"/></label>
     {/if}
     <label>Use TLS <input type="checkbox" bind:checked={tls}/></label>
     <label>Authentication

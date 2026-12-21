@@ -271,6 +271,40 @@ pub struct Overrides {
 }
 
 impl Overrides {
+    // Both compiled standalone workloads and the distributed planner use the
+    // original slots when deriving a missing target or ramp duration.
+    fn closed_target(&self, users: &[Slot]) -> Option<(u32, Duration)> {
+        if self.users.is_none() && self.ramp_up.is_none() {
+            return None;
+        }
+        let ramp_up = self.ramp_up.unwrap_or_else(|| match users {
+            [.., last] if users.len() > 1 && users.iter().all(|s| s.stop.is_none()) => last
+                .start
+                .mul_f64(users.len() as f64 / (users.len() - 1) as f64),
+            _ => Duration::ZERO,
+        });
+        Some((self.users.unwrap_or_else(|| peak(users)).max(1), ramp_up))
+    }
+
+    /// Resolve a global closed schedule before distributing users across generators.
+    pub fn closed_stage(&self, stages: &[m::Stage]) -> Option<m::Stage> {
+        if self.users.is_none() && self.ramp_up.is_none() {
+            return None;
+        }
+        // Avoid allocating the original schedule when both values are explicit.
+        let slots = if self.users.is_some() && self.ramp_up.is_some() {
+            Vec::new()
+        } else {
+            closed_stages(stages)
+        };
+        let (users, duration) = self.closed_target(&slots)?;
+        Some(m::Stage {
+            users: Some(users),
+            ramp: (!duration.is_zero()).then_some(bt_plan::duration::Dur(duration)),
+            ..Default::default()
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.users.is_none()
             && self.ramp_up.is_none()
@@ -345,19 +379,9 @@ impl Program {
             match &mut workload.shape {
                 Shape::Closed { users, .. } => {
                     closed = true;
-                    if overrides.users.is_none() && overrides.ramp_up.is_none() {
-                        continue;
+                    if let Some((count, ramp_up)) = overrides.closed_target(users) {
+                        *users = ramp(count, ramp_up);
                     }
-                    let ramp_up = overrides.ramp_up.unwrap_or_else(|| match users.as_slice() {
-                        // The old ramp, if the users were a plain ramp.
-                        [.., last] if users.iter().all(|s| s.stop.is_none()) && users.len() > 1 => {
-                            last.start
-                                .mul_f64(users.len() as f64 / (users.len() - 1) as f64)
-                        }
-                        _ => Duration::ZERO,
-                    });
-                    let count = overrides.users.unwrap_or_else(|| peak(users)).max(1);
-                    *users = ramp(count, ramp_up);
                 }
                 Shape::Open { rate, .. } => {
                     open = true;
@@ -444,6 +468,21 @@ mod tests {
             hold: secs(hold).filter(|_| hold > 0.0),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn distributed_stage_matches_standalone_override() {
+        let stages = [users(50, 60., 0.), users(100, 60., 0.)];
+        let overrides = Overrides {
+            users: Some(100),
+            ..Default::default()
+        };
+        let standalone = overrides.closed_target(&closed_stages(&stages)).unwrap();
+        let stage = overrides.closed_stage(&stages).unwrap();
+        assert_eq!(standalone, (100, Duration::from_secs(120)));
+        assert_eq!((stage.users.unwrap(), stage.ramp.unwrap().0), standalone);
+        let down = [users(50, 60., 0.), users(10, 60., 0.)];
+        assert!(overrides.closed_stage(&down).unwrap().ramp.is_none());
     }
 
     #[test]

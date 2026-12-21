@@ -29,7 +29,16 @@ pub(super) fn describe(id: &str, location: &str) -> Value {
         .status()
         .is_ok_and(|s| s.success());
     let lanes = bt_writer_db::standalone_lane_count().unwrap_or(1);
-    json!({"type":"hello","writerLanes":lanes,"protocol":1,"archive":bt_plan::archive::FORMAT,"version":bt_plan::VERSION,"id":id,"location":location,"cpu":cpu,"memory":memory,"os":std::env::consts::OS,"browser":browser})
+    json!({
+        "type":"hello", "protocol":1, "archive":bt_plan::archive::FORMAT,
+        "version":bt_plan::VERSION, "writerLanes":lanes,
+        "id":id, "location":location, "cpu":cpu, "memory":memory,
+        "os":std::env::consts::OS, "browser":browser,
+        "capabilities":{
+            "workerOptions":true, "runtimeParameters":true,
+            "liveScatter":true, "browser":browser
+        }
+    })
 }
 pub(super) async fn serve(a: Args, bus: Bus, rx: mpsc::Receiver<Event>) -> Result<()> {
     let id = a.id.as_deref().unwrap_or_default();
@@ -61,6 +70,7 @@ pub(super) async fn serve(a: Args, bus: Bus, rx: mpsc::Receiver<Event>) -> Resul
         }
     };
     if let Some(url) = a.connect {
+        let url = super::cli::controller_endpoint(&url)?;
         transport::connect(
             Network {
                 url,
@@ -171,13 +181,20 @@ async fn worker(
     if p.data.len() > MAX_PACKAGE || p.meta["sha"] != bt_plan::archive::sha256(&p.data) {
         return Err("Package integrity check failed".into());
     }
-    let package = bt_plan::archive::Archive::from_bytes(&p.data)?;
+    let param_len = usize::try_from(p.meta["paramBytes"].as_u64().unwrap_or(0))?;
+    let split = p
+        .data
+        .len()
+        .checked_sub(param_len)
+        .ok_or("Invalid parameter size")?;
+    let (archive, parameters) = p.data.split_at(split);
+    let package = bt_plan::archive::Archive::from_bytes(archive)?;
     if !package.manifest.external.is_empty() {
         return Err("Package references external files".into());
     }
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("test.btz");
-    std::fs::write(&path, &p.data)?;
+    std::fs::write(&path, archive)?;
     let test = p.meta["test"].as_str().ok_or("Missing test")?.to_owned();
     // These are lane indices for the private pipe. DB credentials stay on the controller.
     let lanes = (0..writer_lanes(&p.meta))
@@ -186,6 +203,13 @@ async fn worker(
         .join(",");
     let statistics = p.meta["statistics"] == true;
     let lifecycle_only = p.meta["lifecycleOnly"] == true;
+    // Keep parameters out of process listings. The worker validates the file
+    // with the same configuration parser as a standalone run.
+    let params = (!parameters.is_empty()).then(|| temp.path().join("params.json"));
+    if let Some(file) = &params {
+        std::fs::write(file, parameters)?;
+    }
+    let options = p.meta["workerOptions"].clone();
     drop(package);
     drop(p);
     let mut cmd = Command::new(std::env::current_exe()?);
@@ -207,6 +231,33 @@ async fn worker(
         .env_remove("BT_STUDIO_PROXY")
         .env_remove("BT_STUDIO_RUN_DETAILS")
         .env_remove("BT_GENERATOR_LIFECYCLE_ONLY");
+    if let Some(file) = params {
+        cmd.arg("--param-file").arg(file);
+    }
+    // Never accept arbitrary CLI flags from a controller.
+    for key in [
+        "workers",
+        "on-error",
+        "base-url",
+        "users-per-browser",
+        "browser-low-memory",
+        "db-error-details",
+        "db-queue-mb",
+    ] {
+        let v = &options[key];
+        if v.is_string() || v.is_number() || v.is_boolean() {
+            let val = v
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| v.to_string());
+            cmd.arg(format!("--{key}={val}"));
+        }
+    }
+    for key in ["verify-tls", "db-response-bodies"] {
+        if options[key] == true {
+            cmd.arg(format!("--{key}"));
+        }
+    }
     cmd.env_remove("BT_GENERATOR_STATISTICS");
     if statistics {
         cmd.env("BT_GENERATOR_STATISTICS", "1");

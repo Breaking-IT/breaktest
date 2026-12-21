@@ -153,7 +153,7 @@ export function generatorAddress(input: string, tls: boolean, existing = false) 
   const host = value.slice(scheme?.[0].length ?? 0);
   const match = /^(\[[^\]]+\]|[^\s:/@?#\\]+)(:\d+)?([/?].*)?$/.exec(host);
   if (!match || (!scheme && host.includes("://"))) return { host, tls, url: "" };
-  const port = match[2] ?? (existing ? tls ? ":443" : ":80" : ":7358");
+  const port = match[2] ?? (existing ? tls ? ":443" : ":80" : ":7357");
   const suffix = match[3] ?? "";
   const full = match[1] + port + suffix;
   return { host: existing ? full : host, tls, url: (tls ? "wss://" : "ws://") + full };

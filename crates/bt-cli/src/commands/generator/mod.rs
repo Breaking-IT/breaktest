@@ -3,6 +3,7 @@
 mod agent;
 #[cfg(any(target_os = "linux", test))]
 mod capacity;
+pub(super) mod cli;
 mod controller;
 mod plan;
 mod transport;
@@ -26,7 +27,7 @@ fn writer_lanes(meta: &Value) -> usize {
     meta["writerLanes"].as_u64().unwrap_or(1).clamp(1, 4) as usize
 }
 const CONTROLLER_PORT: u16 = 7357;
-const GENERATOR_PORT: u16 = 7358;
+const GENERATOR_PORT: u16 = CONTROLLER_PORT;
 fn default_listen(port: u16) -> String {
     format!("127.0.0.1:{port}")
 }
@@ -45,8 +46,8 @@ fn valid_id(id: &str) -> bool {
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Listen address (default 127.0.0.1:7358). If 7358 is busy, try successive ports.
-    /// Use 0.0.0.0:7358 to expose on all IPv4 interfaces.
+    /// Listen address (default 127.0.0.1:7357). If 7357 is busy, try successive ports.
+    /// Use 0.0.0.0:7357 to expose on all IPv4 interfaces.
     #[arg(long, conflicts_with = "connect")]
     listen: Option<String>,
     /// Dial the controller instead of listening.
@@ -89,6 +90,7 @@ pub struct Args {
 #[derive(Clone, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Network {
+    fixed_port: bool,
     url: String,
     token: String,
     proxy: String,
