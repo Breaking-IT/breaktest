@@ -132,8 +132,9 @@ fn selected_rows(rows: &Value, series: &Option<bt_results::Series>) -> bool {
 }
 
 type Link = mpsc::Sender<Packet>;
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 struct Addresses {
+    traffic: Option<Arc<transport::Traffic>>,
     local: Option<std::net::IpAddr>,
     peer: Option<std::net::IpAddr>,
 }

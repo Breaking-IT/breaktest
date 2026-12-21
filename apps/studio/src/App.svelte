@@ -16,7 +16,8 @@
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
-  import { compactLiveTicks, dashboardRequests, LiveScatter } from "./lib/live-chart";
+  import GeneratorDelivery from "./lib/GeneratorDelivery.svelte";
+  import { standaloneMetricClock, compactLiveTicks, dashboardRequests, LiveScatter } from "./lib/live-chart";
   import { rawSamples, type RawSamples } from "./lib/raw-samples";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type ImportUpdate, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
@@ -200,8 +201,7 @@
   let metricClock = $state.raw<{engineSeconds:number; zeroAt:number} | null>(null);
   const metricStartMs = $derived(runStartMs + (metricClock?.engineSeconds ?? 0)*1000);
   function observeMetric(engineSeconds:number) {
-    // Packet delivery must never rebase the viewport clock.
-    metricClock ??= {engineSeconds, zeroAt:performance.now()};
+    metricClock = standaloneMetricClock(metricClock, engineSeconds, performance.now());
     return Math.max(0,engineSeconds-metricClock.engineSeconds);
   }
   function addTick(event:Tick) {
@@ -3647,6 +3647,7 @@
             <RunStartup session={generators} step={generators.startup} name={runTitle.trim()||selectedRunTest} {stop} stopping={generators.stopping}/>
           {:else}
             <div class="distributed-summary">
+              <GeneratorDelivery items={generators.live} />
               <strong>{generators.paused?"Schedule paused · Active users continue working":generators.stage}</strong>
               {#if generators.notice}<span role="status">{generators.notice}</span>{/if}
               {#if generators.error}<span role="alert">{generators.error}</span>{/if}

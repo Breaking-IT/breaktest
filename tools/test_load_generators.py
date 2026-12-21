@@ -1,6 +1,8 @@
 """Loopback integration tests. Run after building bt. Set BT_TEST_BIN to override."""
 
+import base64
 import contextlib
+import errno
 import http.server
 import json
 import os
@@ -57,7 +59,11 @@ class Tunnel(socketserver.StreamRequestHandler):
             self.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n")
             while not self.server.drop.is_set():
                 for source in select.select([self.connection, peer], [], [], 0.05)[0]:
-                    data = source.recv(65536)
+                    throttle = getattr(self.server, "rate", 0) if source is self.connection else 0
+                    data = source.recv(2048 if throttle else 65536)
+                    if throttle:
+                        self.server.transferred += len(data)
+                        time.sleep(len(data) / throttle)
                     if not data:
                         return
                     (peer if source is self.connection else self.connection).sendall(
@@ -189,6 +195,19 @@ export default flow({name:"Step"},async(vu)=>{await vu.get("/");await vu.sleep("
             ],
         )
         return self.wait("running")
+
+    def test_script_errors_do_not_remove_workers(self):
+        step = self.root / "step.ts"
+        step.write_text(step.read_text().replace('await vu.sleep("100ms")', 'throw new Error("fixture")'))
+        self.listen("A")
+        self.start("smoke", ["local", "A"])
+        result = self.wait("finished")["summary"]
+        self.assertEqual(result["status"], "failed")
+        self.assertGreater(result["scriptErrors"], 0)
+        self.assertFalse(result["degraded"])
+        for worker in result["generators"]:
+            self.assertFalse(worker["lost"])
+            self.assertGreater(worker["scriptErrors"], 0)
 
     def test_both_directions_and_barriers(self):
         self.listen("A")
@@ -411,10 +430,20 @@ export default flow({name:"Browser"},async(vu)=>{const page=await vu.page();awai
                                        values["host_user_cpu_percent"] + values["host_system_cpu_percent"])
                 self.assertTrue(0 <= values["host_cpu_percent"] <= 100)
                 live.add(event["item"]["id"])
+        sample = self.wait("progress", lambda e: e["item"]["id"] == "A"
+                           and e["item"].get("delivery") and e["item"].get("wsRxBps"))["item"]
+        self.assertGreater(sample["wsTxBps"], 0)
+        self.assertGreater(sample["delivery"]["limitBytes"], 0)
+        self.assertGreaterEqual(sample["delivery"]["queuedBytes"], 0)
         summary = self.wait("finished")["summary"]
         dashboard = json.loads(subprocess.check_output(
             [BT, "results", "dashboard", summary["id"], self.root]
         ))
+        for worker in summary["generators"]:
+            delivery = worker["delivery"]
+            self.assertEqual(delivery["outstanding"], 0)
+            self.assertEqual(delivery["retries"], 0)
+            self.assertGreater(delivery["ackMs"], 0)
         saved = {k for t in dashboard["ticks"] for k in t["resources"]}
         for generator in live:
             for field in ("generator_rss_bytes", "generator_cpu_percent",
@@ -648,6 +677,29 @@ export default flow({name:"Cleanup"},async(vu)=>{
         self.assertEqual(self.wait("finished")["summary"]["status"], "stopped")
 
     @unittest.skipUnless(shutil.which("openssl"), "requires openssl")
+    def test_slow_package_keeps_one_connection(self):
+        # Poorly compressible script data makes transfer exceed both the
+        # heartbeat deadline and the old eight-second send timeout.
+        step = self.root / "step.ts"
+        blob = base64.b64encode(os.urandom(210000)).decode()
+        step.write_text(step.read_text().replace(
+            "await vu.get", f'const blob="{blob}"; if (blob.length > 1) await vu.get'
+        ))
+        proxy = self.server(socketserver.ThreadingTCPServer, Tunnel)
+        proxy.drop = threading.Event()
+        proxy.target = address()
+        proxy.tunnels = proxy.transferred = 0
+        proxy.rate = 40 * 1024
+        self.process("load-generator", "--id", "A", "--listen", proxy.target, "--token", "token")
+        self.send("connect", label="A", url="ws://" + proxy.target, token="token",
+                  proxy=f"http://u:p@127.0.0.1:{proxy.server_address[1]}")
+        self.wait("generators", lambda e: "A" in e["items"])
+        self.start("smoke", ["A"])
+        result = self.wait("finished", timeout=60)["summary"]
+        self.assertEqual(result["status"], "finished")
+        self.assertGreater(proxy.transferred, 8 * proxy.rate)
+        self.assertEqual(proxy.tunnels, 1)
+
     def test_tls_proxy_reconnect(self):
         cert, key = (str(self.root / f) for f in ("server.pem", "key.pem"))
         subprocess.run(
@@ -710,6 +762,7 @@ export default flow({name:"Cleanup"},async(vu)=>{
         self.assertEqual(self.wait("rawPoints")["rows"][0]["name"], row["name"])
         summary = self.wait("finished")["summary"]
         self.assertEqual(summary["totals"]["requests"]["count"], 140)
+        self.assertGreaterEqual(summary["generators"][0]["reconnects"], 1)
         self.assertGreaterEqual(proxy.tunnels, 3)
 
     def test_reject_own_controller_address(self):
@@ -731,6 +784,9 @@ export default flow({name:"Cleanup"},async(vu)=>{
                     sock.bind(("127.0.0.1", port))
                     sock.listen()
                 except OSError as exc:
+                    # An existing listener already provides the required conflict.
+                    if port < 7359 and exc.errno == errno.EADDRINUSE:
+                        continue
                     self.skipTest(
                         f"Port {port} unavailable for the fallback fixture: {exc}"
                     )

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { liveSegment, liveViewport } from "../src/lib/live-chart.ts";
+import { standaloneMetricClock, liveSegment, liveViewport } from "../src/lib/live-chart.ts";
 
 test("the newest segment advances every frame between one-second reports", () => {
   const times = [0, 1, 2];
@@ -39,4 +39,11 @@ test("the startup viewport accelerates smoothly without an abrupt gear change", 
   const speeds = edges.slice(1).map((edge, i) => (edge - edges[i]) * 60);
   assert.ok(speeds.every((v, i) => v > 0 && (!i || Math.abs(v - speeds[i-1]) < 0.02)));
   assert.ok(edges.every((edge, i) => edge >= i / 60 - 0.9 - 1e-9));
+});
+
+test("standalone ticks catch up after a delayed first batch without rewinding", () => {
+  const first = standaloneMetricClock(null, 4, 5000);
+  const caughtUp = standaloneMetricClock(first, 6, 5010);
+  assert.deepEqual(caughtUp, { engineSeconds: 4, zeroAt: 3010 });
+  assert.equal(standaloneMetricClock(caughtUp, 7, 6500), caughtUp);
 });

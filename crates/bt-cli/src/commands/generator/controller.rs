@@ -1,13 +1,34 @@
 //! One coordinator owns the run, including the barrier for all participating
 //! workers. Commands and results are scoped to a reservation, not the socket.
 use super::*;
+use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use std::{cell::RefCell, collections::VecDeque, path::Path};
 const MAX_PENDING: usize = 64;
 
-type Writes = tokio::task::JoinSet<(String, usize, Value)>;
+type Writes = FuturesUnordered<BoxFuture<'static, (String, usize, Value, bool)>>;
+
+// Keep the reservation outside the blocking task so a panic or cancellation
+// still settles the correct lane and cannot unwind the controller.
+async fn ingest_reply(
+    id: String,
+    lane: usize,
+    request: Value,
+    task: tokio::task::JoinHandle<std::result::Result<Value, String>>,
+) -> (String, usize, Value, bool) {
+    let mut ack = json!({"type":"ack","id":request});
+    let result = task.await;
+    let failed = result.is_err();
+    match result {
+        Ok(Ok(reply)) => ack["reply"] = reply,
+        Ok(Err(message)) => ack["error"] = json!(message),
+        // A 5xx would cause the writer to keep retrying the panicked task.
+        Err(_) => ack["error"] = json!("422 Controller ingest task failed"),
+    }
+    (id, lane, ack, failed)
+}
 struct WriteLane {
     token: String,
-    writing: bool,
+    writing: Option<Value>,
     last_ack: Option<Value>,
 }
 struct Source {
@@ -47,10 +68,18 @@ fn emit(v: Value) {
 fn report(e: impl std::fmt::Display) {
     emit(json!({"type":"error","message":e.to_string()}))
 }
+async fn bridge(mut rx: mpsc::Receiver<Packet>, bus: Bus) {
+    while let Some(packet) = rx.recv().await {
+        if bus.send(Event::Message(0, packet)).await.is_err() {
+            break;
+        }
+    }
+}
+
 fn local(bus: Bus) {
     let (b, rx) = mpsc::channel(32);
-    let (to_worker, mut commands) = mpsc::channel(8);
-    let (to_controller, mut responses) = mpsc::channel(8);
+    let (to_worker, commands) = mpsc::channel(8);
+    let (to_controller, responses) = mpsc::channel(8);
     let b2 = b.clone();
     tokio::spawn(async move {
         let info = agent::describe(LOCAL, "Local");
@@ -77,18 +106,17 @@ fn local(bus: Bus) {
                 Addresses::default(),
             ))
             .await;
-        loop {
-            tokio::select! {
-                Some(p) = commands.recv() => if b.send(Event::Message(0,p)).await.is_err(){break},
-                Some(p) = responses.recv() => if bus.send(Event::Message(0,p)).await.is_err(){break},
-                else => break
-            }
+        // A full command queue must never prevent draining worker output.
+        tokio::select! {
+            _ = bridge(commands, b.clone()) => {},
+            _ = bridge(responses, bus) => {},
         }
         let _ = b.send(Event::Exit).await;
     });
 }
 #[derive(Default)]
 struct Registry {
+    traffic: HashMap<u64, (Arc<transport::Traffic>, Instant)>,
     // Key by socket, not generator. Reattachment replays the current
     // reservation and outstanding writes on a fresh socket.
     pending: RefCell<HashMap<u64, VecDeque<Packet>>>,
@@ -155,6 +183,7 @@ impl Registry {
     fn offline(&mut self, n: u64) -> Option<String> {
         self.pending.get_mut().remove(&n);
         self.links.remove(&n);
+        self.traffic.remove(&n);
         let id = self.sockets.iter().find(|(_, s)| **s == n)?.0.clone();
         self.sockets.remove(&id);
         self.info.remove(&id);
@@ -249,6 +278,7 @@ impl Run {
                 info["location"] = json!(a.target.location)
             }
             info["weight"] = json!(a.target.weight);
+            info["reconnects"] = json!(0);
             let claim = secret();
             let mut p = a.packet;
             let count = writer_lanes(&info);
@@ -264,7 +294,7 @@ impl Run {
                         .take(count)
                         .map(|token| WriteLane {
                             token,
-                            writing: false,
+                            writing: None,
                             last_ack: None,
                         })
                         .collect(),
@@ -388,6 +418,7 @@ impl Run {
         }
         if p.kind() == "attached" {
             s.lost = None;
+            s.info["reconnects"] = json!(s.info["reconnects"].as_u64().unwrap_or(0) + 1);
             s.scatter_pending = self.selected_series.is_some();
             emit(json!({"type":"recovered","generator":id}));
             return;
@@ -441,27 +472,43 @@ impl Run {
                 }
                 // Keep one write in flight per lane, including across reconnects.
                 // Database decoding and ingestion must not block other sources or controls.
-                if lane.writing {
+                if let Some(active) = &mut lane.writing {
+                    // Older workers can issue a fresh pipe ID on timeout.
+                    // Identical producer route and sequence still denote the
+                    // same outstanding operation; answer its latest attempt.
+                    if active["path"] == p.meta["path"] && active["headers"] == p.meta["headers"] {
+                        active["id"] = p.meta["id"].clone();
+                    } else {
+                        self.send(
+                            reg,
+                            id,
+                            json!({"type":"ack","id":p.meta["id"],"error":"429 Writer lane busy"}),
+                        );
+                    }
                     return;
                 }
-                lane.writing = true;
+                lane.writing = Some(p.meta.clone());
                 let endpoint = self.endpoint.clone();
                 let run = self.db.id().to_owned();
                 let token = lane.token.clone();
-                let id = id.to_owned();
-                writes.spawn_blocking(move || {
-                    let mut ack = json!({"type":"ack","id":p.meta["id"]});
-                    match Self::ingest(endpoint.as_ref(), &run, &token, &p) {
-                        Ok(reply) => ack["reply"] = reply,
-                        Err(e) => ack["error"] = json!(e),
-                    }
-                    (id, lane_id, ack)
+                let request = p.meta["id"].clone();
+                let task = tokio::task::spawn_blocking(move || {
+                    Self::ingest(endpoint.as_ref(), &run, &token, &p)
                 });
+                writes.push(Box::pin(ingest_reply(
+                    id.to_owned(),
+                    lane_id,
+                    request,
+                    task,
+                )));
             }
             "statistics" => {
                 s.stats = serde_json::from_slice(&p.data).ok();
             }
-            "tick" | "counters" => {
+            "tick" | "counters" | "delivery" => {
+                if p.meta["delivery"].is_object() {
+                    s.info["delivery"] = p.meta["delivery"].clone();
+                }
                 for key in [
                     "requests",
                     "errors",
@@ -681,7 +728,7 @@ impl Run {
                 ("interrupted", json!(sum("interrupted"))),
                 ("droppedArrivals", json!(sum("droppedArrivals"))),
             ],
-            failed: self.failed,
+            failed: self.failed || sum("scriptErrors") > 0,
             thresholds_failed: false,
             delivered: Ok(()),
         };
@@ -871,14 +918,37 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
     let mut timer = tokio::time::interval(Duration::from_millis(200));
     loop {
         let event = tokio::select! {
-            _ = timer.tick() => None,
+            _ = timer.tick() => {
+                // Sample even when idle so the first rate of a new run does
+                // not include minutes of waiting for a test.
+                for (id,n) in &reg.sockets {
+                    if let Some((traffic,at))=reg.traffic.get_mut(n)
+                        && at.elapsed()>=Duration::from_secs(1) {
+                        let (rx,tx)=traffic.sample(at.elapsed().as_secs_f64());
+                        *at=Instant::now();
+                        if let Some(s)=run.as_mut().and_then(|r| r.workers.get_mut(id))
+                            && !s.finished {
+                            s.info["wsRxBps"]=json!(rx);
+                            s.info["wsTxBps"]=json!(tx);
+                        }
+                    }
+                }
+                None
+            },
             ev = rx.recv() => ev,
-            done = writes.join_next(), if !writes.is_empty() => {
-                let (id, lane_id, ack) = done.unwrap()?;
+            Some((id, lane_id, mut ack, failed)) = writes.next(), if !writes.is_empty() => {
                 if let Some(r) = run.as_mut() {
                     let source = r.workers.get_mut(&id).unwrap();
                     let lane = &mut source.lanes[lane_id];
-                    lane.writing = false;
+                    if let Some(mut request) = lane.writing.take() {
+                        ack["id"] = request["id"].take();
+                    }
+                    if failed {
+                        source.failure = Some("Controller ingest task failed".to_owned());
+                        source.removed = true;
+                        r.failed = true;
+                        report(format!("{id}: controller ingest task failed on lane {lane_id}"));
+                    }
                     lane.last_ack = Some(ack.clone());
                     if source.lost.is_none() && !source.finished {
                         r.send(&reg, &id, ack);
@@ -910,6 +980,9 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
                 }
             }
             Some(Event::Online(n, tx, label, addresses)) => {
+                if let Some(t) = addresses.traffic {
+                    reg.traffic.insert(n, (t, Instant::now()));
+                }
                 reg.links.insert(n, (tx, label, addresses.peer));
             }
             Some(Event::Offline(n)) => disconnected(&mut reg, &mut run, n),
@@ -967,6 +1040,20 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn panic_settles_only_the_failing_ingest_lane() {
+        let task = tokio::task::spawn_blocking(|| panic!("fixture"));
+        let (id, lane, ack, failed) = ingest_reply("a".into(), 2, json!(42), task).await;
+        assert!(failed);
+        assert_eq!((id.as_str(), lane), ("a", 2));
+        assert_eq!(ack["id"], 42);
+        assert!(ack["error"].as_str().unwrap().starts_with("422"));
+        let task = tokio::task::spawn_blocking(|| Ok(json!(true)));
+        let (_, _, ack, failed) = ingest_reply("b".into(), 0, json!(8), task).await;
+        assert!(!failed);
+        assert_eq!(ack["reply"], true);
+    }
 
     #[test]
     fn stalled_socket_cannot_leak_commands_to_its_replacement() {

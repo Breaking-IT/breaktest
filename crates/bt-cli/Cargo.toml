@@ -12,6 +12,7 @@ name = "bt"
 path = "src/main.rs"
 
 [dependencies]
+subtle = "2.6"
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "io-util", "process", "net", "macros", "sync", "signal"] }
 tokio-rustls.workspace = true
 rustls.workspace = true

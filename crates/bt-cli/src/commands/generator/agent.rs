@@ -151,7 +151,7 @@ fn worker_packet(line: &str, run: &str) -> Result<Option<Packet>> {
             meta = json!({"type":"tick","users":meta["users"],"requests":meta["requests"],"errors":meta["errors"],"seconds":meta["seconds"]});
             data
         }
-        Some("controlled" | "counters" | "waiting" | "rawPoints") => Vec::new(),
+        Some("controlled" | "delivery" | "counters" | "waiting" | "rawPoints") => Vec::new(),
         _ => return Ok(None),
     };
     meta["run"] = json!(run);
@@ -222,9 +222,15 @@ async fn worker(
     let mut writer = child.stdin.take().unwrap();
     let mut lines = BufReader::with_capacity(64 * 1024, child.stdout.take().unwrap()).lines();
     let mut failure = None;
+    let mut completed = false;
+    // Keep draining commands if the supervisor is waiting to forward one.
+    let mut pending = None;
     loop {
         tokio::select! {
-            line = lines.next_line() => {
+            slot = bus.reserve(), if pending.is_some() => {
+                slot?.send(Event::Worker(run.clone(),pending.take().unwrap()));
+            }
+            line = lines.next_line(), if pending.is_none() => {
                 let Some(line) = line? else {break};
                 if let Some(mut packet)=worker_packet(&line,&run)?{
                     if packet.kind()=="db" {
@@ -234,9 +240,10 @@ async fn worker(
                         lines.get_mut().read_exact(&mut data).await?;
                         packet.data=data.into();
                     } else if packet.kind()=="counters" {
+                        completed=true;
                         failure=packet.meta["failure"].take().as_str().map(str::to_owned);
                     }
-                    bus.send(Event::Worker(run.clone(),packet)).await?;
+                    pending=Some(packet);
                 }else{eprintln!("{line}")}
             }
             command = input.recv() => {
@@ -252,6 +259,9 @@ async fn worker(
     temp.close()?;
     if let Some(message) = failure {
         return Err(message.into());
+    }
+    if !completed && status.success() {
+        return Err("Worker exited without final counters".into());
     }
     if !status.success() {
         return Err(format!("Worker exited with {status}").into());
@@ -352,7 +362,9 @@ pub(super) async fn supervise(
                 let Some(j) = active.as_mut().filter(|j| j.run == run && j.claim == claim) else {
                     continue;
                 };
-                if p.kind() == "reattach" && j.lost.is_some() {
+                // Authentication plus the reservation claim proves ownership.
+                // A new connection can win the race with Offline(old).
+                if p.kind() == "reattach" && (j.lost.is_some() || j.owner != n) {
                     j.owner = n;
                     j.lost = None;
                     let _ = tx.send(json!({"type":"attached","run":run}).into()).await;
@@ -374,7 +386,9 @@ pub(super) async fn supervise(
                     }
                     "ack" => {
                         if let Some(id) = p.meta["id"].as_u64()
-                            && let Some(sent) = j.pending.remove(&id)
+                            && let Some((&lane, _)) =
+                                j.pending.iter().find(|(_, sent)| sent.meta["id"] == id)
+                            && let Some(sent) = j.pending.remove(&lane)
                         {
                             let mut ack = p.meta;
                             ack["lane"] = sent.meta["lane"].clone();
@@ -419,12 +433,21 @@ pub(super) async fn supervise(
                             }
                             continue;
                         }
+                        "delivery" => {
+                            if let Some(tx) = links.get(&j.owner)
+                                && tx.capacity() > 1
+                            {
+                                let _ = tx.try_send(p);
+                            }
+                            continue;
+                        }
                         "statistics" => j.stats = Some(p.clone()),
                         "counters" => j.counters = Some(p.clone()),
                         "db" => {
-                            if let Some(id) = p.meta["id"].as_u64() {
-                                j.pending.insert(id, p.clone());
-                            }
+                            // Each writer lane issues one request at a time. Never
+                            // replay an abandoned attempt after a timeout.
+                            let lane = p.meta["lane"].as_u64().unwrap_or(0);
+                            j.pending.insert(lane, p.clone());
                         }
                         "waiting" => j.waiting = Some(p.clone()),
                         "done" => j.finished = Some(p.clone()),
@@ -442,4 +465,68 @@ pub(super) async fn supervise(
         job.close().await;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn takeover_before_offline_replays_only_latest_batch_per_lane() {
+    let (bus, rx) = mpsc::channel(32);
+    let task = tokio::spawn(supervise(json!({"type":"hello","id":"a"}), bus.clone(), rx));
+    let (old, _old_rx) = mpsc::channel(16);
+    let (new, mut new_rx) = mpsc::channel(16);
+    let claim = secret();
+    bus.send(Event::Online(1, old, String::new(), Addresses::default()))
+        .await
+        .unwrap();
+    // An empty package finishes immediately but retains its reservation
+    // until release. Inject two attempts and a stale acknowledgment.
+    bus.send(Event::Message(
+        1,
+        json!({"type":"prepare","run":"r","claim":claim}).into(),
+    ))
+    .await
+    .unwrap();
+    for id in [1, 2] {
+        bus.send(Event::Worker(
+            "r".into(),
+            json!({"type":"db","lane":0,"id":id}).into(),
+        ))
+        .await
+        .unwrap();
+    }
+    bus.send(Event::Message(
+        1,
+        json!({"type":"ack","run":"r","claim":claim,"id":1}).into(),
+    ))
+    .await
+    .unwrap();
+    bus.send(Event::Online(2, new, String::new(), Addresses::default()))
+        .await
+        .unwrap();
+    bus.send(Event::Message(
+        2,
+        json!({"type":"reattach","run":"r","claim":claim}).into(),
+    ))
+    .await
+    .unwrap();
+    bus.send(Event::Offline(1)).await.unwrap();
+    bus.send(Event::Worker("r".into(), json!({"type":"tick"}).into()))
+        .await
+        .unwrap();
+    bus.send(Event::Exit).await.unwrap();
+    task.await.unwrap().unwrap();
+    let mut replies = Vec::new();
+    while let Some(p) = new_rx.recv().await {
+        if p.kind() != "done" {
+            replies.push((p.kind().to_owned(), p.meta["id"].as_u64()));
+        }
+    }
+    assert_eq!(
+        replies,
+        vec![
+            ("hello".into(), None),
+            ("attached".into(), None),
+            ("db".into(), Some(2)),
+            ("tick".into(), None)
+        ]
+    );
 }

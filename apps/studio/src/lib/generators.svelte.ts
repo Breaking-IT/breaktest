@@ -22,6 +22,16 @@ export type Generator = {
   connection?: string;
   listenAddress?: string;
   busy?: boolean;
+  reconnects?: number;
+  wsRxBps?: number;
+  wsTxBps?: number;
+  delivery?: {
+    queuedBytes: number;
+    limitBytes: number;
+    outstanding: number;
+    retries: number;
+    ackMs: number | null;
+  };
   requests?: number;
   errors?: number;
   users?: number;

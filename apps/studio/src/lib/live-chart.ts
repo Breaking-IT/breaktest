@@ -645,3 +645,15 @@ export class LiveScatter {
     return this.shown;
   }
 }
+
+// Standalone ticks may arrive together after startup. Catch up to engine
+// time without ever moving the viewport back on delayed measurements.
+export function standaloneMetricClock(
+  clock: { engineSeconds: number; zeroAt: number } | null,
+  engineSeconds: number,
+  now: number,
+) {
+  const origin = clock?.engineSeconds ?? engineSeconds;
+  const zeroAt = now - Math.max(0, engineSeconds - origin) * 1000;
+  return !clock || zeroAt < clock.zeroAt ? { engineSeconds: origin, zeroAt } : clock;
+}

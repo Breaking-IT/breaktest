@@ -1,6 +1,6 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use hyper::{Request, Response};
 use rustls::{
     ClientConfig, ServerConfig,
@@ -10,8 +10,9 @@ use rustls::{
 use std::{
     io,
     net::SocketAddr,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -23,12 +24,15 @@ use yawc::{Frame, OpCode, Options, WebSocket};
 static NEXT: AtomicU64 = AtomicU64::new(1);
 // Keep each write bounded so a slow connection can still process heartbeats
 // while transferring a large package. Only one partial message per direction.
-const CHUNK: usize = 512 * 1024;
+const CHUNK: usize = 64 * 1024;
+// Protocol 1 peers originally required exactly 512 KiB per non-final fragment.
+// Advertise the smaller size in the first header in each direction.
+const LEGACY_CHUNK: usize = 512 * 1024;
 fn options() -> Options {
     Options::default()
         .with_low_latency_compression()
         .with_compression_threshold(256)
-        .with_limits(CHUNK + 131072, CHUNK + 131072)
+        .with_limits(LEGACY_CHUNK + 65536, LEGACY_CHUNK + 65536)
 }
 
 struct Transfer {
@@ -36,13 +40,14 @@ struct Transfer {
     offset: usize,
 }
 impl Transfer {
-    fn next(&mut self) -> Result<Frame> {
+    fn next(&mut self, chunk: usize) -> Result<Frame> {
         let total = self.packet.data.len();
         if total > MAX_PACKAGE {
             return Err("Message exceeds 128 MiB".into());
         }
         let mut data = if self.offset == 0 {
             self.packet.meta["bytes"] = json!(total);
+            self.packet.meta["chunkBytes"] = json!(CHUNK);
             serde_json::to_vec(&self.packet.meta)?
         } else {
             Vec::new()
@@ -51,7 +56,7 @@ impl Transfer {
             return Err("Oversized message header".into());
         }
         data.push(b'\n');
-        let end = total.min(self.offset + CHUNK);
+        let end = total.min(self.offset + chunk);
         data.extend_from_slice(&self.packet.data[self.offset..end]);
         self.offset = end;
         Ok(Frame::binary(data))
@@ -60,6 +65,7 @@ impl Transfer {
 
 #[derive(Default)]
 struct Assembly {
+    small_chunks: bool,
     header: Option<Value>,
     data: Vec<u8>,
 }
@@ -78,6 +84,7 @@ impl Assembly {
             if self.header.is_some() || !meta["type"].is_string() {
                 return Err("Invalid message header".into());
             }
+            self.small_chunks |= meta["chunkBytes"] == CHUNK;
             self.header = Some(meta);
         }
         let total = self
@@ -87,7 +94,7 @@ impl Assembly {
             .ok_or("Missing length")?;
         let body = &data[n + 1..];
         if total > MAX_PACKAGE as u64
-            || body.len() > CHUNK
+            || body.len() > LEGACY_CHUNK
             || self.data.len() + body.len() > total as usize
         {
             return Err("Invalid payload length".into());
@@ -99,7 +106,7 @@ impl Assembly {
                 data: std::mem::take(&mut self.data).into(),
             }));
         }
-        if body.len() != CHUNK {
+        if body.len() != CHUNK && body.len() != LEGACY_CHUNK {
             return Err("Incomplete fragment".into());
         }
         Ok(None)
@@ -107,7 +114,7 @@ impl Assembly {
 }
 
 async fn pump<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
-    mut ws: WebSocket<S>,
+    ws: WebSocket<S>,
     bus: Bus,
     label: String,
     addresses: Addresses,
@@ -115,23 +122,35 @@ async fn pump<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (send, mut rx) = mpsc::channel(8);
     bus.send(Event::Online(id, send, label, addresses)).await?;
-    let result: Result<()> = async {
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
-        let mut last = Instant::now();
+    // Read heartbeats even when TCP has buffered several chunks and a
+    // flush takes longer than the peer liveness interval. A full event
+    // bus only suspends reads, never the independent outbound direction.
+    let (mut sink, mut stream) = ws.split();
+    let small = AtomicBool::new(false);
+    let read = async {
         let mut incoming = Assembly::default();
+        while let Some(frame) = timeout(Duration::from_secs(7), stream.next()).await? {
+            if frame.opcode() == OpCode::Close {
+                break;
+            }
+            if frame.opcode() == OpCode::Binary {
+                let packet = incoming.accept(frame.payload())?;
+                small.store(incoming.small_chunks, Ordering::Relaxed);
+                if let Some(packet) = packet {
+                    bus.send(Event::Message(id, packet)).await?;
+                }
+            }
+        }
+        Ok(())
+    };
+    let write = async {
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut outgoing: Option<Transfer> = None;
         loop {
             let out = tokio::select! {
-                frame = ws.next_frame() => {
-                    let frame = frame?;
-                    last = Instant::now();
-                    if frame.opcode() == OpCode::Close { break }
-                    if frame.opcode() == OpCode::Binary
-                        && let Some(p) = incoming.accept(frame.payload())? {
-                        bus.send(Event::Message(id,p)).await?;
-                    }
-                    continue;
-                }
+                biased;
+                _ = heartbeat.tick() => Frame::binary(b"{\"type\":\"beat\"}\n".to_vec()),
                 next = rx.recv(), if outgoing.is_none() => {
                     let Some(packet) = next else {break};
                     outgoing=Some(Transfer{ packet,offset:0 });
@@ -139,20 +158,21 @@ async fn pump<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 }
                 () = std::future::ready(()), if outgoing.is_some() => {
                     let part=outgoing.as_mut().unwrap();
-                    let frame=part.next()?;
+                    let frame=part.next(if small.load(Ordering::Relaxed) {CHUNK} else {LEGACY_CHUNK})?;
                     if part.offset == part.packet.data.len() { outgoing=None; }
                     frame
                 }
-                _ = heartbeat.tick() => {
-                    if last.elapsed() > Duration::from_secs(7) { break }
-                    Frame::binary(b"{\"type\":\"beat\"}\n".to_vec())
-                }
             };
-            timeout(Duration::from_secs(8), ws.send(out)).await??;
+            // Incoming traffic must still prove liveness every seven seconds.
+            // Bound even a one-way stall where the peer keeps sending beats.
+            timeout(GRACE, sink.send(out)).await??;
         }
         Ok(())
-    }
-    .await;
+    };
+    let result: Result<()> = tokio::select! {
+        result = read => result,
+        result = write => result,
+    };
     let _ = bus.send(Event::Offline(id)).await;
     result
 }
@@ -201,11 +221,69 @@ impl ServerCertVerifier for Untrusted {
             .supported_schemes()
     }
 }
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
+use tokio::io::ReadBuf;
+// Between WebSocket framing and TLS, so these are compressed bytes in
+// each direction, excluding TCP/TLS overhead and traffic to the test target.
+#[derive(Default)]
+pub(super) struct Traffic {
+    rx: AtomicU64,
+    tx: AtomicU64,
+}
+impl Traffic {
+    pub(super) fn sample(&self, seconds: f64) -> (f64, f64) {
+        (
+            self.rx.swap(0, Ordering::Relaxed) as f64 / seconds,
+            self.tx.swap(0, Ordering::Relaxed) as f64 / seconds,
+        )
+    }
+}
+struct Metered {
+    io: Box<dyn Io>,
+    traffic: Arc<Traffic>,
+}
+impl AsyncRead for Metered {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.io).poll_read(cx, buf);
+        self.traffic
+            .rx
+            .fetch_add((buf.filled().len() - before) as u64, Ordering::Relaxed);
+        result
+    }
+}
+impl AsyncWrite for Metered {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.io).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = result {
+            self.traffic.tx.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        result
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 fn addresses(stream: &TcpStream, proxy: bool) -> Addresses {
     // A CONNECT proxy is never the generator. Use its reported IP instead.
     Addresses {
+        traffic: Some(Arc::default()),
         local: stream.local_addr().ok().map(|a| a.ip().to_canonical()),
         peer: if proxy {
             None
@@ -287,6 +365,10 @@ async fn dial(n: &Network) -> Result<(WebSocket<Box<dyn Io>>, Addresses)> {
                 .await?,
         );
     }
+    io = Box::new(Metered {
+        io,
+        traffic: addrs.traffic.clone().unwrap(),
+    });
     let mut request = Request::builder();
     if !n.token.is_empty() {
         request = request.header("Authorization", format!("Bearer {}", n.token))
@@ -414,15 +496,20 @@ pub(super) async fn listen(
                     } else {
                         Box::new(stream)
                     };
+                    let io = Metered {
+                        io,
+                        traffic: addrs.traffic.clone().unwrap(),
+                    };
                     let service = hyper::service::service_fn(
                         move |mut req: Request<hyper::body::Incoming>| {
+                            let addrs = addrs.clone();
                             let bus = bus.clone();
                             let label = label.clone();
                             let allowed = !req.headers().contains_key("origin")
                                 && expected.as_ref().is_none_or(|auth| {
-                                    req.headers()
-                                        .get("authorization")
-                                        .is_some_and(|v| v == auth)
+                                    req.headers().get("authorization").is_some_and(|v| {
+                                        bool::from(v.as_bytes().ct_eq(auth.as_bytes()))
+                                    })
                                 });
                             async move {
                                 let reject = |code| {
@@ -465,6 +552,49 @@ pub(super) async fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn full_bus_does_not_block_outbound_frames() {
+        let (bus, mut events) = mpsc::channel(1);
+        let mut network = Network {
+            url: "127.0.0.1:0".into(),
+            ..Default::default()
+        };
+        let (listener, addr) = listen(network.clone(), bus.clone(), "test".into(), GENERATOR_PORT)
+            .await
+            .unwrap();
+        network.url = format!("ws://{addr}");
+        let (mut client, _) = dial(&network).await.unwrap();
+        let Some(Event::Online(_, link, _, _)) = events.recv().await else {
+            panic!()
+        };
+        bus.send(Event::Exit).await.unwrap();
+        client
+            .send(Frame::binary(
+                br#"{"type":"tick","bytes":0}
+"#
+                .to_vec(),
+            ))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        timeout(Duration::from_secs(2), async {
+            for _ in 0..16 {
+                link.send(json!({"type":"ack"}).into()).await.unwrap();
+            }
+            let mut reader = Assembly::default();
+            while reader
+                .accept(client.next_frame().await.unwrap().payload())
+                .unwrap()
+                .is_none()
+            {}
+        })
+        .await
+        .expect("outbound link stalled behind the full bus");
+        assert!(matches!(events.recv().await, Some(Event::Exit)));
+        assert!(matches!(events.recv().await,Some(Event::Message(_,p)) if p.kind()=="tick"));
+        listener.abort();
+    }
+
     #[test]
     fn reassemble_with_heartbeat() {
         let mut reader = Assembly::default();
@@ -478,16 +608,28 @@ mod tests {
         };
         assert!(
             reader
-                .accept(transfer.next().unwrap().payload())
+                .accept(transfer.next(CHUNK).unwrap().payload())
                 .unwrap()
                 .is_none()
         );
         assert!(reader.accept(b"{\"type\":\"beat\"}\n").unwrap().is_none());
         let packet = reader
-            .accept(transfer.next().unwrap().payload())
+            .accept(transfer.next(CHUNK).unwrap().payload())
             .unwrap()
             .unwrap();
         assert_eq!(&*packet.data, &data);
+        assert!(reader.small_chunks);
+        // Old peers omit the negotiation field and use full-size fragments.
+        let mut old = Assembly::default();
+        let mut frame =
+            format!("{{\"type\":\"prepare\",\"bytes\":{}}}\n", LEGACY_CHUNK + 1).into_bytes();
+        frame.resize(frame.len() + LEGACY_CHUNK, 0);
+        assert!(old.accept(&frame).unwrap().is_none());
+        assert!(!old.small_chunks);
+        assert_eq!(
+            old.accept(b"\nx").unwrap().unwrap().data.len(),
+            LEGACY_CHUNK + 1
+        );
         assert!(
             reader
                 .accept(b"{\"type\":\"prepare\",\"bytes\":999999999}\n")

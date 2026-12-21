@@ -1052,9 +1052,15 @@ fn execute(
     options.network = target.network;
     options.filmstrip = target.filmstrip;
     options.pause = (target.control || registration.is_some()).then(|| switch.pause.clone());
+    let mut delivery = None;
     if let Some(mut config) = writer {
         if distributed {
-            super::generator::worker::configure(&mut config, &mut options, switch.clone(), scatter);
+            delivery = Some(super::generator::worker::configure(
+                &mut config,
+                &mut options,
+                switch.clone(),
+                scatter,
+            ));
         }
         options = options.sink(std::sync::Arc::new(bt_writer_db::Sink::new(config)));
     }
@@ -1175,7 +1181,7 @@ fn execute(
                     .or(summary.failure.as_ref());
                 println!(
                     "{}",
-                    serde_json::json!({"type":"counters","failure":failure,"requests":summary.requests(),"errors":summary.errors(),"peak":summary.max_users,"scriptErrors":summary.script_errors,"droppedArrivals":summary.dropped_arrivals,"interrupted":summary.interrupted})
+                    serde_json::json!({"type":"counters","delivery":delivery.as_ref().map(|d| d.snapshot()),"failure":failure,"requests":summary.requests(),"errors":summary.errors(),"peak":summary.max_users,"scriptErrors":summary.script_errors,"droppedArrivals":summary.dropped_arrivals,"interrupted":summary.interrupted})
                 );
             } else if events {
                 println!("{}", summary.to_json());
@@ -1190,7 +1196,7 @@ fn execute(
                 // A validation fails on a failed sample, but not on a failed request of a
                 // browser: a browser flow fails only by what it throws (a script error).
                 || (validate && summary.errors() > summary.browser_errors)
-                || summary.script_errors > 0
+                || (!distributed && summary.script_errors > 0)
                 || summary.failure.is_some()
                 || unwritten
             {

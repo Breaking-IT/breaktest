@@ -196,6 +196,24 @@ Studio also reads the controller database every 500 ms while the chart is open
 for earlier samples and generators running older builds. Network delay and
 backpressure can slow or skip live previews without changing stored results.
 
+During a distributed run, open **Delivery** beside the current stage to
+compare generators. Studio highlights queues at 80% of the configured byte
+limit. The queue includes buffered and in-flight data. Pending batches count
+writer lanes waiting for a batch reply. Last ack measures elapsed time from
+the first send of that batch until the reply, including timeouts. Retries
+count repeated database requests. Reconnects count successful reattachments
+during this run.
+
+WebSocket rates measure compressed traffic at the controller, including
+framing and control messages but excluding TCP and TLS overhead. Local workers
+use an internal channel and have no WebSocket rates. These readings are
+separate from traffic to the system under test. Live snapshots are best
+effort, about once per second. The run summary retains the last readings.
+
+A script error counts toward the failed test outcome. A worker that finishes
+and reports script errors still contributes its results and remains present
+in the report. An interrupted or missing worker can make the run incomplete.
+
 The dialing side reconnects automatically. A generator using `--connect`
 retries indefinitely, even when started before the controller. Connection
 attempts time out after three seconds. The retry delay doubles from 250 ms
@@ -206,7 +224,12 @@ It keeps running unless paused. New workers negotiate native database
 batches and up to four independent writer lanes per generator, with one
 unacknowledged request per lane. Older peers default to one lane. The
 controller acknowledges writes independently and avoids replaying committed
-batches when reconnecting. All lanes share a bounded in-memory queue. Each generator uses the same queue limit as
+batches when reconnecting. An acknowledgment timeout keeps the same request
+ID for that batch. Only the latest outstanding request per lane is replayed.
+Updated peers use 64 KiB fragments for transfers and allow heartbeats between
+fragments. Older peers retain 512 KiB fragments.
+
+All lanes share a bounded in-memory queue. Each generator uses the same queue limit as
 a standalone run (1 GiB by default, allocated on demand). Set `BT_DB_QUEUE_MB`
 on the generator before starting it to change the limit. Use an optimized
 `bt` build on the controller and generators for high-throughput tests.

@@ -23,6 +23,12 @@ const COPY_HEADER: [u8; 19] = *b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 
 /// In-process access to the same producer routes used by HTTP writers.
 pub trait LocalEndpoint: std::fmt::Debug + Send + Sync {
+    /// Optional queue gauge for a forwarding endpoint. Charged bytes include
+    /// buffered and in-flight data until the store acknowledges it.
+    fn queued_bytes(&self) -> Option<Arc<AtomicUsize>> {
+        None
+    }
+    fn retrying(&self) {}
     /// A forwarding endpoint can carry encoded native batches over post()
     /// when the far end advertises native_v1 in its hello reply.
     fn forwards_native(&self) -> bool {
@@ -824,6 +830,11 @@ impl Lane {
                     headers.insert("x-watermark-us".into(), watermark.to_string());
                 }
             }
+            if attempt > 0
+                && let Some(local) = &self.config.local
+            {
+                local.retrying();
+            }
             let response = self.request(path, body, headers, typed);
             match response {
                 // A connection lost while reading the acknowledgement is ambiguous too.
@@ -1068,7 +1079,7 @@ struct State {
     /// Byte budget of the queue; the only bound on it, so a send never blocks a worker.
     limit: usize,
     stop: Arc<AtomicBool>,
-    queued: AtomicUsize,
+    queued: Arc<AtomicUsize>,
     failure: Mutex<Option<String>>,
     report_shutdown: bool,
     shutdown_progress: Mutex<Option<u64>>,
@@ -1081,7 +1092,7 @@ impl State {
             report_shutdown,
             limit,
             stop,
-            queued: AtomicUsize::new(0),
+            queued: Arc::default(),
             failure: Mutex::new(None),
             shutdown_progress: Mutex::new(None),
         }
@@ -1251,11 +1262,19 @@ impl Writer {
         negotiate: bool,
         historical_end: Option<SystemTime>,
     ) -> Result<Writer, String> {
-        let state = Arc::new(State::new(
+        let mut state = State::new(
             stop,
             config.queue_bytes,
             config.local.is_none() || std::env::var_os("BT_DEBUG_DB_SHUTDOWN").is_some(),
-        ));
+        );
+        if let Some(counter) = config
+            .local
+            .as_ref()
+            .and_then(|endpoint| endpoint.queued_bytes())
+        {
+            state.queued = counter;
+        }
+        let state = Arc::new(state);
         let fixed = if negotiate {
             native::fixed_width()?
         } else {
