@@ -219,6 +219,14 @@ fn apply_run_options(value: &Value, t: &mut LoadTest, request: &Value) -> Result
         if !load["duration"].is_null() {
             t.duration = serde_json::from_value(load["duration"].clone())?
         }
+        let overrides = bt_engine::Overrides {
+            users: serde_json::from_value(load["users"].clone())?,
+            ramp_up: serde_json::from_value::<Option<bt_plan::duration::Dur>>(
+                load["ramp"].clone(),
+            )?
+            .map(|d| d.0),
+            ..Default::default()
+        };
         let mut closed = false;
         let mut open = false;
         for w in &mut t.flows {
@@ -240,22 +248,8 @@ fn apply_run_options(value: &Value, t: &mut LoadTest, request: &Value) -> Result
                 }
             } else {
                 closed = true;
-                if !load["users"].is_null() || !load["ramp"].is_null() {
-                    let peak = w.stages.iter().filter_map(|s| s.users).max().unwrap_or(1);
-                    let users = load["users"].as_u64().unwrap_or(peak as u64).max(1) as u32;
-                    let ramp = if load["ramp"].is_null() {
-                        w.stages
-                            .first()
-                            .filter(|_| w.stages.len() == 1)
-                            .and_then(|s| s.ramp)
-                    } else {
-                        Some(serde_json::from_value(load["ramp"].clone())?)
-                    };
-                    w.stages = vec![bt_plan::model::Stage {
-                        users: Some(users),
-                        ramp,
-                        ..Default::default()
-                    }];
+                if let Some(stage) = overrides.closed_stage(&w.stages) {
+                    w.stages = vec![stage];
                 }
             }
         }
@@ -267,6 +261,22 @@ fn apply_run_options(value: &Value, t: &mut LoadTest, request: &Value) -> Result
         }
         if !open && !load["rate"].is_null() {
             return Err("--rate requires an open workload".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_capabilities(id: &str, peer: &Value, request: &Value) -> Result<()> {
+    for (field, capability) in [
+        ("params", "runtimeParameters"),
+        ("workerOptions", "workerOptions"),
+    ] {
+        if request[field]
+            .as_object()
+            .is_some_and(|values| !values.is_empty())
+            && peer["capabilities"][capability] != true
+        {
+            return Err(format!("Generator {id} lacks {capability} support. Upgrade its bt binary before running this test.").into());
         }
     }
     Ok(())
@@ -307,7 +317,11 @@ pub(super) fn build(
             if explicit.is_some_and(|v| !v.iter().any(|a| a == &target.id)) {
                 continue;
             }
-            if browser && peers[&target.id]["browser"] != true {
+            let peer = &peers[&target.id];
+            let has_browser = peer["capabilities"]["browser"]
+                .as_bool()
+                .unwrap_or(peer["browser"] == true);
+            if browser && !has_browser {
                 if explicit.is_some() {
                     return Err(format!("{} needs browser support for {id}", target.id).into());
                 }
@@ -415,6 +429,10 @@ pub(super) fn build(
         stages.push(key);
     }
     let active: Vec<_> = (0..parts.len()).filter(|&j| !maps[j].is_empty()).collect();
+    for &j in &active {
+        let id = &targets[j].id;
+        check_capabilities(id, &peers[id], request)?;
+    }
     let profiles: bt_plan::model::Map<bt_plan::model::Profile> =
         serde_json::from_value(value["profiles"].clone()).unwrap_or_default();
     let default = profiles
@@ -526,17 +544,27 @@ pub(super) fn build(
             });
         }
         value["tests"][name] = serde_json::to_value(&parts[j])?;
-        let bytes = archive::write(
+        let mut bytes = archive::write(
             &p.manifest.entry,
             &serde_json::to_vec(&value)?,
             &files[j],
             bt_plan::VERSION,
         )?;
+        // The WebSocket metadata header is limited to 64 KiB. Transfer
+        // runtime parameters in the chunked payload alongside the archive.
+        let archive_len = bytes.len();
+        if request["params"].as_object().is_some_and(|p| !p.is_empty()) {
+            serde_json::to_writer(&mut bytes, &request["params"])?;
+        }
         if bytes.len() > MAX_PACKAGE {
             return Err("Generator package exceeds 128 MiB".into());
         }
         let packet = Packet {
-            meta: json!({"type":"prepare","test":name,"workerOptions":request["workerOptions"],"lifecycleOnly":lifecycle,"statistics":!t.thresholds.is_empty(),"sha":archive::sha256(&bytes)}),
+            meta: json!({
+                "type":"prepare", "test":name, "workerOptions":request["workerOptions"],
+                "paramBytes":bytes.len()-archive_len, "lifecycleOnly":lifecycle,
+                "statistics":!t.thresholds.is_empty(), "sha":archive::sha256(&bytes)
+            }),
             data: bytes.into(),
         };
         assignments.push(Assignment {
@@ -566,6 +594,22 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capabilities_are_required_only_for_requested_features() {
+        let legacy = json!({"version":bt_plan::VERSION});
+        let compatible = json!({"version":"older","capabilities":{"workerOptions":true,"runtimeParameters":true}});
+        assert!(
+            check_capabilities("A", &legacy, &json!({"workerOptions": {}, "params": {}})).is_ok()
+        );
+        for request in [
+            json!({"workerOptions":{"verify-tls":true}}),
+            json!({"params":{"region":"us"}}),
+        ] {
+            assert!(check_capabilities("A", &legacy, &request).is_err());
+            assert!(check_capabilities("A", &compatible, &request).is_ok());
+        }
+    }
+
     #[test]
     fn exact_totals() {
         assert_eq!(shares(100, &[1.5, 0.5]), [75, 25]);

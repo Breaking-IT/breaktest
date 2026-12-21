@@ -210,6 +210,157 @@ class DistributedCli(Harness):
             {"local": 6, "A": 6, "B": 6},
         )
 
+    def test_cli_runtime_parameters(self):
+        config = self.root / "breaktest.config.ts"
+        config.write_text(
+            config.read_text().replace(
+                "default:true,http:",
+                'default:true,variables:{region:"${param(region,eu)}",item:"${param(item,default)}"},http:',
+            )
+        )
+        step = self.root / "step.ts"
+        step.write_text(
+            step.read_text().replace(
+                'vu.get("/")', 'vu.get("/"+vu.vars.region+"/"+vu.vars.item)'
+            )
+        )
+        params = self.root / "inputs.json"
+        params.write_text(
+            json.dumps({"region": "eu", "item": "items", "padding": "x" * 70000})
+        )
+        a = address()
+        self.process(
+            "load-generator", "--id", "A", "--listen", a, BT_LOAD_GENERATOR_TOKEN="test"
+        )
+        result = self.cli(
+            "--lg",
+            "local," + a,
+            "--param-file",
+            params,
+            "--param",
+            "region=us",
+            "--lg-timeout",
+            "8s",
+            BT_LOAD_GENERATOR_TOKEN="test",
+        )
+        summary = self.finished(result)
+        self.assertEqual(
+            {g["id"]: g["requests"] for g in summary["generators"]},
+            {"local": 6, "A": 6},
+        )
+        self.assertEqual(self.http.calls, ["/us/items"] * 12)
+
+    def test_cli_listener_busy(self):
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", 7357))
+                sock.listen()
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+            for flag in ["--lg-listen", "--lg-listen=127.0.0.1:7357"]:
+                result = self.cli(
+                    flag, "--lg-timeout", "3s", BT_CONTROLLER_TOKEN="test"
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("7357 is busy", result.stderr)
+                self.assertNotIn("Timed out", result.stderr)
+
+    def test_cli_rejects_self_connection(self):
+        addr = address()
+        result = self.cli(
+            "--lg-listen=" + addr,
+            "--lg",
+            addr,
+            "--lg-timeout",
+            "4s",
+            BT_CONTROLLER_TOKEN="test",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("belongs to the controller", result.stderr)
+        self.assertNotIn("Timed out", result.stderr)
+
+    def test_cli_cancel_while_waiting(self):
+        proc = self.process(
+            "run",
+            self.root,
+            "--test",
+            "smoke",
+            "--lg-listen=" + address(),
+            "--lg-timeout",
+            "4s",
+            "--control",
+            "--events",
+            BT_CONTROLLER_TOKEN="test",
+            stderr=subprocess.PIPE,
+        )
+        out, err = proc.communicate("pause\nresume\nstop\n", timeout=8)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("Cancelled while waiting", err)
+        self.assertFalse(
+            any(
+                json.loads(line)["type"] in ("startup", "running", "finished")
+                for line in out.splitlines()
+            )
+        )
+        self.assertFalse(self.http.calls)
+
+    def test_cli_duplicate_hello_while_waiting(self):
+        addr = address()
+        proc = self.process(
+            "run",
+            self.root,
+            "--test",
+            "smoke",
+            "--lg-listen=" + addr,
+            "--lg-wait",
+            "2",
+            "--lg-timeout",
+            "12s",
+            "--events",
+            BT_CONTROLLER_TOKEN="test",
+        )
+        events = queue.Queue()
+
+        def receive():
+            for line in proc.stdout:
+                events.put(json.loads(line))
+
+        threading.Thread(target=receive, daemon=True).start()
+
+        def wait(kind):
+            deadline = time.monotonic() + 15
+            while True:
+                e = events.get(timeout=max(0, deadline - time.monotonic()))
+                if e["type"] == kind:
+                    return e
+
+        wait("configured")
+
+        def dial(name):
+            return self.process(
+                "load-generator",
+                "--id",
+                name,
+                "--connect",
+                addr,
+                BT_LOAD_GENERATOR_TOKEN="test",
+            )
+
+        dial("A")
+        while "A" not in wait("generators")["items"]:
+            pass
+        duplicate = dial("A")
+        self.assertIn("Duplicate generator ID", wait("error")["message"])
+        duplicate.terminate()
+        self.assertFalse(self.http.calls)
+        dial("B")
+        summary = wait("finished")["summary"]
+        self.assertEqual(proc.wait(timeout=5), 0)
+        self.assertEqual(
+            {g["id"]: g["requests"] for g in summary["generators"]}, {"A": 6, "B": 6}
+        )
+
     def test_cli_config_and_credentials(self):
         addr = address()
         self.process(

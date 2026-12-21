@@ -90,6 +90,7 @@ pub struct Args {
 #[derive(Clone, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Network {
+    fixed_port: bool,
     url: String,
     token: String,
     proxy: String,

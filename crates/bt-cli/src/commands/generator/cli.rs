@@ -141,7 +141,6 @@ struct Setup {
     commands: Vec<Value>,
     selected: Vec<Selection>,
     incoming: usize,
-    studio_listener: Option<std::net::SocketAddr>,
     start: Value,
 }
 impl Fleet {
@@ -320,7 +319,7 @@ impl Fleet {
             commands.insert(
                 0,
                 json!({
-                    "type":"listen", "label":"incoming", "url":address, "token":token,
+                    "type":"listen", "fixedPort":true, "label":"incoming", "url":address, "token":token,
                     "cert":self.lg_cert.clone().unwrap_or_else(||setting("cert")),
                     "key":self.lg_key.clone().unwrap_or_else(||setting("key"))
                 }),
@@ -335,27 +334,11 @@ impl Fleet {
             commands,
             selected,
             incoming,
-            // Studio exports the actual bound socket. Existing reverse workers
-            // will continue dialing it even if our fallback port is free.
-            studio_listener: self
-                .lg_listen
-                .as_deref()
-                .filter(|_| self.lg_studio)
-                .and_then(|addr| addr.parse().ok()),
             start,
         })
     }
 }
 impl Setup {
-    fn check_listener(&self, bound: &str) -> Result<()> {
-        if let Some(expected) = self.studio_listener
-            && bound != expected.to_string()
-        {
-            return Err(format!("Studio listener {expected} is busy. Close Studio or free that port before retrying.").into());
-        }
-        Ok(())
-    }
-
     // Match by controller connection, not a generator's self-reported name.
     fn ready(&mut self, items: &Value) -> Result<bool> {
         let peers = items.as_object().ok_or("Missing generator registry")?;
@@ -540,6 +523,14 @@ async fn drive(
     let mut input = child.stdin.take().unwrap();
     // Read concurrently while configuring a large fleet, since both pipes are bounded.
     let commands = std::mem::take(&mut setup.commands);
+    // A short CLI deadline can expire before the first dial attempt fails.
+    let legacy_labels: Vec<String> = commands
+        .iter()
+        .filter(|cmd| {
+            cmd["type"] == "connect" && cmd["url"].as_str().is_some_and(transport::legacy_port)
+        })
+        .filter_map(|cmd| cmd["label"].as_str().map(String::from))
+        .collect();
     let configure = tokio::spawn(async move {
         for command in commands {
             send(&mut input, &command).await?;
@@ -566,7 +557,6 @@ async fn drive(
     let deadline = tokio::time::sleep(wait);
     tokio::pin!(deadline);
     let mut started = false;
-    let mut running = false;
     let mut peers = json!({});
     if !quiet && !events {
         eprintln!("Waiting for generators (timeout {wait:?})…");
@@ -582,28 +572,39 @@ async fn drive(
                 send(pipe.as_mut().unwrap(), &json!({"type":"stop"})).await?;
                 signal.set(interrupt());
             }
-            Some(action) = actions.recv(), if started => {
-                send(pipe.as_mut().unwrap(), &json!({"type":action})).await?;
+            Some(action) = actions.recv() => {
+                if started {
+                    send(pipe.as_mut().unwrap(), &json!({"type":action})).await?;
+                } else if action == "stop" {
+                    return Err("Cancelled while waiting for load generators".into());
+                }
             }
             _ = &mut deadline, if !started => {
-                return Err(format!("Timed out waiting for the selected load generators after {wait:?}").into());
+                let missing_legacy = legacy_labels.iter().any(|label| {
+                    !peers.as_object().is_some_and(|items| items.values().any(|peer| peer["connection"] == *label))
+                });
+                let mut message = format!("Timed out waiting for the selected load generators after {wait:?}.");
+                if missing_legacy {
+                    message.push(' ');
+                    message.push_str(transport::PORT_HINT);
+                }
+                return Err(message.into());
             }
             result = &mut configure, if pipe.is_none() => pipe = Some(result??),
             line = lines.next_line() => {
                 let line = line?.ok_or("Distributed controller exited unexpectedly")?;
                 let event: Value = serde_json::from_str(&line)?;
-                display(&event, quiet, events);
+                let command_failed = matches!(event["type"].as_str(), Some("error" | "connectionError"))
+                    && matches!(event["command"].as_str(), Some("listen" | "connect" | "start"));
+                if events || !command_failed {
+                    display(&event, quiet, events);
+                }
                 match event["type"].as_str().unwrap_or_default() {
-                    "configured" if event["label"] == "incoming" => {
-                        if let Some(bound) = event["listenAddress"].as_str() {
-                            setup.check_listener(bound)?;
-                        }
-                    }
                     "generators" if !started => peers = event["items"].clone(),
-                    "error" if !running => {
+                    // A rejected hello is a peer problem, not a failed CLI command.
+                    _ if command_failed => {
                         return Err(event["message"].as_str().unwrap_or("Controller error").to_owned().into());
                     }
-                    "running" => running = true,
                     "finished" => {
                         drop(pipe);
                         // Drain the stream before waiting, even for large registries.
@@ -621,6 +622,26 @@ async fn drive(
             && let Some(input) = pipe.as_mut()
             && setup.ready(&peers)?
         {
+            // An action may have arrived in the same poll as the last hello.
+            // Discard pre-start pause/resume and give cancellation priority.
+            while let Ok(action) = actions.try_recv() {
+                if action == "stop" {
+                    return Err("Cancelled while waiting for load generators".into());
+                }
+            }
+            if !events {
+                for target in setup.start["targets"].as_array().unwrap() {
+                    let id = target["id"].as_str().unwrap();
+                    if let Some(version) = peers[id]["version"].as_str()
+                        && version != bt_plan::VERSION
+                    {
+                        eprintln!(
+                            "Warning: generator {id} runs bt {version}, controller runs bt {}",
+                            bt_plan::VERSION
+                        );
+                    }
+                }
+            }
             send(input, &setup.start).await?;
             started = true;
         }
@@ -630,27 +651,6 @@ async fn drive(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn studio_listener_requires_the_exported_address() {
-        let setup = Setup {
-            commands: vec![],
-            selected: vec![],
-            incoming: 1,
-            start: json!({}),
-            studio_listener: Some("127.0.0.1:7357".parse().unwrap()),
-        };
-        assert!(setup.check_listener("127.0.0.1:7357").is_ok());
-        assert!(setup.check_listener("127.0.0.1:7358").is_err());
-        assert!(
-            Setup {
-                studio_listener: None,
-                ..setup
-            }
-            .check_listener("127.0.0.1:7358")
-            .is_ok()
-        );
-    }
-
     #[test]
     fn listener_does_not_consume_the_project() {
         #[derive(clap::Parser)]
@@ -690,7 +690,6 @@ mod tests {
                         ..Default::default()
                     },
                 }],
-                studio_listener: None,
                 incoming: usize::from(label == "incoming"),
                 start: json!({"assign": {}}),
             };

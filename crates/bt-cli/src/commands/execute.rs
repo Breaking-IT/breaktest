@@ -126,14 +126,11 @@ impl Run {
             return Err("Distributed runs do not support --csv, --data-file, --secret, --secret-file, --browser-endpoint, --viewport, --network or --headed".into());
         }
         let params = parameters::configuration(target.param_file.as_deref(), &target.parameters)?;
-        if !params.is_empty() && bt_plan::archive::is_archive(&project) {
-            return Err("Repack the archive to change configuration parameters".into());
-        }
         store.outputs.prepare(None)?;
         let root = store
             .results_dir
             .unwrap_or_else(|| bt_results::directory(&project));
-        let request = serde_json::json!({
+        let mut request = serde_json::json!({
             "type":"start","path":project,"test":test,"name":store.run_name,"description":store.description,"resultsDir":root,
             "params":params,"profile":target.profile,
             "load":{"duration":load.duration.map(bt_plan::duration::Dur),"users":load.users,"ramp":load.ramp_up.map(bt_plan::duration::Dur),"rate":load.rate,"workload":load.workload},
@@ -142,6 +139,15 @@ impl Run {
                 "db-error-details":store.error_details,"db-response-bodies":store.response_bodies,
                 "db-queue-mb":(store.queue_mb!=1024).then_some(store.queue_mb)}
         });
+        // A run using just the defaults stays compatible with older generators.
+        if let Some(options) = request["workerOptions"].as_object_mut() {
+            options.retain(|key, v| match key.as_str() {
+                "users-per-browser" => v != 50,
+                "db-error-details" => v != true,
+                "db-response-bodies" | "verify-tls" => v == true,
+                _ => !v.is_null(),
+            });
+        }
         let result = fleet.run(
             request,
             quiet,

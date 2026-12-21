@@ -209,6 +209,7 @@ impl Registry {
         for field in [
             "id",
             "version",
+            "capabilities",
             "protocol",
             "writerLanes",
             "archive",
@@ -599,6 +600,9 @@ impl Run {
         // Retry a full control queue with only the latest selection, including
         // unsubscribe. Disconnected workers resubscribe after reattachment.
         for (id, s) in &mut self.workers {
+            if s.scatter_pending && s.info["capabilities"]["liveScatter"] == false {
+                s.scatter_pending = false;
+            }
             if s.scatter_pending && !s.finished && s.lost.is_none() {
                 let command = json!({"type":"scatter","run":self.db.id(),"claim":s.claim,"series":self.selected_series});
                 s.scatter_pending = reg.send(id, command.into()).is_err();
@@ -877,7 +881,7 @@ async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -
                         })
                     {
                         emit(
-                            json!({"type":"connectionError","label":label,"message":"This address belongs to the controller. Enter the generator’s listening address instead."}),
+                            json!({"type":"connectionError","command":"connect","label":label,"message":"This address belongs to the controller. Enter the generator’s listening address instead."}),
                         );
                         return Ok(());
                     }
@@ -962,7 +966,8 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
         };
         match event {
             Some(Event::Input(v)) => {
-                let context = matches!(v["type"].as_str(), Some("inspect" | "preview"))
+                let command = v["type"].clone();
+                let context = matches!(command.as_str(), Some("inspect" | "preview"))
                     .then(|| (v["path"].clone(), v["test"].clone()));
                 if let Err(e) = input(v, &mut reg, &mut run, &bus).await {
                     if let Some((path, test)) = context {
@@ -970,7 +975,7 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
                             json!({"type":"error","message":e.to_string(),"path":path,"test":test}),
                         );
                     } else {
-                        report(e)
+                        emit(json!({"type":"error","command":command,"message":e.to_string()}))
                     }
                 }
             }
