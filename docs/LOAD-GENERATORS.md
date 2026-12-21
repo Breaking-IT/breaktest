@@ -148,7 +148,7 @@ in source control.
   chosen hosts before starting their generator. Automatic assignment skips
   HTTP-only machines for those flows. Check version, operating system, CPU
   capacity, memory and browser availability in the management dialog.
-- Each packaged CSV has independent **Split** and **Shuffle** choices. With
+- Each packaged CSV defaults to **Split** on and **Shuffle** off. Studio keeps saved choices for each file. With
   both off, each consumer receives an exact copy. Shuffle runs once before
   weighted partitioning. Split assigns each data row to one consumer and keeps
   headers. Files referenced through profiles use the union of their consumers.

@@ -74,7 +74,7 @@
 </script>
 
 <div class="editor">
-  <h2>{adding ? "Add load generator" : id ?? "Edit connection"}</h2>
+  {#if !adding}<h2>{id ?? "Edit connection"}</h2>{/if}
   {#if info}
     <p>{info.ip && info.ip !== id ? info.ip+" · " : ""}{info.os} · bt {info.version} · {info.cpu} CPUs{info.memory ? " · "+(info.memory/1073741824).toFixed(1)+" GiB" : ""}</p>
   {/if}
@@ -87,7 +87,7 @@
   {/if}
 
   {#if draft}
-    <h3>Connection</h3>
+    {#if !adding}<h3>Connection</h3>{/if}
     {#if adding}
       <label>IPs or hostnames
         <textarea bind:this={address} rows="3" placeholder={"192.0.2.10\n192.0.2.11:7359\n192.0.2.16/30"} value={host} oninput={e=>changeHost(e.currentTarget)} spellcheck="false"></textarea>

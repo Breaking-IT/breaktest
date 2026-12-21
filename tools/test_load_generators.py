@@ -320,6 +320,22 @@ export default flow({name:"Browser"},async(vu)=>{const page=await vu.page();awai
         result = self.wait("finished")["summary"]
         self.assertEqual(result["totals"]["requests"]["count"], 8)
 
+    def test_inspect_and_preview_use_unsaved_studio_buffers(self):
+        config = self.root / "breaktest.config.ts"
+        original = config.read_text()
+        draft = original.replace("smoke:{", '"All flows":{')
+        args = dict(path=str(config), test="All flows", buffers={
+            str(config): draft,
+            str(self.root / "step.ts"): (self.root / "step.ts").read_text().replace('"Step"', '"Draft"'),
+        })
+        self.send("inspect", **args)
+        self.assertEqual(self.wait("plan")["flows"][0]["name"], "Draft")
+        self.send("preview", **args, targets=[dict(id="local", weight=1)])
+        self.assertEqual(self.wait("preview")["rows"][0]["load"], "4 users")
+        self.assertEqual(config.read_text(), original)
+        self.send("inspect", path=str(config), test="All flows")
+        self.assertIn("was not found", self.wait("error")["message"])
+
     def test_preview_and_offline_selection(self):
         self.listen("A")
         args = dict(

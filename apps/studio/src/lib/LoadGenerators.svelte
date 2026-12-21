@@ -14,7 +14,7 @@
  let reveal=$state(false);
  let editShared=$state(false);
  let page=$state<"test"|"connections"|"cloud">("test");
- let editor=$state<{id?:string; endpoint?:Endpoint; adding:boolean; direct:boolean}>();
+ let editor=$state<{id?:string; endpoint?:Endpoint; adding:boolean; direct:boolean; cloud?:boolean}>();
  const liveByLabel=$derived(new Map(Object.values(s.peers).map(g=>[g.connection,g])));
  const knownByLabel=$derived(new Map(Object.values(s.known).map(g=>[g.connection,g])));
  const labels=$derived(new Set(s.settings.outgoing.map(e=>e.label)));
@@ -173,10 +173,23 @@
  </p>{/if}
  {#if s.result}<p>{s.result.name} · {s.result.status} · {s.result.totals?.requests.count??0} requests <button type="button" onclick={showResults}>View results</button></p>{/if}
 </section>
-<dialog class:compact={!editor&&page==="connections"} class:wide={!editor} bind:this={dialog} aria-label={editor?.adding?"Add load generator":editor?.id?"Configure "+editor.id:"Load generators"} onclose={()=>editor=undefined} onkeydown={e=>{if(e.key==="Enter" && e.target instanceof HTMLInputElement)e.preventDefault()}}>
+<dialog class:compact={!editor&&page==="connections"} class:wide={!editor || editor.cloud} bind:this={dialog} aria-label={editor?.adding?"Add load generator":editor?.id?"Configure "+editor.id:"Load generators"} onclose={()=>editor=undefined} onkeydown={e=>{if(e.key==="Enter" && e.target instanceof HTMLInputElement)e.preventDefault()}}>
  {#if editor}
-   <GeneratorEditor session={s} id={editor.id} endpoint={editor.endpoint} adding={editor.adding}
-     cancel={()=>finishEditor(false)} done={()=>finishEditor(true)}/>
+   {#if editor.adding}
+     <div class="top">
+       <h2>Add load generator</h2>
+       <button type="button" onclick={()=>dialog.close()}>Close</button>
+     </div>
+     <div class="tabs">
+       <button type="button" aria-pressed={!editor.cloud} onclick={()=>{if(editor)editor.cloud=false}}>Connect by IP or hostname</button>
+       <button type="button" aria-pressed={!!editor.cloud} onclick={()=>{if(editor)editor.cloud=true}}>{@render cloudIcon()} Cloud</button>
+     </div>
+   {/if}
+   {#if editor.cloud}<CloudGeneratorPreview/>{/if}
+   <div hidden={editor.cloud}>
+     <GeneratorEditor session={s} id={editor.id} endpoint={editor.endpoint} adding={editor.adding}
+       cancel={()=>finishEditor(false)} done={()=>finishEditor(true)}/>
+   </div>
  {:else}
  <div class="top">
    <h2>Load generators</h2>

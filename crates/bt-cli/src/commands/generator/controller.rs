@@ -725,10 +725,7 @@ async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -
                 json!({"type":"state","action":match run{None=>"idle",Some(r) if r.paused=>"pause",Some(r) if r.stopped=>"stop",_=>"resume"}}),
             )
         }
-        "inspect" => emit(plan::inspect(
-            Path::new(v["path"].as_str().ok_or("Missing path")?),
-            v["test"].as_str().ok_or("Missing test")?,
-        )?),
+        "inspect" => emit(plan::inspect(&v)?),
         "scatter" => {
             let Some(r) = run.as_mut().filter(|r| v["run"] == r.db.id()) else {
                 return Ok(());

@@ -32,6 +32,14 @@ pub fn pack(
     path: &Path,
     options: &bt_plan::pack::Options,
 ) -> Result<bt_plan::pack::Packed, bt_plan::pack::Refused> {
+    pack_with_buffers(path, options, bt_plan::Buffers::new())
+}
+
+pub fn pack_with_buffers(
+    path: &Path,
+    options: &bt_plan::pack::Options,
+    buffers: bt_plan::Buffers,
+) -> Result<bt_plan::pack::Packed, bt_plan::pack::Refused> {
     if bt_plan::archive::is_archive(path) {
         return Err(bt_plan::pack::Refused {
             errors: vec![format!("{} is already an archive", path.display())],
@@ -58,7 +66,7 @@ pub fn pack(
         {
             return Err("reserved parameter prefix; secrets are supplied when the archive runs (--secret or --secret-file), never packed".into());
         }
-        let project = bt_plan::typescript::prepare(path).map_err(|errors| {
+        let project = bt_plan::typescript::prepare_buffers(path, buffers).map_err(|errors| {
             errors
                 .iter()
                 .map(ToString::to_string)

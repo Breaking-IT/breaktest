@@ -1072,7 +1072,7 @@
       copyStatus = "Command selected. Press the copy shortcut to copy it.";
     }
   }
-  const generators = new GeneratorSession();
+  const generators = new GeneratorSession(currentBuffers);
 
   async function refreshAssignments() {
     // A missing flow may have been restored outside Studio. Refresh the

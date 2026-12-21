@@ -89,6 +89,8 @@ type ControllerEvent = {
 };
 const command = (message: object) => invoke("generator_command", { message });
 export class GeneratorSession {
+  constructor(private readonly currentBuffers: () => Record<string, string>) {}
+
   settings = $state<Settings>({
     outgoing: [],
     shared: "",
@@ -287,7 +289,7 @@ export class GeneratorSession {
             this.files = e.files;
             this.inspected = true;
             for (const f of e.files)
-              this.options.csv[f] ??= { split: false, shuffle: false };
+              this.options.csv[f] ??= { split: true, shuffle: false };
             break;
           case "startup":
             this.startup = e.step;
@@ -434,7 +436,7 @@ export class GeneratorSession {
     this.preview = [];
     this.error = "";
     await this.send({ type: "status" });
-    await this.send({ type: "inspect", path: this.path, test: this.test });
+    await this.send({ type: "inspect", path: this.path, test: this.test, buffers: this.currentBuffers() });
   }
   async saveSettings() {
     try {
@@ -548,6 +550,7 @@ export class GeneratorSession {
     this.save();
     await this.send({
       type: preview ? "preview" : "start",
+      ...(preview ? { buffers: this.currentBuffers() } : {}),
       path: this.path,
       test: this.test,
       name,

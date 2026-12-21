@@ -24,19 +24,31 @@ pub(super) struct Plan {
     pub scenario: Value,
     pub preview: Vec<Value>,
 }
-fn package(path: &Path) -> Result<Archive> {
+fn package(path: &Path, request: &Value) -> Result<Archive> {
     if archive::is_archive(path) {
         return Ok(Archive::open(path)?);
     }
     let temp = tempfile::tempdir()?;
     let output = temp.path().join("test.btz");
-    crate::project::pack(
+    // Inspection and allocation previews use Studio's unsaved source files.
+    // A real start always packages the project saved by Studio.
+    let buffers = if matches!(request["type"].as_str(), Some("inspect" | "preview")) {
+        request
+            .get("buffers")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()?
+            .unwrap_or_default()
+    } else {
+        bt_plan::Buffers::new()
+    };
+    crate::project::pack_with_buffers(
         path,
         &bt_plan::pack::Options {
             engine: bt_plan::VERSION.into(),
             output: Some(output.clone()),
             ..Default::default()
         },
+        buffers,
     )
     .map_err(|e| e.errors.join("\n"))?;
     Ok(Archive::open(&output)?)
@@ -46,12 +58,20 @@ fn selected(p: &Archive, name: &str) -> Result<(Value, LoadTest)> {
         return Err("Repack with data files included".into());
     }
     let v: Value = serde_json::from_slice(p.get(&p.manifest.entry).ok_or("Missing plan")?)?;
-    let test = serde_json::from_value(v["tests"][name].clone())
+    let entry = v["tests"]
+        .get(name)
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| {
+            format!("Test “{name}” was not found. Check the selected test and refresh assignments.")
+        })?;
+    let test = serde_json::from_value(entry.clone())
         .map_err(|e| format!("Cannot load test {name}: {e}"))?;
     Ok((v, test))
 }
-pub(super) fn inspect(path: &Path, test: &str) -> Result<Value> {
-    let p = package(path)?;
+pub(super) fn inspect(request: &Value) -> Result<Value> {
+    let path = Path::new(request["path"].as_str().ok_or("Missing path")?);
+    let test = request["test"].as_str().ok_or("Missing test")?;
+    let p = package(path, request)?;
     let (v, t) = selected(&p, test)?;
     let describe = |key: String, id: &str, label: Option<&str>| {
         let flow = &v["flows"][id];
@@ -86,13 +106,17 @@ fn shares(total: usize, weights: &[f64]) -> Vec<usize> {
     }
     out
 }
+fn split_csv(options: &Value) -> bool {
+    options["split"].as_bool().unwrap_or(true)
+}
+
 fn csv_parts(
     data: &[u8],
     options: &Value,
     weights: &[f64],
     format: Option<&bt_plan::model::Csv>,
 ) -> Result<Vec<Vec<u8>>> {
-    let split = options["split"] == true;
+    let split = split_csv(options);
     let shuffle = options["shuffle"] == true;
     if !split && !shuffle {
         return Ok(vec![data.to_owned(); weights.len()]);
@@ -180,7 +204,7 @@ pub(super) fn build(
     let path = Path::new(request["path"].as_str().ok_or("Missing project")?);
     let name = request["test"].as_str().ok_or("Missing test")?;
     phase("scripts");
-    let p = package(path)?;
+    let p = package(path, request)?;
     let (mut value, t) = selected(&p, name)?;
     let targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
     let mut ids = HashSet::new();
@@ -324,12 +348,13 @@ pub(super) fn build(
     let test_profile = t.profile.as_deref().or(default);
     phase("data");
     let mut files = vec![BTreeMap::new(); parts.len()];
+    let copy = json!({"split":false});
     for file in p.files() {
         let data = p.get(file).unwrap();
         let options = if file.to_ascii_lowercase().ends_with(".csv") {
             &request["csv"][file]
         } else {
-            &Value::Null
+            &copy
         };
         let configured = profiles
             .iter()
@@ -361,7 +386,7 @@ pub(super) fn build(
             })
             .collect();
         if file.to_ascii_lowercase().ends_with(".csv") {
-            preview.push(json!({"label":file,"id":consumers.iter().map(|&j|targets[j].id.as_str()).collect::<Vec<_>>().join(", "),"load":if options["split"]==true{"split"}else{"copy"}}));
+            preview.push(json!({"label":file,"id":consumers.iter().map(|&j|targets[j].id.as_str()).collect::<Vec<_>>().join(", "),"load":if split_csv(options){"split"}else{"copy"}}));
         }
         let shares: Vec<_> = consumers.iter().map(|&j| targets[j].weight).collect();
         if !consumers.is_empty() {
@@ -377,7 +402,7 @@ pub(super) fn build(
         for &j in &active {
             if !files[j].contains_key(file) {
                 // The archive checker still resolves unused profiles. Avoid duplicating split data.
-                let bytes = if options["split"] == true {
+                let bytes = if split_csv(options) {
                     csv_parts(data, options, &[1., 0.], configured.values().next())?
                         .pop()
                         .unwrap()
@@ -495,14 +520,14 @@ mod tests {
         }
         rows.sort_unstable();
         assert_eq!(rows, (0..1000).collect::<Vec<_>>());
-        let copies = csv_parts(data.as_bytes(), &json!({}), &weights, None).unwrap();
+        let copies = csv_parts(data.as_bytes(), &json!({"split":false}), &weights, None).unwrap();
         assert!(copies.iter().all(|copy| copy == data.as_bytes()));
     }
     #[test]
-    fn quoted_rows() {
+    fn split_quoted_rows_by_default() {
         let p = csv_parts(
             b"id,name\n1,\"a,b\"\n2,b\n3,c\n4,d\n",
-            &json!({"split":true}),
+            &Value::Null,
             &[1.5, 0.5],
             None,
         )
