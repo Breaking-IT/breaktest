@@ -61,6 +61,7 @@ pub(super) async fn serve(a: Args, bus: Bus, rx: mpsc::Receiver<Event>) -> Resul
         }
     };
     if let Some(url) = a.connect {
+        let url = super::cli::endpoint(&url, false)?;
         transport::connect(
             Network {
                 url,
@@ -186,6 +187,7 @@ async fn worker(
         .join(",");
     let statistics = p.meta["statistics"] == true;
     let lifecycle_only = p.meta["lifecycleOnly"] == true;
+    let options = p.meta["workerOptions"].clone();
     drop(package);
     drop(p);
     let mut cmd = Command::new(std::env::current_exe()?);
@@ -207,6 +209,30 @@ async fn worker(
         .env_remove("BT_STUDIO_PROXY")
         .env_remove("BT_STUDIO_RUN_DETAILS")
         .env_remove("BT_GENERATOR_LIFECYCLE_ONLY");
+    // Never accept arbitrary CLI flags from a controller.
+    for key in [
+        "workers",
+        "on-error",
+        "base-url",
+        "users-per-browser",
+        "browser-low-memory",
+        "db-error-details",
+        "db-queue-mb",
+    ] {
+        let v = &options[key];
+        if v.is_string() || v.is_number() || v.is_boolean() {
+            let val = v
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| v.to_string());
+            cmd.arg(format!("--{key}={val}"));
+        }
+    }
+    for key in ["verify-tls", "db-response-bodies"] {
+        if options[key] == true {
+            cmd.arg(format!("--{key}"));
+        }
+    }
     cmd.env_remove("BT_GENERATOR_STATISTICS");
     if statistics {
         cmd.env("BT_GENERATOR_STATISTICS", "1");

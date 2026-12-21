@@ -1,16 +1,76 @@
-# Distributed runs in BreakTest Studio
+# Distributed runs in the CLI and Studio
 
-One Studio controller can run a test on several machines, including its own
+One CLI or Studio controller can run a test on several machines, including its own
 local engine. Each generator runs one test at a time. Use the same build of
 `bt` and Studio on all machines. Studio checks the wire protocol and package
 format and warns about different engine versions.
 
+## Run from the CLI
+
+Set `BT_LOAD_GENERATOR_TOKEN` to the same secret in three terminals. Start
+`bt load-generator --id A --listen 127.0.0.1:7357` and
+`bt load-generator --id B --listen 127.0.0.1:7358` in separate terminals.
+Check the addresses printed at startup. Both generators and controllers try
+7357 by default and can move to the next free port. In the third terminal,
+replace `smoke` with a test in your project.
+
+```sh
+# Two external generators
+bt run . --test smoke --lg 127.0.0.1,127.0.0.1:7358
+# Include the controller's local engine
+bt run . --test smoke --lg local --lg 127.0.0.1,127.0.0.1:7358
+```
+
+For reverse connections, stop the listeners above. Start the first two
+commands in separate terminals, then start the third. The generators retry
+until the controller becomes available. The controller waits up to 60 seconds
+for both incoming generators before starting. Any local or outgoing targets
+specified with `--lg` are additional.
+
+```sh
+bt load-generator --id A --connect ws://127.0.0.1:7357
+bt load-generator --id B --connect ws://127.0.0.1:7357
+bt run . --test smoke --lg-listen 127.0.0.1:7357 --lg-wait 2 --lg-timeout 60s
+```
+
+Use `wss://` or `--lg-tls` for encrypted outgoing connections and
+`--lg-proxy` for an HTTP CONNECT proxy. Supply `--lg-cert` and `--lg-key`
+for a TLS listener. Set `BT_CONTROLLER_TOKEN` on the controller to use a
+separate incoming token. Connecting generators must use that token.
+
+For weighted allocation, save this as `generators.json`, set `WORKER_KEY`
+and run `bt run . --test smoke --lg-file generators.json`.
+
+```json
+{
+  "generators": [
+    {"url": "local", "weight": 0.25},
+    {"url": "wss://worker.example.org", "id": "A", "weight": 0.75, "tokenEnv": "WORKER_KEY"}
+  ],
+  "assign": {"flows:0": ["A", "local"]}
+}
+```
+
+The optional `assign` map pins flows by zero-based index. Use
+`{"url":"incoming","id":"A"}` with `--lg-listen` to require a specific
+incoming generator. Studio's **Run → Command line** copies the equivalent
+inline `--lg-config` with weights, flow assignments and CSV settings.
+Run it under the same user account so `--lg-studio` can read saved connection
+settings. Close Studio first to free the port for incoming connections.
+
+Use `--events` for JSON lines or `--report report.html` for an HTML report.
+Incomplete runs return a nonzero exit code. Distributed runs require a local
+project or package and a local controller database. Cloud publishing, remote
+databases, disabling the database, streaming CSV output, data and secret
+overrides, and browser endpoint, viewport, network and headed overrides are
+unsupported. CSV input files in the project are split by default.
+
 ## Try it on one machine
 
 1. Run `bt load-generator --id worker-1` in a terminal. Leave the process
-   running. It tries `127.0.0.1:7358` first and prints a fresh bearer token
+   running. It tries `127.0.0.1:7357` first and prints a fresh bearer token
    once to the console. The token changes on restart.
-2. Open the project in Studio and choose **Run → + Add**. Enter a host or IP, optionally followed by a port. The default is 7358.
+2. Open the project in Studio and choose **Run → + Add**. Enter a host or IP, optionally followed by a port. The default is 7357.
    Select **Use TLS** or paste a `wss://` URL to enable it. Choose **Generator token** under **Authentication**, paste the token and choose **Save and connect**.
    The dialog closes and Studio selects each generator for this test when it connects.
    Separate addresses with newlines, commas or semicolons. IPv4 blocks from
@@ -53,11 +113,11 @@ your service manager or container secret settings.
 
 ```sh
 bt load-generator --id ams-01 --location Amsterdam \
-  --listen 0.0.0.0:7358 --cert /certs/chain.pem --key /certs/key.pem
+  --listen 0.0.0.0:7357 --cert /certs/chain.pem --key /certs/key.pem
 ```
 
 In Studio set **Shared token** once. Add a URL such as
-`wss://ams-01.example.net:7358` for each machine, select **Shared token**
+`wss://ams-01.example.net:7357` for each machine, select **Shared token**
 and save. To use different tokens per endpoint, clear that checkbox.
 A fixed token can also be supplied with `--token`. Command arguments can be
 visible in process listings and shell history.
@@ -94,7 +154,7 @@ bt load-generator --id private-02 --location Dublin \
 ```
 
 With `--connect` the generator only dials out. No listening port opens.
-The controller defaults to port `7357` and listening generators default to `7358`.
+Both the controller and listening generators default to port `7357`.
 If the default port is busy, each tries successive ports on the same interface.
 A different configured port stays fixed. The console prints the bound address.
 Studio shows the active controller address under **Incoming connections** and

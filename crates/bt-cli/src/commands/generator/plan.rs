@@ -41,11 +41,18 @@ fn package(path: &Path, request: &Value) -> Result<Archive> {
     } else {
         bt_plan::Buffers::new()
     };
+    let mut param_file = None;
+    if request["params"].as_object().is_some_and(|p| !p.is_empty()) {
+        let file = temp.path().join("params.json");
+        std::fs::write(&file, serde_json::to_vec(&request["params"])?)?;
+        param_file = Some(file);
+    }
     crate::project::pack_with_buffers(
         path,
         &bt_plan::pack::Options {
             engine: bt_plan::VERSION.into(),
             output: Some(output.clone()),
+            param_file,
             ..Default::default()
         },
         buffers,
@@ -196,6 +203,75 @@ fn describe_load(w: &bt_plan::model::Workload) -> String {
         .collect::<Vec<_>>()
         .join(" → ")
 }
+fn apply_run_options(value: &Value, t: &mut LoadTest, request: &Value) -> Result<()> {
+    if let Some(profile) = request["profile"].as_str() {
+        if value["profiles"].get(profile).is_none() {
+            return Err(format!("Unknown profile {profile}").into());
+        }
+        t.profile = Some(profile.into());
+        for w in &mut t.flows {
+            w.profile = None
+        }
+    }
+    // Apply CLI overrides before dividing the global schedule among workers.
+    if request["load"].is_object() {
+        let load = &request["load"];
+        if !load["duration"].is_null() {
+            t.duration = serde_json::from_value(load["duration"].clone())?
+        }
+        let mut closed = false;
+        let mut open = false;
+        for w in &mut t.flows {
+            let label = w
+                .name
+                .as_deref()
+                .or_else(|| value["flows"][&w.flow]["name"].as_str())
+                .unwrap_or(&w.flow);
+            if load["workload"].as_str().is_some_and(|name| name != label) {
+                continue;
+            }
+            if w.is_open() {
+                open = true;
+                if let Some(rate) = load["rate"].as_f64() {
+                    w.stages = vec![bt_plan::model::Stage {
+                        rate: Some(Rate::PerSecond(rate)),
+                        ..Default::default()
+                    }]
+                }
+            } else {
+                closed = true;
+                if !load["users"].is_null() || !load["ramp"].is_null() {
+                    let peak = w.stages.iter().filter_map(|s| s.users).max().unwrap_or(1);
+                    let users = load["users"].as_u64().unwrap_or(peak as u64).max(1) as u32;
+                    let ramp = if load["ramp"].is_null() {
+                        w.stages
+                            .first()
+                            .filter(|_| w.stages.len() == 1)
+                            .and_then(|s| s.ramp)
+                    } else {
+                        Some(serde_json::from_value(load["ramp"].clone())?)
+                    };
+                    w.stages = vec![bt_plan::model::Stage {
+                        users: Some(users),
+                        ramp,
+                        ..Default::default()
+                    }];
+                }
+            }
+        }
+        if !closed && !open {
+            return Err("No matching workload".into());
+        }
+        if !closed && (!load["users"].is_null() || !load["ramp"].is_null()) {
+            return Err("--users and --ramp-up require a closed workload".into());
+        }
+        if !open && !load["rate"].is_null() {
+            return Err("--rate requires an open workload".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn build(
     request: &Value,
     peers: &HashMap<String, Value>,
@@ -205,7 +281,8 @@ pub(super) fn build(
     let name = request["test"].as_str().ok_or("Missing test")?;
     phase("scripts");
     let p = package(path, request)?;
-    let (mut value, t) = selected(&p, name)?;
+    let (mut value, mut t) = selected(&p, name)?;
+    apply_run_options(&value, &mut t, request)?;
     let targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
     let mut ids = HashSet::new();
     for target in &targets {
@@ -459,7 +536,7 @@ pub(super) fn build(
             return Err("Generator package exceeds 128 MiB".into());
         }
         let packet = Packet {
-            meta: json!({"type":"prepare","test":name,"lifecycleOnly":lifecycle,"statistics":!t.thresholds.is_empty(),"sha":archive::sha256(&bytes)}),
+            meta: json!({"type":"prepare","test":name,"workerOptions":request["workerOptions"],"lifecycleOnly":lifecycle,"statistics":!t.thresholds.is_empty(),"sha":archive::sha256(&bytes)}),
             data: bytes.into(),
         };
         assignments.push(Assignment {

@@ -438,6 +438,13 @@ pub(super) fn connect(n: Network, bus: Bus, label: String) -> tokio::task::JoinH
 /// Bind directly rather than probing then reopening the port. Only the default
 /// port can move, so an explicit service port stays predictable.
 async fn bind_listener(address: &str, default_port: u16) -> io::Result<TcpListener> {
+    let address = if let Ok(ip) = address.parse::<std::net::IpAddr>() {
+        SocketAddr::new(ip, default_port).to_string()
+    } else if !address.contains(':') || address.ends_with(']') {
+        format!("{address}:{default_port}")
+    } else {
+        address.to_owned()
+    };
     let mut addresses: Vec<_> = tokio::net::lookup_host(address).await?.collect();
     let mut port = addresses
         .first()

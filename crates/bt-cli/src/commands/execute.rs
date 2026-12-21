@@ -79,16 +79,96 @@ pub struct Run {
     store: Store,
     #[command(flatten)]
     load: Load,
+    #[command(flatten)]
+    fleet: super::generator::cli::Fleet,
 }
 
 impl Run {
+    fn distributed(self, format: Format) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let Self {
+            project,
+            target,
+            workers,
+            quiet,
+            mut store,
+            load,
+            fleet,
+        } = self;
+        let test = target
+            .test
+            .as_deref()
+            .ok_or("Distributed runs require --test")?;
+        if store.no_db
+            || store.url.is_some()
+            || store.run_id.is_some()
+            || store.token.is_some()
+            || store.admin_token.is_some()
+        {
+            return Err("Distributed runs require the controller results database. Use --results-dir to change its location.".into());
+        }
+        if target.cloud_source.cloud
+            || target.cloud_source.cloud_required
+            || project.to_string_lossy().starts_with("cloud://")
+        {
+            return Err(
+                "Distributed runs require a local project or .btz without Cloud publishing".into(),
+            );
+        }
+        if target.csv.is_some()
+            || !target.data_files.is_empty()
+            || !target.secrets.is_empty()
+            || target.secret_file.is_some()
+            || !target.browser_endpoints.is_empty()
+            || target.viewport.is_some()
+            || target.network.is_some()
+            || target.browser.headed
+        {
+            return Err("Distributed runs do not support --csv, --data-file, --secret, --secret-file, --browser-endpoint, --viewport, --network or --headed".into());
+        }
+        let params = parameters::configuration(target.param_file.as_deref(), &target.parameters)?;
+        if !params.is_empty() && bt_plan::archive::is_archive(&project) {
+            return Err("Repack the archive to change configuration parameters".into());
+        }
+        store.outputs.prepare(None)?;
+        let root = store
+            .results_dir
+            .unwrap_or_else(|| bt_results::directory(&project));
+        let request = serde_json::json!({
+            "type":"start","path":project,"test":test,"name":store.run_name,"description":store.description,"resultsDir":root,
+            "params":params,"profile":target.profile,
+            "load":{"duration":load.duration.map(bt_plan::duration::Dur),"users":load.users,"ramp":load.ramp_up.map(bt_plan::duration::Dur),"rate":load.rate,"workload":load.workload},
+            "workerOptions":{"workers":workers,"on-error":target.on_error,"verify-tls":target.verify_tls,"base-url":target.base_url,
+                "users-per-browser":target.users_per_browser,"browser-low-memory":target.browser.low_memory,
+                "db-error-details":store.error_details,"db-response-bodies":store.response_bodies,
+                "db-queue-mb":(store.queue_mb!=1024).then_some(store.queue_mb)}
+        });
+        let result = fleet.run(
+            request,
+            quiet,
+            target.events || matches!(format, Format::Json),
+            target.control,
+        )?;
+        store.outputs.write(
+            &root,
+            result["id"].as_str().ok_or("Missing distributed run ID")?,
+        )?;
+        Ok(result["status"] == "finished")
+    }
     pub fn run(self, format: Format) -> ExitCode {
+        if self.fleet.enabled() {
+            return match self.distributed(format) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(e) => super::failed(format!("error: {e}")),
+            };
+        }
         let Self {
             project,
             mut target,
             workers,
             quiet,
             store,
+            fleet: _,
             load,
         } = self;
         target.events |= matches!(format, Format::Json);

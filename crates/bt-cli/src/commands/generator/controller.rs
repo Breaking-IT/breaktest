@@ -238,7 +238,10 @@ impl Run {
         let phase = |step: &str| emit(json!({"type":"startup","step":step}));
         let plan = plan::build(&v, &reg.info, phase)?;
         let test = v["test"].as_str().ok_or("Missing test")?;
-        let root = bt_results::directory(Path::new(v["path"].as_str().unwrap()));
+        let root = v["resultsDir"]
+            .as_str()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| bt_results::directory(Path::new(v["path"].as_str().unwrap())));
         let name = v["name"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
