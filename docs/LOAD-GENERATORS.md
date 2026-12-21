@@ -116,13 +116,13 @@ unsupported. CSV input files in the project are split by default.
    `/29` through `/32` include all addresses, including both ends. For example,
    `192.0.2.4/30` adds four addresses. Repeated addresses reuse saved connections.
 3. On **Run**, check that **worker-1** is selected. A green dot means connected,
-   amber means busy, and a hollow dot means offline. Select **local** as well
-   to include the controller's engine. **Configure → Test settings** contains
+   amber means busy, and a hollow dot means offline. Studio selects **local** by
+   default and restores it if you clear the last generator. Deselect **local**
+   to run only on **worker-1**. **Configure → Test settings** contains
    flow assignments, CSV options and **Preview allocation**.
 4. Choose **Start test**. **Pause** holds the load schedule while active users
    continue working. Use **Resume** to advance the schedule or **Stop** to end
-   the run. Choose **View results** to see the breakdown. Clear all generator
-   selections to run the test locally in standalone mode.
+   the run. Choose **View results** to see the breakdown.
 
 The process stays in the foreground so a terminal, service manager or
 container can supervise it. Give each machine a unique, stable ID with up to

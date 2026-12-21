@@ -49,6 +49,26 @@ export function selectTarget(
   }
 }
 
+export function ensureRunTarget(options: RunOptions) {
+  if (!Object.keys(options.targets).length) selectTarget(options, "local", true);
+}
+
+export function toggleRunTargets(
+  options: RunOptions,
+  ids: string[],
+  checked: boolean,
+  peers: Record<string, { location?: string }>,
+) {
+  // Keep local assignments intact when clearing the entire selection.
+  const keepLocal = !checked && Object.keys(options.targets).every(id => ids.includes(id));
+  for (const id of ids) {
+    if (keepLocal && id === "local") continue;
+    if (checked === Object.hasOwn(options.targets, id)) continue;
+    selectTarget(options, id, checked, peers[id]?.location);
+  }
+  ensureRunTarget(options);
+}
+
 export function projectError(message: string) {
   const missing = message.match(
     /^.*?([^/\\]+):\d+:\d+: error: cannot resolve local import "([^"]+)" \[ts-import\]$/,

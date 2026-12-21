@@ -3,6 +3,8 @@ import { rawSamples, type RawSamples } from "./raw-samples.ts";
 import type { RawRows, RawPoint, ScatterSeries, Tick, RunError } from "./backend";
 import { GeneratorTimeline } from "./generator-timeline";
 import {
+  ensureRunTarget,
+  toggleRunTargets,
   projectError,
   readOptions,
   selectTarget,
@@ -237,13 +239,9 @@ export class GeneratorSession {
   }
   toggle(ids: string[], checked: boolean) {
     const first = !this.enabled;
-    for (const id of ids) {
-      if (checked === Object.hasOwn(this.options.targets, id)) continue;
-      selectTarget(this.options, id, checked, this.peers[id]?.location);
-    }
+    toggleRunTargets(this.options, ids, checked, this.peers);
     this.save();
-    if (!this.enabled) this.error = "";
-    else if (first) void this.inspect();
+    if (first) void this.inspect();
   }
   private get key() {
     return "bt-distribution:" + JSON.stringify([this.path, this.test]);
@@ -431,10 +429,8 @@ export class GeneratorSession {
     this.inspected = false;
     this.error = "";
     this.options = readOptions(localStorage.getItem(this.key));
-    if (!this.busy) {
-      if (this.enabled) void this.inspect();
-      else if (!this.peers.local) void this.send({ type: "status" });
-    }
+    ensureRunTarget(this.options);
+    if (!this.busy) void this.inspect();
   }
   save() {
     this.preview = [];
