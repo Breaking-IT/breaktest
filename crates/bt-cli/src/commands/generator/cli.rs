@@ -34,8 +34,8 @@ pub(crate) struct Fleet {
     /// HTTP CONNECT proxy for connections to generators. Defaults to BT_LOAD_GENERATOR_PROXY.
     #[arg(long)]
     lg_proxy: Option<String>,
-    /// Accept generators on HOST:PORT. Requires a token. Defaults to loopback port 7357.
-    #[arg(long,num_args=0..=1,require_equals=false,default_missing_value="127.0.0.1:7357")]
+    /// Accept generators with --lg-listen[=HOST:PORT]. Requires a token. Defaults to loopback port 7357.
+    #[arg(long,num_args=0..=1,require_equals=true,default_missing_value="127.0.0.1:7357")]
     lg_listen: Option<String>,
     /// Number of inbound generators required in addition to outbound connections.
     #[arg(long,requires="lg_listen",value_parser=clap::value_parser!(u32).range(1..))]
@@ -84,6 +84,14 @@ struct Entry {
     insecure: Option<bool>,
     tls: Option<bool>,
 }
+// Preserve standard WebSocket ports in existing --connect URLs.
+pub(super) fn controller_endpoint(input: &str) -> Result<String> {
+    if input.contains("://") {
+        return Ok(input.to_owned());
+    }
+    endpoint(input, false)
+}
+
 pub(super) fn endpoint(input: &str, tls: bool) -> Result<String> {
     let s = input.trim();
     let scheme = if tls { "wss" } else { "ws" };
@@ -359,6 +367,9 @@ impl Setup {
             if e.id.as_ref().is_some_and(|expected| expected != id) {
                 return Err(format!("Unexpected generator ID {id} for {}", s.label).into());
             }
+            if peers[id]["busy"] == true {
+                return Ok(false);
+            }
             selected_ids.insert(id);
             if s.label == "incoming" {
                 named += 1
@@ -597,6 +608,55 @@ async fn drive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn listener_does_not_consume_the_project() {
+        #[derive(clap::Parser)]
+        struct Args {
+            #[command(flatten)]
+            fleet: Fleet,
+            project: String,
+        }
+        use clap::Parser;
+        for (flag, expected) in [
+            ("--lg-listen", "127.0.0.1:7357"),
+            ("--lg-listen=localhost:9000", "localhost:9000"),
+        ] {
+            let args = Args::try_parse_from(["bt", flag, "myproj"]).unwrap();
+            assert_eq!(args.project, "myproj");
+            assert_eq!(args.fleet.lg_listen.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn reverse_connection_preserves_standard_websocket_ports() {
+        for url in ["wss://host/path", "ws://host"] {
+            assert_eq!(controller_endpoint(url).unwrap(), url);
+        }
+        assert_eq!(controller_endpoint("host").unwrap(), "ws://host:7357/");
+    }
+
+    #[test]
+    fn selected_generators_must_be_idle() {
+        for label in ["incoming", "lg-1"] {
+            let mut setup = Setup {
+                commands: vec![],
+                selected: vec![Selection {
+                    label: label.into(),
+                    entry: Entry {
+                        id: Some("A".into()),
+                        ..Default::default()
+                    },
+                }],
+                incoming: usize::from(label == "incoming"),
+                start: json!({"assign": {}}),
+            };
+            let mut peers = json!({"A":{"connection":label, "busy":true}});
+            assert!(!setup.ready(&peers).unwrap());
+            peers["A"]["busy"] = json!(false);
+            assert!(setup.ready(&peers).unwrap());
+        }
+    }
+
     #[test]
     fn address_defaults_and_explicit_ports() {
         for (input, tls, want) in [

@@ -30,8 +30,13 @@ specified with `--lg` are additional.
 ```sh
 bt load-generator --id A --connect ws://127.0.0.1:7357
 bt load-generator --id B --connect ws://127.0.0.1:7357
-bt run . --test smoke --lg-listen 127.0.0.1:7357 --lg-wait 2 --lg-timeout 60s
+bt run . --test smoke --lg-listen=127.0.0.1:7357 --lg-wait 2 --lg-timeout 60s
 ```
+
+Bare `--lg-listen` binds to loopback on port 7357 by default. Use
+`--lg-listen=HOST:PORT` to change it. With `bt load-generator --connect`,
+a bare host uses 7357 and a full URL without a port retains its standard
+WebSocket port (80 for WS or 443 for WSS).
 
 Use `wss://` or `--lg-tls` for encrypted outgoing connections and
 `--lg-proxy` for an HTTP CONNECT proxy. Supply `--lg-cert` and `--lg-key`

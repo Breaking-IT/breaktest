@@ -297,8 +297,7 @@ class DistributedCli(Harness):
             "--lg-studio",
             "--lg-config",
             json.dumps(config),
-            "--lg-listen",
-            incoming,
+            f"--lg-listen={incoming}",
             "--lg-wait",
             "2",
             "--lg-timeout",
@@ -316,7 +315,7 @@ class DistributedCli(Harness):
             ["--lg", "local,local"],
             ["--lg", "http://host"],
             ["--lg-config", '{"generators":[{"url":"local","weight":0}]}'],
-            ["--lg-listen", address(), "--lg-wait", "2", "--lg-timeout", "250ms"],
+            [f"--lg-listen={address()}", "--lg-wait", "2", "--lg-timeout", "250ms"],
             ["--lg", f"local,{address()}", "--lg-timeout", "250ms"],
         ):
             result = self.cli(*args, BT_LOAD_GENERATOR_TOKEN="secret-token")
@@ -397,8 +396,7 @@ class DistributedCli(Harness):
             self.assertEqual(log.read_text().count("Retrying automatically"), 1)
         self.assertFalse(self.http.calls)
         result = self.cli(
-            "--lg-listen",
-            addr,
+            f"--lg-listen={addr}",
             "--lg-wait",
             "2",
             "--lg-timeout",

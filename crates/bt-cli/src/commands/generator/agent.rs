@@ -61,7 +61,7 @@ pub(super) async fn serve(a: Args, bus: Bus, rx: mpsc::Receiver<Event>) -> Resul
         }
     };
     if let Some(url) = a.connect {
-        let url = super::cli::endpoint(&url, false)?;
+        let url = super::cli::controller_endpoint(&url)?;
         transport::connect(
             Network {
                 url,
