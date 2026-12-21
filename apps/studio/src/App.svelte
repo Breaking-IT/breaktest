@@ -35,7 +35,7 @@
   import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
-  import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
+  import { functionsFile, moveFunctionFile, createEntity, UnresolvedCollectionName, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
   import ProjectSearch from "./lib/ProjectSearch.svelte";
@@ -1868,6 +1868,7 @@
       } catch (error) { message = String(error); }
     });
   }
+  let warnedConfig = $state<string>();
   let creatingEntity = $state(false);
   function submitEntity(){
     const section=entitySection, name=entityName;
@@ -1875,7 +1876,16 @@
     creatingEntity=true;
     return queued(async()=>{
       try {
-        const patches = createEntity(await projectSources(),checked.outline,section,name);
+        const sources = await projectSources();
+        let patches: Patch[];
+        try {
+          patches = createEntity(sources,checked.outline,section,name,warnedConfig);
+        } catch (error) {
+          if (!(error instanceof UnresolvedCollectionName)) throw error;
+          warnedConfig = sources[""];
+          entityError = error.message;
+          return;
+        }
         await editEntities(patches);
         entitySection=null; entityError=""; message="Added "+name.trim();
         const node=checked.outline.find(n=>n.section===section && n.label===name.trim());
@@ -3628,7 +3638,7 @@
     <ChatDock bind:this={chatDock} open={assistantOpen} left={outlineRight}>
     <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight onReset={()=>chatDock?.reset()} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;warnedConfig=undefined;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -3832,9 +3842,9 @@
   <dialog class="preferences" use:openDialog oncancel={()=>{entitySection=null;entityError="";}}>
     <h2>Add to {entitySection}</h2>
     <form onsubmit={(e)=>{e.preventDefault();void submitEntity();}}>
-      <label>Name <input bind:value={entityName} required /></label>
+      <label>Name <input bind:value={entityName} disabled={creatingEntity} oninput={()=>{warnedConfig=undefined;entityError="";}} required /></label>
       {#if entityError}<p role="alert">{entityError}</p>{/if}
-      <div class="actions"><button type="button" onclick={()=>{entitySection=null;entityError="";}}>Cancel</button><button class="primary" disabled={creatingEntity}>Create</button></div>
+      <div class="actions"><button type="button" onclick={()=>{entitySection=null;entityError="";}}>Cancel</button><button class="primary" disabled={creatingEntity}>{warnedConfig === undefined ? "Create" : "Create anyway"}</button></div>
     </form>
   </dialog>
 {:else if entityError}

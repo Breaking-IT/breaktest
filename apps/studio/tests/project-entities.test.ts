@@ -120,3 +120,21 @@ test("moving a function into the shared module rewrites its dependencies and cal
   assert.match(shared,/export async function cart/);
   assert.match(shared,/from ["']\.\.\/flows\/urls["']/);
 });
+
+test("adding beside generated entries requires confirmation for the current config", () => {
+  const config = newTypeScriptProject("Shop").replace("smoke: {", "...shared, [key]: {}, // keep\n        smoke: {");
+  const flow = { ...typescriptOutline(starterFlow).outline[0], file: "flows/main.ts", detail: "flows/main.ts#default" };
+  const add = (name: string, confirmed?: string) => createEntity({"": config}, [flow], "tests", name, confirmed);
+  assert.throws(() => add("Promethus"), /override/);
+  assert.throws(() => add("Promethus", config + " "), /override/);
+  assert.throws(() => add("smoke", config), /already exists/);
+  const added = add("Promethus", config)[0].after!;
+  assert.ok(added.includes("...shared, [key]: {}, // keep"));
+  assert.ok(typescriptOutline(added).outline.some(n => n.kind === "test" && n.label === "Promethus"));
+});
+
+test("computed literal names participate in duplicate checks without a warning", () => {
+  const sources = {"": 'export default defineProject({ profiles: { ["local"]: {} } });'};
+  assert.throws(() => createEntity(sources, [], "profiles", "local"), /already exists/);
+  assert.match(createEntity(sources, [], "profiles", "prod")[0].after!, /\["local"\]: {},\s+prod: {}/);
+});

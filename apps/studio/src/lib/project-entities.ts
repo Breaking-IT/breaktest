@@ -91,11 +91,18 @@ function valid(
   return { file, before, after };
 }
 
+export class UnresolvedCollectionName extends Error {
+  constructor(label: string) {
+    super(`Studio can’t check every generated name. If “${label}” already exists, this entry will override it.`);
+  }
+}
+
 export function createEntity(
   sources: Sources,
   outline: OutlineNode[],
   section: Entity,
   label: string,
+  confirmedConfig?: string,
 ): Patch[] {
   label = label.trim();
   if (!label) throw new Error("Enter a name.");
@@ -128,16 +135,19 @@ export function createEntity(
   }
   if (section === "profiles" || section === "tests") {
     const obj = collection(root, section);
-    if (
-      obj.properties.some((p) => !p.name || ts.isComputedPropertyName(p.name))
-    )
-      throw new Error("This collection contains computed entries.");
-    if (
-      obj.properties.some(
-        (p) => (p.name as ts.Identifier | ts.StringLiteral).text === label,
-      )
-    )
-      throw new Error("That name already exists.");
+    let unresolved = false;
+    for (const property of obj.properties) {
+      const name = property.name;
+      const key = name && ts.isComputedPropertyName(name) ? name.expression : name;
+      if (key && (ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ||
+          (key === name && ts.isIdentifier(key)))) {
+        if (key.text === label) throw new Error("That name already exists.");
+      } else {
+        unresolved = true;
+      }
+    }
+    if (unresolved && confirmedConfig !== config)
+      throw new UnresolvedCollectionName(label);
     const base = config.slice(config.lastIndexOf("\n", obj.getStart(root)) + 1).match(/^[ \t]*/)![0];
     const unit = base.includes("\t") ? "\t" : " ".repeat(indentWidth(config));
     const indent = base + unit;
