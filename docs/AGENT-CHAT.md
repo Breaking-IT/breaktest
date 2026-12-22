@@ -254,6 +254,10 @@ why). Undo is unavailable while any chat of the project is working.
   replacement. Reopen the project after restarting Studio and its tabs come back as they were.
   Interrupted replies appear as stopped; they are not automatically rerun. The CLI's own
   session history must still be available.
+  If you copy or move the project directory and keep the project filename, Studio restores
+  the tabs and transcripts. The next message in each copied chat starts a fresh CLI session,
+  so include any context the agent needs. To start with an empty chat list, exclude
+  `.bt/chats/` when copying the project.
   Studio before tabs kept one chat per provider in `<provider>.json`; the first time the
   project is opened, each of those becomes a tab of its own (the most recently used one shown)
   and the old file is removed once the new one is saved. A file that cannot be read stays where

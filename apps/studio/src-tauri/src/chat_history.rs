@@ -207,14 +207,34 @@ fn parse(bytes: &[u8]) -> Result<History, String> {
     }
     Ok(history)
 }
+// Chat files live beside the plan. A directory copy keeps the plan filename,
+// but only the original absolute path may resume the provider session.
+fn matches_plan(saved: &str, path: &str) -> bool {
+    let saved = Path::new(saved);
+    saved.is_absolute() && saved.file_name() == Path::new(path).file_name()
+}
+
+impl History {
+    fn detach_if_relocated(&mut self, path: &str) {
+        if self.path != path {
+            self.session = None;
+            self.session_root = None;
+        }
+    }
+}
+
 pub(super) fn load(path: &str, id: &str) -> Result<Option<History>, String> {
     let Some(bytes) = read_file(&location(path, id, false)?, MAX_HISTORY)? else {
         return Ok(None);
     };
-    let history = parse(&bytes)?;
-    if history.version != 2 || history.path != path || history.id.as_deref() != Some(id) {
+    let mut history = parse(&bytes)?;
+    if history.version != 2
+        || !matches_plan(&history.path, path)
+        || history.id.as_deref() != Some(id)
+    {
         return Err("Saved chat history has an unsupported version or belongs to another plan. Close this tab to start over.".into());
     }
+    history.detach_if_relocated(path);
     Ok(Some(history))
 }
 pub(super) fn save(
@@ -356,12 +376,13 @@ pub(super) fn load_index(path: &str) -> Result<Index, String> {
     if let Some(bytes) = read_file(&file, MAX_INDEX)? {
         let mut index: Index = serde_json::from_slice(&bytes)
             .map_err(|e| format!("Cannot read the list of saved chats: {e}"))?;
-        if index.version != 2 || index.path != path {
+        if index.version != 2 || !matches_plan(&index.path, path) {
             return Err(
                 "The list of saved chats has an unsupported version or belongs to another plan"
                     .into(),
             );
         }
+        index.path = path.into();
         index.repair();
         return Ok(index);
     }
@@ -396,16 +417,17 @@ fn migrate(path: &str) -> Result<Index, String> {
         let Ok(Some(bytes)) = read_file(&file, MAX_HISTORY) else {
             continue;
         };
-        let Ok(history) = parse(&bytes) else {
+        let Ok(mut history) = parse(&bytes) else {
             continue;
         };
-        if history.version != 1 || history.path != path || history.agent != agent {
+        if history.version != 1 || !matches_plan(&history.path, path) || history.agent != agent {
             continue;
         }
         if history.turns.is_empty() {
             moved.push(file);
             continue;
         }
+        history.detach_if_relocated(path);
         let changed = fs::metadata(&file)
             .and_then(|m| m.modified())
             .ok()
@@ -504,6 +526,77 @@ mod tests {
         .unwrap();
         assert!(load(&plan, &ids[1].0).is_err());
     }
+    #[test]
+    fn copied_project_keeps_transcripts_and_can_start_an_independent_chat() {
+        let source = Fixture::new();
+        let copy = Fixture::new();
+        let plan = source.plan("plan.ts");
+        let copied = copy.plan("plan.ts");
+        let mut index = Index::new(&plan);
+        let id = index.add("codex").unwrap().id;
+        save_index(&plan, &mut index).unwrap();
+        save(
+            &plan,
+            &id,
+            "codex",
+            &Some("original".into()),
+            &[turn("completed")],
+            Some("/proj"),
+        )
+        .unwrap();
+        let from = folder(&plan, false).unwrap();
+        let to = folder(&copied, true).unwrap();
+        for name in ["index.json", &format!("{id}.json")] {
+            fs::copy(from.join(name), to.join(name)).unwrap();
+        }
+
+        let mut relocated = load_index(&copied).unwrap();
+        assert_eq!(relocated.active.as_ref(), Some(&id));
+        let new = relocated.add("codex").unwrap();
+        save_index(&copied, &mut relocated).unwrap();
+        assert_eq!(load_index(&copied).unwrap().active, Some(new.id));
+        let restored = load(&copied, &id).unwrap().unwrap();
+        assert_eq!(restored.turns[0]["text"], "**Reply**");
+        assert!(restored.session.is_none() && restored.session_root.is_none());
+        assert_eq!(load_index(&plan).unwrap(), index);
+        assert_eq!(
+            load(&plan, &id).unwrap().unwrap().session.as_deref(),
+            Some("original")
+        );
+    }
+
+    #[test]
+    fn relocation_still_rejects_other_plan_names_and_unknown_versions() {
+        let f = Fixture::new();
+        let plan = f.plan("plan.ts");
+        let file = folder(&plan, true).unwrap().join("index.json");
+        let mut index = Index::new(&f.plan("other.ts"));
+        fs::write(&file, serde_json::to_vec(&index).unwrap()).unwrap();
+        assert!(load_index(&plan).is_err());
+        index.path = f.plan("original/plan.ts");
+        index.version = 3;
+        fs::write(&file, serde_json::to_vec(&index).unwrap()).unwrap();
+        assert!(load_index(&plan).is_err());
+    }
+
+    #[test]
+    fn copied_legacy_chat_migrates_without_resuming_the_original_session() {
+        let f = Fixture::new();
+        let plan = f.plan("plan.ts");
+        let copied = f.plan("copy/plan.ts");
+        fs::create_dir(f.0.join("copy")).unwrap();
+        legacy(&plan, "codex", &[turn("completed")]);
+        fs::copy(
+            legacy_location(&plan, "codex").unwrap(),
+            folder(&copied, true).unwrap().join("codex.json"),
+        )
+        .unwrap();
+        let id = load_index(&copied).unwrap().active.unwrap();
+        let chat = load(&copied, &id).unwrap().unwrap();
+        assert!(chat.session.is_none() && chat.session_root.is_none());
+        assert_eq!(chat.turns.len(), 1);
+    }
+
     #[test]
     fn session_root_round_trips_and_is_optional() {
         let f = Fixture::new();
