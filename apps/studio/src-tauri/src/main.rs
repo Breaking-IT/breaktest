@@ -825,6 +825,7 @@ fn start(
     on_error: Option<String>,
     think_time: Option<bool>,
     flow: Option<String>,
+    profile: Option<String>,
     parallel: Option<bool>,
     proxy: Option<String>,
     run_name: Option<String>,
@@ -873,6 +874,9 @@ fn start(
         // The values of the secrets the flows read, for "Save as HTTP flow" to replace: Studio
         // reads them from this pipe and keeps them in memory only.
         command.arg("--secret-inputs");
+        if let Some(profile) = profile.filter(|id| !id.is_empty()) {
+            command.arg(format!("--profile={profile}"));
+        }
         if let Some(flow) = flow {
             command.args(["--flow", &flow]);
         }

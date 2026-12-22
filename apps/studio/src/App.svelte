@@ -35,7 +35,7 @@
   import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
-  import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
+  import { functionsFile, moveFunctionFile, nextEntityName, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
   import ProjectSearch from "./lib/ProjectSearch.svelte";
@@ -83,7 +83,7 @@
   import { choiceArguments, readChoice } from "./lib/chat-model";
   import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
   import { runSearch, type SearchProgress, type SearchQuery } from "./lib/validation-search";
-  import { MAX_LOG_LINES, applyAction, bridgePageStats, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, networkArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
+  import { MAX_LOG_LINES, validationProfiles, applyAction, bridgePageStats, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, networkArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
@@ -288,6 +288,8 @@
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
   let validationChoice = $state("");
+  let savedProfile = $state<string | null>(null);
+  const validationSelection = $derived(validationProfiles(checked.outline, savedProfile));
   /** The target picked in the validation's dropdown, and the flow the user was on then. */
   let targetPick: TargetPick = null;
   const validationFlows = $derived(checked.outline.filter(n => n.kind === "flow"));
@@ -507,6 +509,12 @@
         // Only the window's own validation, which the engine reports back (`paused`, `resumed`).
         if (running && runMode === "validate" && !validation.agent) void api?.pause(command.type === "pause").catch((error) => { message = String(error); });
         break;
+      case "profile":
+        if (!running && plan && (!command.value || validationSelection.profiles.some(p => p.value === command.value))) {
+          savedProfile = command.value;
+          localStorage.setItem("bt-validation-profile:" + plan, command.value);
+        }
+        break;
       case "target":
         if (!running && plan && (validationFlows.some(n => n.detail === command.value) || ["all-sequential", "all-parallel"].includes(command.value))) {
           validationChoice = command.value;
@@ -605,7 +613,7 @@
   }
   // The validation window names the plan and knows when the engine is busy with a load run.
   $effect(() => {
-    const fields = { flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, browser: validationBrowser(checked.browser, validationTarget), planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
+    const fields = { ...validationSelection, flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, browser: validationBrowser(checked.browser, validationTarget), planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
     untrack(() => {
       const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => validation[key as keyof typeof fields] !== value));
       if (Object.keys(changed).length) dispatch({ type: "patch", fields: changed });
@@ -1869,8 +1877,16 @@
     });
   }
   let creatingEntity = $state(false);
-  function submitEntity(){
-    const section=entitySection, name=entityName;
+  function beginEntity(section: Entity) {
+    if (section === "tests" || section === "profiles") {
+      void submitEntity(section, nextEntityName(checked.outline, section));
+      return;
+    }
+    entitySection = section;
+    entityName = "";
+    entityError = "";
+  }
+  function submitEntity(section = entitySection, name = entityName) {
     if(!section || creatingEntity)return;
     creatingEntity=true;
     return queued(async()=>{
@@ -1880,6 +1896,7 @@
         entitySection=null; entityError=""; message="Added "+name.trim();
         const node=checked.outline.find(n=>n.section===section && n.label===name.trim());
         const block = patches.find(patch => patch.cursor !== undefined);
+        if (section === "tests" || section === "profiles") view = "ui";
         if (view === "code" && block) {
           pendingLine = null;
           if (node) await select(node, "none");
@@ -1943,6 +1960,7 @@
       runSetups = setups;
       const tests = new Set(opened.checked.tests.map(([id]) => id));
       changeTest(setups.find(row => tests.has(row.test))?.test ?? opened.checked.tests[0]?.[0] ?? "");
+      savedProfile = localStorage.getItem("bt-validation-profile:" + opened.path);
       validationChoice = localStorage.getItem("bt-validation-target:" + opened.path) ?? "";
       targetPick = null;
       activeFile = "";
@@ -2392,6 +2410,7 @@
       return generators.error;
     }
     const target = chat?.target ?? validationTarget;
+    const profile = validate && !chat ? validationSelection.profile : "";
     // A validation without a browser flow runs without the browser options chosen for those.
     const options = validate ? runOptions(chat?.options ?? validation.options, validationBrowser(checked.browser, target)) : chat?.options ?? validation.options;
     if (!supportChecked && usesBrowser(checked.browser, { validate, target, test })) {
@@ -2425,7 +2444,7 @@
     } finally { starting = false; }
     if (validate) {
       eventQueue = [];
-      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, viewport: viewportArgument(options) ?? "", network: networkArgument(options) ?? "" });
+      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, profile, viewport: viewportArgument(options) ?? "", network: networkArgument(options) ?? "" });
     } else {
       localStartup="engine";
       baselineKey = plan && test ? historyKey(plan, test) : "";
@@ -2441,7 +2460,7 @@
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
     const previousSetups = runSetups;
     try {
-      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
+      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description,profile:profile || null}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
       if (!validate) {
         const latest = rememberRunSetup(localStorage, runProject, previousSetups, setup);
         if (plan === runProject) {
@@ -2975,8 +2994,9 @@
     }
     if (activeFile) await switchFile("");
     still("");
-    const profile = validationProfile(text, settings.profile);
-    if (!profile) throw new Error(settings.profile ? `The profile ${settings.profile} is not in the project configuration.` : "The project has no default profile to add the block pattern to.");
+    const selectedProfile = validation.runProfile || settings.profile;
+    const profile = validationProfile(text, selectedProfile);
+    if (!profile) throw new Error(selectedProfile ? `The profile ${selectedProfile} is not in the project configuration.` : "The project has no default profile to add the block pattern to.");
     const next = addBrowserBlock(text, profile, pattern, { config: text });
     const notice = next === text ? `Profile ${profile.label}'s browser.block already has ${pattern}.` : `Added ${pattern} to profile ${profile.label}'s browser.block.`;
     if (next !== text) await showEdit(next, null);
@@ -3632,7 +3652,7 @@
     <ChatDock bind:this={chatDock} open={assistantOpen} left={outlineRight}>
     <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight onReset={()=>chatDock?.reset()} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
-        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={beginEntity} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}

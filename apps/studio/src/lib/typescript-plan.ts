@@ -422,7 +422,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
       for (const [key, kind] of [["profiles", "profile"], ["tests", "test"]]) {
         const collection = value(expr.arguments[0], key);
         if (collection && ts.isObjectLiteralExpression(collection)) for (const item of collection.properties) {
-          outline.push({ ...make(item, kind, item.name ? name(item.name) : "Code", [], kind === "profile" && defaultMark(item) ? "default" : ""), section: key });
+          outline.push({ ...make(item, kind, item.name ? name(item.name) : "Code", [], kind === "profile" && defaultMark(item) ? "default" : kind === "profile" && (!item.name || ts.isComputedPropertyName(item.name)) ? "computed" : ""), section: key });
         }
       }
     } else if (headerSet(node)) {

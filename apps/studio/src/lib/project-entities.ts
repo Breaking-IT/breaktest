@@ -30,6 +30,15 @@ export type Entity =
   | "profiles"
   | "headers"
   | "transactions";
+/** The new item opens directly in its editor, where its name can be changed. */
+export function nextEntityName(outline: OutlineNode[], section: "tests" | "profiles"): string {
+  const kind = section === "tests" ? "test" : "profile";
+  const used = new Set(outline.filter(n => n.kind === kind).map(n => n.label));
+  let name = kind;
+  for (let i = 2; used.has(name); i++) name = kind + i;
+  return name;
+}
+
 type Sources = Record<string, string>;
 
 function identifier(label: string) {

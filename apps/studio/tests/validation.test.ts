@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { phases, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
 import { atBottom, autoCollapsed, failed, finished, followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from '../src/lib/validation-list.ts';
-import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_DIAGNOSTICS, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, runOptions, viewportArgument, networkArgument, isOptions, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
+import { validationProfiles, applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_DIAGNOSTICS, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, runOptions, viewportArgument, networkArgument, isOptions, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent, Sample } from '../src/lib/backend.ts';
 
@@ -967,4 +967,28 @@ test('the network picker is kept, defaults to as configured and becomes --networ
   assert.equal(state.network, '3g');
   applyAction(state, { type: 'clear' });
   assert.equal(state.network, '');
+});
+
+test('validation prefers the last available profile, then the default, with a flow settings option', () => {
+  const local = {kind: 'profile', label: 'local', detail: 'default'};
+  const other = {kind: 'profile', label: 'other', detail: ''};
+  const outline = [other, local, {kind: 'flow', label: 'checkout', detail: ''}];
+  assert.equal(validationProfiles(outline, null).profile, 'local');
+  assert.equal(validationProfiles(outline, 'other').profile, 'other');
+  assert.equal(validationProfiles(outline, 'removed').profile, 'local');
+  assert.equal(validationProfiles(outline, '').profile, '');
+  assert.equal(validationProfiles([other], null).profile, 'other');
+  assert.deepEqual(validationProfiles([{kind: 'profile', label: 'Code', detail: 'computed'}], null), {profile:'', profiles:[]});
+});
+
+test('detached validation keeps the profile used for results when the next selection changes', () => {
+  assert.ok(isCommand({type:'profile', value:'qa', session:1}));
+  assert.ok(!isCommand({type:'profile', value:1, session:1}));
+  const state = emptyValidation();
+  applyAction(state, {type:'reset', phase:'Starting', agent:false, profile:'qa'});
+  applyAction(state, {type:'exit', code:0});
+  applyAction(state, {type:'patch', fields:{profile:'local'}});
+  const copy = lightState(state);
+  assert.equal(copy.profile, 'local');
+  assert.equal(copy.runProfile, 'qa');
 });

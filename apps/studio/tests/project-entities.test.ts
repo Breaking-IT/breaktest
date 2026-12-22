@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { moveFunctionFile, createEntity, deleteEntity, duplicateEntity, renameTest, planFlowDeletion } from "../src/lib/project-entities.ts";
+import { moveFunctionFile, nextEntityName, createEntity, deleteEntity, duplicateEntity, renameTest, planFlowDeletion } from "../src/lib/project-entities.ts";
 import { newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
 import { typescriptOutline } from "../src/lib/typescript-plan.ts";
 test("add project entities, refuse deleting a used flow and remove only the selected profile", () => {
@@ -119,4 +119,20 @@ test("moving a function into the shared module rewrites its dependencies and cal
   const shared=changes.find(p=>p.file==="shared/functions.ts")!.after!;
   assert.match(shared,/export async function cart/);
   assert.match(shared,/from ["']\.\.\/flows\/urls["']/);
+});
+
+test("quick creation picks free editable test and profile names", () => {
+  const config = newTypeScriptProject("Shop");
+  const sources = { "": config, "flows/main.ts": starterFlow };
+  const flow = { ...typescriptOutline(starterFlow).outline[0], file: "flows/main.ts", detail: "flows/main.ts#default" };
+  for (const section of ["tests", "profiles"] as const) {
+    for (const suffix of ["", "2", "3"]) {
+      const outline = [...typescriptOutline(sources[""]).outline, flow];
+      const name = nextEntityName(outline, section);
+      assert.equal(name, section.slice(0, -1) + suffix);
+      const patch = createEntity(sources, outline, section, name).find(p => p.file === "")!;
+      sources[""] = patch.after!;
+      assert.ok(typescriptOutline(sources[""]).outline.some(n => n.section === section && n.label === name));
+    }
+  }
 });

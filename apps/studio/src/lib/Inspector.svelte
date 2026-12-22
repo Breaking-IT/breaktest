@@ -438,7 +438,7 @@
       {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>
-      <SchemaForm {data} path={base} {onEdit} inherited={requestDefaults} only={["report", "timeout", "connectTimeout", "version", "followRedirects", "preflight", ...(get("preflight") ? ["preflightSuffix", "preflightCors"] : [])]}/>
+      <SchemaForm tooltips {data} path={base} {onEdit} inherited={requestDefaults} only={["report", "timeout", "connectTimeout", "version", "followRedirects", "preflight", ...(get("preflight") ? ["preflightSuffix", "preflightCors"] : [])]}/>
 
       </div>
       {#if recorded?.read && RECORDED_TABS.includes(requestTab)}
@@ -595,6 +595,8 @@
     justify-content: center;
     color: var(--dim);
   }
+
+  #request-panel-Body textarea { height: clamp(14rem, 45vh, 48rem); }
 
   textarea {
     width: 100%;
