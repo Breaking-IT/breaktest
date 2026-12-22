@@ -194,8 +194,8 @@
   const flagsIn = (items: OutlineNode[]) => [...new Set(items.flatMap((node) => [...(flags[key(node)]?.colors ?? []), ...(flags[key(node)]?.inside ?? [])]))];
   // Flows start collapsed (a project can hold many large ones); tests and profiles show their parts.
   const isOpen = (node: OutlineNode, depth: number) => expanded[openKey(node)] ?? (depth === 0 && !["folder","sharedGroup","flow"].includes(node.kind));
-  /** Sections start open, but Profiles, which is seldom needed while working on the flows. */
-  const sectionOpen = (id: string) => expanded[sectionRowId(id)] ?? id !== "profiles";
+  /** Profiles and Files start collapsed until opened or a child is selected. */
+  const sectionOpen = (id: string) => expanded[sectionRowId(id)] ?? (id !== "profiles" && id !== "files");
   // Going to an element (palette, flags, search) reveals it, through collapsed ancestors, its
   // collapsed section and its group under Shared. Once per selection: collapsing the branch of
   // the selected element afterwards stays collapsed.
