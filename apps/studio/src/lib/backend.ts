@@ -449,7 +449,7 @@ export interface Backend {
   /** The start of a file, at most `maxBytes` of it (`FileHead`): only that is read. */
   readFileHead?(path: string, maxBytes: number): Promise<FileHead>;
   /** Files and folders under a folder, folders first. */
-  enableEditorSupport(dir: string): Promise<string>;
+  enableEditorSupport(dir: string, refreshOnly?: boolean): Promise<string>;
   listFiles(dir: string): Promise<FileEntry[]>;
   deleteFile(path: string, entry?: { root: string; manifest: string; directory: boolean }): Promise<void>;
   /** Creates the empty file `name` in `folder` (relative to the project folder `root`, empty
@@ -628,7 +628,7 @@ async function tauriBackend(): Promise<Transport> {
     updateReported: () => invoke("update_reported"),
     readFile,
     readFileHead: (path, maxBytes) => invoke("read_file_head", { path, maxBytes }),
-    enableEditorSupport: (dir) => invoke("enable_editor_support", { dir }),
+    enableEditorSupport: (dir, refreshOnly = false) => invoke("enable_editor_support", { dir, refreshOnly }),
     listFiles: (dir) => invoke("list_files", { dir }),
     deleteFile: async (path, entry) => {
       await invoke("delete_file", { path, entry });

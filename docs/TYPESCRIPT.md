@@ -81,7 +81,10 @@ my-test/
 Studio sets up editor support when it creates a project or imports HAR or JMX.
 For an existing project, choose **Tools → Enable editor support** in desktop Studio,
 use the same action in the command palette, or run `bt init-types` in the project folder.
-Each uses the declarations bundled with BreakTest. If you supply a custom
+Each uses the declarations bundled with BreakTest. Desktop Studio also refreshes existing
+`breaktest.d.ts`, `native.d.ts`, `playwright.d.ts` and `expect.d.ts` files when you open
+a project. Only files matching known BreakTest versions are upgraded. Studio adds any missing declarations referenced by a recognized `breaktest.d.ts`.
+Custom declarations stay in place. If you supply a custom
 `tsconfig.json`, the action preserves it and writes a local type entry in
 `node_modules/breaktest`. Run the action again if a package manager removes that entry.
 
@@ -2007,11 +2010,10 @@ export default flow({ name: "Account", onError: "continue" }, async (vu) => {
 });
 ```
 
-Projects made before browser flows have an older `breaktest.d.ts`. `bt init-types` (Studio:
-**Enable editor support**) does not overwrite a declaration that differs from the bundled one: it
-stops with `existing declaration differs; kept the original` and writes none of the files after
-it, so `playwright.d.ts` and `expect.d.ts` do not appear. Delete `breaktest.d.ts` and `native.d.ts`, then run it
-again. Inside a `page.evaluate` callback, `document` and `window` are typed only where the DOM
+If an older project lacks `playwright.d.ts` or `expect.d.ts`, run `bt init-types` or choose
+**Tools → Enable editor support** to install missing declarations. If the command reports
+a custom declaration, compare it with a fresh copy from `bt init-types` in an empty folder
+and merge your edits. Inside a `page.evaluate` callback, `document` and `window` are typed only where the DOM
 library is loaded (plain `tsc`), not in Studio's editor.
 
 ### When the browser or the server fails

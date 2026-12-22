@@ -1963,6 +1963,10 @@
       selected = null;
       flags = [];
       message = "";
+      if (!isPreview && base) {
+        try { message = await api.enableEditorSupport(base, true); }
+        catch (error) { message = `Editor support: ${errorText(error)}`; }
+      }
       files = [];
       await refreshFiles();
     } catch (error) {

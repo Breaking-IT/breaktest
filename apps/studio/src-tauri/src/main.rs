@@ -158,7 +158,10 @@ fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Fi
 }
 
 #[tauri::command]
-fn enable_editor_support(dir: String) -> Result<String, String> {
+fn enable_editor_support(dir: String, refresh_only: Option<bool>) -> Result<String, String> {
+    if refresh_only == Some(true) {
+        return bt_plan::editor_support::refresh(Path::new(&dir)).map_err(|e| e.to_string());
+    }
     bt_plan::editor_support::enable(Path::new(&dir)).map_err(|e| e.to_string())
 }
 
