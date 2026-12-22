@@ -47,6 +47,8 @@
   import ChatHost from "./lib/ChatHost.svelte";
   import ElementAgent from "./lib/ElementAgent.svelte";
   import { askShortcut, elementReference, inspectorField } from "./lib/element-agent";
+  import EditorToolbar from "./lib/EditorToolbar.svelte";
+  import { visit as visitEditor, type Navigation } from "./lib/editor-navigation";
   import ChatDock from "./lib/ChatDock.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { BridgeTexts, RESEND } from "./lib/bridge-texts";
@@ -137,6 +139,14 @@
 
   let api = $state.raw<Backend | undefined>();
   let codeEditor = $state<Editor>();
+  let previewEditor = $state<Editor>();
+  let maximized = $state(false);
+  let quickOpen = $state(false);
+  let idsShown = $state(localStorage.getItem("bt-show-request-ids") === "1");
+  function toggleIds() {
+    idsShown = !idsShown;
+    localStorage.setItem("bt-show-request-ids", idsShown ? "1" : "0");
+  }
 
   // The project: the source text is the single source of truth for both views. The editor holds
   // one of its files at a time: `path` and `text` are that file, `plan` is the project's
@@ -1042,8 +1052,9 @@
   // editor from the start, beside a run or the results once it is opened there.
   let chatOpen = $state({design:true, run:false, results:false});
   let chatDetached = $state(false);
-  const assistantOpen = $derived(chatOpen[section] && !chatDetached);
+  const assistantOpen = $derived(chatOpen[section] && !chatDetached && !(section === "design" && maximized));
   function showChat(toggle = false) {
+    if (section === "design" && maximized) { maximized = false; toggle = false; }
     if (chatDetached) assistant?.focus();
     else chatOpen[section] = !toggle || !chatOpen[section];
   }
@@ -1589,6 +1600,53 @@
     return nodes.flatMap((node) => [{ node, trail }, ...flatten(node.children, trail ? `${trail} › ${node.label}` : node.label)]);
   }
 
+  // Keep only file names and stable explorer identities, never old syntax trees.
+  let navigation = $state.raw<Navigation>({ places: [], index: -1 });
+  let navigating = $state(false);
+  const position = $derived({
+    file: editorFile,
+    uid: selected && selected.kind !== "file" && (selected.file ?? "") === editorFile ? selected.uid : undefined,
+  });
+  $effect(() => {
+    const current = position;
+    if (plan && !navigating) untrack(() => navigation = visitEditor(navigation, current));
+  });
+  const fileChoices = $derived(flatten(fileTree).filter(({node}) => node.kind === "file").map(({node}) => ({
+    id: nodeKey(node), title: node.file!, run: () => void select(node),
+  })));
+  async function navigateEditor(direction: -1 | 1) {
+    if (navigating) return;
+    const project = plan;
+    navigating = true;
+    try {
+      for (let i = navigation.index + direction; navigation.places[i]; i += direction) {
+        const place = navigation.places[i];
+        const node = place.uid === undefined
+          ? findNode(fileTree, nodeKey({file: place.file || nameOf(plan!), path: ["@file"]}))
+          : flatten(checked.outline).find(({node}) => node.uid === place.uid)?.node;
+        if (!node) continue;
+        await select(node);
+        if (plan === project && position.file === place.file && position.uid === place.uid)
+          navigation = { ...navigation, index: i };
+        return;
+      }
+    } finally { navigating = false; }
+  }
+  async function editorAction(action: "find" | "format") {
+    if (previewShown) { if (action === "find") previewEditor?.find(); return; }
+    if (!textView) {
+      view = "code";
+      await tick();
+      if (inspectedNode) revealNode(inspectedNode, false);
+    }
+    if (action === "find") codeEditor?.find();
+    else await codeEditor?.format();
+  }
+  async function copyEditorPath(value: string) {
+    try { await navigator.clipboard.writeText(value); message = "Copied " + value; }
+    catch { message = "Could not copy the path."; }
+  }
+
   let checkTimer: ReturnType<typeof setTimeout> | undefined;
   let checkRound = 0;
   function changed(next: string) {
@@ -1957,6 +2015,8 @@
       searchDisk.clear();
       explorerEdits.length = explorerRedos.length = 0;
       if (plan) pendingRecordings.delete(plan);
+      navigation = { places: [], index: -1 };
+      maximized = quickOpen = false;
       section="design"; lastRun=""; reviewLast=false; plan = path = opened.path;
       runSetups = setups;
       const tests = new Set(opened.checked.tests.map(([id]) => id));
@@ -3392,9 +3452,10 @@
   const commands = $derived<Command[]>([
     { id: "ask-ai", title: "Open agent chat", run: () => showChat() },
     ...(plan ? [{ id: "problems", title: "Problems…", run: () => (problemsOpen = true) }] : []),
-    ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "across the project", keys: `${mod}⇧F`, run: findInCode }] : []),
+    ...(path ? [{ id: "find-replace", title: "Find in project", hint: "Search and replace across files", keys: `${mod}⇧F`, run: findInCode }] : []),
+    ...(path && section === "design" ? [{ id: "find-file", title: "Find / Replace", hint: "in the current file", keys: textView ? `${mod}F` : undefined, run: () => editorAction("find") }] : []),
     ...(path && isTypeScript(path) && textView ? [{ id: "definition", title: "Go to Definition", keys: "F12", run: () => codeEditor?.goToDefinition() }] : []),
-    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", keys: `${mod}F`, run: openFlags },
+    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", keys: section === "design" && textView ? undefined : `${mod}F`, run: openFlags },
     { id: "validate", title: "Validate", hint: "run the selected flows once and show each request", keys: `${mod}↵`, run: () => start(true) },
     ...(path ? [{ id: "validation-window", title: "Show validation window", hint: "the requests of the last validation, without starting one", run: () => openValidation() }] : []),
     { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
@@ -3431,7 +3492,8 @@
     if (event.target instanceof Element && event.target.closest("dialog")) return;
     event.preventDefault();
     event.stopPropagation();
-    openFlags();
+    if (section === "design" && textView) void editorAction("find");
+    else openFlags();
   }
 
   function keydown(event: KeyboardEvent) {
@@ -3651,9 +3713,17 @@
   {:else}
     {#key plan}<ElementAgent bind:this={elementAgent} reference={referenceElement} ask={askAgent} />{/key}
     <ChatDock bind:this={chatDock} open={assistantOpen} left={outlineRight}>
-    <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight
-      file={editorFile || nameOf(plan!)} fullPath={absOf(editorFile)} modified={!previewShown && text !== savedText}
-      onReset={()=>chatDock?.reset()} {flagCount} onFlags={openFlags}>
+    <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight {maximized}
+      onReset={()=>{maximized=false;chatDock?.reset();}} {flagCount} onFlags={openFlags}>
+      {#snippet toolbar(reset)}
+        <EditorToolbar file={editorFile || nameOf(plan!)} fullPath={absOf(editorFile)} modified={!previewShown && text !== savedText}
+          preview={previewShown} {maximized} {idsShown}
+          back={!navigating && navigation.index > 0 ? () => navigateEditor(-1) : undefined}
+          forward={!navigating && navigation.index + 1 < navigation.places.length ? () => navigateEditor(1) : undefined}
+          onOpen={() => quickOpen = true} onFind={() => editorAction("find")} onProjectFind={findInCode}
+          onFormat={() => editorAction("format")} onCopy={copyEditorPath} onMaximize={() => maximized = !maximized}
+          onReset={reset} onIds={toggleIds} />
+      {/snippet}
       {#snippet outline()}
         {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={beginEntity} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
@@ -3664,11 +3734,11 @@
             <p class="preview-bar" role="status">
               <span>Read-only preview: the first {lineCount(filePreview.text).toLocaleString("en-US")} lines ({sizeLabel(filePreview.text.length)}) of {sizeLabel(filePreview.size)}. Too large to open in the editor; edit it in another program.</span>
             </p>
-            {#key filePreview}<Editor text={filePreview.text} file={filePreview.file} readonly diagnostics={[]} onChange={() => {}} />{/key}
+            {#key filePreview}<Editor bind:this={previewEditor} {idsShown} text={filePreview.text} file={filePreview.file} readonly diagnostics={[]} onChange={() => {}} />{/key}
           </div>
         {/if}
         <div class="pane" class:hidden={!textView || previewShown}>
-          <Editor bind:this={codeEditor} onAsk={askAgent} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
+          <Editor {idsShown} bind:this={codeEditor} onAsk={askAgent} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
         </div>
         {#if !textView}<div class="pane" role="group" aria-label="Plan element inspector" oncontextmenu={event=>elementAgent?.inspector(event, inspectedNode)}><TypeScriptInspector browserUse={checked.browser} onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={inspectedNode} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
@@ -3922,6 +3992,7 @@
 {/if}
 
 {#if allowanceSteps}<Palette commands={allowanceSteps} placeholder="Insert the browser error rule before which step?" onClose={() => allowanceSteps = null} />{/if}
+{#if quickOpen}<Palette commands={fileChoices} placeholder="Open a project file…" onClose={() => quickOpen = false} />{/if}
 {#if palette}<Palette {commands} onClose={() => (palette = false)} />{/if}
 
 {#if importing && ready && api}
