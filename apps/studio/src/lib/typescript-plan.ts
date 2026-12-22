@@ -36,6 +36,23 @@ function invalid(text: string) {
 function name(node: ts.PropertyName | ts.Expression | undefined): string {
   return node && (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isNumericLiteral(node)) ? node.text : "";
 }
+/** The inline request options we can edit without evaluating the helper. Leave
+ * opaque expressions intact so callers can distinguish them from absent options. */
+export function requestOptions(arg: ts.Expression | undefined): ts.Expression | undefined {
+  function unwrap(expr: ts.Expression): ts.Expression {
+    while (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr))
+      expr = expr.expression;
+    return expr;
+  }
+  if (!arg) return undefined;
+  const expr = unwrap(arg);
+  if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === "mergeOptions" && expr.arguments.length) {
+    const base = unwrap(expr.arguments[0]);
+    if (ts.isObjectLiteralExpression(base)) return base;
+  }
+  return expr;
+}
+
 function property(object: ts.Node | undefined, key: string): ts.ObjectLiteralElementLike | undefined {
   return object && ts.isObjectLiteralExpression(object) ? object.properties.find(p => p.name && name(p.name) === key) : undefined;
 }
@@ -331,7 +348,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
   /** The step a `vu.method(…)` call is, when the explorer knows the method. */
   function nativeStep(node: ts.Node, call: ts.CallExpression, method: string): TypeScriptNode | undefined {
     if (method === "request" || HTTP_METHODS.includes(method)) {
-      const at = method === "request" ? 1 : 0, options = call.arguments[at + 1], target = call.arguments[at];
+      const at = method === "request" ? 1 : 0, options = requestOptions(call.arguments[at + 1]), target = call.arguments[at];
       const verb = (method === "request" ? literal(call.arguments[0]) || "request" : method).toUpperCase();
       const result = make(node, "request", name(value(options, "name")) || `${verb} ${literal(target)}`, [], verb);
       if (hasResponseRule(options, "check")) result.hasAssertions = true;
@@ -440,7 +457,7 @@ export function editTypeScriptProperty(current: string, expected: string, node: 
   if (parsedValue.parseDiagnostics?.length) throw new Error("Enter a valid TypeScript expression.");
   const { root, syntax } = selected(current, node), call = vuCall(syntax, root);
   if (!call || !ts.isPropertyAccessExpression(call.expression)) throw new Error("This node is edited as code.");
-  const index = call.expression.name.text === "request" ? 2 : 1, options = call.arguments[index];
+  const index = call.expression.name.text === "request" ? 2 : 1, options = requestOptions(call.arguments[index]);
   if (!options || !ts.isObjectLiteralExpression(options) || options.properties.some(ts.isSpreadAssignment)) throw new Error("Computed or missing options must be edited as code.");
   const p = property(options, key);
   if (p && !ts.isPropertyAssignment(p)) throw new Error("Methods and computed properties must be edited as code.");
@@ -657,7 +674,7 @@ export function withoutRecordings(root: ts.SourceFile, text: string, item: ts.No
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu") {
       const method = n.expression.name.text;
-      const options = method === "request" ? n.arguments[2] : HTTP_METHODS.includes(method) ? n.arguments[1]
+      const options = method === "request" || HTTP_METHODS.includes(method) ? requestOptions(n.arguments[method === "request" ? 2 : 1])
         : method === "wsConnect" || method === "sseConnect" ? n.arguments[0] : undefined;
       if (options && ts.isObjectLiteralExpression(options)) {
         options.properties.forEach((property, index) => {
@@ -678,7 +695,8 @@ function requestIdProperties(root: ts.SourceFile): { id: string; object: ts.Obje
   const out: { id: string; object: ts.ObjectLiteralExpression; index: number }[] = [];
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu" && (n.expression.name.text === "request" || HTTP_METHODS.includes(n.expression.name.text))) {
-      for (const argument of n.arguments) if (ts.isObjectLiteralExpression(argument)) {
+      const argument = requestOptions(n.arguments[n.expression.name.text === "request" ? 2 : 1]);
+      if (argument && ts.isObjectLiteralExpression(argument)) {
         argument.properties.forEach((p, index) => { if (p.name && name(p.name) === "id" && ts.isPropertyAssignment(p) && name(p.initializer)) out.push({ id: name(p.initializer), object: argument, index }); });
       }
     }
@@ -1085,7 +1103,7 @@ export function addTypeScriptResponseRule(text:string, expected:string, node:Out
   if(text!==expected)throw new Error('The file changed since this form opened. Reload before editing.');
   const {root,syntax}=selected(text,node),call=vuCall(syntax,root);
   if(!call||!ts.isPropertyAccessExpression(call.expression))throw new Error('Select a structured request.');
-  const options=call.arguments[call.expression.name.text==='request'?2:1];
+  const options=requestOptions(call.arguments[call.expression.name.text==='request'?2:1]);
   const key=addition.kind==='assert'?'check':'extract',current=value(options,key);
   if(options && !ts.isObjectLiteralExpression(options))throw new Error("Computed options must be edited as code.");
   if(options && options.properties.some(p=>p.name && ts.isComputedPropertyName(p.name)))throw new Error("Computed option names must be edited as code.");

@@ -173,6 +173,7 @@
   const headers = $derived(requestHeaders(get("useHeaders"), inherited, get("headers")));
   function tabCount(tab: string): number {
     if (tab === "Parameters") return entries("query").length;
+    if (tab === "Body") return storedKind !== "none" || computed?.body ? 1 : 0;
     if (tab === "Headers") return headers.count;
     if (tab === "Assertions") return count("assert");
     if (tab === "Extractors") return entries("extract").length;
@@ -375,6 +376,12 @@
 
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Body" aria-labelledby="request-tab-Body" hidden={requestTab !== "Body"}>
+      {#if computed?.body}
+        <section>
+          <h4>Body <button class="ghost" onclick={onShowCode}>Edit in code</button></h4>
+          <pre>{computed.body}</pre>
+        </section>
+      {:else}
       <section>
         <h4>
           Body
@@ -408,6 +415,7 @@
             <Dropdown unset={!show(get("body", "multipart", "browserCompatible"))} value={show(get("body", "multipart", "browserCompatible"))} onchange={(v) => set(v, "body", "multipart", "browserCompatible")} options={[{ value: "", label: "as a browser sends them" }, { value: "false", label: "with Content-Type and transfer encoding on every part" }]} />
           </label>
         </section>
+      {/if}
       {/if}
 
       </div>
