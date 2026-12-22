@@ -143,7 +143,7 @@ export class GeneratorSession {
   clockStart = $state<number>();
   pausedAt = $state<number>();
   private timeline = new GeneratorTimeline();
-  private runId?: string;
+  runId = $state<string>();
   private scatterKey: string | null = null;
   private scatterTail: RawPoint[] = [];
   private liveScatter = new LiveScatter();

@@ -213,6 +213,9 @@ struct Target {
     /// Runtime secret bindings from a JSON name/value mapping; never packed.
     #[arg(long, value_name = "FILE")]
     secret_file: Option<PathBuf>,
+    /// Separate JSON credentials for monitoring targets, never exposed to flows.
+    #[arg(long, value_name = "FILE")]
+    monitoring_secrets_file: Option<PathBuf>,
     /// Test name from `bt list tests`. Required for `bt run`. Validation defaults to all flows.
     #[arg(long)]
     test: Option<String>,
@@ -1070,6 +1073,14 @@ fn execute(
     if let Some(path) = target.csv {
         options = options.sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path)));
     }
+    let monitoring = local_run.as_ref().and_then(|run| {
+        super::monitoring::start(
+            plan,
+            options.test.as_deref()?,
+            target.monitoring_secrets_file.as_deref(),
+            run,
+        )
+    });
     let outcome = bt_engine::run_controlled(
         program,
         &options,
@@ -1077,6 +1088,7 @@ fn execute(
         parallel,
         target.control.then_some(subscription),
     );
+    drop(monitoring);
     drop(registration);
     switch.flush();
     if let Some(log) = capture {

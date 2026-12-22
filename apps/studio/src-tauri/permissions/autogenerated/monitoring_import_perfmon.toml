@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-monitoring-import-perfmon"
+description = "Enables the monitoring_import_perfmon command without any pre-configured scope."
+commands.allow = ["monitoring_import_perfmon"]
+
+[[permission]]
+identifier = "deny-monitoring-import-perfmon"
+description = "Denies the monitoring_import_perfmon command without any pre-configured scope."
+commands.deny = ["monitoring_import_perfmon"]

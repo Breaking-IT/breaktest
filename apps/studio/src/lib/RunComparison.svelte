@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Monitoring from "./Monitoring.svelte";
+  let monitoringOpen=$state(false);
   import { createChartCursor } from "./chart-crosshair";
   import GraphColumns, {graphColumns} from "./GraphColumns.svelte";
   import Dropdown from "./Dropdown.svelte";
@@ -184,6 +186,7 @@
 <header>
   <h1>Compare tests</h1>
   <div class="actions">
+    <button aria-pressed={monitoringOpen} onclick={()=>monitoringOpen=!monitoringOpen}>{monitoringOpen?"Overview":"Monitoring"}</button>
     <button onclick={exportComparison} disabled={exporting}>{exporting ? "Exporting…" : "Export HTML report…"}</button>
     <button onclick={onSwap}>Swap A and B</button>
     <button onclick={onBack}>All runs</button>
@@ -242,6 +245,9 @@
       {/each}
     </div>
   {/snippet}
+  {#if monitoringOpen}
+    <Monitoring path={plan} ids={runs.map(r=>r.id)} ticks={details.map(d=>d.ticks)}/>
+  {:else}
   {@render summary(sidesDigits)}
   {#if notesError}<p class="bad" role="alert">Notes: {notesError}</p>{/if}
   {#if graphs.charts.length}
@@ -297,6 +303,7 @@
       {/if}
     {/if}
   </details>
+  {/if}
 {:catch error}
   {@render summary(recordDigits)}
   <p class="bad" role="alert">Could not load the comparison charts. {error instanceof Error ? error.message : String(error)}</p>

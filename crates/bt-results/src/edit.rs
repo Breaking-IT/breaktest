@@ -582,6 +582,7 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
     let published = stage.join("published.run");
     fs::create_dir(&published).map_err(|e| e.to_string())?;
     fs::rename(stage.join(&target), published.join("data")).map_err(|e| e.to_string())?;
+    super::monitoring::rewrite(&root.join(id), &published, &row, trim.is_some())?;
     let log_name = bt_sink::RUN_LOG_FILE;
     let original = root.join(id).join(log_name);
     if fs::symlink_metadata(&original).is_ok_and(|m| m.is_file()) {
@@ -603,7 +604,7 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
 }
 
 const REPLACING: &str = ".bt-replacement.json";
-const PUBLICATION_LOCK: &str = ".bt-publication.lock";
+pub(super) const PUBLICATION_LOCK: &str = ".bt-publication.lock";
 
 /// Share an existing editor's lock without creating files or replaying a journal.
 pub(super) fn existing_publication_lock(root: &Path) -> Result<Option<File>> {
@@ -1059,6 +1060,17 @@ mod tests {
         let live = start(root);
         let id = live.0.id().to_owned();
         finish(live);
+        let origin = record(root, &id).unwrap()["startedMs"].as_i64().unwrap();
+        let db = crate::monitoring::Store::create(&root.join(&id), origin).unwrap();
+        db.append(
+            "prometheus",
+            &[
+                json!([origin + 50, "a", 13.5]),
+                json!([origin + 1500, "a", 50]),
+            ],
+        )
+        .unwrap();
+        db.seal().unwrap();
         // The run records one second, but its data ends milliseconds in, so
         // the store's last whole second can fall before the selected end.
         act(
@@ -1073,6 +1085,11 @@ mod tests {
             .find(|other| *other != id)
             .unwrap();
         let row = record(root, &copy).unwrap();
+        let readings = crate::monitoring::snapshot(root, &copy).unwrap();
+        assert_eq!(
+            readings["data"]["prometheus"],
+            json!([[origin + 50, "a", 13.5]])
+        );
         assert_eq!(row["seconds"], 1.0);
         let started = row["startedMs"].as_i64().unwrap();
         assert_eq!(row["endedMs"].as_i64().unwrap() - started, 1000);
@@ -1130,10 +1147,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let ids = two_runs(root);
+        let db = crate::monitoring::Store::create(&root.join(&ids[0]), 1000).unwrap();
+        db.append("prometheus", &[json!([1000, "a", 13.5])])
+            .unwrap();
+        db.seal().unwrap();
         let file = root.join("one.btresult");
         super::super::export(root, &ids[0], &file).unwrap();
         let fresh = tempfile::tempdir().unwrap();
         let records = super::super::import_all(fresh.path(), &file).unwrap();
+        assert_eq!(
+            crate::monitoring::snapshot(fresh.path(), &ids[0]).unwrap()["data"]["prometheus"][0][2],
+            13.5
+        );
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].id(), ids[0]);
     }

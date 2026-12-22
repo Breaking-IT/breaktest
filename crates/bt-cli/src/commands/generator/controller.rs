@@ -49,6 +49,7 @@ struct Source {
 }
 struct Run {
     db: bt_results::Run,
+    monitoring: Option<crate::commands::monitoring::Session>,
     selected_series: Option<bt_results::Series>,
     scatter: Option<std::sync::mpsc::Sender<Option<bt_results::Series>>>,
     endpoint: Arc<dyn bt_writer_db::LocalEndpoint>,
@@ -315,7 +316,14 @@ impl Run {
             );
         }
         emit(json!({"type":"running","run":db.id(),"workers":workers.keys().collect::<Vec<_>>()}));
+        let monitoring = crate::commands::monitoring::start(
+            Path::new(v["path"].as_str().unwrap()),
+            test,
+            None,
+            &db,
+        );
         Ok(Self {
+            monitoring,
             db,
             scatter: None,
             selected_series: None,
@@ -681,6 +689,7 @@ impl Run {
         }
     }
     fn finish(self) -> Result<()> {
+        drop(self.monitoring);
         let id = self.db.id().to_string();
         let root = self.db.root().to_owned();
         let mut cpu = 0.;

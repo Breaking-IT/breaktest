@@ -8,6 +8,9 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+chrono.workspace = true
+csv.workspace = true
+encoding_rs.workspace = true
 bt-sink.workspace = true
 bt-local-db.workspace = true
 bt-writer-db.workspace = true

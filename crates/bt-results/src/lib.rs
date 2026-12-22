@@ -9,6 +9,7 @@ mod archive;
 mod dashboard;
 mod dashboard_cache;
 mod edit;
+pub mod monitoring;
 mod record;
 mod run;
 mod stores;

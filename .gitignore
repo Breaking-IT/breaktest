@@ -24,3 +24,6 @@ __pycache__/
 
 # Local benchmark output; the harnesses and results live on the `benchmarks` branch.
 /benches/
+
+# Local PerfMon recordings
+*.[bB][lL][gG]

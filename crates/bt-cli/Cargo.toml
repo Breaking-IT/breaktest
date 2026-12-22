@@ -12,6 +12,8 @@ name = "bt"
 path = "src/main.rs"
 
 [dependencies]
+prometheus-scraper = { version = "0.2", default-features = false }
+keyring = { version = "3.6", features = ["apple-native","windows-native","linux-native"] }
 subtle = "2.6"
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "io-util", "process", "net", "macros", "sync", "signal"] }
 tokio-rustls.workspace = true

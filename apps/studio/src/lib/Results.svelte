@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Monitoring from "./Monitoring.svelte";
+  let monitoringOpen=$state(false);
   import LocalFind from "./LocalFind.svelte";
   import ResultStatus from "./ResultStatus.svelte";
   import { failedOnlyThresholds } from "./thresholds";
@@ -594,6 +596,7 @@
     {#if runName}<h2 title={runName}>{runName}</h2>{/if}
     {#if mode==="run"}<div class="chart-controls">
       {#if history || (!running && (summary || exitCode != null))}<ResultStatus {precision} status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds ?? history?.thresholds} scriptErrors={history?.scriptErrors ?? summary?.scriptErrors} error={history?.error ?? summary?.failure ?? summary?.written?.error ?? summary?.csv?.error} name={runName} showLabel />{/if}
+      {#if plan && notesRunId}<button aria-pressed={monitoringOpen} onclick={()=>monitoringOpen=!monitoringOpen}>{monitoringOpen?"Overview":"Monitoring"}</button>{/if}
       {#if onCompare}<button onclick={onCompare}>Compare</button>{/if}
       {#if onNewRun}<button onclick={onNewRun}>New run</button>{/if}
       {#if history && api && plan}<RunLog lines={[]} load={offset=>api!.runLog(plan!,history!.id,offset)}/>{:else}<RunLog lines={logs} />{/if}
@@ -602,7 +605,9 @@
     <ChartClock {absolute} onChange={changeClock}/>{@render historyAction?.()}</div>
     {:else if !history}<RunLog lines={logs}/>{/if}
   </div>
-  {#if mode === null}
+  {#if mode==="run" && monitoringOpen && plan && notesRunId}
+    <Monitoring path={plan} ids={[notesRunId]} live={running} ticks={[ticks]}/>
+  {:else if mode === null}
     <p class="empty dim">Run <kbd>⌘R</kbd> starts the load and shows it here. Validate <kbd>⌘↵</kbd> runs every flow once and shows each request in the validation window.</p>
   {:else if mode === "validate"}
     <div class="split" class:stacked={layout === "stacked"} bind:this={splitHost} style:--split="{split}%">

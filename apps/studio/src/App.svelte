@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MonitoringSetup from "./lib/MonitoringSetup.svelte";
   import RunStartup from "./lib/RunStartup.svelte";
   import LoadGenerators from "./lib/LoadGenerators.svelte";
   import { GeneratorSession } from "./lib/generators.svelte";
@@ -3652,7 +3653,7 @@
               {#if generators.notice}<span role="status">{generators.notice}</span>{/if}
               {#if generators.error}<span role="alert">{generators.error}</span>{/if}
             </div>
-            <Results runName={runTitle.trim()||selectedRunTest} onNavigate={navigateSample}
+            <Results {plan} liveRunId={generators.runId ?? null} runName={runTitle.trim()||selectedRunTest} onNavigate={navigateSample}
               mode="run" pending={NONE} phase="" running samples={NONE}
               runStartMs={generators.startMs} liveClockStart={generators.clockStart}
               runPausedAt={generators.pausedAt} stopping={generators.stopping}
@@ -3680,6 +3681,7 @@
             <label>Run name<input disabled={generators.busy} placeholder={selectedRunTest} bind:value={runTitle} /></label>
             <label>Description<textarea disabled={generators.busy} rows="3" bind:value={description}></textarea></label>
             {#if isDesktop}
+              {#if plan}<MonitoringSetup path={plan} test={selectedRunTest}/>{/if}
               <LoadGenerators session={generators} refresh={refreshAssignments} showResults={()=>{
                 window.history.pushState({...window.history.state,studioResult:{plan,id:generators.result?.id}}, "");
                 section="results";

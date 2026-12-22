@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-monitoring-settings"
+description = "Enables the monitoring_settings command without any pre-configured scope."
+commands.allow = ["monitoring_settings"]
+
+[[permission]]
+identifier = "deny-monitoring-settings"
+description = "Denies the monitoring_settings command without any pre-configured scope."
+commands.deny = ["monitoring_settings"]

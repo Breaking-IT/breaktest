@@ -28,6 +28,8 @@ enum ResultsCommand {
     Report(Report),
     /// Add the run in a .btresult file to the saved runs.
     Import(Import),
+    /// Attach a PerfMon CSV, TSV or binary BLG log to a saved test.
+    ImportPerfmon(Perfmon),
     /// Print one saved run's dashboard as JSON: its reporting intervals per series, summary,
     /// final statistics and latest errors.
     Dashboard(Dashboard),
@@ -49,6 +51,44 @@ impl Location {
         self.results_dir
             .clone()
             .unwrap_or_else(|| bt_results::directory(&self.project))
+    }
+}
+
+#[derive(Args)]
+struct Perfmon {
+    run_id: String,
+    file: PathBuf,
+    /// Override the log's UTC offset, in minutes east of UTC (e.g. -480 for UTC-08).
+    #[arg(long, allow_hyphen_values = true)]
+    utc_offset_minutes: Option<i32>,
+    #[command(flatten)]
+    location: Location,
+}
+impl Perfmon {
+    fn run(self, format: Format) -> Result<(), bt_results::Error> {
+        let result = bt_results::monitoring::import_perfmon(
+            &self.location.root(),
+            &self.run_id,
+            &[self.file],
+            self.utc_offset_minutes,
+        )?;
+        match format {
+            Format::Json => println!("{result}"),
+            Format::Text => eprintln!(
+                "Added {} readings across {} series. {} rows in the test window, {} outside, {} missing values.{}",
+                result["values"],
+                result["series"],
+                result["matched"],
+                result["outside"],
+                result["missing"],
+                if result.get("recovered").is_some() {
+                    " Recovered BLG alignment in memory. Verify readings against the source."
+                } else {
+                    ""
+                }
+            ),
+        }
+        Ok(())
     }
 }
 
@@ -114,6 +154,7 @@ impl Results {
             Some(ResultsCommand::Show(show)) => show.run(format),
             Some(ResultsCommand::Export(export)) => export.run(format),
             Some(ResultsCommand::Report(report)) => report.run(format),
+            Some(ResultsCommand::ImportPerfmon(args)) => args.run(format),
             Some(ResultsCommand::Import(import)) => import.run(format),
             Some(ResultsCommand::Dashboard(dashboard)) => dashboard.run(),
         };

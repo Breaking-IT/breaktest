@@ -330,6 +330,12 @@ keeping local reports. [Cloud setup and CI examples](docs/CLOUD.md) cover
 permissions, published scenario versions and the default capture of failed
 request and response bodies and screenshots.
 
+## Monitor systems during a run
+
+In Studio, choose **Run → Configure monitoring…** to select Prometheus endpoints or Linux hosts over SSH. Import PerfMon logs from the Monitoring tab of a saved result.
+Open **Monitoring** during the run, in a saved result or while comparing two runs.
+See [System monitoring](docs/MONITORING.md) for project settings, CI credentials, remote collection and portable results.
+
 ## Results
 
 ```bash
