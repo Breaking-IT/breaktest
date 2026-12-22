@@ -1,6 +1,6 @@
 //! SSE streams live across sampler calls within a single virtual user.
 use crate::http::Client;
-use crate::metrics::{Recorder, Sample};
+use crate::metrics::Recorder;
 use bt_plan::{
     duration::Dur,
     sse::{DEFAULT_EVENT_BYTES, Decoder, Event, QUEUE_BYTES, QUEUE_EVENTS, is_event_stream},
@@ -553,10 +553,14 @@ impl Sessions {
                         );
                         &name
                     };
-                    recorder.borrow_mut().record(&Sample {
-                        flow: flow.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
-                        ..Sample::arrival(label, event.data.len() as u64)
-                    });
+                    crate::exec::socket_sample::record_arrival(
+                        &mut recorder.borrow_mut(),
+                        label,
+                        flow.as_ref(),
+                        "SSE",
+                        url.as_str(),
+                        event.data.as_bytes(),
+                    );
                 }
                 let event = Rc::new(event);
                 let mut q = inbox.queues.borrow_mut();

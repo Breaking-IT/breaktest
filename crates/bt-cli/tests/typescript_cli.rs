@@ -448,6 +448,44 @@ fn request_id_names_the_request_in_validation_samples() {
 }
 
 #[test]
+fn validation_shows_sse_arrival_data_without_consuming_the_event() {
+    let f = Fixture::new();
+    let server = HttpServer::start(|_| {
+        Response::ok("event: KeepAlive\ndata: ping\n\n")
+            .header("Content-Type", "text/event-stream")
+            .close()
+    });
+    let url = format!("{}/feed", server.base_url());
+    f.write(
+        "breaktest.config.ts",
+        &format!(
+            r#"import {{flow}} from 'breaktest';
+export default flow({{}}, async (vu) => {{
+    const socketId = "feed";
+    await vu.sseConnect({{socketId, url: "{url}", name: "Shipments"}});
+    await vu.sseReceive({{socketId, name: "Read", timeout: "2s"}});
+    await vu.sseClose({{socketId}});
+}});"#
+        ),
+    );
+    let output = f.bt(&["validate", ".", "--events"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    let samples: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(|e: &serde_json::Value| e["type"] == "sample")
+        .collect();
+    for (name, kind) in [("Shipments / KeepAlive", "custom"), ("Read", "request")] {
+        let sample = samples.iter().find(|e| e["name"] == name).expect(&stdout);
+        assert_eq!(sample["kind"], kind);
+        assert_eq!(sample["protocol"], "SSE");
+        assert_eq!(sample["received"], 4);
+        assert_eq!(sample["responseBody"], "ping");
+    }
+}
+
+#[test]
 fn validation_shows_response_bodies_even_with_a_legacy_discard() {
     let f = Fixture::new();
     let base = &f.base;

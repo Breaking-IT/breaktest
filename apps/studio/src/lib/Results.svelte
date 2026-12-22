@@ -625,6 +625,20 @@
             {/if}
             <p class="timing-note dim">Time until the Playwright call completed, including automatic waits.</p>
           {/if}
+          {#if detail.responseBody != null}
+            {#key detail}
+              <div class="response-heading"><h5>{detail.protocol ?? "Response"} · {bytes(detail.received)}</h5></div>
+              {#if detail.responseBody === ""}
+                <p class="dim">Empty response body.</p>
+              {:else}
+                <MessageBody label="Response data" showHeaders={!!detail.responseHeaders} headers={detail.responseHeaders}
+                  body={detail.responseBody} response={true} bodyTruncated={!!detail.responseBodyTruncated}
+                  find={bodyFind?.side === "response" ? bodyFind : null} />
+              {/if}
+            {/key}
+          {:else if detail.received > 0}
+            <p class="dim">This sample recorded the transfer size only. No response body was captured.</p>
+          {/if}
           <table class="response-stats"><tbody>
             <tr><th scope="row">Result</th><td>{detail.ok ? "Successful" : "Failed"}{detail.status ? " · " + detail.status : ""}</td></tr>
             {#if detail.error}<tr><th scope="row">Error</th><td>{detail.error}</td></tr>{/if}

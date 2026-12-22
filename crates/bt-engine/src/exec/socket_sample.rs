@@ -95,7 +95,35 @@ impl SocketSample<'_, '_> {
     }
 }
 
-pub(crate) fn display_body(data: &[u8]) -> Cow<'_, str> {
+/// Incoming messages count as custom samples. Only validation needs their contents.
+pub(crate) fn record_arrival(
+    recorder: &mut Recorder,
+    name: &str,
+    flow: Option<&(String, String)>,
+    protocol: &str,
+    url: &str,
+    data: &[u8],
+) {
+    let body = (flow.is_some() && recorder.json).then(|| display_body(data));
+    let detail = body.as_ref().map(|body| bt_sink::ErrorDetail {
+        url,
+        protocol,
+        screenshot: None,
+        message: "",
+        assertions: "",
+        request_headers: "",
+        response_headers: "",
+        request_body: None,
+        response_body: Some(body),
+    });
+    recorder.record(&Sample {
+        detail: detail.as_ref(),
+        flow: flow.map(|(id, name)| (id.as_str(), name.as_str())),
+        ..Sample::arrival(name, data.len() as u64)
+    });
+}
+
+fn display_body(data: &[u8]) -> Cow<'_, str> {
     if let Ok(text) = std::str::from_utf8(data)
         && !data.contains(&0)
     {
