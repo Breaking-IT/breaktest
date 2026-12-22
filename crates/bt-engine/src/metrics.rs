@@ -19,6 +19,8 @@ const MAX_BATCH_ROWS: usize = 16 * 1024;
 
 #[derive(Clone, Copy)]
 pub struct Sample<'a> {
+    pub sse_opening: Option<u64>,
+    pub sse_source: Option<u64>,
     pub recording_id: Option<&'a str>,
     pub flow: Option<(&'a str, &'a str)>,
     pub transaction_id: Option<&'a str>,
@@ -65,6 +67,8 @@ impl<'a> Sample<'a> {
     /// what differs with struct update syntax.
     pub(crate) fn new(kind: Kind, name: &'a str) -> Self {
         Sample {
+            sse_opening: None,
+            sse_source: None,
             recording_id: None,
             flow: None,
             transaction_id: None,
@@ -893,6 +897,12 @@ impl Recorder {
             "attemptedIp": sample.attempted_ip,
             "responseStats": sample.response_stats,
         });
+        if let Some(id) = sample.sse_opening {
+            event["sseOpening"] = id.into();
+        }
+        if let Some(id) = sample.sse_source {
+            event["sseSource"] = id.into();
+        }
         if sample.kind == Kind::Custom {
             event["latencyMs"] = (sample.latency.as_secs_f64() * 1000.0).into();
             event["connectMs"] = sample.connect.map(|d| d.as_secs_f64() * 1000.0).into();

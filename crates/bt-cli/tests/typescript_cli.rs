@@ -462,7 +462,8 @@ fn validation_shows_sse_arrival_data_without_consuming_the_event() {
             r#"import {{flow}} from 'breaktest';
 export default flow({{}}, async (vu) => {{
     const socketId = "feed";
-    await vu.sseConnect({{socketId, url: "{url}", name: "Shipments"}});
+    await vu.sseConnect({{socketId, url: "{url}", name: "Shipments",
+        method: "POST", headers: {{"x-topic": "shipping"}}, body: "subscribe"}});
     await vu.sseReceive({{socketId, name: "Read", timeout: "2s"}});
     await vu.sseClose({{socketId}});
 }});"#
@@ -476,9 +477,22 @@ export default flow({{}}, async (vu) => {{
         .filter_map(|line| serde_json::from_str(line).ok())
         .filter(|e: &serde_json::Value| e["type"] == "sample")
         .collect();
+    let opening = samples
+        .iter()
+        .find(|e| e["name"] == "Shipments")
+        .expect(&stdout);
+    assert_eq!(opening["url"], url);
+    let headers = opening["requestHeaders"].as_str().unwrap();
+    assert!(headers.starts_with("POST /feed HTTP/1.1"));
+    assert!(headers.contains("x-topic: shipping"));
+    assert!(headers.contains("accept: text/event-stream"));
+    assert_eq!(opening["requestBody"], "subscribe");
+    assert!(opening["sseOpening"].is_number());
     for (name, kind) in [("Shipments / KeepAlive", "custom"), ("Read", "request")] {
         let sample = samples.iter().find(|e| e["name"] == name).expect(&stdout);
         assert_eq!(sample["kind"], kind);
+        assert_eq!(sample["sseSource"], opening["sseOpening"]);
+        assert!(sample["requestBody"].is_null());
         assert_eq!(sample["protocol"], "SSE");
         assert_eq!(sample["received"], 4);
         assert_eq!(sample["responseBody"], "ping");

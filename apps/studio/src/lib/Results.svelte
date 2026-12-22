@@ -14,7 +14,7 @@
   import { formatDuration } from "./load-model";
   import RunLog from "./RunLog.svelte";
   import ValidationList from "./ValidationList.svelte";
-  import { clampSplit, restoredPick } from "./validation-state";
+  import { clampSplit, restoredPick, sseOpening } from "./validation-state";
   import TimingBar from "./TimingBar.svelte";
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
@@ -127,10 +127,14 @@
   });
   /** What the details show: the result itself, or (for a light row) what `details` has of it. */
   const detail = $derived(picked && details ? details.get(picked, pickedAt) : picked);
+  const connection = $derived(sseOpening(samples, detail?.sseSource));
+  const opening = $derived(connection && details ? details.get(connection.row, connection.index) : connection?.row);
   // Details that are not there are asked for, and again while they do not come.
   $effect(() => {
-    if (!picked || !details || detail) return;
-    const source = details, row = picked, at = pickedAt;
+    if (!picked || !details) return;
+    const missing = detail ? (opening ? null : connection) : { row: picked, index: pickedAt };
+    if (!missing) return;
+    const source = details, { row, index: at } = missing;
     untrack(() => source.want(row, at));
     const again = setInterval(() => source.want(row, at), 2000);
     return () => clearInterval(again);
@@ -588,6 +592,24 @@
 </script>
 <svelte:window onkeydown={menuKey} />
 
+{#snippet openingRequest(sample: Sample)}
+  {#if sample.sseSource != null && opening}
+    {@const head = opening.requestHeaders ?? ""}
+    {@const method = head.replace(/^:method: /, "").split(/\s+/, 1)[0]}
+    {#key opening}
+      <details class="opening-request">
+        <summary>Opening request · <strong>{method}</strong> {opening.url}</summary>
+        <MessageBody label="Opening request" headers={opening.requestHeaders} body={opening.requestBody}
+          bodyTruncated={!!opening.requestBodyTruncated} />
+      </details>
+    {/key}
+  {:else if sample.sseSource != null && connection}
+    <p class="dim">Loading opening request…</p>
+  {:else if sample.protocol === "SSE" && sample.kind === "custom" && sample.url}
+    <p class="dim">{sample.url}</p>
+  {/if}
+{/snippet}
+
 <div class="results">
   <div class="run-toolbar">
     {@render historyHeading?.()}
@@ -617,6 +639,7 @@
           <p class="dim pad">Loading what was sent and received…</p>
         {:else if detail?.kind === "custom"}
           <h4>{detail.name}</h4>
+          {@render openingRequest(detail)}
           {#if isBrowserAction(detail.name)}
             {#if detail.actionCode}
               <pre class="action-code"><code>{detail.actionCode}</code></pre>
@@ -651,6 +674,7 @@
           </tbody></table>
         {:else if detail}
           <h4>{detail.name} <span class="dim">{detail.url ?? ""}</span></h4>
+          {@render openingRequest(detail)}
           {#if detail.error && !(tab === 'screenshot' && detail.screenshot)}<pre class="error">{detail.error}</pre>{/if}
           {#if related.length}
             <div class="console-related"><h5>Browser console</h5><ConsoleList onRequestMenu={onAllowBrowserError ? openMenu : undefined} entries={related} start={detail.transactionStartMs ?? null} /></div>
@@ -850,6 +874,9 @@
 
   .sample-timestamp { margin: 8px 0; font-variant-numeric: tabular-nums; }
   .sample-timestamp span { margin-right: 6px; }
+  .opening-request { margin: 8px 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+  .opening-request summary { cursor: pointer; overflow-wrap: anywhere; }
+  .opening-request strong { color: var(--accent); }
   .response-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
   .response-stats { width:100%;border-collapse:collapse;margin:8px 0;background:var(--bg); }

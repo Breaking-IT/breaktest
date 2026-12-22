@@ -113,6 +113,9 @@ export type Sample = {
   requestBodyTruncated?: boolean | null;
   /** Validation runs: a binary request body as base64. */
   requestBodyBase64?: string | null;
+  /** A native SSE connection and the events or receives that reference it. */
+  sseOpening?: number;
+  sseSource?: number;
   protocol?: string | null;
   /** The `id` of the request (the wire name stays `rec`): its recording is in the store beside the plan. */
   rec?: string | null;

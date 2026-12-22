@@ -388,10 +388,19 @@ export function pauseControl(state: Pick<ValidationState, "running" | "stopping"
 /** The timing phases the waterfall draws; those that took no time are left out. */
 const TIMING = ["priorMs", "dnsMs", "connectionMs", "sslMs", "gapMs", "waitMs", "receiveMs"] as const;
 
+/** Match by connection because subscriptions can share a URL and reuse a socket ID. */
+export function sseOpening(samples: ValidationItem[], source?: number) {
+  if (source == null) return null;
+  const index = samples.findIndex(item => !("flow" in item) && item.sseOpening === source);
+  const row = samples[index];
+  return row && !("flow" in row) ? { index, row } : null;
+}
+
 export function lightSample(sample: Sample): LightSample {
   if (isLight(sample)) return sample;
   const row: Record<string, unknown> = { type: "sample", light: true, kind: sample.kind, name: sample.name, ok: sample.ok, status: sample.status, ms: round(sample.ms) };
   if (sample.flowId != null) { row.flowId=sample.flowId; row.flowName=sample.flowName; }
+  if (sample.sseOpening != null) row.sseOpening = sample.sseOpening;
   if (sample.responseDiff !== undefined) row.responseDiff = sample.responseDiff;
   if (sample.startMs != null) row.startMs = round(sample.startMs);
   if (sample.transactionStartMs != null) row.transactionStartMs = round(sample.transactionStartMs);

@@ -243,7 +243,20 @@ enum Queue<'a> {
     Receive(Option<&'a str>),
     Handler(usize),
 }
+/// Only the opening sample carries the headers and body. Subsequent samples
+/// reference that connection even if the script later reuses the socket ID.
+#[derive(Default)]
+pub(crate) struct Trace {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub opening: Option<u64>,
+    pub source: Option<u64>,
+    pub request: String,
+    pub response: String,
+}
+
 struct Stream {
+    opening: Option<u64>,
     generation: Option<u64>,
     queues: RefCell<Queues>,
 }
@@ -371,8 +384,7 @@ impl Sessions {
         client: &Client,
         recorder: Rc<RefCell<Recorder>>,
         flow: Option<(&str, &str)>,
-        status: &mut u16,
-        response_headers: &mut HeaderMap,
+        trace: &mut Trace,
     ) -> io::Result<Option<Event>> {
         let id = &op.socket_id;
         if id.trim().is_empty() {
@@ -384,9 +396,7 @@ impl Sessions {
             .ok_or_else(|| io::Error::other("invalid SSE timeout"))?;
         tokio::time::timeout_at(deadline, async {
             if op.action == Action::Connect {
-                return self
-                    .connect(op, client, recorder, flow, status, response_headers)
-                    .await;
+                return self.connect(op, client, recorder, flow, trace).await;
             }
             let mut slots = self.slots.borrow_mut();
             let stream = slots
@@ -400,6 +410,7 @@ impl Sessions {
                 slots.remove(id);
                 return Ok(None);
             }
+            trace.source = stream.opening;
             drop(slots);
             stream
                 .receive(
@@ -418,8 +429,7 @@ impl Sessions {
         client: &Client,
         recorder: Rc<RefCell<Recorder>>,
         flow: Option<(&str, &str)>,
-        status: &mut u16,
-        headers: &mut HeaderMap,
+        trace: &mut Trace,
     ) -> io::Result<Option<Event>> {
         let id = &op.socket_id;
         {
@@ -460,7 +470,14 @@ impl Sessions {
             .iter()
             .map(|(name, f)| Ok((name.clone(), (Matcher::compile(Some(f))?, Inbox::default()))))
             .collect::<io::Result<_>>()?;
+        let opening = (flow.is_some() && recorder.borrow().json).then(|| {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        });
+        trace.opening = opening;
         let stream = Rc::new(Stream {
+            opening,
             generation: op.generation,
             queues: RefCell::new(Queues {
                 default: Inbox::default(),
@@ -502,11 +519,21 @@ impl Sessions {
                 method,
                 request_headers,
                 op.body.clone().unwrap_or_default(),
+                opening.map(|_| &mut trace.request),
             )
             .await?;
-        *status = response.status().as_u16();
-        *headers = response.headers().clone();
-        if *status != 200
+        trace.status = response.status().as_u16();
+        trace.headers = response.headers().clone();
+        let headers = &trace.headers;
+        if opening.is_some() {
+            trace.response = format!(
+                "{:?} {}\n{}",
+                response.version(),
+                response.status(),
+                crate::http::fields(&[], headers)
+            );
+        }
+        if trace.status != 200
             || !is_event_stream(
                 headers
                     .get("content-type")
@@ -560,6 +587,7 @@ impl Sessions {
                         "SSE",
                         url.as_str(),
                         event.data.as_bytes(),
+                        opening,
                     );
                 }
                 let event = Rc::new(event);
