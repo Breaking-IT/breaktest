@@ -113,7 +113,11 @@ The flows of a project are the flows of the modules `breaktest.config.ts` import
 needs no test. It is checked and validated (`bt validate --flow Browse`)
 like the others; a test is what runs it under load. A flow module nothing imports is not part
 of the project, and `bt check` says so.
-`bt run --test load` prints a progress row about every five seconds. Average response
+`bt run --test load` prints a progress row about every five seconds by default.
+For shorter CI logs, use `bt run --test load --progress-interval 30s` or
+`--quiet` to suppress progress rows. The interval accepts durations of at least
+`1s` and applies only to local console output. Studio updates, JSON events and
+stored metrics keep their usual timing. Average response
 time, requests per second and current errors cover requests completed since the previous row.
 Total errors and their percentage cover all completed requests since the run started.
 
