@@ -184,10 +184,10 @@
               <Dropdown unset={limit === 'none'} value={limit} onchange={v => act(() => setLimit(data, at, v as Limit), i)} options={[{ value: 'none', label: 'No limit (default)' }, { value: 'loops', label: 'Loop count' }, { value: 'duration', label: 'Duration' }, { value: 'both', label: 'Loop count or duration, first reached' }]} />
             </label>
             {#if limit === 'loops' || limit === 'both'}
-              <label class="loops"><span>Loops</span><input inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(data, [...at, 'loops'], Number(v)); }, i)} /></label>
+              <label class="limit-value"><span>Loops</span><input inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(data, [...at, 'loops'], Number(v)); }, i)} /></label>
             {/if}
             {#if limit === 'duration' || limit === 'both'}
-              <label><span>User duration</span><input value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(data, [...at, 'duration'], v); }, i)} /></label>
+              <label class="limit-value"><span>User duration</span><input value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(data, [...at, 'duration'], v); }, i)} /></label>
             {/if}
           </div>
           <label><span>Pacing</span>
@@ -267,9 +267,9 @@
   .stages td button { width: 100%; padding: 2px; justify-content: center; }
   .add { color: var(--accent); font-size: 12px; padding-left: 0; margin: 4px 0 6px; }
   .settings { margin-top: 6px; }
-  .limits { display: grid; grid-template-columns: minmax(0, 442px) auto; align-items: center; gap: 0 16px; }
-  .limits label:not(.loops) { grid-column: 1; }
-  .settings .limits .loops { grid-template-columns: auto minmax(0, 90px); justify-content: start; }
+  .limits { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; }
+  .limits > label:first-child { flex: 0 1 442px; }
+  .settings .limits .limit-value { grid-template-columns: auto 90px; justify-content: start; }
   .user-cap { display: grid; align-items: center; column-gap: 12px; font-size: 12px; }
   .user-cap span { display: flex; align-items: center; gap: 5px; color: var(--dim); }
   .user-cap input { min-width: 0; }
@@ -285,7 +285,7 @@
   .dim { color: var(--dim); }
   @container (max-width: 650px) {
     .limits { display: block; }
-    .settings .limits .loops { grid-template-columns: var(--key) minmax(0, 90px); }
+    .settings .limits .limit-value { grid-template-columns: var(--key) minmax(0, 90px); }
   }
   @container (max-width: 560px) {
     .test-editor { --key: minmax(90px, 38%); }
