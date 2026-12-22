@@ -1572,6 +1572,7 @@
   const errors = $derived(checked.diagnostics.filter((d) => d.severity === "error"));
   const visibleErrors = $derived(visibleProblems.filter(d => d.severity === "error").length);
   const visibleWarnings = $derived(visibleProblems.filter(d => d.severity === "warning").length);
+  const editorFile = $derived(previewShown && filePreview ? filePreview.file : activeFile);
   const fileName = $derived(activeFile || (plan?.split(/[\\/]/).pop() ?? ""));
   const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
 
@@ -3650,7 +3651,9 @@
   {:else}
     {#key plan}<ElementAgent bind:this={elementAgent} reference={referenceElement} ask={askAgent} />{/key}
     <ChatDock bind:this={chatDock} open={assistantOpen} left={outlineRight}>
-    <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight onReset={()=>chatDock?.reset()} {flagCount} onFlags={openFlags}>
+    <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight
+      file={editorFile || nameOf(plan!)} fullPath={absOf(editorFile)} modified={!previewShown && text !== savedText}
+      onReset={()=>chatDock?.reset()} {flagCount} onFlags={openFlags}>
       {#snippet outline()}
         {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={beginEntity} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
