@@ -21,6 +21,25 @@ export function errorsOfTypes<T extends Pick<RunError, "errorType">>(errors: T[]
   return types ? errors.filter((error) => types.includes(errorSeries(error))) : errors;
 }
 
+/** A filtered history query can lag the live feed and omit response bodies.
+ * Keep whole live rows in preference to their stored copies. Count matches so
+ * simultaneous failures of the same request still appear separately. */
+export function latestErrors(live: RunError[], stored: RunError[]): RunError[] {
+  const key = (e: RunError) => JSON.stringify([e.endMs, e.kind, e.name, e.status, e.transaction ?? "", e.url ?? ""]);
+  const copies = new Map<string, number>();
+  for (const row of live) {
+    const id = key(row);
+    copies.set(id, (copies.get(id) ?? 0) + 1);
+  }
+  const rows = [...live];
+  for (const row of stored) {
+    const id = key(row), count = copies.get(id) ?? 0;
+    if (count) copies.set(id, count - 1);
+    else rows.push(row);
+  }
+  return rows.sort((a,b) => b.endMs - a.endMs).slice(0, 20);
+}
+
 /** Every series of the chart is switched off: the list shows no error. (`null` is all of them;
  * the results store and the engine read an empty list as all too, so they are not asked.) */
 export function nothingPicked(types: readonly string[] | null): boolean {

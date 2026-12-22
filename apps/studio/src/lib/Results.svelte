@@ -21,7 +21,7 @@
   import { NO_RAW_SAMPLES } from "./raw-samples";
   import { ChartWindows, type WindowsState } from "./chart-windows";
   import RunErrors from "./RunErrors.svelte";
-  import { errorsOfTypes, nothingPicked } from "./run-errors";
+  import { errorsOfTypes, latestErrors, nothingPicked } from "./run-errors";
   import { browserNote,formatChartMetric,runSeries,needsChartWindow,applyObservedTimings,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,dashboardRequests,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import ScreenshotView from "./ScreenshotView.svelte";
@@ -321,9 +321,11 @@
   let errorTypes = $state.raw<string[]|null>(null);
   let storedErrors = $state.raw<import("./backend").RunError[]|null>(null);
   let errorQueryMessage = $state("");
-  // What the running engine was asked for: the zoomed period, or (types picked) the run up to
-  // `since`, after which the errors it reports as they come are added.
-  let liveQuery = $state.raw<{range:[number,number];types:string[];since:number|null}|null>(null);
+  // If the counter arrived without rows, also query the local store. Its
+  // provisional reply is refreshed as the writer commits the selected period.
+  const missingErrors = $derived(!history && !runErrors.length && (summary?.errors ?? last?.errors ?? 0) > 0);
+  // Match a history reply to the current zoom and selected error types.
+  let liveQuery = $state.raw<{range:[number,number];types:string[]}|null>(null);
   $effect(() => {
     storedErrors = null;
     errorQueryMessage = "";
@@ -331,7 +333,7 @@
     const types = errorTypes;
     // No series picked shows no errors; the store and the engine read an empty list of types
     // as all of them, so they are not asked.
-    if (nothingPicked(types) || (!sharedZoom && !types) || !api || !plan) return;
+    if (nothingPicked(types) || (!sharedZoom && !types && !missingErrors) || !api || !plan) return;
     let current = true;
     const backend = api;
     const failed = (error:unknown) => { if (current) errorQueryMessage = String(error); };
@@ -341,9 +343,8 @@
         if (current) storedErrors = rows;
       }).catch(failed);
     } else if (running) {
-      const since = errorRange ? null : Date.now();
-      const range = errorRange ?? [runStartMs, since!] as [number,number];
-      liveQuery = {range, types:types ?? [], since};
+      const range = errorRange ?? [runStartMs, Date.now()] as [number,number];
+      liveQuery = {range, types:types ?? []};
       backend.errorRange(range, types).catch(failed);
       return () => { current = false; void backend.errorRange(null).catch(() => {}); };
     }
@@ -353,11 +354,11 @@
     && errorHistory.range[1] === liveQuery.range[1] && (errorHistory.types ?? []).join("\n") === liveQuery.types.join("\n") ? errorHistory : null);
   const visibleErrors = $derived.by(() => {
     if (nothingPicked(errorTypes)) return [];
-    if (storedErrors) return storedErrors;
+    if (history && storedErrors) return storedErrors;
     const typed = errorsOfTypes(runErrors, errorTypes);
-    const since = liveQuery?.since;
-    if (liveErrorWindow?.errors) return since == null ? liveErrorWindow.errors : [...typed.filter(e => e.endMs >= since), ...liveErrorWindow.errors].slice(0, 20);
-    return errorRange ? typed.filter(e => e.endMs >= errorRange[0] && e.endMs < errorRange[1]) : typed;
+    const recent = errorRange ? typed.filter(e => e.endMs >= errorRange[0] && e.endMs < errorRange[1]) : typed;
+    const queried = storedErrors ?? liveErrorWindow?.errors;
+    return queried ? latestErrors(recent, queried) : recent;
   });
   let errorSection=$state<HTMLElement>();
   let errorList=$state<ReturnType<typeof RunErrors>>();

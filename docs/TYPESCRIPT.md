@@ -1488,8 +1488,11 @@ Only such requests are samples, in a run and in a validation alike:
   A run's error charts group these as `CORS`, `Blocked`, `DNS`, `Connection timeout`, `TLS`
   and `Transport error`, or by the status a refused response had (`HTTP 403`).
 - **Inspection.** A validation run shows each request's headers, its request body and its
-  response body (text whole, an image as an image, other binaries noted with their size). A run
-  keeps headers and bodies of failed requests only, when its results store keeps error details.
+  response body (text whole, an image as an image, other binaries noted with their size).
+  In a local Studio run, click **Failed requests** to inspect the latest 20 errors.
+  Saved results keep failure headers by default. To also store up to 64 KiB of text
+  per failed response, select **Save failed response bodies for this run** before starting
+  or pass `--db-response-bodies` to `bt run`. Bodies can contain sensitive data.
   A body is fetched from Chromium after the request finished: it never counts toward a
   transaction's time, and a transaction (and the flow) waits at most 2 s for the bodies of its
   requests before it is recorded. A body Chromium no longer has (the page navigated away) is

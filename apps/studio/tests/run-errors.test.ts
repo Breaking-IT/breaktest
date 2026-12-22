@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectTime, errorSeries, errorsOfTypes, imageSize, isTransactionError, millisText, nothingPicked, reasonLine, storedScreenshot, typesText } from '../src/lib/run-errors.ts';
+import { latestErrors, connectTime, errorSeries, errorsOfTypes, imageSize, isTransactionError, millisText, nothingPicked, reasonLine, storedScreenshot, typesText } from '../src/lib/run-errors.ts';
 import { runSeries } from '../src/lib/live-chart.ts';
 import type { RunError } from '../src/lib/backend.ts';
 
@@ -100,4 +100,15 @@ test('the error list says which types it shows', () => {
   assert.equal(typesText(['Timeout', 'DNS']), 'Timeout and DNS');
   assert.equal(typesText(['Timeout', 'DNS', 'HTTP 500']), 'Timeout, DNS and HTTP 500');
   assert.equal(typesText(['Timeout', 'DNS', 'HTTP 500', 'CORS']), '4 error types');
+});
+
+test('a filtered query cannot hide live failures or replace their bodies with stored headers', () => {
+  const live = { ...failedRequest, status: 404, responseBody: 'missing asset' };
+  const saved = { ...live, responseBody: null };
+  assert.deepEqual(latestErrors([live], []), [live]);
+  assert.deepEqual(latestErrors([live], [saved]), [live]);
+  const earlier = { ...saved, endMs: saved.endMs - 1 };
+  assert.deepEqual(latestErrors([live], [saved, saved, earlier]), [live, saved, earlier]);
+  assert.deepEqual(latestErrors([live, live], [saved]), [live, live]);
+  assert.equal(latestErrors([live], Array(24).fill(earlier)).length, 20);
 });
