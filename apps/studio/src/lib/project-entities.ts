@@ -367,6 +367,9 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
   const moduleLinks: {path:string; statement:ts.ImportDeclaration|ts.ExportDeclaration}[] = [];
   const exported = node.kind === "flow" ? row.detail : node.label;
   for (const [path, text] of Object.entries(sources)) {
+    // Declarations describe the API. Literal types such as vu.stop("test")
+    // do not refer to project entities.
+    if (path.endsWith(".d.ts")) continue;
     const tree = parseSource(text, path);
     function visit(n: ts.Node) {
       if (path === file && n.getStart(tree) >= start && n.end <= end) return;

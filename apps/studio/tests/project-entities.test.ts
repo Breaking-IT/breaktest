@@ -136,3 +136,27 @@ test("quick creation picks free editable test and profile names", () => {
     }
   }
 });
+
+test("new tests and profiles can be deleted immediately with editor declarations installed", () => {
+  const config = newTypeScriptProject("Shop");
+  const flow = { ...typescriptOutline(starterFlow).outline[0], file: "flows/main.ts", detail: "flows/main.ts#default" };
+  const sources = {
+    "": config,
+    "flows/main.ts": starterFlow,
+    "breaktest.d.ts": 'interface VU { stop(scope: "iteration" | "user" | "test"): never }',
+    "types/generated.d.ts": 'type Setting = "profile";',
+  };
+  const outline = [...typescriptOutline(config).outline, flow];
+  for (const section of ["tests", "profiles"] as const) {
+    const name = nextEntityName(outline, section);
+    const added = createEntity(sources, outline, section, name).find(p => p.file === "")!.after!;
+    const node = typescriptOutline(added).outline.find(n => n.section === section && n.label === name)!;
+    const updated = { ...sources, "": added };
+    const [removed] = deleteEntity(updated, node);
+    assert.equal(removed.after, config);
+    if (section === "profiles") {
+      const used = { ...updated, "flows/main.ts": 'export default flow({ profile: "profile" }, async vu => {});' };
+      assert.throws(() => deleteEntity(used, node), /Still used at flows\/main.ts:1/);
+    }
+  }
+});
