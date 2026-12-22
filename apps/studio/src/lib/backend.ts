@@ -464,7 +464,7 @@ export interface Backend {
   /** Asks a yes/no question before something that cannot be undone, in Studio's own dialog
    *  (ConfirmDialog, rendered by the window's root). */
   confirm(question: string | ConfirmRequest): Promise<boolean>;
-  save(path: string, text: string): Promise<void>;
+  save(path: string, text: string, expected?: string): Promise<void>;
   /** `headed`: a validation's browser flows show the browser's window (`bt validate --headed`).
    *  `viewport` (`WIDTHxHEIGHT`): a validation's browser flows run at that page size (`--viewport`); a load run never takes one.
    *  `filmstrip`: a validation's browser flows capture their pages' frames (`--filmstrip`).
@@ -650,7 +650,7 @@ async function tauriBackend(): Promise<Transport> {
       return to;
     },
     confirm: confirmInApp,
-    save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
+    save: async (path, text, expected = revisions.get(path)) => { await invoke("save_plan", { path, text, expected: expected ?? null }); revisions.set(path, text); },
     start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null, filmstrip = false, network = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, filmstrip: validate && filmstrip, network: validate ? network : null }),
     pause: (paused) => invoke("validation_pause", { paused }),
     editResult: (path,edit) => invoke("edit_result", {path,edit}),
@@ -1023,7 +1023,10 @@ function previewBackend(): Transport {
     createFile: async (root, folder, name) => createIn(files, root, folder, name),
     renameEntry: async (root, from, name, manifest) => renameIn(files, root, from, name, manifest),
     confirm: confirmInApp,
-    save: async (path, text) => { files.set(path, text); },
+    save: async (path, text, expected) => {
+      if (expected !== undefined && files.get(path) !== expected) throw new Error(path + ": file changed on disk");
+      files.set(path, text);
+    },
     start: async (_path, _test, validate, _onError, _thinkTime = false, _flow = null, _parallel = false, _options, _headed = false, _viewport = null, filmstrip = false) => {
       clearInterval(timer);
       stopStream?.();

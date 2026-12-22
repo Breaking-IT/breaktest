@@ -11,6 +11,7 @@
   import helpLinks from "./lib/help-links.json";
   import catalog from "./lib/agents.json";
   import TraceparentDialog from "./lib/TraceparentDialog.svelte";
+  import SaveConflictDialog from "./lib/SaveConflict.svelte";
   import ConfirmDialog from "./lib/ConfirmDialog.svelte";
   import { appConfirmation, deleteEntriesQuestion, unusedRecordingsQuestion } from "./lib/confirm";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
@@ -58,7 +59,7 @@
   let agentRun = $state(false);
   import { listen } from "@tauri-apps/api/event";
   import type { ChatState } from "./lib/agent-chat";
-  import { conflictQuestion, diskChanges, newConflicts, saveChecked, syncPoint, type Buffer } from "./lib/disk-sync";
+  import { conflictQuestion, diskChanges, newConflicts, saveChecked, syncPoint, type Buffer, type SaveConflict, type SaveDecision } from "./lib/disk-sync";
   import { getIn } from "./lib/form-value";
   import { plannedPeaks } from "./lib/load-model";
   import { runCommand } from "./lib/run-command";
@@ -2324,24 +2325,53 @@
       for (const id of removed) ids.delete(id);
     }
   }
-  async function saveFile(file: string, next: string): Promise<boolean> {
-    const saved = await saveChecked(file, nameOf(file), next, { save: (f, t) => api!.save(f, t), read: (f) => api!.readFile(f), confirm: (q) => api!.confirm(q) });
-    if (!saved) message = `Not saved: ${nameOf(file)} changed on disk. Your edits are still in the editor.`;
-    return saved;
+  let saveConflict = $state.raw<{ conflict: SaveConflict; answer: (choice: SaveDecision) => void } | null>(null);
+  function reviewSave(conflict: SaveConflict): Promise<SaveDecision> {
+    if (saveConflict) return Promise.resolve(null);
+    return new Promise(resolve => {
+      saveConflict = { conflict, answer: choice => { saveConflict = null; resolve(choice); } };
+    });
+  }
+
+  async function saveFile(file: string): Promise<boolean> {
+    const project = plan, backend = api!;
+    const buffer = () => file === path ? { text, saved: savedText } : others[file];
+    const initial = buffer();
+    if (!initial) return false;
+    const before = { ...initial };
+    const unchanged = () => project === plan && buffer()?.text === before.text && buffer()?.saved === before.saved;
+    const result = await saveChecked(file, nameOf(file), before, {
+      save: (f, t, expected) => backend.save(f, t, expected),
+      read: f => backend.readFile(f, false),
+      resolve: async conflict => {
+        if (!unchanged()) return null;
+        const choice = await reviewSave(conflict);
+        return unchanged() ? choice : null;
+      },
+    });
+    if (result === null || !unchanged()) {
+      message = `Save stopped. Review ${nameOf(file)} before trying again.`;
+      return false;
+    }
+    if (file === path) {
+      if (text !== result) { codeEditor?.isolateNextChange(); changed(result); }
+      savedText = result;
+    } else {
+      others[file] = { text: result, saved: result };
+      if (before.text !== result) projectTextChanged();
+    }
+    if (before.text !== result) { clearTimeout(checkTimer); await recheck(); }
+    return true;
   }
 
   async function save() {
     if (!api || path === null) return false;
     try {
+      const current = path;
       for (const [file, other] of Object.entries(others)) {
-        if (other.text === other.saved) continue;
-        const next = other.text;
-        if (!(await saveFile(file, next))) return false;
-        other.saved = next;
+        if (other.text !== other.saved && !(await saveFile(file))) return false;
       }
-      const next = text;
-      if (!(await saveFile(path, next))) return false;
-      savedText = next;
+      if (path !== current || !(await saveFile(current)) || dirty) return false;
       await cleanupSavedRecordings();
       message = "Saved";
       void refreshFiles();
@@ -2355,9 +2385,7 @@
   async function saveCurrent() {
     if (!api || path === null) return;
     try {
-      const next = text;
-      if (!(await saveFile(path, next))) return;
-      savedText = next;
+      if (!(await saveFile(path))) return;
       await cleanupSavedRecordings();
       message = `Saved ${fileName}`;
       void refreshFiles();
@@ -2466,6 +2494,7 @@
     if (!validate && section==="run" && test && test===selectedRunTest && !chat && generators.enabled) {
       if (!generators.ready) return "Check generator selection and flow assignments";
       if(dirty && !(await save()))return "Save the project before starting a distributed test";
+      if (errors.length) return message = errorsNotice(errors.length);
       closeValidation();
       await generators.start(runTitle.trim()||test,description);
       return generators.error;
@@ -2491,6 +2520,12 @@
     starting = true;
     try {
       if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return `The plan could not be saved${message ? ` (${message})` : ""}, so the ${validate ? "validation" : "load test"} did not start`; } // the engine reads the file
+      // Resolving a save conflict can change the project after the initial check.
+      if (errors.length) {
+        message = errorsNotice(errors.length);
+        if (validate) dispatch({ type: "patch", fields: { notice: message } });
+        return message;
+      }
       if (validate && plan && !chat) {
         validationChoice = target;
         localStorage.setItem("bt-validation-target:" + plan, target);
@@ -4143,6 +4178,9 @@
   />
 {/if}
 
+{#if saveConflict}
+  {#key saveConflict}<SaveConflictDialog conflict={saveConflict.conflict} answer={saveConflict.answer} />{/key}
+{/if}
 <ConfirmDialog confirmation={appConfirmation} />
 {#if tracePrompts.length}
   {#key tracePrompts[0]}
