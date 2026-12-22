@@ -116,7 +116,8 @@ of the project, and `bt check` says so.
 `bt run --test load` prints a progress row about every five seconds by default.
 For shorter CI logs, use `bt run --test load --progress-interval 30s` or
 `--quiet` to suppress progress rows. The interval accepts durations of at least
-`1s` and applies only to local console output. Studio updates, JSON events and
+`1s` and controls console output for both local and [distributed runs](LOAD-GENERATORS.md).
+Studio updates, JSON events and
 stored metrics keep their usual timing. Average response
 time, requests per second and current errors cover requests completed since the previous row.
 Total errors and their percentage cover all completed requests since the run started.

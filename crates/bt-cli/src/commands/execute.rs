@@ -90,7 +90,8 @@ struct Progress {
     /// No progress lines while running.
     #[arg(long)]
     quiet: bool,
-    /// Time between local console progress rows, e.g. 10s or 1m (default 5s, minimum 1s).
+    /// Time between console progress rows, e.g. 10s or 1m (minimum 1s).
+    /// Defaults to 5s locally and every generator tick for distributed runs.
     #[arg(long = "progress-interval", value_parser = parse_progress_interval)]
     interval: Option<std::time::Duration>,
 }
@@ -117,9 +118,6 @@ impl Run {
             load,
             fleet,
         } = self;
-        if progress.interval.is_some() {
-            return Err("--progress-interval applies only to local runs".into());
-        }
         let test = target
             .test
             .as_deref()
@@ -177,6 +175,7 @@ impl Run {
         let result = fleet.run(
             request,
             progress.quiet,
+            progress.interval,
             target.events || matches!(format, Format::Json),
             target.control,
         )?;
