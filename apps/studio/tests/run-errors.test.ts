@@ -155,6 +155,16 @@ test('a stored copy matches its live failure as the store splits and omits its r
   assert.equal(latestErrors([live], [{ ...live, ...store(live.requestHeaders + '\n{"x":2}') }]).length, 2);
 });
 
+test('a stored HTTP/1.1 failure without a body matches its live row, whose head ends in a blank line', () => {
+  const head = 'GET /pay HTTP/1.1\r\nHost: x';
+  for (const requestBody of [null, '{"x":1}']) {
+    const live = { ...failedRequest, requestHeaders: head + '\r\n\r\n', requestBody };
+    const stored = { ...live, endMs: live.endMs + 5, requestHeaders: head, requestBody: '' };
+    assert.deepEqual(latestErrors([live], [stored]), [live]);
+    assert.equal(latestErrors([live], [{ ...stored, requestHeaders: head + 'y' }]).length, 2);
+  }
+});
+
 test('matching live errors preserves whitespace in payloads, headers and reasons', () => {
   for (const field of ['requestBody', 'responseBody', 'requestHeaders', 'responseHeaders', 'error']) {
     const live = { ...failedRequest, [field]: '{"sku":"AB 12"}' };

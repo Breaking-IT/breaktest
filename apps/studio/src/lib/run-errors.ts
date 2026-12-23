@@ -39,15 +39,20 @@ export function latestErrors(live: RunError[], stored: RunError[]): RunError[] {
   const agree = (a: string | null | undefined, b: string | null | undefined) => a == null || b == null || a === b;
   // Reproduce only the writer's header/body separator and the reader's split.
   // Multipart bodies can contain the first CRLF blank line in the stored text.
-  function sameRequest(a: RunError, b: RunError) {
-    if (agree(a.requestHeaders, b.requestHeaders) && (!a.requestBody || !b.requestBody || a.requestBody === b.requestBody)) return true;
-    if (!a.requestBody || b.requestHeaders == null) return false;
-    const headers = a.requestHeaders ?? "";
-    const wire = headers + (headers.endsWith("\n") ? "\n" : "\n\n") + a.requestBody;
-    const separator = wire.includes("\r\n\r\n") ? "\r\n\r\n" : "\n\n";
-    const split = wire.indexOf(separator);
-    return split === b.requestHeaders.length && wire.startsWith(b.requestHeaders)
-      && wire.slice(split + separator.length) === b.requestBody;
+  // Without a stored body the split still takes the blank line that ends an HTTP/1.1 head.
+  function sameRequest(live: RunError, stored: RunError) {
+    if (agree(live.requestHeaders, stored.requestHeaders)
+      && (!live.requestBody || !stored.requestBody || live.requestBody === stored.requestBody)) return true;
+    if (stored.requestHeaders == null) return false;
+    const headers = live.requestHeaders ?? "";
+    const storedAs = (wire: string) => {
+      const separator = wire.includes("\r\n\r\n") ? "\r\n\r\n" : "\n\n";
+      const split = wire.indexOf(separator);
+      return stored.requestHeaders === (split < 0 ? wire : wire.slice(0, split))
+        && (stored.requestBody ?? "") === (split < 0 ? "" : wire.slice(split + separator.length));
+    };
+    return storedAs(headers)
+      || !!live.requestBody && storedAs(headers + (headers.endsWith("\n") ? "\n" : "\n\n") + live.requestBody);
   }
   const compatible = (a: RunError, b: RunError) => sameRequest(a, b) && details.every(field => agree(a[field], b[field]));
   const unmatched = live.map(row => ({ row, id: key(row) }));
