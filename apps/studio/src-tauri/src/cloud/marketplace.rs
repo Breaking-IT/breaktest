@@ -179,6 +179,12 @@ mod tests {
         let pick = |images: Value| OFFER.latest(&json!({"Images":images}), now);
         assert_eq!(pick(json!([new, old])).unwrap(), "ami-00000002");
         assert_eq!(pick(json!([old, new])).unwrap(), "ami-00000002");
+        // The old AMI can disappear entirely after a Marketplace version is retired.
+        assert_eq!(pick(json!([old])).unwrap(), "ami-00000001");
+        assert_eq!(pick(json!([new])).unwrap(), "ami-00000002");
+        new["ImageAllowed"] = json!(false);
+        assert!(pick(json!([new])).is_err());
+        new["ImageAllowed"] = json!(true);
         assert!(pick(json!([])).is_err());
         for (field, value) in [
             ("/ProductCodes/0/ProductCodeId", "other"),

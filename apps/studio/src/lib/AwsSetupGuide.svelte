@@ -122,7 +122,7 @@
         <p>If your public IP changes, update the inbound rule in EC2 and select <b>Refresh groups</b>. Choose <b>Review launch</b> when ready.</p>
         <details><summary>Preview other regions and hosting options</summary><CloudGeneratorPreview/></details>
       {:else if chapter===3}
-        <p class="lead">Review the AWS account, region, machine count and security group. Studio selects the newest available BreakTest ARM64 image from AWS Marketplace. Check the AMI ID and the estimated hourly cost for the entire fleet. If the image changes before launch, test the connection again and review the new ID.</p>
+        <p class="lead">Review the AWS account, region, machine count and security group. Studio selects the newest available BreakTest ARM64 image from AWS Marketplace. Check the AMI ID and the estimated hourly cost for the entire fleet. If the image changes before launch, review the updated ID and launch again.</p>
         <h3>Start the machines</h3>
         <p>Select <b>Launch</b>. AWS charges apply for instances, storage, public IPv4 addresses and network traffic. The <b>Startup</b> step shows each connection. Allow up to three minutes. Choose <b>Continue in background</b> to see pending generators on Run.</p>
         <h3>Run the test</h3>

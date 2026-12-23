@@ -171,8 +171,8 @@ are not detected.
 Publish compatible updates as versions of the same Marketplace product.
 Studio uses EC2 DescribeImages with the AWS Marketplace owner and BreakTest product
 code. It chooses the newest available, non-deprecated ARM64 image visible to the
-account by creation time. If it changes between review and launch, Studio asks
-you to test the connection and review again. Existing instances keep their image.
+account by creation time. If it changes between review and launch, Studio updates
+the ID on the review screen and waits for you to launch again. Existing instances keep their image.
 IAM policies that list specific image ARNs must allow each new Marketplace copy.
 See the [AMI release guide](../tools/ami/README.md) for buyer verification.
 Private development builds can explicitly set `LISTING` to `None`.

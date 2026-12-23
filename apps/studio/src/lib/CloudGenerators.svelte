@@ -51,6 +51,7 @@
   const locked=$derived(!!cloud.pending || session.busy || cloud.stopping || testing);
 
   const ami=$derived(identity?.ami);
+  let imageChanged=$state(false);
   let sso=$state<boolean | null>(null);
   let setupError=$state("");
   const profileArg=$derived(/^[a-zA-Z0-9_.@+=,-]+$/.test(cloud.profile) && !cloud.profile.startsWith("-") ? cloud.profile : "");
@@ -70,6 +71,7 @@
   function clearTest() {
     copied=false;
     linkError="";
+    imageChanged=false;
     identity=undefined;
     testError="";
   }
@@ -190,10 +192,16 @@
     if (locked || !configured || !identity || !ami || step!=="Review") return;
     query="";
     selectFilter("All");
+    imageChanged=false;
     const request=cloud.launch(credentials,group.trim(),identity.account,ami);
     await tick();
     title?.focus();
-    await request;
+    const updatedAmi=await request;
+    if (updatedAmi && identity) {
+      identity.ami=updatedAmi;
+      imageChanged=true;
+      await go("Review");
+    }
     if (cloud.batch) { clearTest(); draftStep="Connection"; }
   }
   function finish() {
@@ -464,6 +472,9 @@
             <dt>Security group</dt><dd>{selectedGroup ? selectedGroup.name+" · " : ""}{group}</dd>
             <dt>{status==="private"?"Private":"Marketplace"} AMI</dt><dd><code>{ami}</code></dd>
           </dl>
+          {#if imageChanged}
+            <p role="alert">The AWS Marketplace image changed. No instances started. Review the updated AMI and launch again.</p>
+          {/if}
         {/if}
         {#if costs && step==="Review"}
           <div class="cost" aria-live="polite">

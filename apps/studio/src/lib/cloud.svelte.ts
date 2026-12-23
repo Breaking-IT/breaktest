@@ -95,7 +95,7 @@ export class CloudSession {
     this.error = "";
     const size = this.size;
     try {
-      const instances = await invoke<string[]>("cloud_launch", {
+      const outcome = await invoke<{instances:string[]} | {updatedAmi:string}>("cloud_launch", {
         count,
         account,
         ami,
@@ -103,6 +103,11 @@ export class CloudSession {
         size,
         group,
       });
+      if ("updatedAmi" in outcome) {
+        this.batch = undefined;
+        return outcome.updatedAmi;
+      }
+      const { instances } = outcome;
       this.batch = instances.length ? { count, ids: instances } : undefined;
       if (instances.length !== count)
         this.error = `AWS returned ${instances.length} of ${count} instance IDs. Check EC2 before retrying.`;

@@ -290,6 +290,23 @@ fn launched_ids(result: &Value) -> Vec<String> {
 #[derive(Default, Clone)]
 pub struct Cloud(Arc<Mutex<HashMap<String, Arc<Mutex<Machine>>>>>);
 
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LaunchOutcome {
+    Instances(Vec<String>),
+    UpdatedAmi(String),
+}
+
+impl Identity {
+    fn check_review(&self, account: &str, reviewed: &str) -> Result<Option<LaunchOutcome>> {
+        if self.account != account || self.subscription != Subscription::Active {
+            return Err("Return to Connection and verify the AWS account and Marketplace subscription again.".into());
+        }
+        let current = self.ami.as_ref().ok_or("Missing Marketplace AMI")?;
+        Ok((current != reviewed).then(|| LaunchOutcome::UpdatedAmi(current.clone())))
+    }
+}
+
 impl Cloud {
     pub fn cleanup(&self) {
         // Explicit termination is separate. An app exit only releases local resources.
@@ -312,7 +329,7 @@ impl Cloud {
         count: u32,
         account: &str,
         ami: &str,
-    ) -> Result<Vec<String>> {
+    ) -> Result<LaunchOutcome> {
         if count == 0 {
             return Err("Enter at least one load generator.".into());
         }
@@ -321,12 +338,8 @@ impl Cloud {
             return Err("Unsupported instance size".into());
         }
         if LISTING.is_some() {
-            let identity = credentials.identity()?;
-            if identity.account != account || identity.subscription != Subscription::Active {
-                return Err("Return to Connection and verify the AWS account and Marketplace subscription again.".into());
-            }
-            if identity.ami.as_deref() != Some(ami) {
-                return Err("The Marketplace AMI changed. Return to Connection, test again and review the new image.".into());
+            if let Some(update) = credentials.identity()?.check_review(account, ami)? {
+                return Ok(update);
             }
         } else {
             let images = credentials.ec2(&["describe-images", "--image-ids", PRIVATE_AMI])?;
@@ -388,7 +401,7 @@ impl Cloud {
                 })),
             );
         }
-        Ok(instances)
+        Ok(LaunchOutcome::Instances(instances))
     }
     fn terminate(&self, instance: &str) -> Result<()> {
         let entry = self.machine(instance)?;
@@ -628,7 +641,7 @@ pub async fn cloud_launch(
     count: u32,
     account: String,
     ami: String,
-) -> Result<Vec<String>> {
+) -> Result<LaunchOutcome> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<Cloud>()
             .launch(credentials, &size, &group, count, &account, &ami)
@@ -726,6 +739,30 @@ mod tests {
         ]));
         assert_eq!(cache.ips.len(), 2);
         assert_eq!(cache.ips["i-a"], Ipv4Addr::new(192, 0, 2, 1));
+    }
+
+    #[test]
+    fn replacement_requires_review_before_launch() {
+        let mut identity = Identity {
+            account: "123".into(),
+            arn: "test".into(),
+            listing: listing_url(),
+            subscription: Subscription::Active,
+            ami: Some("ami-00000002".into()),
+        };
+        assert!(
+            matches!(identity.check_review("123", "ami-00000001").unwrap(),
+            Some(LaunchOutcome::UpdatedAmi(id)) if id == "ami-00000002")
+        );
+        assert!(
+            identity
+                .check_review("123", "ami-00000002")
+                .unwrap()
+                .is_none()
+        );
+        assert!(identity.check_review("456", "ami-00000001").is_err());
+        identity.subscription = Subscription::Required;
+        assert!(identity.check_review("123", "ami-00000002").is_err());
     }
 
     #[test]
@@ -858,7 +895,7 @@ mod tests {
         let cloud = Cloud::default();
         let credentials = Credentials { profile };
         let identity = credentials.identity().unwrap();
-        let ids = cloud
+        let LaunchOutcome::Instances(ids) = cloud
             .launch(
                 credentials,
                 &size,
@@ -867,7 +904,10 @@ mod tests {
                 &identity.account,
                 identity.ami.as_deref().unwrap(),
             )
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("AMI changed during live test")
+        };
         eprintln!("{size} {ids:?}");
         let result = std::panic::catch_unwind(|| {
             let entry = cloud.machine(&ids[0]).unwrap();

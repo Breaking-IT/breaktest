@@ -8,6 +8,9 @@ import "../src/app.css";
 // ?subscription=private|active|required|pending|denied|error opens the launch wizard.
 // For required, a second check simulates the buyer accepting in another window.
 const subscription = new URLSearchParams(location.search).get("subscription");
+// ?subscription=active&replace simulates retirement between review and launch.
+const replace = new URLSearchParams(location.search).has("replace");
+let currentAmi = "ami-00000001";
 let checks = 0;
 const session = new GeneratorSession(() => ({}));
 function connect(instance) {
@@ -30,7 +33,7 @@ mockIPC((command, args) => {
       return { sso: false };
     case "cloud_test_connection":
       return {
-        account: "123456789012", arn: "Simulation", ami: "ami-simulated",
+        account: "123456789012", arn: "Simulation", ami: currentAmi,
         listing: subscription === "private" ? null : "https://example.invalid/",
         subscription: { status: subscription === "required" && checks++ ? "active" : subscription, message: "Simulated failure" },
       };
@@ -38,7 +41,13 @@ mockIPC((command, args) => {
       return;
     case "cloud_groups":
       return { scope: "preview", groups: [{id:"sg-12345678",name:"Simulation",problem:null}] };
+    case "cloud_launch":
+      if (!replace) throw new Error("Launch disabled in preview");
+      currentAmi = "ami-00000002";
+      if (args.ami !== currentAmi) return { updatedAmi: currentAmi };
+      return { instances: Array.from({ length: args.count }, (_, i) => "i-sim-" + i) };
     case "cloud_connect":
+      if (replace) session.cloud.machines[args.instance].ip = "192.0.2." + (1 + Number(args.instance.split("-").pop()));
       return connect(args.instance);
     case "cloud_terminate":
       delete session.peers[session.cloud.machines[args.instance].ip];
