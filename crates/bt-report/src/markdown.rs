@@ -204,6 +204,21 @@ pub fn markdown(report: &Report) -> Result<String, String> {
     if mixed {
         out.push_str("Totals include custom samples. Request thresholds exclude them.\n\n");
     }
+    let messages: u64 = report
+        .ticks
+        .iter()
+        .flat_map(|t| &t.rows)
+        .filter(|row| report.series.get(row.0).is_some_and(|s| s.0 == "message"))
+        .map(|row| row.1)
+        .sum();
+    if messages > 0 {
+        writeln!(
+            out,
+            "{messages} messages received ({:.2} msg/s)\n",
+            messages as f64 / run.seconds.max(0.001)
+        )
+        .unwrap();
+    }
     let n = report.thresholds.len();
     if n == 0 {
         out.push_str("No threshold results recorded.\n");
@@ -328,6 +343,21 @@ pub fn markdown(report: &Report) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incoming_messages_have_a_separate_count_and_rate() {
+        let mut report = Report::default();
+        report.run.seconds = 2.;
+        report.series.push(("message".into(), "Push".into(), None));
+        report.ticks.push(crate::Tick {
+            rows: vec![(0, 7, 0, None, None, None)],
+            ..Default::default()
+        });
+        assert!(
+            markdown(&report)
+                .unwrap()
+                .contains("7 messages received (3.50 msg/s)")
+        );
+    }
     #[test]
     fn timings_follow_recorded_precision() {
         let mut report = Report::default();

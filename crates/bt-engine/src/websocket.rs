@@ -1,6 +1,6 @@
 //! One reader/writer task per VU-owned WebSocket. Only this task touches the wire:
 //! a write and installation of its reply matcher happen before the next read.
-use crate::metrics::{Recorder, Sample};
+use crate::metrics::Recorder;
 use crate::udp::Datagram;
 use bt_plan::duration::Dur;
 use bytes::Bytes;
@@ -346,28 +346,15 @@ struct Arrivals {
 
 impl Arrivals {
     fn record(&self, data: &[u8]) {
-        let mut recorder = self.recorder.borrow_mut();
-        let body = (self.flow.is_some() && recorder.json)
-            .then(|| crate::exec::socket_sample::display_body(data));
-        let detail = body.as_ref().map(|body| bt_sink::ErrorDetail {
-            url: &self.url,
-            protocol: "WebSocket",
-            screenshot: None,
-            message: "",
-            assertions: "",
-            request_headers: "",
-            response_headers: "",
-            request_body: None,
-            response_body: Some(body),
-        });
-        recorder.record(&Sample {
-            detail: detail.as_ref(),
-            flow: self
-                .flow
-                .as_ref()
-                .map(|(id, name)| (id.as_str(), name.as_str())),
-            ..Sample::arrival(&self.name, data.len() as u64)
-        });
+        crate::exec::socket_sample::record_arrival(
+            &mut self.recorder.borrow_mut(),
+            &self.name,
+            self.flow.as_ref(),
+            "WebSocket",
+            &self.url,
+            data,
+            None,
+        );
     }
 }
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectTime, errorSeries, errorsOfTypes, imageSize, isTransactionError, millisText, nothingPicked, reasonLine, storedScreenshot, typesText } from '../src/lib/run-errors.ts';
+import { latestErrors, connectTime, errorSeries, errorsOfTypes, imageSize, isTransactionError, millisText, nothingPicked, reasonLine, storedScreenshot, typesText } from '../src/lib/run-errors.ts';
 import { runSeries } from '../src/lib/live-chart.ts';
 import type { RunError } from '../src/lib/backend.ts';
 
@@ -100,4 +100,75 @@ test('the error list says which types it shows', () => {
   assert.equal(typesText(['Timeout', 'DNS']), 'Timeout and DNS');
   assert.equal(typesText(['Timeout', 'DNS', 'HTTP 500']), 'Timeout, DNS and HTTP 500');
   assert.equal(typesText(['Timeout', 'DNS', 'HTTP 500', 'CORS']), '4 error types');
+});
+
+test('a filtered query cannot hide live failures or replace their bodies with stored headers', () => {
+  const live = { ...failedRequest, status: 404, responseBody: 'missing asset' };
+  const saved = { ...live, responseBody: null };
+  assert.deepEqual(latestErrors([live], []), [live]);
+  assert.deepEqual(latestErrors([live], [saved]), [live]);
+  const earlier = { ...saved, endMs: saved.endMs - 1 };
+  assert.deepEqual(latestErrors([live], [saved, saved, earlier]), [live, saved, earlier]);
+  assert.deepEqual(latestErrors([live, live], [saved]), [live, live]);
+  assert.equal(latestErrors([live], Array(24).fill(earlier)).length, 20);
+});
+
+test('the stored copy of a live failure is not listed again when its kind, time or duration differs', () => {
+  const custom = { ...failedRequest, kind: 'custom' as const };
+  assert.deepEqual(latestErrors([custom], [{ ...failedRequest, endMs: custom.endMs + 40 }]), [custom]);
+  const step = { ...failedStep, ms: 60_000 };
+  assert.deepEqual(latestErrors([step], [failedStep]), [step]);
+  // Another failure of the same request: earlier, much later, or of another duration.
+  for (const change of [{ endMs: custom.endMs - 1 }, { endMs: custom.endMs + 5000 }, { ms: 90 }])
+    assert.equal(latestErrors([custom], [{ ...failedRequest, ...change }]).length, 2);
+  // Each of two failures keeps its own copy.
+  const later = { ...custom, endMs: custom.endMs + 40 };
+  assert.deepEqual(latestErrors([custom, later], [failedRequest, { ...failedRequest, endMs: later.endMs }]), [later, custom]);
+});
+
+test('distinct failures survive live and stored error matching even at identical times', () => {
+  const live = { ...failedRequest, status: 404, errorType: 'HTTP 404', error: 'missing',
+    requestHeaders: 'X-ID: a', requestBody: 'a', responseHeaders: 'X-ID: a', responseBody: 'first' };
+  for (const delay of [0, 500]) {
+    for (const field of ['requestHeaders', 'requestBody', 'responseHeaders', 'responseBody', 'error', 'errorType']) {
+      const stored = { ...live, endMs: live.endMs + delay, [field]: 'second' };
+      const rows = latestErrors([live], [stored]);
+      assert.equal(rows.length, 2, field);
+      assert.ok(rows.includes(live) && rows.includes(stored));
+    }
+  }
+});
+
+test('a stored copy matches its live failure as the store splits and omits its request', () => {
+  const live = { ...failedRequest, requestHeaders: 'POST /pay HTTP/1.1\r\nA: b\r\n', requestBody: '{"x":1}', responseHeaders: '', error: 'boom' };
+  // As bt-results splits it: the first CRLF blank line, else the first LF one.
+  const store = (text: string) => {
+    const at = text.includes('\r\n\r\n') ? '\r\n\r\n' : '\n\n', i = text.indexOf(at);
+    return i < 0 ? { requestHeaders: text, requestBody: '' } : { requestHeaders: text.slice(0, i), requestBody: text.slice(i + at.length) };
+  };
+  for (const requestBody of ['{"x":1}', '--b\r\nContent-Disposition: form-data\r\n\r\nvalue\r\n--b--']) {
+    const row = { ...live, requestBody };
+    assert.deepEqual(latestErrors([row], [{ ...row, ...store(row.requestHeaders + '\n' + requestBody) }]), [row]);
+  }
+  // The body left out of the store (`omit_request_body`).
+  assert.deepEqual(latestErrors([live], [{ ...live, ...store(live.requestHeaders) }]), [live]);
+  assert.equal(latestErrors([live], [{ ...live, ...store(live.requestHeaders + '\n{"x":2}') }]).length, 2);
+});
+
+test('a stored HTTP/1.1 failure without a body matches its live row, whose head ends in a blank line', () => {
+  const head = 'GET /pay HTTP/1.1\r\nHost: x';
+  for (const requestBody of [null, '{"x":1}']) {
+    const live = { ...failedRequest, requestHeaders: head + '\r\n\r\n', requestBody };
+    const stored = { ...live, endMs: live.endMs + 5, requestHeaders: head, requestBody: '' };
+    assert.deepEqual(latestErrors([live], [stored]), [live]);
+    assert.equal(latestErrors([live], [{ ...stored, requestHeaders: head + 'y' }]).length, 2);
+  }
+});
+
+test('matching live errors preserves whitespace in payloads, headers and reasons', () => {
+  for (const field of ['requestBody', 'responseBody', 'requestHeaders', 'responseHeaders', 'error']) {
+    const live = { ...failedRequest, [field]: '{"sku":"AB 12"}' };
+    const stored = { ...live, endMs: live.endMs + 500, [field]: '{"sku":"AB12"}' };
+    assert.deepEqual(latestErrors([live], [stored]), [stored, live], field);
+  }
 });

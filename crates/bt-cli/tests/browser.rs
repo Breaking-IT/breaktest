@@ -1705,6 +1705,60 @@ fn request_rows(summary: &Value) -> Vec<(String, u64, u64)> {
 }
 
 #[test]
+fn studio_browser_404_is_live_before_completion_and_can_be_saved_with_body() {
+    if !browser_installed("studio_browser_404") {
+        return;
+    }
+    let site = site();
+    let dir = TestDir::new("browser-404");
+    let plan = project(
+        &dir,
+        &site,
+        r#"const page = await vu.page();
+           await page.goto('/shop');
+           await page.waitForTimeout(3000);"#,
+        "{ flow: main, loops: 1 }",
+    );
+    let output = bt()
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--events", "--db-response-bodies"])
+        .env("BT_STUDIO_RUN_DETAILS", "1")
+        .env_remove("BT_DB_URL")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    let events: Vec<Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let live = events
+        .iter()
+        .filter(|e| e["type"] == "tick" && e["finished"] != true)
+        .flat_map(|tick| tick["recentErrors"].as_array().into_iter().flatten())
+        .find(|row| row["name"] == "GET /nope.png")
+        .expect("missing live browser error");
+    let root = bt_results::directory(&plan);
+    let id = bt_results::list(&root).unwrap()[0].id().to_owned();
+    let saved = bt_results::window_errors(&root, &id, [0.0, 3600.0], &[]).unwrap();
+    let stored = saved
+        .iter()
+        .find(|row| row["name"] == "GET /nope.png")
+        .expect("missing saved browser error");
+    for row in [live, stored] {
+        assert_eq!(row["status"], 404);
+        assert!(
+            row["requestHeaders"]
+                .as_str()
+                .unwrap()
+                .contains("/nope.png")
+        );
+        assert!(row["responseHeaders"].as_str().unwrap().contains("404"));
+        assert_eq!(row["responseBody"], "not here");
+    }
+}
+
+#[test]
 fn every_request_the_browser_sends_is_a_request_sample() {
     if !browser_installed("every_request_the_browser_sends_is_a_request_sample") {
         return;

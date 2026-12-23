@@ -226,6 +226,7 @@ export function createTsService(decl: Declarations) {
     return source && tokenAt(source, pos);
   }
   return {
+    getProgram: () => service.getProgram()!,
     moveFunction(file:string, pos:number, end:number, targetFile:string) {
       const result = service.getEditsForRefactor(file,{indentSize:4,tabSize:4,convertTabsToSpaces:true,newLineCharacter:"\n"},{pos,end},
         "Move to file","Move to file",{allowTextChangesInNewFiles:true},{targetFile});

@@ -48,13 +48,14 @@ function distributedArgs(fleet: Distribution, quote: (s: string) => string) {
   return args;
 }
 
-export function runCommand(project: string, setup: RunSetup, onError: string, proxy: string, windows: boolean, fleet?: Distribution): string {
+export function runCommand(project: string, setup: RunSetup, onError: string, proxy: string, windows: boolean, fleet?: Distribution, saveErrorBodies = false): string {
   const quote = (value: string) => shellQuote(value, windows);
   const args = ["bt run", quote(project), "--test=" + quote(setup.test),
     "--run-name=" + quote(setup.name)];
   if (setup.description) args.push("--description=" + quote(setup.description));
   if (onError !== "plan") args.push("--on-error=" + quote(onError));
   if (fleet) args.push(...distributedArgs(fleet, quote));
+  else if (saveErrorBodies) args.push("--db-response-bodies");
   const command = args.join(" ");
   if (!proxy || fleet) return command;
   if (!windows) return "BT_STUDIO_PROXY=" + quote(proxy) + " " + command;

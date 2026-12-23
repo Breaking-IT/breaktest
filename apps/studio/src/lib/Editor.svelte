@@ -4,7 +4,7 @@
   import { onMount } from "svelte";
   import { EditorView, basicSetup } from "codemirror";
   import { EditorState, EditorSelection, Compartment, Prec, Annotation } from "@codemirror/state";
-  import { textChange } from "./text-change";
+  import { textChange, withLf } from "./text-change";
   import { timed } from "./perf";
   import { keymap, runScopeHandlers } from "@codemirror/view";
   import { completionStatus, hasNextSnippetField, hasPrevSnippetField } from "@codemirror/autocomplete";
@@ -23,6 +23,7 @@
   import { Transaction } from "@codemirror/state";
   import { showRequestIds } from "./id-display";
   import { newlineIndent, tabIndent } from "./tab-indent";
+  import { formatFile } from "./format-file";
   import { switchFile } from "./editor-files";
   import { beautify, unbeautify } from "./beautify";
   import { askAtSelection, dismissAgent, inlineAgent, type AskAgent } from "./inline-agent";
@@ -31,7 +32,7 @@
   // `project` (optional) lets the language service see the other files of a project.
   // `file` names the document: each file keeps its own editor state and undo history.
   // `readonly`: the text is shown, not edited (the preview of a file too large to edit).
-  let { text, diagnostics, onChange, onAsk, onPointerEdit, project, file = "", readonly = false }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; onAsk?: AskAgent; onPointerEdit?:()=>void; project?: EditorProject; file?: string; readonly?: boolean } = $props();
+  let { text, diagnostics, onChange, onAsk, onPointerEdit, project, file = "", readonly = false, idsShown }: { idsShown: boolean; text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; onAsk?: AskAgent; onPointerEdit?:()=>void; project?: EditorProject; file?: string; readonly?: boolean } = $props();
 
   let host: HTMLDivElement;
   let view: EditorView | undefined;
@@ -52,13 +53,12 @@
 
   /** Marks a change of the text made from outside the editor. */
   const external = Annotation.define<boolean>();
-  let idsShown = $state(localStorage.getItem("bt-show-request-ids") === "1");
   const idPreference = new Compartment();
-  function toggleIds() {
-    idsShown = !idsShown;
-    localStorage.setItem("bt-show-request-ids", idsShown ? "1" : "0");
-    view?.dispatch({ effects: idPreference.reconfigure(showRequestIds.of(idsShown)) });
-  }
+  $effect(() => {
+    const shown = idsShown;
+    if (view && view.state.facet(showRequestIds) !== shown)
+      view.dispatch({ effects: idPreference.reconfigure(showRequestIds.of(shown)) });
+  });
   const language = new Compartment();
   // TypeScript and JavaScript files complete, hover and type-check through the language service
   // (ts-editor.ts); other files (CSV, JSON, text) are plain text.
@@ -176,8 +176,9 @@
     }
     if (lastPublished?.doc === view.state.doc && lastPublished.text === text) return;
     const current = view.state.doc.toString();
-    if (text === current) return;
-    const change = textChange(current, text);
+    const next = withLf(text);
+    if (next === current) return;
+    const change = textChange(current, next);
     const annotations = isolateNext ? [external.of(true), isolateHistory.of("full")] : [external.of(true)];
     isolateNext = false;
     timed("editor-update", () => view!.dispatch({ changes: change, annotations }));
@@ -338,6 +339,26 @@
     view.focus();
   }
 
+  export async function format() {
+    if (!view || readonly || !isTypeScript(file)) return;
+    const { doc, selection } = view.state;
+    const target = file;
+    if (doc.length > 5_000_000) return say("This file is too large to format.");
+    try {
+      const { formatted, cursorOffset } = await formatFile(doc.toString(), selection.main.head);
+      if (target !== file || view.state.doc !== doc) return;
+      if (formatted === doc.toString()) return say("Already formatted.");
+      view.dispatch({
+        changes: { from: 0, to: doc.length, insert: formatted },
+        selection: { anchor: cursorOffset }, userEvent: "input.format",
+        annotations: isolateHistory.of("full"), scrollIntoView: true,
+      });
+      view.focus();
+    } catch (error) {
+      if (file === target) say(String(error).split("\n")[0]);
+    }
+  }
+
   /** Opens Find / Replace in the file in the editor. */
   export function find() {
     if (view) openSearchPanel(view);
@@ -365,11 +386,7 @@
 </script>
 
 <div class="code-editor" data-local-find use:localFind>
-  <div class="tools" aria-label="Code tools">
-    {#if isTypeScript(file)}<label><input type="checkbox" checked={idsShown} onchange={toggleIds} /> Show request ids</label>{/if}
-    <button class="ghost" onclick={find}>Find / Replace</button>
-    {#if notice}<span class="notice" role="status">{notice}</span>{/if}
-  </div>
+  {#if notice}<span class="notice" role="status">{notice}</span>{/if}
   <div class="editor" bind:this={host}></div>
 </div>
 {#if menu}<EditorMenu {...menu} onAsk={onAsk && !readonly ? askHere : undefined} {readonly} onCut={() => clipboard("cut")} onCopy={() => clipboard("copy")} onPaste={paste} onSelectAll={selectAll} onBeautify={() => beautifyNow()} onUnbeautify={() => beautifyNow(true)} onClose={closeMenu} />{/if}
@@ -421,10 +438,7 @@
       grid-template-areas:"find find find" "next prev all" "with with with" "one bulk bulk" "case regex word";
     }
   }
-  .tools { flex: none; display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
-  .tools label { display: inline-flex; align-items: center; white-space: nowrap; font-size: 12px; }
-  .tools button { font-size: 11px; padding: 3px 6px; }
-  .notice { font-size: 11px; color: var(--dim); white-space: nowrap; }
+  .notice { font-size: 11px; color: var(--dim); padding: 5px 10px; overflow-wrap: anywhere; }
   :global(.cm-foldPlaceholder) { color: var(--accent); background: var(--select); border: 1px solid var(--line); font: inherit; padding: 0 6px; border-radius: 4px; }
   .editor {
     flex: 1; min-height: 0;
