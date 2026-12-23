@@ -129,8 +129,26 @@ unrelated client certificate cannot retrieve the generator token.
 cargo test --locked -p bt-studio local_pairing -- --ignored
 ```
 
-For a live test, confirm that Studio’s private AMI constant points to the
-candidate. Select a default VPC group with a single TCP 7357 rule from your
+For routine updates, publish a new compatible ARM64 version under the existing Marketplace
+product. Keep the Studio pairing and WSS protocols compatible with deployed clients.
+Studio and the live test select the newest available, non-deprecated Marketplace image
+visible to the account by EC2 creation time. Check the published copy in us-east-1 with
+
+```sh
+aws ec2 describe-images --region us-east-1 --owners aws-marketplace \
+  --filters Name=product-code,Values=dlxoh1sukqlblj7d37pav0g4e Name=architecture,Values=arm64 Name=state,Values=available \
+  --query 'sort_by(Images,&CreationDate)[].[ImageId,Name,CreationDate]'
+```
+
+Before rollout, verify both sizes in a buyer account. If its IAM policy restricts
+RunInstances to specific AMI ARNs, allow the new Marketplace copy first.
+The test profile needs an active subscription to
+[BreakTest Load Generator](https://aws.amazon.com/marketplace/pp/prodview-a3enwt46x4gtk)
+and `aws-marketplace:SearchAgreements`. For an unreleased private candidate,
+set `LISTING` to `None` locally and point `PRIVATE_AMI` at that candidate.
+Restore Marketplace settings before shipping Studio.
+
+Select a default VPC group with a single TCP 7357 rule from your
 current public IPv4 (/32). Each invocation launches **one billable instance**,
 checks rejection of an untrusted server, runs a synthetic sample over pinned
 WSS and requests termination. Check EC2 after interruptions.

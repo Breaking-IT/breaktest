@@ -97,6 +97,9 @@ pub fn install(app: &AppHandle) {
 /// Marks the Studio as closing and closes the validation window.
 pub fn closing(app: &AppHandle) {
     crate::chat_window::chat_window_close(app.clone());
+    if let Some(window) = app.get_webview_window(crate::cloud::GUIDE) {
+        let _ = window.close();
+    }
     app.state::<Closing>().0.store(true, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.close();

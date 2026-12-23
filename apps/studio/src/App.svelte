@@ -3570,7 +3570,7 @@
     {/if}
     {#if path && generators.busy}
       <button disabled={generators.stopping} title="Pause or resume the load schedule. Active users continue working." onclick={()=>generators.send({type:generators.paused?"resume":"pause"})}>{generators.paused?"Resume":"Pause"}</button>
-      <button disabled={generators.stopping} onclick={stop}>{generators.stopping?"Stopping…":"Stop"} <kbd>{mod}.</kbd></button>
+      <button disabled={generators.stopping} onclick={stop}>{generators.finalizing?"Saving…":generators.stopping?"Stopping…":"Stop"} <kbd>{mod}.</kbd></button>
     {:else if path && running}
       {#if finalising}
         <span class="finalising" role="status">Finalising results…</span>
@@ -3653,15 +3653,15 @@
             <RunStartup session={generators} step={generators.startup} name={runTitle.trim()||selectedRunTest} {stop} stopping={generators.stopping}/>
           {:else}
             <div class="distributed-summary">
-              <GeneratorDelivery items={generators.live} />
-              <strong>{generators.paused?"Schedule paused · Active users continue working":generators.stage}</strong>
+              <GeneratorDelivery items={generators.live} stopping={generators.stopping} finalizing={generators.finalizing} />
+              <strong>{generators.finalizing?"Saving results and calculating the summary…":generators.stopping?"Stopping test":generators.paused?"Schedule paused · Active users continue working":generators.stage}</strong>
               {#if generators.notice}<span role="status">{generators.notice}</span>{/if}
               {#if generators.error}<span role="alert">{generators.error}</span>{/if}
             </div>
             <Results runName={runTitle.trim()||selectedRunTest} onNavigate={navigateSample}
               mode="run" pending={NONE} phase="" running samples={NONE}
               runStartMs={generators.startMs} liveClockStart={generators.clockStart}
-              runPausedAt={generators.pausedAt} stopping={generators.stopping}
+              runPausedAt={generators.pausedAt} stopping={generators.stopping} finalizing={generators.finalizing}
               onScatter={generators.selectScatter} rawPoints={generators.rawPoints}
               scatterMessage={generators.scatterMessage || undefined}
               ticks={generators.ticks} runErrors={generators.recentErrors}
@@ -3693,7 +3693,7 @@
             {/if}
             {#if !checked.tests.length}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
-            <button type="submit" class="primary start-test" disabled={running || !selectedRunTest || generators.busy || (generators.enabled && !generators.ready)}>
+            <button type="submit" class="primary start-test" disabled={running || !selectedRunTest || generators.busy || generators.cloud.stopping || (generators.enabled && !generators.ready)}>
               <span class="play-icon" aria-hidden="true"></span>Start test
             </button>
             <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest} onclick={showSelectedCommand}>Command line</button>

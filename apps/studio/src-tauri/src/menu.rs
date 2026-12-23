@@ -273,6 +273,10 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 /// Only open destinations shipped with Studio, never a URL supplied by a project.
 #[tauri::command]
 pub fn open_help_link(link: String) -> Result<(), String> {
+    if link == "awsMarketplace" {
+        let url = crate::cloud::listing_url().ok_or("Marketplace listing unavailable")?;
+        return crate::open_external(std::ffi::OsStr::new(url));
+    }
     let links: HashMap<String, String> =
         serde_json::from_str(include_str!("../../src/lib/help-links.json"))
             .map_err(|e| e.to_string())?;

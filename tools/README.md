@@ -101,3 +101,7 @@ git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r w; do
 done
 rm -r "$common/breaktest-cache" "$common/hooks/post-checkout"
 ```
+
+## AWS Marketplace
+
+[Build and verify a private ARM64 load generator AMI](ami/README.md) from a published CLI release.

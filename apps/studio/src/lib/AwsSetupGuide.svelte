@@ -1,0 +1,202 @@
+<script lang="ts">
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { invoke } from "@tauri-apps/api/core";
+  import { applyTheme, savedTheme } from "./themes";
+  import links from "./help-links.json";
+  import CloudGeneratorPreview from "./CloudGeneratorPreview.svelte";
+
+  const chapters = ["Before you start", "Connect to AWS", "Configure generators", "Launch and stop", "Troubleshooting"];
+  let method = $state("SSO");
+  let chapter = $state(0);
+  let page: HTMLElement;
+  let linkError = $state("");
+  let copied = $state("");
+  let copyError = $state("");
+  type Guide = "awsInstall" | "awsSso" | "awsProfiles";
+
+  function closeGuide() {
+    void getCurrentWindow().close().catch(e=>linkError=String(e));
+  }
+  function theme() { applyTheme(savedTheme()); }
+  theme();
+
+  function show(index: number) {
+    chapter = index;
+    copied = copyError = linkError = "";
+    page.scrollTop = 0;
+    page.focus();
+  }
+
+  async function copy(command:string) {
+    copied = copyError = "";
+    try {
+      await navigator.clipboard.writeText(command);
+      copied = command;
+    } catch { copyError = command; }
+  }
+
+  async function openGuide(event: MouseEvent, link: Guide) {
+    event.preventDefault();
+    linkError = "";
+    try { await invoke("open_help_link", { link }); }
+    catch { linkError = "Open this address in your browser: " + links[link]; }
+  }
+</script>
+
+<svelte:window onstorage={theme} onkeydown={e=>{if(e.key==="Escape") closeGuide()}}/>
+{#snippet docs(link: Guide, label: string)}
+  <a href={links[link]} target="_blank" rel="noopener noreferrer" onclick={e => openGuide(e, link)}>{label} ↗</a>
+{/snippet}
+{#snippet command(text:string)}
+  <div class="command">
+    <code>{text}</code>
+    <button type="button" onclick={()=>copy(text)} aria-label={"Copy "+text}>{copied===text?"Copied ✓":"Copy"}</button>
+  </div>
+  {#if copyError===text}<small role="alert">Select the command and copy it manually.</small>{/if}
+{/snippet}
+
+<div class="guide">
+  <nav aria-label="AWS documentation">
+    <div class="brand">BreakTest Studio</div>
+    <h2>AWS guide</h2>
+    <div class="links">
+      {#each chapters as name,i}
+        <button aria-current={chapter===i?"page":undefined} onclick={()=>show(i)}><span>0{i+1}</span>{name}</button>
+      {/each}
+    </div>
+  </nav>
+  <main tabindex="-1" bind:this={page}>
+    <article>
+      <header><div class="eyebrow">AWS LOAD GENERATORS &nbsp; / &nbsp; 0{chapter+1}</div>
+        <button class="ghost" onclick={closeGuide}>Close ×</button>
+      </header>
+      <h1>{chapters[chapter]}</h1>
+      {#if chapter===0}
+        <p class="lead">Run a test on ARM64 machines in your own AWS account. Studio starts the instances, connects them and tracks their status.</p>
+        <aside><strong>N. Virginia · us-east-1</strong>
+          Use an AWS account with access to the limited BreakTest Load Generator listing. Each running generator costs $1.99 per hour plus AWS infrastructure charges.</aside>
+        <h3>Install the tools</h3>
+        <p>{@render docs("awsInstall","Install AWS CLI v2")} on this computer. Check that the output starts with <code>aws-cli/2</code>.</p>
+        {@render command("aws --version")}
+        <p>Restart Studio after installation. Studio uses a direct, encrypted WebSocket (WSS) connection to each generator. No SSH client is required.</p>
+        <h3>Check the AWS account</h3>
+        <p>You need a default VPC with a public subnet, a route to an internet gateway and enough EC2 quota for the requested machines.</p>
+        <details><summary>EC2 permissions for your administrator</summary>
+          <p>Allow DescribeImages, DescribeVpcs, DescribeSecurityGroups, RunInstances, CreateTags, DescribeInstances and TerminateInstances.</p>
+          <p>For <b>Create for my IP</b>, also allow CreateSecurityGroup, AuthorizeSecurityGroupIngress and DeleteSecurityGroup for rollback.</p>
+        </details>
+      {:else if chapter===1}
+        <p class="lead">Open <b>Run → Cloud</b>. Select a local AWS profile and test the connection. If you need a profile, choose your sign-in method below.</p>
+        <div class="methods" role="group" aria-label="Sign-in method">
+          {#each ["SSO","Access keys"] as option}
+            <button aria-pressed={option===method} onclick={()=>method=option}>{option}</button>
+          {/each}
+        </div>
+        <h3>{method==="SSO"?"Sign in with IAM Identity Center":"Configure an issued access key pair"}</h3>
+        <p>These commands use <code>breaktest</code> as an example. Choose an unused profile name if you’re creating a new profile.</p>
+        {#if method==="SSO"}
+          <p>Ask your administrator for the start or issuer URL, SSO region, account and role. The SSO region may differ from the EC2 region. Follow the {@render docs("awsSso","SSO setup prompts")} in a terminal.</p>
+          {@render command("aws configure sso --profile breaktest")}
+          <p>Authorize in your browser. To sign in again after the session expires, run this command with your SSO profile name.</p>
+          {@render command("aws sso login --profile breaktest")}
+        {:else}
+          <p>Enter your access key ID and secret only at the AWS CLI prompts. Choose <code>us-east-1</code> as the default region. Skip SSO login.</p>
+          {@render command("aws configure --profile breaktest")}
+          <p>For temporary session tokens or other credential providers, follow the {@render docs("awsProfiles","AWS profile instructions")}.</p>
+        {/if}
+        <p>Choose <b>Refresh profiles</b> and select your profile.</p>
+        <h3>Check your connection</h3>
+        <p>Use <b>Test connection</b> to confirm the account and identity. <b>Continue</b> runs the same check if needed. No instances start during this step.</p>
+        <h3>Check Marketplace access</h3>
+        <p>Marketplace launches require an active agreement in the selected account. Studio checks it with <code>aws-marketplace:SearchAgreements</code>. If access is denied, ask your administrator for that permission.</p>
+        <p>Choose <b>Open AWS Marketplace</b> and verify the account ID in your browser. Review pricing and accept the terms there, or use <b>Copy link for admin</b>. Return to Studio and choose <b>Check again</b> after activation. Launch the generators from Studio.</p>
+      {:else if chapter===2}
+        <p class="lead">Choose a machine type for the workload, then set the number of machines you want to run.</p>
+        <h3>Instance type</h3>
+        <dl><dt>c8g.medium</dt><dd>Start here for HTTP and API tests.</dd>
+          <dt>t4g.medium</dt><dd>Use for browser flows or tests that need more memory.</dd></dl>
+        <p>The generator count sets the number of billed EC2 instances. Your test plan controls the number of virtual users (VUs).</p>
+        <h3>Security group</h3>
+        <p>Choose a group in the default VPC that allows only inbound TCP 7357 from the Studio computer’s public IPv4 (/32). Studio disables incompatible groups.</p>
+        <aside><strong>First launch?</strong>Choose <b>Create for my IP</b> to create and select a reusable group with one /32 rule. Studio remembers it for this connection. The group remains in AWS after termination.</aside>
+        <p>If your public IP changes, update the inbound rule in EC2 and select <b>Refresh groups</b>. Choose <b>Review launch</b> when ready.</p>
+        <details><summary>Preview other regions and hosting options</summary><CloudGeneratorPreview/></details>
+      {:else if chapter===3}
+        <p class="lead">Review the AWS account, region, machine count and security group. Studio selects the newest available BreakTest ARM64 image from AWS Marketplace. Check the AMI ID and the estimated hourly cost for the entire fleet. If the image changes before launch, test the connection again and review the new ID.</p>
+        <h3>Start the machines</h3>
+        <p>Select <b>Launch</b>. AWS charges apply for instances, storage, public IPv4 addresses and network traffic. The <b>Startup</b> step shows each connection. Allow up to three minutes. Choose <b>Continue in background</b> to see pending generators on Run.</p>
+        <h3>Run the test</h3>
+        <p>Once connected, choose <b>Finish</b>. Under Load generators, select <b>AWS · us-east-1</b>. Deselect Local to run only on AWS. Choose <b>Start test</b> and open <b>Delivery</b> to check participating hosts.</p>
+        <p>Use <b>Configure → Flow settings</b> to assign flows. Choose <b>Configure → Copy IPs</b> to copy the connected generators’ addresses.</p>
+        <aside><strong>Stop test leaves EC2 running.</strong>Return to <b>Run → Cloud</b> and use <b>Terminate</b> for one machine or <b>Terminate all</b> for every machine launched this session. Confirm before quitting Studio.</aside>
+        <p>Startup schedules termination after two hours. If Studio closes unexpectedly or setup fails, check EC2 in N. Virginia for remaining instances named <b>BreakTest Studio</b>.</p>
+      {:else}
+        <p class="lead">Start with the message shown in the Cloud wizard.</p>
+        <h3>AWS CLI or profile missing</h3>
+        <p>Check AWS CLI v2 is installed and restart Studio. Run the command below on the Studio computer, then choose <b>Refresh profiles</b>.</p>
+        {@render command("aws configure list-profiles")}
+        <h3>Missing SSO settings</h3>
+        <p>Only profiles set up for IAM Identity Center support SSO login. For a profile that uses keys, skip SSO login. For SSO, configure the start URL and SSO region first.</p>
+        <h3>Invalid or expired token</h3>
+        <p>Renew the session using your credential provider or sign back in to your SSO profile. Retry <b>Test connection</b> and confirm the account ID.</p>
+        <h3>Subscription still missing</h3>
+        <p>Check that the AWS Marketplace account matches the account shown in Studio. If AWS rejected the payment method, resolve the billing issue in AWS and retry the subscription. A terminated agreement cannot launch generators. Once the agreement is active, choose <b>Check again</b>.</p>
+        <h3>Access denied or AMI unavailable</h3>
+        <p>A successful identity check does not guarantee EC2 permissions. Verify image access, the default VPC and the permissions listed under Before you start.</p>
+        <h3>Generator stays offline</h3>
+        <p>Check the current public IPv4, TCP 7357 rule, internet route and outbound access to port 7357. Choose <b>Retry</b>. Terminate unused machines before trying another launch.</p>
+      {/if}
+      {#if linkError}<p role="alert">{linkError}</p>{/if}
+      <footer>
+        {#if chapter>0}<button class="ghost" onclick={()=>show(chapter-1)}>← Previous</button>{/if}
+        {#if chapter<chapters.length-1}<button class="primary" onclick={()=>show(chapter+1)}>{chapters[chapter+1]} →</button>{/if}
+      </footer>
+    </article>
+  </main>
+</div>
+
+<style>
+  .guide {height:100%;display:grid;grid-template-columns:224px minmax(0,1fr)}
+  nav {padding:30px 14px;background:var(--raised);border-right:1px solid var(--line);overflow:auto}
+  .brand,h2 {margin:0 10px}
+  .brand {color:var(--dim);font-size:12px}
+  h2 {margin-top:3px;font-size:19px}
+  .links {display:grid;gap:4px;margin-top:24px}
+  nav button {border-color:transparent;background:transparent;padding:10px;gap:9px;white-space:normal;text-align:left}
+  nav span {font:12px ui-monospace,monospace;color:var(--dim)}
+  [aria-current],[aria-pressed=true] {background:var(--panel);color:var(--accent);font-weight:600}
+  [aria-current] span {color:inherit}
+  main {overflow:auto;outline:none;background:var(--panel)}
+  article {max-width:740px;margin:auto;padding:38px clamp(22px,5vw,56px);font-size:14px;line-height:1.65;overflow-wrap:anywhere}
+  header {display:flex;align-items:center;justify-content:space-between;font-size:13px}
+  .eyebrow {color:var(--accent);font-size:11px;letter-spacing:1.3px;font-weight:650}
+  h1 {margin:6px 0 10px;font-size:28px;line-height:1.25;letter-spacing:-.6px}
+  h3 {margin:24px 0 4px;font-size:17px}
+  p {margin:6px 0 14px}
+  .lead {font-size:15px;color:var(--dim);margin-bottom:20px}
+  aside {padding:14px 18px;border-radius:8px;background:color-mix(in srgb,var(--accent) 8%,var(--panel));border-left:3px solid var(--accent);margin:18px 0}
+  strong {display:block;margin-bottom:3px}
+  .methods,footer,.command {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .methods button,footer button {font-size:13px}
+  [aria-pressed=true] {border-color:var(--accent)}
+  .command,details,dl {padding:12px 14px;background:var(--raised);border:1px solid var(--line);border-radius:8px;margin:12px 0}
+  .command code {flex:1;min-width:145px}
+  code {font:13px/1.6 ui-monospace,monospace;user-select:text}
+  .command button {font-size:12px;background:var(--panel)}
+  dt,summary {font-weight:600}
+  dd {margin:0}
+  dd+dt {margin-top:10px}
+  summary {cursor:pointer}
+  a {color:var(--accent);text-underline-offset:3px}
+  footer {border-top:1px solid var(--line);padding-top:18px;margin-top:28px}
+  .primary {margin-left:auto}
+  [role=alert] {color:var(--bad)}
+  @media(max-width:720px) {
+    .guide {grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}
+    nav {padding:8px;border:0;border-bottom:1px solid var(--line)}
+    .brand,h2 {display:none}
+    .links {display:flex;flex-wrap:wrap;margin:0}
+    nav button {white-space:nowrap;padding:4px 7px;font-size:12px}
+    article {padding-top:24px}
+  }
+</style>
