@@ -25,6 +25,7 @@
  }));
  const ids=$derived([...new Set([...Object.keys(s.peers),...known,...Object.keys(s.options.targets)])].sort());
  const selected=$derived(Object.keys(s.options.targets));
+ const onlyLocal=$derived(selected.length===1 && selected[0]==="local");
  const groups=$derived(locationGroups(ids,s.options,id=>(s.peers[id]??s.known[id])?.location));
  const expanded=new SvelteSet<string>();
  const ips=$derived(generatorIPs(ids,s.peers));
@@ -47,7 +48,7 @@
    try { return new URL(url).host; } catch { return "Invalid endpoint"; }
  }
  function manage(id?:string){
-   page=selected.length?"test":"connections";
+   page=s.enabled?"test":"connections";
    reveal=false;
    editShared=false;
    editor=undefined;
@@ -109,7 +110,7 @@
        {@const folded=!expanded.has(location)}
        <div class="location">
          <input type="checkbox" aria-label={"All generators in "+name} checked={group.all}
-           indeterminate={group.partial} disabled={!group.count&&!group.available.length}
+           indeterminate={group.partial} disabled={(!group.count&&!group.available.length) || (onlyLocal && group.all && members.includes("local"))}
            onchange={e=>s.toggle(e.currentTarget.checked?group.available:members,e.currentTarget.checked)}/>
          <button type="button" aria-expanded={!folded} onclick={()=>folded?expanded.add(location):expanded.delete(location)}>
            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5 10.5 8 5 13.5" stroke="currentColor" stroke-width="1.7" fill="none"/></svg>
@@ -126,7 +127,7 @@
        {@const status=!g?"Offline":g.busy?"Busy":"Connected"}
        <div class="worker" class:active>
         <label>
-         <input type="checkbox" checked={active} disabled={!active&&(!g||g.busy)} onchange={e=>s.toggle([id],e.currentTarget.checked)}/>
+         <input type="checkbox" checked={active} disabled={(onlyLocal && id==="local") || (!active&&(!g||g.busy))} onchange={e=>s.toggle([id],e.currentTarget.checked)}/>
          <span class="dot" class:online={status==="Connected"} class:busy={status==="Busy"} role="img" aria-label={status} title={status}></span>
          <strong title={info?.ip??id}>{info?.ip??id}</strong>
          <small title={id}>{info?.ip&&info.ip!==id?id:id==="local"?"This computer":""}</small>
@@ -161,9 +162,7 @@
        {/if}
      {/each}
    </div>
-   {#if !selected.length}
-     <small class="dim">With none selected, this test runs locally.</small>
-   {:else if !s.error && s.problem}
+   {#if !s.error && s.problem}
      <small class="bad">{s.problem}</small>
    {/if}
  {/if}
@@ -211,8 +210,8 @@
  {#if page==="cloud"}
    <CloudGeneratorPreview/>
  {:else if page==="test"}
-   {#if !selected.length}
-     <p class="dim">Select generators on the Run screen to set weights and assign flows.</p>
+   {#if !s.enabled}
+     <p class="dim">Select a generator besides this computer on the Run screen to set weights and assign flows.</p>
    {:else}
      {#if s.problem}<small class="bad">{s.problem}</small>{/if}
    {#if s.inspected}
