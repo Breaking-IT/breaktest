@@ -59,7 +59,8 @@
   let agentRun = $state(false);
   import { listen } from "@tauri-apps/api/event";
   import type { ChatState } from "./lib/agent-chat";
-  import { conflictQuestion, diskChanges, newConflicts, saveChecked, syncPoint, type Buffer, type SaveConflict, type SaveDecision } from "./lib/disk-sync";
+  import { conflictQuestion, diskChanges, newConflicts, afterSave, saveChecked, syncPoint, withEndingsOf, type Buffer, type SaveConflict, type SaveDecision } from "./lib/disk-sync";
+  import { withLf } from "./lib/text-change";
   import { getIn } from "./lib/form-value";
   import { plannedPeaks } from "./lib/load-model";
   import { runCommand } from "./lib/run-command";
@@ -301,6 +302,10 @@
   let validationChoice = $state("");
   let savedProfile = $state<string | null>(null);
   const validationSelection = $derived(validationProfiles(checked.outline, savedProfile));
+  function rememberProfile(profile: string) {
+    savedProfile = profile;
+    localStorage.setItem("bt-validation-profile:" + plan, profile);
+  }
   /** The target picked in the validation's dropdown, and the flow the user was on then. */
   let targetPick: TargetPick = null;
   const validationFlows = $derived(checked.outline.filter(n => n.kind === "flow"));
@@ -522,8 +527,7 @@
         break;
       case "profile":
         if (!running && plan && (!command.value || validationSelection.profiles.some(p => p.value === command.value))) {
-          savedProfile = command.value;
-          localStorage.setItem("bt-validation-profile:" + plan, command.value);
+          rememberProfile(command.value);
         }
         break;
       case "target":
@@ -1606,13 +1610,15 @@
   // Keep only file names and stable explorer identities, never old syntax trees.
   let navigation = $state.raw<Navigation>({ places: [], index: -1 });
   let navigating = $state(false);
+  /** Selections under way: one in another file opens that file first, which is no place of its own. */
+  let selecting = $state(0);
   const position = $derived({
     file: editorFile,
     uid: selected && selected.kind !== "file" && (selected.file ?? "") === editorFile ? selected.uid : undefined,
   });
   $effect(() => {
     const current = position;
-    if (plan && !navigating) untrack(() => navigation = visitEditor(navigation, current));
+    if (plan && !navigating && !selecting) untrack(() => navigation = visitEditor(navigation, current));
   });
   const fileChoices = $derived(flatten(fileTree).filter(({node}) => node.kind === "file").map(({node}) => ({
     id: nodeKey(node), title: node.file!, run: () => void select(node),
@@ -1792,7 +1798,8 @@
 
   /** The last explorer edit (its file, and the key of the element to select once it is undone)
    * and the last one undone: undo and redo from the explorer go to that file first. */
-  type ExplorerEdit = { file: string; key: string; after: string; beforeText: string; afterText: string; patches?:Patch[]; testRename?: [string, string] };
+  type Rename = { kind: "test" | "profile"; from: string; to: string };
+  type ExplorerEdit = { file: string; key: string; after: string; beforeText: string; afterText: string; patches?:Patch[]; rename?: Rename };
   const explorerEdits: ExplorerEdit[] = [], explorerRedos: ExplorerEdit[] = [];
   let outlineView = $state<Outline>();
   /** The status message that offers Undo (a removal from the explorer), while it does:
@@ -1882,13 +1889,15 @@
     const names = [...new Set(["", ...project.files.filter(f => /\.ts$/.test(f) && !/(^|\/)(node_modules|recorded)\//.test(f))])];
     return Object.fromEntries(await Promise.all(names.map(async f => [f, await project.read(f)] as const)));
   }
+  /** Whether two texts of a file differ in no more than their line endings: editing or saving changes those. */
+  const sameText = (a: string | null, b: string | null) => a === b || (a !== null && b !== null && withLf(a) === withLf(b));
   async function applyPatches(patches:Patch[], reverse=false) {
     await refreshFiles();
     const edits=reverse ? patches.slice().reverse().map(p=>({...p,before:p.after,after:p.before})) : patches;
     for(const p of edits){
       const present=p.file==="" || savedFiles.has(p.file);
       const value=present ? await editorProject!.read(p.file) : null;
-      if(value!==p.before)throw new Error((p.file||"Configuration")+" changed. Refresh and try again.");
+      if(!sameText(value,p.before))throw new Error((p.file||"Configuration")+" changed. Refresh and try again.");
     }
     const applied:Patch[]=[];
     try {
@@ -1903,11 +1912,13 @@
           delete others[target];
         } else {
           await switchFile(p.file);
-          if(activeFile!==p.file || text!==p.before)throw new Error("The active file changed.");
+          if(activeFile!==p.file || !sameText(text,p.before))throw new Error("The active file changed.");
           if (p.persist) {
-            if (savedText !== p.before) throw new Error("The saved configuration changed. Review it before continuing.");
-            await api!.save(target, p.after);
-            savedText = p.after;
+            if (!sameText(savedText, p.before)) throw new Error("The saved configuration changed. Review it before continuing.");
+            const written = withEndingsOf(p.after, savedText);
+            await api!.save(target, written, savedText);
+            savedText = written;
+            p.after = written;
           }
           await tick(); codeEditor?.isolateNextChange(); changed(p.after); await tick();
         }
@@ -1919,20 +1930,25 @@
     }
     await refreshFiles(); clearTimeout(checkTimer); await recheck();
   }
-  async function editEntities(patches:Patch[], key="", testRename?: [string, string]) {
+  /** What Studio remembers by name goes along with a renamed test or profile. */
+  function followRename({ kind, from, to }: Rename) {
+    if (kind === "test") { if (selectedTest === from) selectedTest = to; }
+    else if (savedProfile === from) rememberProfile(to);
+  }
+  async function editEntities(patches:Patch[], key="", rename?: Rename) {
     const file=activeFile;
     const savedManifest = path === plan ? savedText : (plan && others[plan]?.saved) ?? patches.find(p => p.file === "")?.before;
     patches = prepareModuleRemoval(patches, savedManifest ?? undefined);
     await applyPatches(patches);
-    if (testRename && selectedTest === testRename[0]) selectedTest = testRename[1];
-    explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches, testRename });
+    if (rename) followRename(rename);
+    explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches, rename });
     explorerRedos.length=0;
   }
   function renameSelectedEntity(kind: "test" | "profile", from: string, to: string) {
     return queued(async () => {
       try {
         const patches = (kind === "profile" ? renameProfile : renameTest)(await projectSources(), from, to);
-        await editEntities(patches, "", kind === "test" ? [from, to.trim()] : undefined);
+        await editEntities(patches, "", { kind, from, to: to.trim() });
         const renamed = checked.outline.find(n => n.kind === kind && n.label === to.trim());
         if (renamed) await select(renamed, "scroll");
       } catch (error) { message = String(error); }
@@ -1979,10 +1995,7 @@
         const last = history.at(-1);
         if(last?.patches){
           await applyPatches(last.patches,!redo);
-          if (last.testRename) {
-            const [from, to] = last.testRename;
-            if (selectedTest === (redo ? from : to)) selectedTest = redo ? to : from;
-          }
+          if (last.rename) followRename(redo ? last.rename : { ...last.rename, from: last.rename.to, to: last.rename.from });
           history.pop(); (redo?explorerEdits:explorerRedos).push(last);
           if(!redo && last.key){const node=findNode(checked.outline,last.key);if(node)await select(node,"none");}
           message=redo?"Redone":"Undone";return;
@@ -2351,15 +2364,20 @@
         return unchanged() ? choice : null;
       },
     });
-    if (result === null || !unchanged()) {
+    const now = buffer();
+    const next = result !== null && project === plan && now ? afterSave(before, now, result) : null;
+    if (result === null || !next) {
       message = `Save stopped. Review ${nameOf(file)} before trying again.`;
       return false;
     }
     if (file === path) {
-      if (text !== result) { codeEditor?.isolateNextChange(); changed(result); }
-      savedText = result;
+      if (text !== next.text) {
+        if (!sameText(text, next.text)) codeEditor?.isolateNextChange();
+        changed(next.text);
+      }
+      savedText = next.saved;
     } else {
-      others[file] = { text: result, saved: result };
+      others[file] = next;
       if (before.text !== result) projectTextChanged();
     }
     if (before.text !== result) { clearTimeout(checkTimer); await recheck(); }
@@ -2370,10 +2388,14 @@
     if (!api || path === null) return false;
     try {
       const current = path;
-      for (const [file, other] of Object.entries(others)) {
-        if (other.text !== other.saved && !(await saveFile(file))) return false;
+      // Text typed while the files were written is saved too: what follows may close the project.
+      for (let round = 0; round === 0 || dirty; round++) {
+        if (round === 5) { message = "The files kept changing while they were saved. Try again."; return false; }
+        for (const [file, other] of Object.entries(others)) {
+          if (other.text !== other.saved && !(await saveFile(file))) return false;
+        }
+        if (path !== current || !(await saveFile(current))) return false;
       }
-      if (path !== current || !(await saveFile(current)) || dirty) return false;
       await cleanupSavedRecordings();
       message = "Saved";
       void refreshFiles();
@@ -2981,6 +3003,10 @@
   /** The latest selection: one that finishes after a later one (its file read slower) is dropped. */
   let selectSeq = 0;
   async function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
+    untrack(() => selecting++);
+    try { await selectNow(node, reveal); } finally { selecting--; }
+  }
+  async function selectNow(node: OutlineNode, reveal: "focus" | "scroll" | "none") {
     if (node.kind === "result" || node.kind === "folder" || node.kind === "sharedGroup") return;
     const seq = ++selectSeq;
     pendingLine = null;

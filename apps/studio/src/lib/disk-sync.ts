@@ -4,6 +4,7 @@
 // text; a buffer with unsaved changes is never replaced without asking.
 
 import { diffLines } from "./recorded.ts";
+import { withLf } from "./text-change.ts";
 import type { ConfirmRequest } from "./confirm.ts";
 
 /** A file's text in the editor and the text it had on disk when last read or saved. */
@@ -48,6 +49,9 @@ export const conflictQuestion = (name: string): ConfirmRequest => ({
 /** Whether a save was refused because the file changed on disk since the editor read it. */
 export const isStaleSave = (error: unknown) => /changed on disk/i.test(String(error));
 
+/** `text` with the line endings of the file on disk: the editor gives LF whatever the file has. */
+export const withEndingsOf = (text: string, disk: string) => disk.includes("\r\n") ? withLf(text).replaceAll("\n", "\r\n") : text;
+
 type Edit = { from: number; to: number; lines: string[] };
 
 function edits(base: string[], next: string): Edit[] {
@@ -65,10 +69,10 @@ function edits(base: string[], next: string): Edit[] {
   return result;
 }
 
-/** A proposal for review only. Never guess how to order competing insertions or overlapping edits. */
+/** A proposal for review only, with LF line endings. Never guess how to order competing insertions or overlapping edits. */
 export function combine(buffer: Buffer, disk: string): string | null {
-  const base = buffer.saved.split("\n");
-  const changes = [...edits(base, buffer.text), ...edits(base, disk)].sort((a,b) => a.from - b.from);
+  const base = withLf(buffer.saved).split("\n");
+  const changes = [...edits(base, withLf(buffer.text)), ...edits(base, withLf(disk))].sort((a,b) => a.from - b.from);
   const output: string[] = [];
   let pos = 0, previous: Edit | undefined;
   for (const change of changes) {
@@ -93,7 +97,7 @@ export async function saveChecked(file: string, name: string, buffer: Buffer, io
   read: (file: string) => Promise<string>;
   resolve: (conflict: SaveConflict) => Promise<SaveDecision>;
 }): Promise<string | null> {
-  const { text, saved } = buffer;
+  const { saved } = buffer, text = withEndingsOf(buffer.text, saved);
   if (text === saved) return io.read(file);
   try {
     await io.save(file, text, saved);
@@ -102,13 +106,22 @@ export async function saveChecked(file: string, name: string, buffer: Buffer, io
     if (!isStaleSave(error)) throw error;
   }
   const disk = await io.read(file);
-  if (disk === text) return disk;
+  if (withLf(disk) === withLf(text)) return disk;
   const choice = await io.resolve({ name, text, saved, disk });
   if (choice === null) return null;
-  const result = choice === "disk" ? disk : choice === "editor" ? text : choice.combined;
+  const result = choice === "disk" ? disk : withEndingsOf(choice === "editor" ? text : choice.combined, disk);
   if (result !== disk) await io.save(file, result, disk);
   else if (await io.read(file) !== disk) throw new Error(name + " changed again on disk. Review it again before saving.");
   return result;
+}
+
+/** The buffer after `result` was saved for the text it had `before`; `now` is what it holds.
+ * Text typed while the file was written stays, as an unsaved edit of what was written. Null when
+ * the buffer can no longer follow the save: another text was adopted, or it was loaded again. */
+export function afterSave(before: Buffer, now: Buffer, result: string): Buffer | null {
+  if (now.saved !== before.saved && now.saved !== result) return null;
+  if (now.text === before.text) return { text: result, saved: result };
+  return withLf(result) === withLf(before.text) ? { text: now.text, saved: result } : null;
 }
 
 /** When to read the files again during a chat turn: whenever a tool call of the turn finished

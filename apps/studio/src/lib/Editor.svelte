@@ -4,7 +4,7 @@
   import { onMount } from "svelte";
   import { EditorView, basicSetup } from "codemirror";
   import { EditorState, EditorSelection, Compartment, Prec, Annotation } from "@codemirror/state";
-  import { textChange } from "./text-change";
+  import { textChange, withLf } from "./text-change";
   import { timed } from "./perf";
   import { keymap, runScopeHandlers } from "@codemirror/view";
   import { completionStatus, hasNextSnippetField, hasPrevSnippetField } from "@codemirror/autocomplete";
@@ -176,8 +176,9 @@
     }
     if (lastPublished?.doc === view.state.doc && lastPublished.text === text) return;
     const current = view.state.doc.toString();
-    if (text === current) return;
-    const change = textChange(current, text);
+    const next = withLf(text);
+    if (next === current) return;
+    const change = textChange(current, next);
     const annotations = isolateNext ? [external.of(true), isolateHistory.of("full")] : [external.of(true)];
     isolateNext = false;
     timed("editor-update", () => view!.dispatch({ changes: change, annotations }));

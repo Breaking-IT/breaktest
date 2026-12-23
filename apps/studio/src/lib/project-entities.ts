@@ -366,6 +366,19 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
   const uses: string[] = [];
   const moduleLinks: {path:string; statement:ts.ImportDeclaration|ts.ExportDeclaration}[] = [];
   const exported = node.kind === "flow" ? row.detail : node.label;
+  // Tests and profiles are keys of the configuration, with everyday names: only `profile: "name"`
+  // and `….profiles.name` refer to one, not each word or text that reads the same.
+  const byName = node.kind === "test" || node.kind === "profile";
+  function namesEntity(n: ts.Node): boolean {
+    const { parent } = n;
+    if ((ts.isPropertyAccessExpression(parent) && parent.name === n) || (ts.isElementAccessExpression(parent) && parent.argumentExpression === n))
+      return ts.isPropertyAccessExpression(parent.expression) && parent.expression.name.text === node.kind + "s";
+    if (node.kind !== "profile" || !ts.isStringLiteralLike(n)) return false;
+    let value: ts.Node = n;
+    while (ts.isConditionalExpression(value.parent) || ts.isBinaryExpression(value.parent) || ts.isParenthesizedExpression(value.parent) || ts.isAsExpression(value.parent)) value = value.parent;
+    return ts.isPropertyAssignment(value.parent) && value.parent.initializer === value &&
+      (ts.isIdentifier(value.parent.name) || ts.isStringLiteralLike(value.parent.name)) && value.parent.name.text === "profile";
+  }
   for (const [path, text] of Object.entries(sources)) {
     // Declarations describe the API. Literal types such as vu.stop("test")
     // do not refer to project entities.
@@ -404,6 +417,7 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
       if (
         (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) &&
         n.text === exported &&
+        (!byName || namesEntity(n)) &&
         (node.kind !== "flow" || path === file) &&
         !["default"].includes(exported)
       ) {

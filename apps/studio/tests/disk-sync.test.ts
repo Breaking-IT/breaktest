@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {conflictQuestion, diskChanges, isStaleSave, newConflicts, combine, saveChecked, syncPoint, type SaveDecision} from '../src/lib/disk-sync.ts';
+import {conflictQuestion, diskChanges, isStaleSave, newConflicts, afterSave, combine, saveChecked, syncPoint, type SaveDecision} from '../src/lib/disk-sync.ts';
 
 const reader=(disk:Record<string,string>)=>async(file:string)=>{if(!(file in disk))throw new Error('missing');return disk[file];};
 
@@ -107,4 +107,35 @@ test('files are read again when a tool call finishes and when the turn ends',()=
   assert.notEqual(done,running);
   assert.notEqual(syncPoint({id:'t',activity:[{status:'completed'}]},false),done);
   assert.equal(syncPoint(undefined,false),':0:false');
+});
+
+test('text typed while a file is written stays, as an edit of what was written', () => {
+  const before = { text: 'mine', saved: 'old' };
+  assert.deepEqual(afterSave(before, before, 'mine'), { text: 'mine', saved: 'mine' });
+  assert.deepEqual(afterSave(before, { text: 'mine too', saved: 'old' }, 'mine'), { text: 'mine too', saved: 'mine' });
+  // The disk was read again meanwhile and had the written text already.
+  assert.deepEqual(afterSave(before, { text: 'mine too', saved: 'mine' }, 'mine'), { text: 'mine too', saved: 'mine' });
+  // Another version than the editor's was taken, or the buffer was loaded again: nothing to follow.
+  assert.equal(afterSave(before, { text: 'mine too', saved: 'old' }, 'agent'), null);
+  assert.equal(afterSave(before, { text: 'agent', saved: 'agent' }, 'mine'), null);
+  assert.deepEqual(afterSave({ text: 'a\nb\n', saved: 'a\r\n' }, { text: 'a\nb\nc', saved: 'a\r\n' }, 'a\r\nb\r\n'), { text: 'a\nb\nc', saved: 'a\r\nb\r\n' });
+});
+
+test('a file with CRLF line endings combines line by line and keeps its endings', async () => {
+  const saved = 'one\r\ntwo\r\nthree\r\n', text = 'ONE\ntwo\nthree\n';
+  const combined = combine({ saved, text }, 'one\r\ntwo\r\nTHREE\r\n')!;
+  assert.equal(combined, 'ONE\ntwo\nTHREE\n');
+  for (const [start, choice, expected] of [
+    [saved, null, 'ONE\r\ntwo\r\nthree\r\n'],
+    ['one\r\ntwo\r\nTHREE\r\n', { combined }, 'ONE\r\ntwo\r\nTHREE\r\n'],
+    ['one\r\ntwo\r\nTHREE\r\n', 'editor', 'ONE\r\ntwo\r\nthree\r\n'],
+  ] as [string, SaveDecision, string][]) {
+    let disk = start;
+    assert.equal(await saveChecked('a', 'a', { saved, text }, {
+      read: async () => disk,
+      save: async (_, next, base) => { if (disk !== base) throw new Error('changed on disk'); disk = next; },
+      resolve: async () => choice,
+    }), expected);
+    assert.equal(disk, expected);
+  }
 });

@@ -112,3 +112,16 @@ test('a filtered query cannot hide live failures or replace their bodies with st
   assert.deepEqual(latestErrors([live, live], [saved]), [live, live]);
   assert.equal(latestErrors([live], Array(24).fill(earlier)).length, 20);
 });
+
+test('the stored copy of a live failure is not listed again when its kind, time or duration differs', () => {
+  const custom = { ...failedRequest, kind: 'custom' as const };
+  assert.deepEqual(latestErrors([custom], [{ ...failedRequest, endMs: custom.endMs + 40 }]), [custom]);
+  const step = { ...failedStep, ms: 60_000 };
+  assert.deepEqual(latestErrors([step], [failedStep]), [step]);
+  // Another failure of the same request: earlier, much later, or of another duration.
+  for (const change of [{ endMs: custom.endMs - 1 }, { endMs: custom.endMs + 5000 }, { ms: 90 }])
+    assert.equal(latestErrors([custom], [{ ...failedRequest, ...change }]).length, 2);
+  // Each of two failures keeps its own copy.
+  const later = { ...custom, endMs: custom.endMs + 40 };
+  assert.deepEqual(latestErrors([custom, later], [failedRequest, { ...failedRequest, endMs: later.endMs }]), [later, custom]);
+});

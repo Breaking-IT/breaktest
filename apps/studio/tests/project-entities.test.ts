@@ -160,3 +160,19 @@ test("new tests and profiles can be deleted immediately with editor declarations
     }
   }
 });
+
+test("tests and profiles with everyday names can be deleted; a real reference still refuses it", () => {
+  const config = newTypeScriptProject("Shop"), flows = typescriptOutline(starterFlow).outline.map(n => ({ ...n, file: "flows/main.ts", detail: "flows/main.ts#default" }));
+  const sources = { "": config, "flows/main.ts": starterFlow };
+  for (const [section, kind] of [["tests", "test"], ["profiles", "profile"]] as const) {
+    const next = createEntity(sources, flows, section, kind)[0].after!;
+    const node = typescriptOutline(next).outline.find(n => n.kind === kind && n.label === kind)!;
+    const remove = (code: string) => deleteEntity({ "": next, "flows/main.ts": starterFlow, "helpers.ts": code }, node);
+    assert.ok(remove(`export const test = 1, profile = 2;\nexport const stop = (vu: any) => vu.stop("test") || vu.set("profile", "test");\n`)[0].after);
+    assert.throws(() => remove(`export const x = (project: any) => project.${section}.${kind};\n`), /Still used at helpers.ts/);
+  }
+  const next = createEntity(sources, flows, "profiles", "staging")[0].after!;
+  const node = typescriptOutline(next).outline.find(n => n.kind === "profile" && n.label === "staging")!;
+  for (const value of [`"staging"`, `slow ? "staging" : "other"`])
+    assert.throws(() => deleteEntity({ "": next, "a.ts": `const slow = true;\nexport const o = { profile: ${value} };\n` }, node), /Still used at a.ts/);
+});

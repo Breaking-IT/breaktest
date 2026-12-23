@@ -2,9 +2,11 @@
   import DiffView from "./DiffView.svelte";
   import { diffLines } from "./recorded";
   import { combine, type SaveConflict, type SaveDecision } from "./disk-sync";
+  import { withLf } from "./text-change";
 
   let { conflict, answer }: { conflict: SaveConflict; answer: (choice: SaveDecision) => void } = $props();
-  const lines = $derived(diffLines(conflict.disk.split("\n"), conflict.text.split("\n")));
+  const disk = $derived(withLf(conflict.disk));
+  const lines = $derived(diffLines(disk.split("\n"), withLf(conflict.text).split("\n")));
   const proposal = $derived(combine(conflict, conflict.disk));
   let combined = $state<string | null>(null);
   function open(dialog: HTMLDialogElement) { dialog.showModal(); }
@@ -26,11 +28,11 @@
     <button onclick={() => answer(null)}>Cancel</button>
     {#if combined === null}
       <button class="danger" onclick={() => answer("editor")}>Replace on disk</button>
-      <button onclick={() => combined = proposal ?? conflict.disk}>Combine edits…</button>
+      <button onclick={() => combined = proposal ?? disk}>Combine edits…</button>
       <button class="primary" onclick={() => answer("disk")}>Use disk version</button>
     {:else}
       <button onclick={() => combined = null}>Back</button>
-      <button class="primary" disabled={combined === conflict.disk} onclick={() => answer({ combined: combined! })}>Save combined file</button>
+      <button class="primary" disabled={combined === disk} onclick={() => answer({ combined: combined! })}>Save combined file</button>
     {/if}
   </div>
 </dialog>
