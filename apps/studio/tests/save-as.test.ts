@@ -86,6 +86,7 @@ test("what Studio remembers of a project goes with it to the new folder", () => 
   const store = storage({
     ["bt-run-setup:" + from]: "[setups]",
     ["bt-validation-target:" + from]: "flows/main.ts#default",
+    ["bt-validation-profile:" + from]: "staging",
     [runs(from, "smoke")]: "[smoke runs]",
     [runs(from, "stress")]: "[stress runs]",
     // Left by a project that was at the new place before.
@@ -101,6 +102,7 @@ test("what Studio remembers of a project goes with it to the new folder", () => 
   carryProjectSettings(store, from, to);
   assert.equal(store.getItem("bt-run-setup:" + to), "[setups]");
   assert.equal(store.getItem("bt-validation-target:" + to), "flows/main.ts#default");
+  assert.equal(store.getItem("bt-validation-profile:" + to), "staging");
   assert.equal(store.getItem(runs(to, "smoke")), "[smoke runs]");
   assert.equal(store.getItem(runs(to, "stress")), "[stress runs]");
   // The project had no ignored problems: what the place remembered is gone.

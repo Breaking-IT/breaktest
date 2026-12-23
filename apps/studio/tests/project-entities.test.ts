@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { moveFunctionFile, createEntity, deleteEntity, duplicateEntity, renameTest, planFlowDeletion } from "../src/lib/project-entities.ts";
+import { moveFunctionFile, nextEntityName, createEntity, deleteEntity, duplicateEntity, renameTest, planFlowDeletion } from "../src/lib/project-entities.ts";
 import { newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
 import { typescriptOutline } from "../src/lib/typescript-plan.ts";
 test("add project entities, refuse deleting a used flow and remove only the selected profile", () => {
@@ -119,4 +119,96 @@ test("moving a function into the shared module rewrites its dependencies and cal
   const shared=changes.find(p=>p.file==="shared/functions.ts")!.after!;
   assert.match(shared,/export async function cart/);
   assert.match(shared,/from ["']\.\.\/flows\/urls["']/);
+});
+
+test("quick creation picks free editable test and profile names", () => {
+  const config = newTypeScriptProject("Shop");
+  const sources = { "": config, "flows/main.ts": starterFlow };
+  const flow = { ...typescriptOutline(starterFlow).outline[0], file: "flows/main.ts", detail: "flows/main.ts#default" };
+  for (const section of ["tests", "profiles"] as const) {
+    for (const suffix of ["", "2", "3"]) {
+      const outline = [...typescriptOutline(sources[""]).outline, flow];
+      const name = nextEntityName(outline, section);
+      assert.equal(name, section.slice(0, -1) + suffix);
+      const patch = createEntity(sources, outline, section, name).find(p => p.file === "")!;
+      sources[""] = patch.after!;
+      assert.ok(typescriptOutline(sources[""]).outline.some(n => n.section === section && n.label === name));
+    }
+  }
+});
+
+test("new tests and profiles can be deleted immediately with editor declarations installed", () => {
+  const config = newTypeScriptProject("Shop");
+  const flow = { ...typescriptOutline(starterFlow).outline[0], file: "flows/main.ts", detail: "flows/main.ts#default" };
+  const sources = {
+    "": config,
+    "flows/main.ts": starterFlow,
+    "breaktest.d.ts": 'interface VU { stop(scope: "iteration" | "user" | "test"): never }',
+    "types/generated.d.ts": 'type Setting = "profile";',
+  };
+  const outline = [...typescriptOutline(config).outline, flow];
+  for (const section of ["tests", "profiles"] as const) {
+    const name = nextEntityName(outline, section);
+    const added = createEntity(sources, outline, section, name).find(p => p.file === "")!.after!;
+    const node = typescriptOutline(added).outline.find(n => n.section === section && n.label === name)!;
+    const updated = { ...sources, "": added };
+    const [removed] = deleteEntity(updated, node);
+    assert.equal(removed.after, config);
+    if (section === "profiles") {
+      const used = { ...updated, "flows/main.ts": 'export default flow({ profile: "profile" }, async vu => {});' };
+      assert.throws(() => deleteEntity(used, node), /Still used at flows\/main.ts:1/);
+    }
+  }
+});
+
+test("tests and profiles with everyday names can be deleted; a real reference still refuses it", () => {
+  const config = newTypeScriptProject("Shop"), flows = typescriptOutline(starterFlow).outline.map(n => ({ ...n, file: "flows/main.ts", detail: "flows/main.ts#default" }));
+  const sources = { "": config, "flows/main.ts": starterFlow };
+  for (const [section, kind] of [["tests", "test"], ["profiles", "profile"]] as const) {
+    const next = createEntity(sources, flows, section, kind)[0].after!;
+    const node = typescriptOutline(next).outline.find(n => n.kind === kind && n.label === kind)!;
+    const remove = (code: string) => deleteEntity({ "": next, "flows/main.ts": starterFlow, "helpers.ts": code }, node);
+    assert.ok(remove(`export const test = 1, profile = 2;\nexport const stop = (vu: any) => vu.stop("test") || vu.set("profile", "test");\n`)[0].after);
+    assert.throws(() => remove(`export const x = (project: any) => project.${section}.${kind};\n`), /Still used at helpers.ts/);
+  }
+  const next = createEntity(sources, flows, "profiles", "staging")[0].after!;
+  const node = typescriptOutline(next).outline.find(n => n.kind === "profile" && n.label === "staging")!;
+  for (const value of [`"staging"`, `slow ? "staging" : "other"`])
+    assert.throws(() => deleteEntity({ "": next, "a.ts": `const slow = true;\nexport const o = { profile: ${value} };\n` }, node), /Still used at a.ts/);
+});
+
+test("profile deletion follows local and imported aliases without matching unrelated names", () => {
+  const config = createEntity({ "": newTypeScriptProject("Shop") }, [], "profiles", "staging")[0].after!;
+  const node = typescriptOutline(config).outline.find(n => n.kind === "profile" && n.label === "staging")!;
+  const remove = (code: string) => deleteEntity({
+    "": config, "settings.ts": 'export const selected = "staging";', "a.ts": code,
+  }, node);
+  for (const code of [
+    'const selected: string = "staging"; const o = { profile: selected };',
+    'import { selected as env } from "./settings"; const profile = env; export const o = { profile };',
+    'const selected = "staging"; const o = { profile: slow ? selected : "local" };',
+    'const o = { profile: choose("staging") };',
+  ]) assert.throws(() => remove(code), /Still used at a.ts/);
+  assert.ok(remove('const selected = "staging"; function build(selected: string) { return { profile: selected }; }')[0].after);
+});
+
+test("profile deletion sees a name taken from an object, an enum or a default", () => {
+  const config = createEntity({ "": newTypeScriptProject("Shop") }, [], "profiles", "staging")[0].after!;
+  const node = typescriptOutline(config).outline.find(n => n.kind === "profile" && n.label === "staging")!;
+  const remove = (code: string) => deleteEntity({ "": config, "a.ts": code }, node);
+  for (const code of [
+    'const key = "env"; const s = { env: "staging" }; const o = { profile: s[key] };',
+    'const key = "env"; const s = { env: "staging" } as const; const o = { profile: s[key] };',
+    'const s = { env: "staging" } as const; const o = { profile: s["env"] };',
+    'const env = "staging"; const s = { env }; const o = { profile: s.env };',
+    'const { env } = { env: "staging" }; const o = { profile: env };',
+    'const { env: chosen = "staging" } = {} as { env?: string }; const o = { profile: chosen };',
+    'function f(env = "staging") { return { profile: env }; }',
+    'enum E { S = "staging" } const o = { profile: E.S };',
+  ]) assert.throws(() => remove(code), /Still used at a.ts/, code);
+  for (const code of [
+    'const key = "staging"; const s = { staging: "local" }; const o = { profile: s[key] };',
+    'const s = { env: "local", other: "staging" }; const { env } = s; const o = { profile: env };',
+    'const { a } = b, { b } = a; const o = { profile: a };',
+  ]) assert.ok(remove(code)[0].after, code);
 });

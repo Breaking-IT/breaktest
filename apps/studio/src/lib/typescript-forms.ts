@@ -4,7 +4,7 @@
 import ts from "typescript";
 import { getIn, isObject, plain, type Json } from "./form-value.ts";
 import type { OutlineNode } from "./backend.ts";
-import { HTTP_METHODS, RESERVED, camelCase, headerSet, nativeCall, spanOf, typescriptOutline } from "./typescript-plan.ts";
+import { HTTP_METHODS, RESERVED, camelCase, headerSet, nativeCall, requestOptions, spanOf, typescriptOutline } from "./typescript-plan.ts";
 
 /** A step as the form inspector reads it. */
 export type FormModel = {
@@ -151,7 +151,7 @@ function expression(value: Value, indent: string, codes: Map<string, string>): s
   return !items.length ? "{}" : line.length <= 100 && !line.includes("\n") ? line : `{\n${items.map((i) => inner + i).join(",\n")},\n${indent}}`;
 }
 
-type Read = { fields: Fields; codes: Map<string, string>; notes: string[]; textJson?: string; singleCheck?: boolean };
+type Read = { computedBody?: string; fields: Fields; codes: Map<string, string>; notes: string[]; textJson?: string; singleCheck?: boolean };
 /** Whether a content type is JSON, as the recorder decides: `application/json`, `text/json` or `application/….+json`. */
 const jsonType = (type: string) => /^(application\/json|text\/json|application\/[^;\s]+\+json)\s*(;|$)/i.test(type.trim());
 /** The `content-type` a request sends from what is written in the file: its own headers, else the
@@ -258,7 +258,7 @@ export async function inheritedHeaders(text: string, file: string, names: string
 
 /** The options object of a request as plan fields. */
 function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: string, headerSets: readonly string[] = []): Read | null {
-  const at = method === "request" ? 1 : 0, target = call.arguments[at], options = call.arguments[at + 1];
+  const at = method === "request" ? 1 : 0, target = call.arguments[at], options = requestOptions(call.arguments[at + 1]);
   if (!target || (options && !ts.isObjectLiteralExpression(options))) return null;
   const codes = new Map<string, string>(), notes: string[] = [], fields: Fields = {};
   try {
@@ -269,10 +269,14 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
     if (typeof url !== "string") return null;
     fields[/^[a-z][a-z0-9+.-]*:\/\//i.test(url) || url.startsWith("${") ? "url" : "path"] = url;
   } catch { return null; }
+  if (options && options !== call.arguments[at + 1] && ts.isCallExpression(options.parent))
+    notes.push("Editing the inline options in mergeOptions. Other arguments may override these values.");
+  let computedBody: string | undefined;
   let singleCheck = false;
   for (const p of options?.properties ?? []) {
     const key = p.name && keyOf(p.name);
     if (ts.isSpreadAssignment(p)) { notes.push(`Options from \`${p.expression.getText(root)}\` are in the code.`); continue; }
+    if ((key === "json" || key === "body") && ts.isShorthandPropertyAssignment(p)) computedBody = p.getText(root);
     if (key == null || !ts.isPropertyAssignment(p)) { notes.push(key === "after" ? "The code that runs after the response is edited as code." : `\`${key ?? p.getText(root).slice(0, 30)}\` is edited as code.`); continue; }
     try {
       // `headers: common`: one shared header set, as `{ ...common }` is.
@@ -300,7 +304,11 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
       if (key === "check") { fields.assert = Array.isArray(value) ? value : [value]; singleCheck = !Array.isArray(value); }
       else if (key === "json") fields.body = { json: value };
       else fields[key] = value;
-    } catch (error) { if (!(error instanceof Code)) throw error; notes.push(`\`${key}\` is computed and edited as code.`); }
+    } catch (error) {
+      if (!(error instanceof Code)) throw error;
+      if (key === "json" || key === "body") computedBody = p.getText(root);
+      notes.push(`\`${key}\` is computed and edited as code.`);
+    }
   }
   // A text body of a request that sends a JSON content type, and is JSON, is shown as JSON; it is written back as text.
   let textJson: string | undefined;
@@ -308,7 +316,7 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
     const parsed = jsonOfText(fields.body);
     if (parsed !== undefined) { textJson = fields.body; fields.body = { json: parsed }; }
   }
-  return { fields, codes, notes, textJson, singleCheck };
+  return { fields, codes, notes, textJson, singleCheck, computedBody };
 }
 
 function read(text: string, node: OutlineNode, project: FormProject = {}): { kind: FormModel["kind"]; call: ts.CallExpression; method: string; root: ts.SourceFile } & Read | null {
@@ -669,7 +677,7 @@ export function formModel(text: string, node: OutlineNode, project: FormProject 
   if (set) return { kind: "headerProfile", data: model({ shared: { headers: { [set.name]: set.own } } }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
   const step = read(text, node, project);
   if (!step) return null;
-  return { kind: step.kind, data: model(step.kind === "think" ? step.fields : { [step.kind]: step.fields }), path: [step.kind], ...(step.kind === "request" ? {textJson:step.textJson, requestDefaults: requestDefaults(step.call, step.root, project.config)} : {}), notes: step.notes };
+  return { kind: step.kind, data: model(step.kind === "think" ? step.fields : { [step.kind]: step.fields }), path: [step.kind], ...(step.computedBody ? { computed: { body: step.computedBody } } : {}), ...(step.kind === "request" ? {textJson:step.textJson, requestDefaults: requestDefaults(step.call, step.root, project.config)} : {}), notes: step.notes };
 }
 
 type Edit = { start: number; end: number; text: string };
@@ -819,7 +827,7 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
       else if (ts.isObjectLiteralExpression(options)) setOption(options, "concurrency", value ?? undefined);
     }
   } else {
-    const at = method === "request" ? 1 : 0, options = call.arguments[at + 1] as ts.ObjectLiteralExpression | undefined;
+    const at = method === "request" ? 1 : 0, options = requestOptions(call.arguments[at + 1]) as ts.ObjectLiteralExpression | undefined;
     // Method and address.
     const verb = String(next.method ?? "GET").toUpperCase();
     if (verb !== String(before.method ?? "GET")) {

@@ -21,6 +21,59 @@ export function errorsOfTypes<T extends Pick<RunError, "errorType">>(errors: T[]
   return types ? errors.filter((error) => types.includes(errorSeries(error))) : errors;
 }
 
+/** How much later than the live row its stored copy may be timed. */
+const MAX_CLOCK_SHIFT_MS = 1000;
+
+/** A filtered history query can lag the live feed and omit response bodies.
+ * Keep whole live rows in preference to their stored copies. Each live row takes
+ * one copy, so simultaneous failures of the same request still appear separately.
+ * The store returns custom samples as requests, and its writer may move a row's
+ * time forward to its own clock: a copy can be somewhat later, never earlier. */
+export function latestErrors(live: RunError[], stored: RunError[]): RunError[] {
+  const key = (e: RunError) => JSON.stringify([e.kind === "transaction", e.name, e.status, e.transaction ?? "", e.url ?? ""]);
+  // A failed browser transaction is stored without its duration.
+  const sameTime = (a: number | null, b: number | null) => a == null || b == null || Math.abs(a - b) <= 1;
+  // History may omit captured details. Conflicting values identify separate failures
+  // even when a busy endpoint produces the same status and duration in one tick.
+  const details = ["errorType", "error", "requestBodyBase64", "responseHeaders", "responseBody", "screenshotHash"] as const;
+  const agree = (a: string | null | undefined, b: string | null | undefined) => a == null || b == null || a === b;
+  // Reproduce only the writer's header/body separator and the reader's split.
+  // Multipart bodies can contain the first CRLF blank line in the stored text.
+  // Without a stored body the split still takes the blank line that ends an HTTP/1.1 head.
+  function sameRequest(live: RunError, stored: RunError) {
+    if (agree(live.requestHeaders, stored.requestHeaders)
+      && (!live.requestBody || !stored.requestBody || live.requestBody === stored.requestBody)) return true;
+    if (stored.requestHeaders == null) return false;
+    const headers = live.requestHeaders ?? "";
+    const storedAs = (wire: string) => {
+      const separator = wire.includes("\r\n\r\n") ? "\r\n\r\n" : "\n\n";
+      const split = wire.indexOf(separator);
+      return stored.requestHeaders === (split < 0 ? wire : wire.slice(0, split))
+        && (stored.requestBody ?? "") === (split < 0 ? "" : wire.slice(split + separator.length));
+    };
+    return storedAs(headers)
+      || !!live.requestBody && storedAs(headers + (headers.endsWith("\n") ? "\n" : "\n\n") + live.requestBody);
+  }
+  const compatible = (a: RunError, b: RunError) => sameRequest(a, b) && details.every(field => agree(a[field], b[field]));
+  const unmatched = live.map(row => ({ row, id: key(row) }));
+  /** Takes the closest live row that `stored` is a copy of, at most `late` ms before it. */
+  const take = (stored: RunError, late: number) => {
+    const id = key(stored);
+    let best = -1;
+    unmatched.forEach(({ row, id: other }, i) => {
+      const delay = stored.endMs - row.endMs;
+      if (id === other && delay >= 0 && delay <= late && sameTime(stored.ms, row.ms) && compatible(row, stored)
+        && (best < 0 || row.endMs > unmatched[best].row.endMs)) best = i;
+    });
+    if (best >= 0) unmatched.splice(best, 1);
+    return best >= 0;
+  };
+  // Exact copies first: a later failure must not take the live row of another one.
+  const moved = stored.filter(row => !take(row, 0));
+  const rows = [...live, ...moved.filter(row => !take(row, MAX_CLOCK_SHIFT_MS))];
+  return rows.sort((a,b) => b.endMs - a.endMs).slice(0, 20);
+}
+
 /** Every series of the chart is switched off: the list shows no error. (`null` is all of them;
  * the results store and the engine read an empty list as all too, so they are not asked.) */
 export function nothingPicked(types: readonly string[] | null): boolean {

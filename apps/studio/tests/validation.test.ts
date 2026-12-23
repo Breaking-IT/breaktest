@@ -2,13 +2,26 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { phases, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
 import { atBottom, autoCollapsed, failed, finished, followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from '../src/lib/validation-list.ts';
-import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_DIAGNOSTICS, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, runOptions, viewportArgument, networkArgument, isOptions, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
+import { sseOpening, validationProfiles, applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_DIAGNOSTICS, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, runOptions, viewportArgument, networkArgument, isOptions, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent, Sample } from '../src/lib/backend.ts';
 
 const sample = (fields: Partial<Sample>): Sample => ({ type: 'sample', kind: 'request', name: 'r', ms: 10, startMs: 0, transaction: 'Login', transactionId: 'one', ok: true, status: 200, sent: 0, received: 0, error: null, url: null, requestHeaders: null, responseHeaders: null, responseBody: null, ...fields });
 const transaction = (fields: Partial<Sample>): Sample => sample({ kind: 'transaction', name: 'Login', transaction: null, ...fields });
 const memory = () => { const map = new Map<string, string>(); return { getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => void map.set(key, value) }; };
+
+test('SSE arrivals resolve the exact opening request in full and detached validation lists', () => {
+  const first = sample({ url: 'https://example.test/events', sseOpening: 1, requestBody: 'one' });
+  const second = { ...first, sseOpening: 2, requestBody: 'two' };
+  const arrival = sample({ kind: 'custom', url: first.url, sseSource: 2 });
+  for (const rows of [[first, second], [lightSample(first), lightSample(second)]]) {
+    const list = [{ flow: 'Feed' }, ...rows, arrival];
+    assert.deepEqual(sseOpening(list, arrival.sseSource), { index: 2, row: rows[1] });
+    assert.equal(sseOpening(list, 3), null);
+    assert.equal(sseOpening(list, undefined), null);
+  }
+  assert.equal(lightSample(second).requestBody, undefined);
+});
 
 // ---- The list: groups that only change where a result arrived ----------------------------
 
@@ -967,4 +980,28 @@ test('the network picker is kept, defaults to as configured and becomes --networ
   assert.equal(state.network, '3g');
   applyAction(state, { type: 'clear' });
   assert.equal(state.network, '');
+});
+
+test('validation prefers the last available profile, then the default, with a flow settings option', () => {
+  const local = {kind: 'profile', label: 'local', detail: 'default'};
+  const other = {kind: 'profile', label: 'other', detail: ''};
+  const outline = [other, local, {kind: 'flow', label: 'checkout', detail: ''}];
+  assert.equal(validationProfiles(outline, null).profile, 'local');
+  assert.equal(validationProfiles(outline, 'other').profile, 'other');
+  assert.equal(validationProfiles(outline, 'removed').profile, 'local');
+  assert.equal(validationProfiles(outline, '').profile, '');
+  assert.equal(validationProfiles([other], null).profile, 'other');
+  assert.deepEqual(validationProfiles([{kind: 'profile', label: 'Code', detail: 'computed'}], null), {profile:'', profiles:[]});
+});
+
+test('detached validation keeps the profile used for results when the next selection changes', () => {
+  assert.ok(isCommand({type:'profile', value:'qa', session:1}));
+  assert.ok(!isCommand({type:'profile', value:1, session:1}));
+  const state = emptyValidation();
+  applyAction(state, {type:'reset', phase:'Starting', agent:false, profile:'qa'});
+  applyAction(state, {type:'exit', code:0});
+  applyAction(state, {type:'patch', fields:{profile:'local'}});
+  const copy = lightState(state);
+  assert.equal(copy.profile, 'local');
+  assert.equal(copy.runProfile, 'qa');
 });

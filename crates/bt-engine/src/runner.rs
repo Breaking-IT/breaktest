@@ -46,6 +46,8 @@ pub struct Options {
     pub validate: bool,
     /// No progress lines.
     pub quiet: bool,
+    /// Local console progress rows only. Defaults to five seconds.
+    pub progress_interval: Option<Duration>,
     /// Where results go besides the summary: BreakTest DB, a CSV file. Database sinks are
     /// not started for validation runs.
     pub sinks: Vec<Arc<dyn Sink>>,
@@ -892,6 +894,10 @@ pub fn run_controlled(
     } else {
         Some(
             Reporter {
+                text_period: options
+                    .progress_interval
+                    .unwrap_or(Duration::from_secs(5))
+                    .max(Duration::from_secs(1)),
                 progress: progress.clone(),
                 users_to,
                 live_receiver,

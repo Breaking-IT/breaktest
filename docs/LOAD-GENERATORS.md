@@ -27,6 +27,12 @@ bt run . --test smoke --lg 127.0.0.1,127.0.0.1:7358
 bt run . --test smoke --lg local --lg 127.0.0.1,127.0.0.1:7358
 ```
 
+By default the CLI prints each generator's progress on every tick. To reduce CI log
+volume, use `bt run . --test smoke --lg local,127.0.0.1 --progress-interval 30s`.
+The controller prints one row per generator on its first tick at or after each
+interval boundary. The minimum interval is `1s`. Status changes, errors and the
+final summary still appear immediately. JSON events and stored results are unchanged.
+
 For reverse connections, stop the listeners above. Start the first two
 commands in separate terminals, then start the third. The generators retry
 until the controller becomes available. The controller waits up to 60 seconds

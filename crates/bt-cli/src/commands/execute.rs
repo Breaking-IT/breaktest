@@ -51,7 +51,10 @@ impl Validate {
             target,
             None,
             true,
-            true,
+            Progress {
+                quiet: true,
+                interval: None,
+            },
             None,
             Default::default(),
             think_time,
@@ -72,9 +75,8 @@ pub struct Run {
     /// Worker threads. Default: one per core.
     #[arg(long)]
     workers: Option<usize>,
-    /// No progress lines while running.
-    #[arg(long)]
-    quiet: bool,
+    #[command(flatten)]
+    progress: Progress,
     #[command(flatten)]
     store: Store,
     #[command(flatten)]
@@ -83,13 +85,35 @@ pub struct Run {
     fleet: super::generator::cli::Fleet,
 }
 
+#[derive(clap::Args)]
+struct Progress {
+    /// No progress lines while running.
+    #[arg(long)]
+    quiet: bool,
+    /// Time between console progress rows, e.g. 10s or 1m (minimum 1s).
+    /// Defaults to 5s locally and every generator tick for distributed runs.
+    #[arg(long = "progress-interval", value_parser = parse_progress_interval)]
+    interval: Option<std::time::Duration>,
+}
+
+fn parse_progress_interval(text: &str) -> Result<std::time::Duration, String> {
+    let interval = bt_plan::duration::parse(text)?;
+    if interval.as_secs() == 0 {
+        return Err("progress interval must be at least 1s".into());
+    }
+    if std::time::Instant::now().checked_add(interval).is_none() {
+        return Err("progress interval is too large".into());
+    }
+    Ok(interval)
+}
+
 impl Run {
     fn distributed(self, format: Format) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let Self {
             project,
             target,
             workers,
-            quiet,
+            progress,
             mut store,
             load,
             fleet,
@@ -150,7 +174,8 @@ impl Run {
         }
         let result = fleet.run(
             request,
-            quiet,
+            progress.quiet,
+            progress.interval,
             target.events || matches!(format, Format::Json),
             target.control,
         )?;
@@ -172,7 +197,7 @@ impl Run {
             project,
             mut target,
             workers,
-            quiet,
+            progress,
             store,
             fleet: _,
             load,
@@ -190,7 +215,7 @@ impl Run {
             target,
             workers,
             false,
-            quiet,
+            progress,
             Some(store),
             overrides,
             false,
@@ -640,7 +665,7 @@ fn execute(
     mut target: Target,
     workers: Option<usize>,
     validate: bool,
-    quiet: bool,
+    progress: Progress,
     mut store: Option<Store>,
     overrides: bt_engine::Overrides,
     think_time: bool,
@@ -938,7 +963,7 @@ fn execute(
     };
     // `bt run` for people: the logo and what is about to run, where the location of the
     // results is said too.
-    let banner = (!validate && !quiet && !target.events && !csv_stdout)
+    let banner = (!validate && !progress.quiet && !target.events && !csv_stdout)
         .then_some(target.test.as_deref())
         .flatten();
     let (writer, local_run) = match store
@@ -1118,10 +1143,11 @@ fn execute(
     let mut options = bt_engine::Options::new()
         .verify_tls(target.verify_tls)
         .validate(validate)
-        .quiet(quiet)
+        .quiet(progress.quiet)
         .events(events)
         .stop(stop.clone())
         .run_details(studio_run_details);
+    options.progress_interval = progress.interval;
     if validate
         && !events
         && !csv_stdout
