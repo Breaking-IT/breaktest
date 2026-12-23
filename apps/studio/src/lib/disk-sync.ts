@@ -4,7 +4,7 @@
 // text; a buffer with unsaved changes is never replaced without asking.
 
 import { diffLines } from "./recorded.ts";
-import { withLf } from "./text-change.ts";
+import { sameText, withLf } from "./text-change.ts";
 import type { ConfirmRequest } from "./confirm.ts";
 
 /** A file's text in the editor and the text it had on disk when last read or saved. */
@@ -27,8 +27,8 @@ export async function diskChanges(buffers: Record<string, Buffer>, read: (file: 
     let disk: string;
     try { disk = await read(file); } catch { return; }
     if (disk === buffer.saved) return;
-    if (buffer.text === buffer.saved) out.reload[file] = disk;
-    else if (buffer.text === disk) out.settled[file] = disk;
+    if (sameText(buffer.text, buffer.saved)) out.reload[file] = disk;
+    else if (sameText(buffer.text, disk)) out.settled[file] = disk;
     else out.conflicts[file] = disk;
   }));
   return out;
@@ -49,8 +49,11 @@ export const conflictQuestion = (name: string): ConfirmRequest => ({
 /** Whether a save was refused because the file changed on disk since the editor read it. */
 export const isStaleSave = (error: unknown) => /changed on disk/i.test(String(error));
 
-/** `text` with the line endings of the file on disk: the editor gives LF whatever the file has. */
-export const withEndingsOf = (text: string, disk: string) => disk.includes("\r\n") ? withLf(text).replaceAll("\n", "\r\n") : withLf(text);
+/** `text` with the line endings most lines of the file on disk have: the editor gives LF whatever the file has. */
+export function withEndingsOf(text: string, disk: string): string {
+  const crlf = disk.split("\r\n").length - 1, lf = disk.split("\n").length - 1 - crlf;
+  return crlf > lf ? withLf(text).replaceAll("\n", "\r\n") : withLf(text);
+}
 
 type Edit = { from: number; to: number; lines: string[] };
 
@@ -97,8 +100,10 @@ export async function saveChecked(file: string, name: string, buffer: Buffer, io
   read: (file: string) => Promise<string>;
   resolve: (conflict: SaveConflict) => Promise<SaveDecision>;
 }): Promise<string | null> {
-  const { saved } = buffer, text = withEndingsOf(buffer.text, saved);
-  if (text === saved) return io.read(file);
+  const { saved } = buffer;
+  // Not edited: a file with mixed line endings keeps them.
+  if (sameText(buffer.text, saved)) return io.read(file);
+  const text = withEndingsOf(buffer.text, saved);
   try {
     await io.save(file, text, saved);
     return text;
@@ -106,7 +111,7 @@ export async function saveChecked(file: string, name: string, buffer: Buffer, io
     if (!isStaleSave(error)) throw error;
   }
   const disk = await io.read(file);
-  if (withLf(disk) === withLf(text)) return disk;
+  if (sameText(disk, text)) return disk;
   const choice = await io.resolve({ name, text, saved, disk });
   if (choice === null) return null;
   const result = choice === "disk" ? disk : withEndingsOf(choice === "editor" ? text : choice.combined, disk);
@@ -121,7 +126,7 @@ export async function saveChecked(file: string, name: string, buffer: Buffer, io
 export function afterSave(before: Buffer, now: Buffer, result: string): Buffer | null {
   if (now.saved !== before.saved && now.saved !== result) return null;
   if (now.text === before.text) return { text: result, saved: result };
-  return withLf(result) === withLf(before.text) ? { text: now.text, saved: result } : null;
+  return sameText(result, before.text) ? { text: now.text, saved: result } : null;
 }
 
 /** When to read the files again during a chat turn: whenever a tool call of the turn finished

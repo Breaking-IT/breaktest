@@ -35,10 +35,15 @@ export function latestErrors(live: RunError[], stored: RunError[]): RunError[] {
   const sameTime = (a: number | null, b: number | null) => a == null || b == null || Math.abs(a - b) <= 1;
   // History may omit captured details. Conflicting values identify separate failures
   // even when a busy endpoint produces the same status and duration in one tick.
-  const details = ["errorType", "error", "requestHeaders", "requestBody", "requestBodyBase64",
-    "responseHeaders", "responseBody", "screenshotHash"] as const;
-  const compatible = (a: RunError, b: RunError) =>
-    details.every(field => a[field] == null || b[field] == null || a[field] === b[field]);
+  const details = ["errorType", "error", "requestBodyBase64", "responseHeaders", "responseBody", "screenshotHash"] as const;
+  const bare = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, "");
+  const agree = (a: string | null | undefined, b: string | null | undefined) => !a || !b || a === b || bare(a) === bare(b);
+  // The store keeps the request as one text and splits it at its first blank line: the headers
+  // lose their line end, and a multipart body is split in the body. Compare the two together.
+  const sameRequest = (a: RunError, b: RunError) => a.requestBody && b.requestBody
+    ? agree(bare(a.requestHeaders) + bare(a.requestBody), bare(b.requestHeaders) + bare(b.requestBody))
+    : agree(a.requestHeaders, b.requestHeaders);
+  const compatible = (a: RunError, b: RunError) => sameRequest(a, b) && details.every(field => agree(a[field], b[field]));
   const unmatched = live.map(row => ({ row, id: key(row) }));
   /** Takes the closest live row that `stored` is a copy of, at most `late` ms before it. */
   const take = (stored: RunError, late: number) => {

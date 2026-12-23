@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {conflictQuestion, diskChanges, isStaleSave, newConflicts, afterSave, combine, saveChecked, syncPoint, type SaveDecision} from '../src/lib/disk-sync.ts';
+import {conflictQuestion, diskChanges, isStaleSave, newConflicts, afterSave, combine, saveChecked, syncPoint, withEndingsOf, type SaveDecision} from '../src/lib/disk-sync.ts';
 
 const reader=(disk:Record<string,string>)=>async(file:string)=>{if(!(file in disk))throw new Error('missing');return disk[file];};
 
@@ -139,4 +139,30 @@ test('a file with CRLF line endings combines line by line and keeps its endings'
     }), expected);
     assert.equal(disk, expected);
   }
+});
+
+test('a stray CRLF does not turn a file with LF line endings around, nor a stray LF a CRLF file', () => {
+  assert.equal(withEndingsOf('a\nb\nc\n', 'a\nb\r\nc\n'), 'a\nb\nc\n');
+  assert.equal(withEndingsOf('a\nb\nc\n', 'a\r\nb\nc\r\n'), 'a\r\nb\r\nc\r\n');
+  assert.equal(withEndingsOf('a\nb', 'a'), 'a\nb');
+});
+
+test('texts that differ in line endings only are no edits: they reload or settle, without a conflict', async () => {
+  const changes = await diskChanges({
+    undone: { text: 'a\nb\n', saved: 'a\r\nb\r\n' },
+    same: { text: 'a\nc\n', saved: 'a\r\nb\r\n' },
+    typed: { text: 'x\nb\n', saved: 'a\r\nb\r\n' },
+  }, async () => 'a\r\nc\r\n');
+  assert.deepEqual(Object.keys(changes.reload), ['undone']);
+  assert.deepEqual(Object.keys(changes.settled), ['same']);
+  assert.deepEqual(Object.keys(changes.conflicts), ['typed']);
+});
+
+test('saving a file with mixed line endings writes nothing when it was not edited', async () => {
+  const saved = 'a\nb\r\nc\n';
+  for (const text of [saved, 'a\nb\nc\n']) assert.equal(await saveChecked('a', 'a', { saved, text }, {
+    read: async () => saved,
+    save: async () => assert.fail('nothing to write'),
+    resolve: async () => assert.fail('no conflict'),
+  }), saved);
 });

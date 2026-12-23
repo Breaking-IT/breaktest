@@ -60,7 +60,7 @@
   import { listen } from "@tauri-apps/api/event";
   import type { ChatState } from "./lib/agent-chat";
   import { conflictQuestion, diskChanges, newConflicts, afterSave, saveChecked, syncPoint, withEndingsOf, type Buffer, type SaveConflict, type SaveDecision } from "./lib/disk-sync";
-  import { withLf } from "./lib/text-change";
+  import { sameText } from "./lib/text-change";
   import { getIn } from "./lib/form-value";
   import { plannedPeaks } from "./lib/load-model";
   import { runCommand } from "./lib/run-command";
@@ -749,8 +749,8 @@
     for (const file of Object.keys(changes.reload)) await load(file, buffers[file]);
     for (const [file, disk] of Object.entries(changes.settled)) {
       await api.readFile(file);
-      if (file === path && text === disk) savedText = disk;
-      else if (others[file]?.text === disk) others[file] = { text: disk, saved: disk };
+      if (file === path && sameText(text, disk)) { changed(disk); savedText = disk; }
+      else if (others[file] && sameText(others[file].text, disk)) others[file] = { text: disk, saved: disk };
     }
     const conflicts = newConflicts(changes.conflicts, askedConflicts);
     if (conflicts.length && !ended) message = `${conflicts.map(nameOf).join(", ")} changed on disk while you have unsaved edits; Studio asks when the chat has finished`;
@@ -1610,8 +1610,13 @@
   // Keep only file names and stable explorer identities, never old syntax trees.
   let navigation = $state.raw<Navigation>({ places: [], index: -1 });
   let navigating = $state(false);
-  /** Selections under way: one in another file opens that file first, which is no place of its own. */
+  /** Selections and explorer edits under way: one in another file opens that file first, which is
+   * no place of its own. */
   let selecting = $state(0);
+  async function asOneVisit<T>(run: () => Promise<T>): Promise<T> {
+    untrack(() => selecting++);
+    try { return await run(); } finally { selecting--; }
+  }
   const position = $derived({
     file: editorFile,
     uid: selected && selected.kind !== "file" && (selected.file ?? "") === editorFile ? selected.uid : undefined,
@@ -1725,7 +1730,8 @@
   /** Edits made in the explorer, one after the other. */
   let editQueue: Promise<unknown> = Promise.resolve();
   function queued(edit: () => Promise<void>): Promise<void> {
-    const next = editQueue.then(edit, edit);
+    const run = () => asOneVisit(edit);
+    const next = editQueue.then(run, run);
     editQueue = next.catch(() => {});
     return next;
   }
@@ -1889,8 +1895,6 @@
     const names = [...new Set(["", ...project.files.filter(f => /\.ts$/.test(f) && !/(^|\/)(node_modules|recorded)\//.test(f))])];
     return Object.fromEntries(await Promise.all(names.map(async f => [f, await project.read(f)] as const)));
   }
-  /** Whether two texts of a file differ in no more than their line endings: editing or saving changes those. */
-  const sameText = (a: string | null, b: string | null) => a === b || (a !== null && b !== null && withLf(a) === withLf(b));
   async function applyPatches(patches:Patch[], reverse=false) {
     await refreshFiles();
     const edits=reverse ? patches.slice().reverse().map(p=>({...p,before:p.after,after:p.before})) : patches;
@@ -2005,7 +2009,7 @@
           if (last.file !== activeFile) return;
         }
         await tick(); // the editor shows that file's own history
-        const matches = last && text === (redo ? last.beforeText : last.afterText);
+        const matches = last && sameText(text, redo ? last.beforeText : last.afterText);
         const done = redo ? codeEditor?.redo() : codeEditor?.undo();
         if (!done) { message = redo ? "Nothing to redo" : "Nothing to undo"; return; }
         if (matches) { history.pop(); (redo ? explorerEdits : explorerRedos).push(last); }
@@ -3002,9 +3006,8 @@
    * (`"scroll"`: stepping from a panel keeps the keyboard there), or not at all (`"none"`). */
   /** The latest selection: one that finishes after a later one (its file read slower) is dropped. */
   let selectSeq = 0;
-  async function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
-    untrack(() => selecting++);
-    try { await selectNow(node, reveal); } finally { selecting--; }
+  function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
+    return asOneVisit(() => selectNow(node, reveal));
   }
   async function selectNow(node: OutlineNode, reveal: "focus" | "scroll" | "none") {
     if (node.kind === "result" || node.kind === "folder" || node.kind === "sharedGroup") return;
@@ -3128,7 +3131,8 @@
     message = notice;
   }
 
-  async function navigateSample(sample: Sample) {
+  const navigateSample = (sample: Sample) => asOneVisit(() => goToSample(sample));
+  async function goToSample(sample: Sample) {
     const at = actionAt(sample);
     if (at) {
       const seq = ++selectSeq;
@@ -3163,7 +3167,8 @@
   /** An edit asked for by the results (an assertion or extractor from a response, or showing
    * a request's tab): the request's file comes into the editor and the edit goes in as a form
    * edit does, so undo works. */
-  async function editRequest(edit: RequestEdit): Promise<RequestEditResult> {
+  const editRequest = (edit: RequestEdit) => asOneVisit(() => applyRequestEdit(edit));
+  async function applyRequestEdit(edit: RequestEdit): Promise<RequestEditResult> {
     const target = edit.target;
     try {
       // The plan's files are found through the outline: it must be that of the text.

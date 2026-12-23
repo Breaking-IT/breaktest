@@ -138,3 +138,19 @@ test('distinct failures survive live and stored error matching even at identical
     }
   }
 });
+
+test('a stored copy matches its live failure as the store splits and omits its request', () => {
+  const live = { ...failedRequest, requestHeaders: 'POST /pay HTTP/1.1\r\nA: b\r\n', requestBody: '{"x":1}', responseHeaders: '', error: 'boom' };
+  // As bt-results splits it: the first CRLF blank line, else the first LF one.
+  const store = (text: string) => {
+    const at = text.includes('\r\n\r\n') ? '\r\n\r\n' : '\n\n', i = text.indexOf(at);
+    return i < 0 ? { requestHeaders: text, requestBody: '' } : { requestHeaders: text.slice(0, i), requestBody: text.slice(i + at.length) };
+  };
+  for (const requestBody of ['{"x":1}', '--b\r\nContent-Disposition: form-data\r\n\r\nvalue\r\n--b--']) {
+    const row = { ...live, requestBody };
+    assert.deepEqual(latestErrors([row], [{ ...row, ...store(row.requestHeaders + '\n' + requestBody) }]), [row]);
+  }
+  // The body left out of the store (`omit_request_body`).
+  assert.deepEqual(latestErrors([live], [{ ...live, ...store(live.requestHeaders) }]), [live]);
+  assert.equal(latestErrors([live], [{ ...live, ...store(live.requestHeaders + '\n{"x":2}') }]).length, 2);
+});
