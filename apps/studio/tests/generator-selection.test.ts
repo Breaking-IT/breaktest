@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  ensureRunTarget,
+  needsController,
+  toggleRunTargets,
   loadShares,
   parseWeight,
   locationGroups,
@@ -15,7 +18,7 @@ import {
   selectTarget,
 } from "../src/lib/generator-selection.ts";
 
-test("disabled legacy selections remain standalone and retain fractional weights", () => {
+test("disabled legacy selections retain inactive fractional weights", () => {
   const prior = { targets: { one: { weight: 0.125, location: "Amsterdam" } } };
   const options = readOptions(JSON.stringify({ ...prior, enabled: false }));
   assert.deepEqual(options.targets, {});
@@ -194,4 +197,45 @@ test("reject the entire list on unsupported ranges, bad addresses or the control
     assert.match(result.problem, /Entry 2/);
     assert.deepEqual(result.urls, []);
   }
+});
+
+test("Run defaults to local and respects saved remote selections", () => {
+  for (const saved of [null, '{}', '{"targets":{}}', '{"enabled":false,"targets":{"one":{}}}']) {
+    const options = readOptions(saved);
+    ensureRunTarget(options);
+    assert.deepEqual(options.targets, { local: { weight: 1, location: "" } });
+  }
+  const options = readOptions('{"targets":{"one":{"weight":2,"location":"Paris"}}}');
+  ensureRunTarget(options);
+  assert.deepEqual(Object.keys(options.targets), ["one"]);
+});
+
+test("clearing a group keeps local assignments and clearing the last remote restores local settings", () => {
+  const options = readOptions(null);
+  toggleRunTargets(options, ["one", "local"], true, {});
+  options.targets.local.weight = 2;
+  options.assign = { "flows:0": ["local", "one"] };
+  toggleRunTargets(options, ["local", "one"], false, {});
+  assert.deepEqual(options.assign["flows:0"], ["local"]);
+  assert.deepEqual(Object.keys(options.targets), ["local"]);
+  toggleRunTargets(options, ["one"], true, {});
+  toggleRunTargets(options, ["local"], false, {});
+  assert.deepEqual(Object.keys(options.targets), ["one"]);
+  toggleRunTargets(options, ["one"], false, {});
+  assert.deepEqual(options.targets, { local: { weight: 2, location: "" } });
+});
+
+test("only a generator besides this computer needs the controller", () => {
+  const options = readOptions(null);
+  ensureRunTarget(options);
+  assert.equal(needsController(options), false);
+  toggleRunTargets(options, ["one"], true, {});
+  assert.equal(needsController(options), true);
+  toggleRunTargets(options, ["local"], false, {});
+  assert.equal(needsController(options), true);
+  // The flow was assigned to the remote alone: back on this computer nothing asks for its review.
+  options.assign = { "flows:0": ["one"] };
+  toggleRunTargets(options, ["one"], false, {});
+  assert.deepEqual(Object.keys(options.targets), ["local"]);
+  assert.equal(needsController(options), false);
 });

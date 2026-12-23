@@ -36,7 +36,7 @@
   import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
-  import { functionsFile, moveFunctionFile, nextEntityName, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
+  import { functionsFile, moveFunctionFile, nextEntityName, createEntity, UnresolvedCollectionName, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
   import ProjectSearch from "./lib/ProjectSearch.svelte";
@@ -1959,23 +1959,38 @@
     });
   }
   let creatingEntity = $state(false);
+  /** An addition to a collection with generated names, waiting for the user's Create anyway. */
+  let unresolvedEntity = $state.raw<{ section: Entity; name: string; config: string }>();
+  function closeEntityError() {
+    entityError = "";
+    unresolvedEntity = undefined;
+  }
   function beginEntity(section: Entity) {
     if (section === "tests" || section === "profiles") {
-      void submitEntity(section, nextEntityName(checked.outline, section));
+      void submitEntity(section, nextEntityName(checked.outline, section, configText));
       return;
     }
     entitySection = section;
     entityName = "";
     entityError = "";
   }
-  function submitEntity(section = entitySection, name = entityName) {
+  function submitEntity(section = entitySection, name = entityName, confirmedConfig?: string) {
     if(!section || creatingEntity)return;
     creatingEntity=true;
     return queued(async()=>{
       try {
-        const patches = createEntity(await projectSources(),checked.outline,section,name);
+        const sources = await projectSources();
+        let patches: Patch[];
+        try {
+          patches = createEntity(sources,checked.outline,section,name,confirmedConfig);
+        } catch (error) {
+          if (!(error instanceof UnresolvedCollectionName)) throw error;
+          unresolvedEntity = { section, name, config: sources[""] };
+          entityError = error.message;
+          return;
+        }
         await editEntities(patches);
-        entitySection=null; entityError=""; message="Added "+name.trim();
+        entitySection=null; closeEntityError(); message="Added "+name.trim();
         const node=checked.outline.find(n=>n.section===section && n.label===name.trim());
         const block = patches.find(patch => patch.cursor !== undefined);
         if (section === "tests" || section === "profiles") view = "ui";
@@ -1987,7 +2002,7 @@
           focusInsertion(absOf(block.file), block.after, block.cursor!);
         } else if (node) await select(node, "scroll");
       }
-      catch(error){entityError=String(error);message=entityError;}
+      catch(error){unresolvedEntity=undefined;entityError=String(error);message=entityError;}
       finally{creatingEntity=false;}
     });
   }
@@ -4011,7 +4026,16 @@
     </form>
   </dialog>
 {:else if entityError}
-  <dialog class="preferences" use:openDialog oncancel={()=>entityError=""}><p role="alert">{entityError}</p><button onclick={()=>entityError=""}>Close</button></dialog>
+  <dialog class="preferences" use:openDialog oncancel={closeEntityError}>
+    <p role="alert">{entityError}</p>
+    {#if unresolvedEntity}
+      {@const {section,name,config} = unresolvedEntity}
+      <div class="actions">
+        <button onclick={closeEntityError}>Cancel</button>
+        <button class="primary" disabled={creatingEntity} onclick={()=>void submitEntity(section,name,config)}>Create anyway</button>
+      </div>
+    {:else}<button onclick={closeEntityError}>Close</button>{/if}
+  </dialog>
 {/if}
 {#if path && (flagsOpen || searchOpen)}
   <dialog class="project-tools" use:openDialog oncancel={()=>{flagsOpen=false;searchOpen=false;}}>

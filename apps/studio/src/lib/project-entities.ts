@@ -31,9 +31,13 @@ export type Entity =
   | "headers"
   | "transactions";
 /** The new item opens directly in its editor, where its name can be changed. */
-export function nextEntityName(outline: OutlineNode[], section: "tests" | "profiles"): string {
+export function nextEntityName(outline: OutlineNode[], section: "tests" | "profiles", config?: string): string {
   const kind = section === "tests" ? "test" : "profile";
   const used = new Set(outline.filter(n => n.kind === kind).map(n => n.label));
+  // The outline has no label for a computed key, even one that is plain text: ["test"].
+  if (config !== undefined) try {
+    for (const name of entryNames(collection(parseSource(config, "breaktest.config.ts"), section)).names) used.add(name);
+  } catch { /* No collection to read: createEntity says why. */ }
   let name = kind;
   for (let i = 2; used.has(name); i++) name = kind + i;
   return name;
@@ -100,11 +104,31 @@ function valid(
   return { file, before, after };
 }
 
+/** The entry names the source shows, and whether a spread or computed key hides others. */
+function entryNames(obj: ts.ObjectLiteralExpression): { names: Set<string>; unresolved: boolean } {
+  const names = new Set<string>();
+  let unresolved = false;
+  for (const { name } of obj.properties) {
+    const key = name && ts.isComputedPropertyName(name) ? name.expression : name;
+    if (key && (ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) || (key === name && ts.isIdentifier(key))))
+      names.add(key.text);
+    else unresolved = true;
+  }
+  return { names, unresolved };
+}
+
+export class UnresolvedCollectionName extends Error {
+  constructor(label: string) {
+    super(`Studio can’t check every generated name. If “${label}” already exists, this entry will override it.`);
+  }
+}
+
 export function createEntity(
   sources: Sources,
   outline: OutlineNode[],
   section: Entity,
   label: string,
+  confirmedConfig?: string,
 ): Patch[] {
   label = label.trim();
   if (!label) throw new Error("Enter a name.");
@@ -137,16 +161,10 @@ export function createEntity(
   }
   if (section === "profiles" || section === "tests") {
     const obj = collection(root, section);
-    if (
-      obj.properties.some((p) => !p.name || ts.isComputedPropertyName(p.name))
-    )
-      throw new Error("This collection contains computed entries.");
-    if (
-      obj.properties.some(
-        (p) => (p.name as ts.Identifier | ts.StringLiteral).text === label,
-      )
-    )
-      throw new Error("That name already exists.");
+    const { names, unresolved } = entryNames(obj);
+    if (names.has(label)) throw new Error("That name already exists.");
+    if (unresolved && confirmedConfig !== config)
+      throw new UnresolvedCollectionName(label);
     const base = config.slice(config.lastIndexOf("\n", obj.getStart(root)) + 1).match(/^[ \t]*/)![0];
     const unit = base.includes("\t") ? "\t" : " ".repeat(indentWidth(config));
     const indent = base + unit;
