@@ -335,6 +335,9 @@ impl Reporter {
                     .into_iter()
                     .map(|(key, mut w)| {
                         let (kind, name, parent) = &key;
+                        if *kind == bt_sink::Kind::Message {
+                            return serde_json::json!({"kind":"message","name":name,"parent":parent,"count":w.count,"errors":0});
+                        }
                         let [p50, p95, p99] = cumulative
                             .get(&key)
                             .map(|s| s.reported_percentiles())

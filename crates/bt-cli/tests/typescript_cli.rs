@@ -1844,3 +1844,55 @@ export default function () {{
     );
     assert_eq!(summary(&result)["requests"], 2);
 }
+
+#[test]
+fn sse_messages_survive_reopening_without_entering_pooled_request_timings() {
+    let f = Fixture::new();
+    let server = HttpServer::start(|_| {
+        Response::ok("event: KeepAlive\ndata: ping\n\nevent: KeepAlive\ndata: pong\n\n")
+            .header("Content-Type", "text/event-stream")
+            .close()
+    });
+    f.write("breaktest.config.ts", &format!(r#"
+        import {{defineProject, flow}} from 'breaktest';
+        export const main = flow({{}}, async vu => {{
+            const socketId = "feed";
+            await vu.sseConnect({{socketId, url: "{}/feed", name: "Shipments", incomingSampleName:"Shipments"}});
+            await vu.sseReceive({{socketId, name:"Read", timeout:"2s"}});
+            await vu.sseReceive({{socketId, name:"Read", timeout:"2s"}});
+            await vu.sseClose({{socketId}});
+        }});
+        export default defineProject({{tests:{{smoke:{{duration:"5s",flows:[{{flow:main,loops:1}}]}}}}}});
+    "#, server.base_url()));
+    let output = f.bt(&["run", ".", "--test", "smoke", "--events", "--workers", "1"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|s| serde_json::from_str(s).ok())
+        .collect();
+    let id = events.iter().find(|e| e["type"] == "savedRun").unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let root = f.dir.join("results");
+    let dashboard: serde_json::Value =
+        serde_json::from_str(bt_results::dashboard(&root, id).unwrap().json()).unwrap();
+    let live = summary(&output);
+    for result in [&live, &dashboard["summary"]] {
+        assert_eq!(result["requests"], 4, "{result}");
+        let rows = result["rows"].as_array().unwrap();
+        let pushes = rows.iter().find(|r| r["kind"] == "message").unwrap();
+        assert_eq!(pushes["name"], "Shipments");
+        assert_eq!(pushes["count"], 2);
+        assert!(pushes["p95Ms"].is_null());
+        assert!(
+            rows.iter()
+                .any(|r| r["kind"] == "request" && r["name"] == "Shipments" && r["count"] == 1)
+        );
+    }
+    let totals = bt_results::record(&root, id).unwrap().totals().unwrap();
+    assert_eq!(totals.requests.count, 4);
+}

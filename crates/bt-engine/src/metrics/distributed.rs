@@ -18,7 +18,7 @@ pub struct SeriesSnapshot {
 pub(crate) fn snapshot(entries: &SeriesEntries) -> Vec<SeriesSnapshot> {
     entries
         .iter()
-        .filter(|((k, _, _), _)| *k != Kind::Custom)
+        .filter(|((k, _, _), _)| matches!(k, Kind::Request | Kind::Transaction))
         .map(|((kind, name, parent), s)| SeriesSnapshot {
             name: name.clone(),
             transaction: *kind == Kind::Transaction,

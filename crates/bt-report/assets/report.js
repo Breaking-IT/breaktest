@@ -123,6 +123,9 @@ $("#time").options[1].textContent = "Clock time (" + zone + ")";
 const failed = thresholds.filter((t) => !t.passed).length;
 const samples = totals.requests;
 const mixed = series.some(([k]) => k === "custom");
+const incoming = report.ticks.map(t => t.rows.reduce((total, [idx, count]) =>
+  series[idx]?.[0] === "message" ? total + count : total, 0));
+const received = incoming.reduce((sum, n) => sum + n, 0);
 function summary() {
   const title = run.name || run.test || run.id;
   $("h1").textContent = title;
@@ -164,6 +167,10 @@ function summary() {
     ["speed", mixed ? "P95 time" : "P95 response", samples.p95, " ms"],
     ["error", "Error rate", samples.count ? (100 * samples.errors) / samples.count : null, "%"],
     ["users", "Peak VUs", run.maxVus, ""],
+    ...(received ? [
+      ["pulse", "Messages received", received, ""],
+      ["pulse", "Messages per second", run.seconds > 0 ? received / run.seconds : null, " msg/s"],
+    ] : []),
   ];
   $(".metrics").innerHTML = metrics
     .map(
@@ -725,6 +732,7 @@ const custom = new Set(
   series.filter(([kind]) => kind === "custom").map(([, name, parent]) => key(name, parent)),
 );
 function group(kind, name) {
+  if (kind === "message") return "messages";
   if (kind === "request") return "requests";
   if (kind === "transaction") return "transactions";
   // Keep these labels and the CLS scale in step with Studio's page-metrics.ts.
@@ -749,6 +757,11 @@ function aggregateGraphs() {
     false,
     "users",
   );
+  if (received) {
+    plot("performance", "Messages received per second", [
+      ["Incoming messages", "blue", incoming.map(rate), " msg/s"],
+    ]);
+  }
   if (series.some(([k]) => k === "request")) {
     const counts = [];
     const ms = ticks.map((t) => {

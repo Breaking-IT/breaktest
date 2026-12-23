@@ -22,7 +22,7 @@
   import { ChartWindows, type WindowsState } from "./chart-windows";
   import RunErrors from "./RunErrors.svelte";
   import { errorsOfTypes, latestErrors, nothingPicked } from "./run-errors";
-  import { browserNote,formatChartMetric,runSeries,needsChartWindow,applyObservedTimings,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,dashboardRequests,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
+  import { browserNote,formatChartMetric,runSeries,needsChartWindow,applyObservedTimings,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,dashboardRequests,dashboardMessages,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import ScreenshotView from "./ScreenshotView.svelte";
   import ConsoleList from "./ConsoleList.svelte";
@@ -248,14 +248,16 @@
   });
   const table = $derived.by(():MetricRow[] => {
     if (sharedZoom && resultId && windowRows) return windowRows;
-    if (!sharedZoom && summary?.rows.length && summary.rows.every(row => row.parent !== undefined && row.minMs != null)) {
-      return summary.rows.map(row => ({ ...row, parent: row.parent ?? null }));
+    const timings = summary?.rows.filter(row => row.kind !== "message");
+    if (!sharedZoom && timings?.length && timings.every(row => row.parent !== undefined && row.minMs != null)) {
+      return timings.map(row => ({ ...row, parent: row.parent ?? null }));
     }
 
     const totals = new Map<string, Omit<MetricRow, "avgMs"> & { time: number }>();
     const histogram = new Map<string, Map<number, number>>();
     for (const tick of sharedZoom ? selectTicks(ticks, sharedZoom).ticks : ticks) {
       for (const row of tick.rows) {
+        if (row.kind === "message") continue;
         const key = JSON.stringify([row.parent ?? null,row.kind,row.name]);
         const entry = totals.get(key) ?? { parent:row.parent ?? null, kind: row.kind, name: row.name, count: 0, errors: 0, time: 0, maxMs: 0, p50Ms: NaN, p95Ms: NaN, p99Ms: NaN };
         entry.count += row.count;
@@ -278,8 +280,8 @@
       ...t, avgMs: t.count ? t.time / t.count : 0,
       ...(sharedZoom ? rangePercentiles(histogram.get(key) ?? new Map(), t.count - t.errors) : {}),
     }));
-    if (sharedZoom || !summary?.rows.length) return live;
-    return summary.rows.flatMap<MetricRow>(row => {
+    if (sharedZoom || !timings?.length) return live;
+    return timings.flatMap<MetricRow>(row => {
       if (row.parent !== undefined) {
         const tickRow = totals.get(JSON.stringify([row.parent,row.kind,row.name]));
         return [{...row, minMs: row.minMs ?? (tickRow?.count === row.count ? tickRow.minMs : undefined), parent: row.parent}];
@@ -401,6 +403,7 @@
     return { ...row, seriesName: row.name, name: metricLabel(row.kind, row.name) };
   });
 
+  const messages = $derived(dashboardMessages(ticks, summary));
   const requestCount = $derived(dashboardRequests(ticks, summary));
   const latestValues = $derived(latestRequestValues(ticks));
   const historyInterval = $derived(history?.intervalSeconds ?? 1);
@@ -757,6 +760,10 @@
         <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : requestCount.toLocaleString()}</b></div>
         <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(history?.loading ? null : history ? requestCount/(summary?.rateSeconds ?? Math.max(1,summary?.seconds ?? 0)) : latestValues.rate, "RPS", timingDecimals)}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{metricValue(history ? graphs.averageMs ?? NaN : latestValues.avgMs)} ms</b></div>
+        {#if messages.total > 0}
+          <div class="tile" title="Total SSE events and WebSocket messages received"><span class="dim">Messages received</span><b>{messages.total.toLocaleString()}</b></div>
+          <div class="tile" title={summary ? "Average messages received per second" : "Messages received per second in the latest interval"}><span class="dim">Messages/s</span><b>{formatChartMetric(messages.rate, "msg/s", timingDecimals)}</b></div>
+        {/if}
         <button class="tile failed-link" title="Show latest errors" onclick={showErrors} class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed requests</span><b>{history?.loading ? "—" : (summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></button>
 
         <div class="tile time-tile">

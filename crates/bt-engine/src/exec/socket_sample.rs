@@ -98,7 +98,7 @@ impl SocketSample<'_, '_> {
     }
 }
 
-/// Incoming messages count as custom samples. Only validation needs their contents.
+/// Incoming messages have counts but no response times. Only validation needs their contents.
 pub(crate) fn record_arrival(
     recorder: &mut Recorder,
     name: &str,

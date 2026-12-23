@@ -111,7 +111,7 @@ impl<'a> Sample<'a> {
         Sample {
             status: 200,
             received,
-            ..Self::new(Kind::Custom, name)
+            ..Self::new(Kind::Message, name)
         }
     }
 }
@@ -275,6 +275,10 @@ impl Stats {
     }
 
     fn json(&self, kind: Kind, name: &str, seconds: f64) -> serde_json::Value {
+        if kind == Kind::Message {
+            return serde_json::json!({"kind":"message","name":name,"count":self.count,"errors":0,
+                "perSecond":self.count as f64 / seconds, "reasons":{}});
+        }
         let [p50, p95, p99] = self.reported_percentiles();
         let mut row = serde_json::json!({
             "kind": kind.as_str(),
@@ -874,7 +878,8 @@ impl Recorder {
             .unwrap_or_default();
         let mut event = serde_json::json!({
             "type": "sample",
-            "kind": sample.kind.as_str(),
+            // Validation groups incoming payloads under Custom samples as before.
+            "kind": if sample.kind == Kind::Message { "custom" } else { sample.kind.as_str() },
             "name": sample.name,
             "sourcePath": sample.source_path,
             "ok": sample.ok,
@@ -903,7 +908,7 @@ impl Recorder {
         if let Some(id) = sample.sse_source {
             event["sseSource"] = id.into();
         }
-        if sample.kind == Kind::Custom {
+        if matches!(sample.kind, Kind::Custom | Kind::Message) {
             event["latencyMs"] = (sample.latency.as_secs_f64() * 1000.0).into();
             event["connectMs"] = sample.connect.map(|d| d.as_secs_f64() * 1000.0).into();
             event["endMs"] = (end
@@ -1051,12 +1056,13 @@ impl Recorder {
             let entry = series.get_or_insert(window, Window::default);
             // The live event format carries microseconds for both precisions.
             let us = ticks * micros_per_tick(self.precision);
-            if (self.studio_details && self.all_scatter)
-                || self.scatter.as_ref().is_some_and(|(kind, name, parent)| {
-                    kind == sample.kind.as_str()
-                        && name == sample.name
-                        && parent.as_deref() == sample.parent
-                })
+            if sample.kind != Kind::Message
+                && ((self.studio_details && self.all_scatter)
+                    || self.scatter.as_ref().is_some_and(|(kind, name, parent)| {
+                        kind == sample.kind.as_str()
+                            && name == sample.name
+                            && parent.as_deref() == sample.parent
+                    }))
             {
                 // A selected series can see thousands of samples per worker
                 // between 40 ms handoffs. Keep the smaller all-series budget.
@@ -1121,6 +1127,11 @@ impl Recorder {
         if self.retain_summary {
             // Thresholds and Studio both identify requests by their enclosing transaction.
             let stats = series.get_or_insert(&mut self.entries, || Stats::new(self.precision));
+            if sample.kind == Kind::Message {
+                stats.count += 1;
+                stats.received += sample.received;
+                return;
+            }
             if self.track_rpm && sample.ok && sample.kind != Kind::Custom {
                 *stats
                     .successful_by_second
@@ -1363,6 +1374,7 @@ impl Summary {
             (Kind::Transaction, "Transactions"),
             (Kind::Request, "Requests"),
             (Kind::Custom, "Custom samples"),
+            (Kind::Message, "Messages received"),
         ] {
             let rows: Vec<_> = self
                 .entries
@@ -1378,6 +1390,19 @@ impl Summary {
                 .max()
                 .unwrap_or(4)
                 .clamp(12, 48);
+            if kind == Kind::Message {
+                writeln!(f, "\n{title:<width$} {:>9} {:>9}", "count", "per s")?;
+                for ((_, name), stats) in rows {
+                    let shown: String = name.chars().take(width).collect();
+                    writeln!(
+                        f,
+                        "{shown:<width$} {:>9} {:>9.1}",
+                        stats.count,
+                        stats.count as f64 / seconds
+                    )?;
+                }
+                continue;
+            }
             writeln!(
                 f,
                 "\n{title:<width$} {:>9} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}",

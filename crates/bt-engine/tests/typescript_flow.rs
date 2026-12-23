@@ -2536,14 +2536,24 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
     );
     use bt_engine::Kind;
     assert_eq!(
-        result.entries[&(Kind::Custom, "Prices push".into())].count,
+        result.entries[&(Kind::Message, "Prices push".into())].count,
         28
     );
-    assert!(
-        !result
-            .entries
-            .contains_key(&(Kind::Custom, "WS Connect / message".into()))
+    let summary = result.to_json();
+    let rows = summary["rows"].as_array().unwrap();
+    let messages = rows.iter().find(|r| r["name"] == "Prices push").unwrap();
+    assert_eq!(messages["kind"], "message");
+    assert_eq!(messages["count"], 28);
+    assert!(messages["perSecond"].as_f64().unwrap() > 0.);
+    assert!(messages.get("avgMs").is_none() && messages.get("p95Ms").is_none());
+    assert_eq!(
+        result.requests(),
+        rows.iter()
+            .filter(|r| r["kind"] == "request")
+            .map(|r| r["count"].as_u64().unwrap())
+            .sum::<u64>()
     );
+    assert!(!rows.iter().any(|r| r["name"] == "WS Connect / message"));
     for name in [
         "Handler answered",
         "Exact match",
@@ -2611,7 +2621,7 @@ fn sse_streams_match_independently_and_cancel_pending_reads_on_close() {
     assert_eq!(summary.script_errors, 0, "{:?}", reasons(&summary));
     assert_eq!(summary.errors(), 4, "{:?}", reasons(&summary));
     assert_eq!(
-        summary.entries[&(bt_engine::Kind::Custom, "Push".into())].count,
+        summary.entries[&(bt_engine::Kind::Message, "Push".into())].count,
         2
     );
 }
@@ -2840,7 +2850,7 @@ fn websocket_proxy_connect_brackets_ipv6_literals() {
 }
 
 #[test]
-fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
+fn sse_arrivals_are_messages_with_a_run_wide_event_type_limit() {
     use bt_engine::Kind;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -2890,7 +2900,7 @@ fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
     let arrivals: Vec<_> = summary
         .entries
         .iter()
-        .filter(|((kind, name), _)| *kind == Kind::Custom && name.starts_with("Feed / "))
+        .filter(|((kind, name), _)| *kind == Kind::Message && name.starts_with("Feed / "))
         .collect();
     assert_eq!(arrivals.len(), 33);
     assert_eq!(
@@ -2898,7 +2908,7 @@ fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
         6 * 41
     );
     assert_eq!(
-        summary.entries[&(Kind::Custom, "Feed / other".into())].count,
+        summary.entries[&(Kind::Message, "Feed / other".into())].count,
         6 * 41 - 32
     );
 }
