@@ -1,4 +1,4 @@
-export const awsLocation = "AWS · us-east-1";
+export const awsLocation = (region: string) => "AWS · " + region;
 
 export type LaunchBatch = { count: number; ids: string[] | null };
 

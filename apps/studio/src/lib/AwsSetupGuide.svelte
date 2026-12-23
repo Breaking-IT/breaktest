@@ -3,7 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { applyTheme, savedTheme } from "./themes";
   import links from "./help-links.json";
-  import CloudGeneratorPreview from "./CloudGeneratorPreview.svelte";
+  import RegionMap from "./RegionMap.svelte";
 
   const chapters = ["Before you start", "Connect to AWS", "Configure generators", "Launch and stop", "Troubleshooting"];
   let method = $state("SSO");
@@ -73,12 +73,15 @@
       <h1>{chapters[chapter]}</h1>
       {#if chapter===0}
         <p class="lead">Run a test on ARM64 machines in your own AWS account. Studio starts the instances, connects them and tracks their status.</p>
-        <aside><strong>N. Virginia · us-east-1</strong>
-          Use an AWS account with access to the limited BreakTest Load Generator listing. Each running generator costs $1.99 per hour plus AWS infrastructure charges.</aside>
+        <aside><strong>AWS Marketplace</strong>
+          Use an AWS account with access to the BreakTest Load Generator listing. Each running generator costs $1.99 per hour plus AWS infrastructure charges.</aside>
         <h3>Install the tools</h3>
         <p>{@render docs("awsInstall","Install AWS CLI v2")} on this computer. Check that the output starts with <code>aws-cli/2</code>.</p>
         {@render command("aws --version")}
         <p>Restart Studio after installation. Studio uses a direct, encrypted WebSocket (WSS) connection to each generator. No SSH client is required.</p>
+        <h3>Choose an AWS region</h3>
+        <p>On Connection, select a region on the map or in the list. Scroll to zoom around the pointer or use the zoom buttons and drag to pan. Studio lists regions with C8g support. Enable the region in your account first and use a security group in that region.</p>
+        <details><summary>Explore regions</summary><RegionMap/></details>
         <h3>Check the AWS account</h3>
         <p>You need a default VPC with a public subnet, a route to an internet gateway and enough EC2 quota for the requested machines.</p>
         <details><summary>EC2 permissions for your administrator</summary>
@@ -100,7 +103,7 @@
           <p>Authorize in your browser. To sign in again after the session expires, run this command with your SSO profile name.</p>
           {@render command("aws sso login --profile breaktest")}
         {:else}
-          <p>Enter your access key ID and secret only at the AWS CLI prompts. Choose <code>us-east-1</code> as the default region. Skip SSO login.</p>
+          <p>Enter your access key ID and secret only at the AWS CLI prompts. Studio uses the EC2 region you choose on the map. Skip SSO login.</p>
           {@render command("aws configure --profile breaktest")}
           <p>For temporary session tokens or other credential providers, follow the {@render docs("awsProfiles","AWS profile instructions")}.</p>
         {/if}
@@ -120,16 +123,15 @@
         <p>Choose a group in the default VPC that allows only inbound TCP 7357 from the Studio computer’s public IPv4 (/32). Studio disables incompatible groups.</p>
         <aside><strong>First launch?</strong>Choose <b>Create for my IP</b> to create and select a reusable group with one /32 rule. Studio remembers it for this connection. The group remains in AWS after termination.</aside>
         <p>If your public IP changes, update the inbound rule in EC2 and select <b>Refresh groups</b>. Choose <b>Review launch</b> when ready.</p>
-        <details><summary>Preview other regions and hosting options</summary><CloudGeneratorPreview/></details>
       {:else if chapter===3}
         <p class="lead">Review the AWS account, region, machine count and security group. Studio selects the newest available BreakTest ARM64 image from AWS Marketplace. Check the AMI ID and the estimated hourly cost for the entire fleet. If the image changes before launch, review the updated ID and launch again.</p>
         <h3>Start the machines</h3>
         <p>Select <b>Launch</b>. AWS charges apply for instances, storage, public IPv4 addresses and network traffic. The <b>Startup</b> step shows each connection. Allow up to three minutes. Choose <b>Continue in background</b> to see pending generators on Run.</p>
         <h3>Run the test</h3>
-        <p>Once connected, choose <b>Finish</b>. Under Load generators, select <b>AWS · us-east-1</b>. Deselect Local to run only on AWS. Choose <b>Start test</b> and open <b>Delivery</b> to check participating hosts.</p>
+        <p>Once connected, choose <b>Finish</b>. Under Load generators, select your <b>AWS region</b>. Deselect Local to run only on AWS. Choose <b>Start test</b> and open <b>Delivery</b> to check participating hosts.</p>
         <p>Use <b>Configure → Flow settings</b> to assign flows. Choose <b>Configure → Copy IPs</b> to copy the connected generators’ addresses.</p>
         <aside><strong>Stop test leaves EC2 running.</strong>Return to <b>Run → Cloud</b> and use <b>Terminate</b> for one machine or <b>Terminate all</b> for every machine launched this session. Confirm before quitting Studio.</aside>
-        <p>Startup schedules termination after two hours. If Studio closes unexpectedly or setup fails, check EC2 in N. Virginia for remaining instances named <b>BreakTest Studio</b>.</p>
+        <p>Startup schedules termination after two hours. If Studio closes unexpectedly or setup fails, check EC2 in each launch region for remaining instances named <b>BreakTest Studio</b>.</p>
       {:else}
         <p class="lead">Start with the message shown in the Cloud wizard.</p>
         <h3>AWS CLI or profile missing</h3>

@@ -1,12 +1,14 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { startupProgress } from "./cloud-startup.ts";
-  import { estimate, softwareRate, usd } from "./cloud-pricing.ts";
+  import RegionMap from "./RegionMap.svelte";
+  import { estimate, regions, softwareRate, usd } from "./cloud-pricing.ts";
   import { tick } from "svelte";
   import type { GeneratorSession } from "./generators.svelte";
   import { groupKey, profileKey, restoreGroup, type Credentials, type GroupList, type SecurityGroup } from "./cloud-preferences.ts";
   let {session, listOnly=false, onfinish}:{session:GeneratorSession; listOnly?:boolean; onfinish?:()=>void}=$props();
   const cloud=$derived(session.cloud);
+  const region=$derived(regions.find(r=>r.id===cloud.region)!);
   let confirm=$state("");
   let profiles=$state<string[]>([]);
   let loading=$state(false);
@@ -34,7 +36,7 @@
   const status=$derived(identity?.subscription.status);
   const allowed=$derived(status==="private" || status==="active");
   const costs=$derived(allowed && cloud.validCount && cloud.count
-    ? estimate(cloud.size,cloud.count,status==="active") : undefined);
+    ? estimate(cloud.size,cloud.count,status==="active",cloud.region) : undefined);
   async function listingAction(copy:boolean) {
     if (!identity?.listing) return;
     linkError="";
@@ -46,7 +48,7 @@
     } catch(e) { linkError=String(e); }
   }
   let testError=$state("");
-  const credentials=$derived<Credentials>({profile:cloud.profile});
+  const credentials=$derived<Credentials>({profile:cloud.profile,region:cloud.region});
   const ready=$derived(!loading && profiles.includes(credentials.profile));
   const locked=$derived(!!cloud.pending || session.busy || cloud.stopping || testing);
 
@@ -132,7 +134,7 @@
   async function createGroup() {
     const key=groupStorageKey;
     const created=await cloud.createGroup(credentials);
-    if (!created) return;
+    if (!created || key!==groupStorageKey) return;
     groups=[created,...groups];
     group=created.id;
     localStorage.setItem(key,created.id);
@@ -146,8 +148,9 @@
     const connection=credentials;
     try {
       const result=await invoke<Identity>("cloud_test_connection",{credentials:connection});
-      if (connection.profile!==credentials.profile) return;
+      if (connection!==credentials) return;
       identity=result;
+      localStorage.setItem("bt-aws-region",connection.region);
       if (groupError) reload++;
     } catch (e) {
       testError=String(e);
@@ -245,7 +248,7 @@
 {#if machines.length}
   <div class="fleet">
     {#if large}
-      <h3>EC2 · N. Virginia <small>{machines.length} instances in this session</small></h3>
+      <h3>EC2 <small>{machines.length} instances in this session</small></h3>
     {:else if progress && !listOnly}
       <h3>EC2 instances in this session</h3>
     {:else}
@@ -281,7 +284,7 @@
     <div class="machine">
       <div>
         <strong>{m.ip ?? (m.waiting?"Starting EC2…":"No public IP")}</strong>
-        <small>{m.size} · {m.instance}</small>
+        <small>{m.region} · {m.size} · {m.instance}</small>
         {#if m.error}<small role="alert">{m.error}</small>{/if}
       </div>
       <span class:online={!!peer} class:failed={!peer&&!m.waiting&&!m.stopping} role="status">{m.stopping?"Terminating…":peer?peer.busy?"Busy":"Connected":m.waiting?m.status:m.error?"Failed":"Offline"}</span>
@@ -380,6 +383,7 @@
           {:else}
             <small>Studio uses your AWS CLI credentials. You can change profiles before launch.</small>
           {/if}
+          <RegionMap bind:selected={cloud.region}/>
           <div class="verify">
             <button type="button" disabled={!ready || testing} onclick={testConnection}>{testing?"Testing…":"Test connection"}</button>
             {#if identity}
@@ -413,7 +417,7 @@
           {#if linkError}<small role="alert">{linkError} <code>{identity?.listing}</code></small>{/if}
           {#if testError}<small role="alert">{testError}</small>{/if}
         {:else if step==="Generators"}
-          <div class="row"><strong>Instance type</strong><small>ARM64 · N. Virginia (us-east-1)</small></div>
+          <div class="row"><strong>Instance type</strong><small>ARM64 · {region.name} ({region.id})</small></div>
           <div class="types" role="group" aria-label="Instance type">
             {#each (["c8g.medium","t4g.medium"] as const) as size}
               <button type="button" aria-pressed={cloud.size===size} onclick={()=>cloud.size=size}>
@@ -467,7 +471,7 @@
         {:else}
           <dl>
             <dt>Account</dt><dd>{identity?.account} · {credentials.profile}</dd>
-            <dt>Region</dt><dd>N. Virginia · us-east-1</dd>
+            <dt>Region</dt><dd>{region.name} · {region.id}</dd>
             <dt>Generators</dt><dd><strong>{cloud.count} × {cloud.size}</strong> · ARM64</dd>
             <dt>Security group</dt><dd>{selectedGroup ? selectedGroup.name+" · " : ""}{group}</dd>
             <dt>{status==="private"?"Private":"Marketplace"} AMI</dt><dd><code>{ami}</code></dd>
@@ -481,7 +485,7 @@
             <div class="row"><strong>Estimated hourly cost · {cloud.count} × {cloud.size}</strong><strong>{usd(costs.total)} USD</strong></div>
             <div class="row"><small>AWS · EC2, public IPv4 and 8 GiB gp3 per instance</small><span>{usd(costs.infrastructure)}</span></div>
             <div class="row"><small>BreakTest · {status==="private"?"Private AMI":usd(softwareRate)+" per generator-hour"}</small><span>{usd(costs.software)}</span></div>
-            <small>On-Demand estimate. Excludes data transfer, taxes and extra CPU credits.</small>
+            <small>Regional On-Demand estimate with storage at $0.08/GB-month. Excludes data transfer, taxes and extra CPU credits.</small>
           </div>
           <small>Terminate instances before closing Studio. Startup schedules termination after two hours. Check EC2 if startup fails.</small>
         {/if}
@@ -492,7 +496,7 @@
     {#if cloud.error}<p role="alert">{cloud.error}</p>{/if}
     <footer class:inFlow={step==="Generators" || step==="Review"}>
       {#if step!=="Connection"}<button type="button" disabled={locked} onclick={()=>go(step==="Review"?"Generators":"Connection")}>Back</button>
-      {:else}<small>US East · N. Virginia · us-east-1</small>{/if}
+      {:else}<small>{region.name} · {region.id}</small>{/if}
       {#if step==="Review"}
         <button type="button" class="primary" disabled={locked||!configured} onclick={launch}>{cloud.count===1?"Launch instance":`Launch ${cloud.count} instances`}</button>
       {:else if step==="Subscription"}

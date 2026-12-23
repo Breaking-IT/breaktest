@@ -14,11 +14,11 @@ let currentAmi = "ami-00000001";
 let checks = 0;
 const session = new GeneratorSession(() => ({}));
 function connect(instance) {
-  const { ip } = session.cloud.machines[instance];
+  const { ip, region } = session.cloud.machines[instance];
   session.peers[ip] = {
     id: ip,
     connection: instance,
-    location: "AWS · us-east-1",
+    location: "AWS · " + region,
     ip,
     cpu: 1,
     memory: 2 ** 31,
@@ -40,7 +40,7 @@ mockIPC((command, args) => {
     case "open_help_link":
       return;
     case "cloud_groups":
-      return { scope: "preview", groups: [{id:"sg-12345678",name:"Simulation",problem:null}] };
+      return { scope: args.credentials.region + "/preview", groups: [{id:"sg-12345678",name:"Simulation",problem:null}] };
     case "cloud_launch":
       if (!replace) throw new Error("Launch disabled in preview");
       currentAmi = "ami-00000002";
@@ -67,6 +67,7 @@ for (let n = 1; !subscription && n <= 100; n++) {
   const waiting = !ready && n > 94 && n <= 98;
   session.cloud.machines[instance] = {
     instance,
+    region: "us-east-1",
     ip,
     size: "c8g.medium",
     waiting,

@@ -22,7 +22,22 @@ use tauri::{AppHandle, Manager};
 
 type Result<T> = std::result::Result<T, String>;
 const PRIVATE_AMI: &str = "ami-0b8a3bf69f5e97367";
-const REGION: &str = "us-east-1";
+const MARKETPLACE_REGION: &str = "us-east-1";
+
+// The launch wizard and the native AWS CLI boundary share one region allowlist.
+fn supported_region(region: &str) -> bool {
+    static REGIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../src/lib/generator-map/regions.json"))
+            .expect("valid Studio region catalog")
+    });
+    REGIONS
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .any(|entry| entry["id"] == region)
+}
 
 pub const GUIDE: &str = "aws-guide";
 
@@ -47,6 +62,7 @@ pub async fn cloud_documentation(app: AppHandle) -> Result<()> {
 #[serde(deny_unknown_fields)]
 pub struct Credentials {
     profile: String,
+    region: String,
 }
 
 fn tool(name: &str) -> Result<Command> {
@@ -183,6 +199,17 @@ impl Credentials {
         self.request("ec2", args)
     }
 
+    fn endpoint_region(&self, service: &str) -> Result<&str> {
+        if !supported_region(&self.region) {
+            return Err("Choose a supported AWS region.".into());
+        }
+        Ok(if service == "marketplace-agreement" {
+            MARKETPLACE_REGION
+        } else {
+            &self.region
+        })
+    }
+
     fn request(&self, service: &str, args: &[&str]) -> Result<Value> {
         if self.profile.trim().is_empty() || self.profile.starts_with('-') {
             return Err("Choose an AWS profile.".into());
@@ -191,7 +218,7 @@ impl Credentials {
         cmd.args(["--profile", &self.profile]);
         cmd.args([
             "--region",
-            REGION,
+            self.endpoint_region(service)?,
             "--output",
             "json",
             "--cli-connect-timeout",
@@ -342,6 +369,9 @@ impl Cloud {
                 return Ok(update);
             }
         } else {
+            if credentials.region != MARKETPLACE_REGION {
+                return Err("The private development AMI is only in us-east-1.".into());
+            }
             let images = credentials.ec2(&["describe-images", "--image-ids", PRIVATE_AMI])?;
             let image = &images["Images"][0];
             if ami != PRIVATE_AMI
@@ -541,11 +571,13 @@ struct DefaultVpc {
 fn default_vpc(credentials: &Credentials) -> Result<DefaultVpc> {
     let vpcs = credentials.ec2(&["describe-vpcs", "--filters", "Name=is-default,Values=true"])?;
     let vpc = &vpcs["Vpcs"][0];
-    let id = vpc["VpcId"].as_str().ok_or("No default VPC in us-east-1")?;
+    let id = vpc["VpcId"]
+        .as_str()
+        .ok_or_else(|| format!("No default VPC in {}", credentials.region))?;
     let owner = vpc["OwnerId"].as_str().ok_or("Missing VPC owner")?;
     Ok(DefaultVpc {
         id: id.into(),
-        scope: format!("{REGION}/{owner}/{id}"),
+        scope: format!("{}/{owner}/{id}", credentials.region),
     })
 }
 
@@ -694,18 +726,43 @@ mod tests {
     fn accepts_only_local_profiles_without_inline_secrets() {
         for invalid in [
             json!({"mode":"remote","host":"192.0.2.1"}),
-            json!({"profile":"default","host":"192.0.2.1"}),
-            json!({"profile":"default","secret":"unused"}),
+            json!({"region":"us-east-1","profile":"default","host":"192.0.2.1"}),
+            json!({"region":"us-east-1","profile":"default","secret":"unused"}),
         ] {
             assert!(serde_json::from_value::<Credentials>(invalid).is_err());
         }
-        assert!(serde_json::from_value::<Credentials>(json!({"profile":"default"})).is_ok());
+        assert!(
+            serde_json::from_value::<Credentials>(
+                json!({"region":"us-east-1","profile":"default"})
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn regional_ec2_keeps_marketplace_agreements_in_virginia() {
+        let mut credentials = Credentials {
+            profile: "test".into(),
+            region: "eu-west-1".into(),
+        };
+        assert_eq!(credentials.endpoint_region("ec2").unwrap(), "eu-west-1");
+        assert_eq!(
+            credentials
+                .endpoint_region("marketplace-agreement")
+                .unwrap(),
+            "us-east-1"
+        );
+        for invalid in ["me-south-1", "me-central-1", "--endpoint-url", ""] {
+            credentials.region = invalid.into();
+            assert!(credentials.endpoint_region("ec2").is_err());
+        }
     }
 
     #[test]
     fn zero_count_is_rejected_before_accessing_aws() {
         let cloud = Cloud::default();
         let credentials = Credentials {
+            region: "us-east-1".into(),
             profile: String::new(),
         };
         assert!(
@@ -774,6 +831,7 @@ mod tests {
             ("t4g.medium", "sg-bad;cmd"),
         ] {
             let credentials = Credentials {
+                region: "us-east-1".into(),
                 profile: String::new(),
             };
             let error = cloud
@@ -832,6 +890,7 @@ mod tests {
     fn rejects_missing_or_option_like_profiles_before_running_aws() {
         for profile in ["", "  ", "--endpoint-url"] {
             let credentials = Credentials {
+                region: "us-east-1".into(),
                 profile: profile.to_owned(),
             };
             assert_eq!(
@@ -893,7 +952,10 @@ mod tests {
         let size = std::env::var("BT_TEST_SIZE").unwrap();
         let controller = std::env::var("BT_TEST_CLIENT").unwrap();
         let cloud = Cloud::default();
-        let credentials = Credentials { profile };
+        let credentials = Credentials {
+            profile,
+            region: "us-east-1".into(),
+        };
         let identity = credentials.identity().unwrap();
         let LaunchOutcome::Instances(ids) = cloud
             .launch(

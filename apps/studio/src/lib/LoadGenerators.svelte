@@ -29,18 +29,23 @@
  const onlyLocal=$derived(selected.length===1 && selected[0]==="local");
  const pendingAWS=$derived(unregisteredMachines(s.cloud.machines,id=>liveByLabel.has(id)||knownByLabel.has(id)));
  const requesting=$derived(s.cloud.batch?.ids===null ? s.cloud.batch.count : 0);
+ const launchLocation=$derived(awsLocation(s.cloud.region));
+ const pendingRegions=$derived(new Set(pendingAWS.map(m=>awsLocation(m.region))));
  const groups=$derived.by(()=>{
    const locations=locationGroups(ids,s.options,id=>(s.peers[id]??s.known[id])?.location);
-   if ((pendingAWS.length || requesting) && !locations.some(([name])=>name===awsLocation))
-     locations.unshift([awsLocation,[]]);
+   const extra=new Set(pendingRegions);
+   if (requesting) extra.add(launchLocation);
+   for (const location of extra)
+     if (!locations.some(([name])=>name===location)) locations.unshift([location,[]]);
    return locations;
  });
  const expanded=new SvelteSet<string>();
  $effect(()=>{
-   if (s.cloud.batch || pendingAWS.length) expanded.add(awsLocation);
+   if (s.cloud.batch) expanded.add(launchLocation);
+   for (const location of pendingRegions) expanded.add(location);
  });
  function showGenerators() {
-   expanded.add(awsLocation);
+   expanded.add(launchLocation);
    dialog.close();
  }
  const ips=$derived(generatorIPs(ids,s.peers));
@@ -135,8 +140,8 @@
        {@const name=location || "Unassigned"}
        {@const group=groupSelection(members,s.options.targets,s.peers)}
        {@const folded=!expanded.has(location)}
-       {@const pending=location===awsLocation ? pendingAWS : []}
-       {@const starting=location===awsLocation ? requesting+pending.filter(m=>m.waiting && !m.stopping).length : 0}
+       {@const pending=pendingAWS.filter(m=>awsLocation(m.region)===location)}
+       {@const starting=(location===launchLocation ? requesting : 0)+pending.filter(m=>m.waiting && !m.stopping).length}
        <div class="location">
          <input type="checkbox" aria-label={"All generators in "+name} checked={group.all}
            indeterminate={group.partial} disabled={(!group.count&&!group.available.length) || (onlyLocal && group.all && members.includes("local"))}
@@ -150,7 +155,7 @@
          </button>
        </div>
        {#if !folded}
-         {#if location===awsLocation && requesting}
+         {#if location===launchLocation && requesting}
            <div class="pending" role="status"><span class="dot busy"></span><strong>Pending</strong>{s.cloud.pending}</div>
          {/if}
          {#each pending as machine (machine.instance)}

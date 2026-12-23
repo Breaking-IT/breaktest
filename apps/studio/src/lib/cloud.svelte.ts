@@ -1,4 +1,4 @@
-import type { Size } from "./cloud-pricing.ts";
+import { defaultRegion, regions, type Size } from "./cloud-pricing.ts";
 import { invoke } from "@tauri-apps/api/core";
 import type { LaunchBatch } from "./cloud-startup.ts";
 import type { GeneratorSession } from "./generators.svelte";
@@ -7,6 +7,7 @@ import { profileKey, type Credentials, type SecurityGroup } from "./cloud-prefer
 
 type Machine = {
   instance: string;
+  region: string;
   size: string;
   ip?: string;
   status: string;
@@ -57,6 +58,7 @@ export class CloudSession {
     }
   }
   size = $state<Size>("c8g.medium");
+  region = $state(regions.find(r => r.id === localStorage.getItem("bt-aws-region"))?.id ?? defaultRegion);
   profile = $state(localStorage.getItem(profileKey) ?? "default");
 
   private byInstance = $derived.by(() =>
@@ -114,6 +116,7 @@ export class CloudSession {
       for (const instance of instances) {
         this.machines[instance] = {
           instance,
+          region: credentials.region,
           size,
           status: "Starting",
           waiting: false,

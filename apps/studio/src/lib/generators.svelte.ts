@@ -285,7 +285,7 @@ export class GeneratorSession {
               const m = g.connection && this.cloud.machines[g.connection];
               if (m) {
                 g.ip = m.ip ?? g.ip;
-                g.location = awsLocation;
+                g.location = awsLocation(m.region);
               }
             }
             this.peers = e.items;

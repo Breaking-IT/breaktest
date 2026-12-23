@@ -38,6 +38,7 @@ impl Listing {
             "Name=state,Values=available",
         ])?;
         self.latest(&data, Utc::now())
+            .map_err(|e| format!("{} · {e}", credentials.region))
     }
 
     // DescribeImages is unordered. AWS normally omits deprecated images for buyers.
@@ -62,7 +63,7 @@ impl Listing {
             let created = DateTime::parse_from_rfc3339(image["CreationDate"].as_str()?).ok()?;
             Some((created, id))
         }).max().map(|(_, id)| id.to_owned())
-          .ok_or_else(|| "No available BreakTest Marketplace ARM64 AMI in us-east-1. Check image access and try again.".into())
+          .ok_or_else(|| "No available BreakTest Marketplace ARM64 AMI. Check access or choose another region.".into())
     }
 
     pub fn check(&self, credentials: &Credentials, account: &str) -> Subscription {
@@ -211,6 +212,7 @@ mod tests {
     #[ignore = "Read-only AWS Marketplace AMI discovery"]
     fn live_discovery() {
         let credentials = Credentials {
+            region: std::env::var("BT_TEST_REGION").unwrap_or_else(|_| "us-east-1".into()),
             profile: std::env::var("BT_TEST_AWS_PROFILE").unwrap(),
         };
         println!("{}", LISTING.unwrap().resolve(&credentials).unwrap());

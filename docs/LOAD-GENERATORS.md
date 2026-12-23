@@ -150,14 +150,14 @@ dials through an HTTP proxy it uses the generator's reported address instead.
 ## Launch AWS Marketplace generators from Studio
 
 Use **Run → Cloud** with the [BreakTest Load Generator](https://aws.amazon.com/marketplace/pp/prodview-a3enwt46x4gtk)
-in **us-east-1**. Launches incur EC2, public IPv4, storage and data charges.
+in your chosen AWS region. Launches incur EC2, public IPv4, storage and data charges.
 Use a trusted account with access to the AMI and a default VPC with public
-subnets and an internet gateway. During limited availability, only accounts allowed by the seller can subscribe.
+subnets and an internet gateway. Enable the region in your account and allow EC2 access there.
 
-Studio estimates the fleet cost in USD per hour before launch. The estimate uses N. Virginia Linux On-Demand
-rates ($0.03988 for c8g.medium or $0.0336 for t4g.medium), one public IPv4
+Studio estimates the fleet cost in USD per hour before launch. The estimate uses the selected region’s Linux On-Demand
+rates, one public IPv4
 ($0.005/hour) and 8 GiB gp3 ($0.08/GiB-month divided over 730 hours).
-These are bundled estimates. Check [EC2](https://aws.amazon.com/ec2/pricing/on-demand/),
+Storage uses the same reference rate in every region. Check [EC2](https://aws.amazon.com/ec2/pricing/on-demand/),
 [VPC](https://aws.amazon.com/vpc/pricing/) and [EBS](https://aws.amazon.com/ebs/pricing/)
 for current rates. Transfer, taxes, extra CPU credits and discounts can change the bill.
 
@@ -189,6 +189,10 @@ on the Studio computer and verify with `aws --version`. Restart Studio after ins
    For an issued access key pair, use `aws configure --profile breaktest` instead
    and skip SSO login. Choose **Refresh profiles** and select the profile.
    Studio checks for a named SSO session or a legacy SSO start URL to tailor its help.
+   Select a region from the menu or map. Use the wheel to zoom around the pointer,
+   or use **+** and **−** and drag the map. **Reset** keeps your region selection.
+   Studio lists mapped regions with C8g support and remembers the last successful selection.
+   Each launch uses one region. Repeat the wizard to add a second location.
    Choose **Test connection** to see the account ID and principal ARN from
    `aws sts get-caller-identity`. This checks AWS authentication without
    creating resources. With an active subscription Studio also checks AMI visibility.
@@ -211,7 +215,7 @@ on the Studio computer and verify with `aws --version`. Restart Studio after ins
    TLS pairing and authenticated WSS connection. Follow each connection in **Startup**.
    Choose **Finish** when connected, or **Continue in background** to see
    pending machines on Run. They become selectable as each connects.
-   Select **AWS · us-east-1** to use all available generators there, or expand
+   Select the AWS location to use all available generators there, or expand
    the group to select individual machines. **Refresh** retries disconnected endpoints without
    dropping healthy connections or launching replacements.
 5. **Stop test** stops the workload and leaves the machines running. Use
@@ -223,7 +227,7 @@ on the Studio computer and verify with `aws --version`. Restart Studio after ins
    keys. It leaves EC2 running. The instance startup script schedules shutdown
    after two hours, with EC2 configured to terminate on shutdown. Startup
    failure or a reboot can prevent that timer from firing. Check EC2 in
-   us-east-1 for instances named `BreakTest Studio` after any interruption.
+   each launch region for instances named `BreakTest Studio` after any interruption.
 
 Studio checks for a single inbound rule allowing TCP 7357 from the controller’s
 current public IPv4 (/32). Each launch includes only Studio’s public pairing
