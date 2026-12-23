@@ -50,7 +50,7 @@ export const conflictQuestion = (name: string): ConfirmRequest => ({
 export const isStaleSave = (error: unknown) => /changed on disk/i.test(String(error));
 
 /** `text` with the line endings of the file on disk: the editor gives LF whatever the file has. */
-export const withEndingsOf = (text: string, disk: string) => disk.includes("\r\n") ? withLf(text).replaceAll("\n", "\r\n") : text;
+export const withEndingsOf = (text: string, disk: string) => disk.includes("\r\n") ? withLf(text).replaceAll("\n", "\r\n") : withLf(text);
 
 type Edit = { from: number; to: number; lines: string[] };
 

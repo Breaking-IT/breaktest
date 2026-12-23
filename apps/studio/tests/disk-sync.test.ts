@@ -126,6 +126,7 @@ test('a file with CRLF line endings combines line by line and keeps its endings'
   const combined = combine({ saved, text }, 'one\r\ntwo\r\nTHREE\r\n')!;
   assert.equal(combined, 'ONE\ntwo\nTHREE\n');
   for (const [start, choice, expected] of [
+    ['agent\n', 'editor', 'ONE\ntwo\nthree\n'],
     [saved, null, 'ONE\r\ntwo\r\nthree\r\n'],
     ['one\r\ntwo\r\nTHREE\r\n', { combined }, 'ONE\r\ntwo\r\nTHREE\r\n'],
     ['one\r\ntwo\r\nTHREE\r\n', 'editor', 'ONE\r\ntwo\r\nthree\r\n'],

@@ -176,3 +176,18 @@ test("tests and profiles with everyday names can be deleted; a real reference st
   for (const value of [`"staging"`, `slow ? "staging" : "other"`])
     assert.throws(() => deleteEntity({ "": next, "a.ts": `const slow = true;\nexport const o = { profile: ${value} };\n` }, node), /Still used at a.ts/);
 });
+
+test("profile deletion follows local and imported aliases without matching unrelated names", () => {
+  const config = createEntity({ "": newTypeScriptProject("Shop") }, [], "profiles", "staging")[0].after!;
+  const node = typescriptOutline(config).outline.find(n => n.kind === "profile" && n.label === "staging")!;
+  const remove = (code: string) => deleteEntity({
+    "": config, "settings.ts": 'export const selected = "staging";', "a.ts": code,
+  }, node);
+  for (const code of [
+    'const selected: string = "staging"; const o = { profile: selected };',
+    'import { selected as env } from "./settings"; const profile = env; export const o = { profile };',
+    'const selected = "staging"; const o = { profile: slow ? selected : "local" };',
+    'const o = { profile: choose("staging") };',
+  ]) assert.throws(() => remove(code), /Still used at a.ts/);
+  assert.ok(remove('const selected = "staging"; function build(selected: string) { return { profile: selected }; }')[0].after);
+});

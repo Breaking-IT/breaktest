@@ -33,6 +33,12 @@ export function latestErrors(live: RunError[], stored: RunError[]): RunError[] {
   const key = (e: RunError) => JSON.stringify([e.kind === "transaction", e.name, e.status, e.transaction ?? "", e.url ?? ""]);
   // A failed browser transaction is stored without its duration.
   const sameTime = (a: number | null, b: number | null) => a == null || b == null || Math.abs(a - b) <= 1;
+  // History may omit captured details. Conflicting values identify separate failures
+  // even when a busy endpoint produces the same status and duration in one tick.
+  const details = ["errorType", "error", "requestHeaders", "requestBody", "requestBodyBase64",
+    "responseHeaders", "responseBody", "screenshotHash"] as const;
+  const compatible = (a: RunError, b: RunError) =>
+    details.every(field => a[field] == null || b[field] == null || a[field] === b[field]);
   const unmatched = live.map(row => ({ row, id: key(row) }));
   /** Takes the closest live row that `stored` is a copy of, at most `late` ms before it. */
   const take = (stored: RunError, late: number) => {
@@ -40,7 +46,7 @@ export function latestErrors(live: RunError[], stored: RunError[]): RunError[] {
     let best = -1;
     unmatched.forEach(({ row, id: other }, i) => {
       const delay = stored.endMs - row.endMs;
-      if (id === other && delay >= 0 && delay <= late && sameTime(stored.ms, row.ms)
+      if (id === other && delay >= 0 && delay <= late && sameTime(stored.ms, row.ms) && compatible(stored, row)
         && (best < 0 || row.endMs > unmatched[best].row.endMs)) best = i;
     });
     if (best >= 0) unmatched.splice(best, 1);

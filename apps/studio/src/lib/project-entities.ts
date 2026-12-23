@@ -351,7 +351,43 @@ export function withoutBlankLine(text: string, at: number): string {
   return from > 0 && text.slice(from, to).trim() === "" ? text.slice(0, from) + text.slice(to) : text;
 }
 
+/** Follow profile values through the actual bindings, including imports and shorthand
+ * properties. Never evaluate project code or recurse indefinitely on cyclic aliases. */
+function referencesProfile(property: ts.PropertyAssignment | ts.ShorthandPropertyAssignment, name: string, checker: ts.TypeChecker): boolean {
+  const seen = new Set<ts.Node>();
+  function matches(value: ts.Expression): boolean {
+    if (seen.has(value)) return false;
+    seen.add(value);
+    if (ts.isStringLiteralLike(value)) return value.text === name;
+    if (ts.isConditionalExpression(value)) return matches(value.whenTrue) || matches(value.whenFalse);
+    if (ts.isBinaryExpression(value)) return matches(value.left) || matches(value.right);
+    if (ts.isCallExpression(value)) return value.arguments.some(matches);
+    if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isNonNullExpression(value))
+      return matches(value.expression);
+    let symbol = ts.isShorthandPropertyAssignment(value.parent)
+      ? checker.getShorthandAssignmentValueSymbol(value.parent)
+      : checker.getSymbolAtLocation(value);
+    if (!symbol) return false;
+    if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    const decl = symbol.valueDeclaration;
+    return !!decl && (ts.isVariableDeclaration(decl) || ts.isPropertyAssignment(decl)) && !!decl.initializer && matches(decl.initializer);
+  }
+  return matches(ts.isPropertyAssignment(property) ? property.initializer : property.name);
+}
+
 export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
+  if (node.kind !== "profile") return checkedDeletion(sources, node);
+  const service = createTsService({ libs: {}, breaktest: "", native: "", playwright: "", expect: "" });
+  try {
+    for (const [path, text] of Object.entries(sources))
+      service.setFile(virtualName(path || "breaktest.config.ts"), text);
+    return checkedDeletion(sources, node, service.getProgram());
+  } finally {
+    service.dispose();
+  }
+}
+
+function checkedDeletion(sources: Sources, node: OutlineNode, program?: ts.Program): Patch[] {
   const file = node.file ?? "",
     source = sources[file],
     root = parseSource(source, file);
@@ -366,26 +402,23 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
   const uses: string[] = [];
   const moduleLinks: {path:string; statement:ts.ImportDeclaration|ts.ExportDeclaration}[] = [];
   const exported = node.kind === "flow" ? row.detail : node.label;
-  // Tests and profiles are keys of the configuration, with everyday names: only `profile: "name"`
-  // and `….profiles.name` refer to one, not each word or text that reads the same.
+  const checker = program?.getTypeChecker();
   const byName = node.kind === "test" || node.kind === "profile";
   function namesEntity(n: ts.Node): boolean {
     const { parent } = n;
-    if ((ts.isPropertyAccessExpression(parent) && parent.name === n) || (ts.isElementAccessExpression(parent) && parent.argumentExpression === n))
-      return ts.isPropertyAccessExpression(parent.expression) && parent.expression.name.text === node.kind + "s";
-    if (node.kind !== "profile" || !ts.isStringLiteralLike(n)) return false;
-    let value: ts.Node = n;
-    while (ts.isConditionalExpression(value.parent) || ts.isBinaryExpression(value.parent) || ts.isParenthesizedExpression(value.parent) || ts.isAsExpression(value.parent)) value = value.parent;
-    return ts.isPropertyAssignment(value.parent) && value.parent.initializer === value &&
-      (ts.isIdentifier(value.parent.name) || ts.isStringLiteralLike(value.parent.name)) && value.parent.name.text === "profile";
+    return ((ts.isPropertyAccessExpression(parent) && parent.name === n) || (ts.isElementAccessExpression(parent) && parent.argumentExpression === n))
+      && ts.isPropertyAccessExpression(parent.expression) && parent.expression.name.text === node.kind + "s";
   }
   for (const [path, text] of Object.entries(sources)) {
     // Declarations describe the API. Literal types such as vu.stop("test")
     // do not refer to project entities.
     if (path.endsWith(".d.ts")) continue;
-    const tree = parseSource(text, path);
+    const tree = program?.getSourceFile(virtualName(path || "breaktest.config.ts")) ?? parseSource(text, path);
     function visit(n: ts.Node) {
       if (path === file && n.getStart(tree) >= start && n.end <= end) return;
+      if (checker && (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) &&
+          (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) && n.name.text === "profile" &&
+          referencesProfile(n, exported, checker)) mark(n);
       if (
         (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) &&
         n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && n.moduleSpecifier.text.startsWith(".")

@@ -125,3 +125,16 @@ test('the stored copy of a live failure is not listed again when its kind, time 
   const later = { ...custom, endMs: custom.endMs + 40 };
   assert.deepEqual(latestErrors([custom, later], [failedRequest, { ...failedRequest, endMs: later.endMs }]), [later, custom]);
 });
+
+test('distinct failures survive live and stored error matching even at identical times', () => {
+  const live = { ...failedRequest, status: 404, errorType: 'HTTP 404', error: 'missing',
+    requestHeaders: 'X-ID: a', requestBody: 'a', responseHeaders: 'X-ID: a', responseBody: 'first' };
+  for (const delay of [0, 500]) {
+    for (const field of ['requestHeaders', 'requestBody', 'responseHeaders', 'responseBody', 'error', 'errorType']) {
+      const stored = { ...live, endMs: live.endMs + delay, [field]: 'second' };
+      const rows = latestErrors([live], [stored]);
+      assert.equal(rows.length, 2, field);
+      assert.ok(rows.includes(live) && rows.includes(stored));
+    }
+  }
+});
