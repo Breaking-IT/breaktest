@@ -364,13 +364,26 @@ function referencesProfile(property: ts.PropertyAssignment | ts.ShorthandPropert
     if (ts.isCallExpression(value)) return value.arguments.some(matches);
     if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isNonNullExpression(value))
       return matches(value.expression);
-    let symbol = ts.isShorthandPropertyAssignment(value.parent)
+    return declared(ts.isShorthandPropertyAssignment(value.parent)
       ? checker.getShorthandAssignmentValueSymbol(value.parent)
-      : checker.getSymbolAtLocation(value);
+      : checker.getSymbolAtLocation(ts.isElementAccessExpression(value) ? value.argumentExpression : value));
+  }
+  function declared(symbol: ts.Symbol | undefined): boolean {
     if (!symbol) return false;
     if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
     const decl = symbol.valueDeclaration;
-    return !!decl && (ts.isVariableDeclaration(decl) || ts.isPropertyAssignment(decl)) && !!decl.initializer && matches(decl.initializer);
+    if (!decl) return false;
+    if (ts.isShorthandPropertyAssignment(decl)) return matches(decl.name);
+    // `const { env } = settings`: the property it takes, else its default.
+    if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) && !decl.dotDotDotToken) {
+      const key = decl.propertyName ?? decl.name;
+      if ((ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && !seen.has(decl)) {
+        seen.add(decl);
+        if (declared(checker.getTypeAtLocation(decl.parent).getProperty(key.text))) return true;
+      }
+    }
+    return (ts.isVariableDeclaration(decl) || ts.isPropertyAssignment(decl) || ts.isParameter(decl) || ts.isBindingElement(decl) || ts.isEnumMember(decl))
+      && !!decl.initializer && matches(decl.initializer);
   }
   return matches(ts.isPropertyAssignment(property) ? property.initializer : property.name);
 }

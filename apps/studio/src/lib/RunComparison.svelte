@@ -154,6 +154,8 @@
     const pairs = new Map<string,{row:SummaryRow; sides:(SummaryRow|undefined)[]}>();
     details.forEach((detail, side) => {
       for (const row of detail.summary.rows) {
+        // Messages have no timings and often the name of their request: they have a chart.
+        if (row.kind === "message") continue;
         const key = JSON.stringify([row.kind,row.parent ?? null,row.name]);
         const pair = pairs.get(key) ?? {row,sides:[]};
         pair.sides[side] = row;

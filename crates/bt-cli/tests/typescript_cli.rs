@@ -1895,4 +1895,28 @@ fn sse_messages_survive_reopening_without_entering_pooled_request_timings() {
     }
     let totals = bt_results::record(&root, id).unwrap().totals().unwrap();
     assert_eq!(totals.requests.count, 4);
+    // The chat's chart of "Shipments" is of the connect, not of the messages named like it.
+    let mut agent = bt_agent::Server::new(&f.dir, env!("CARGO_BIN_EXE_bt").into(), false).unwrap();
+    agent
+        .call("plan_open", &serde_json::json!({"path": "."}))
+        .unwrap();
+    let chart = agent
+        .call(
+            "result_chart",
+            &serde_json::json!({"id": id, "series": "Shipments"}),
+        )
+        .unwrap();
+    let column = chart["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|c| c == "seriesCount")
+        .unwrap();
+    let count: f64 = chart["intervals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[column].as_f64().unwrap())
+        .sum();
+    assert_eq!(count, 1., "{chart}");
 }

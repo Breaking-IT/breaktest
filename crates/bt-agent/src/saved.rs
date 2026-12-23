@@ -543,6 +543,14 @@ fn chart(root: &Path, args: &Value) -> Result<Value> {
     columns.push("errorTypes");
     let mut rows = Vec::new();
     let mut found = series.is_none();
+    // A stream's incoming messages can have the name of its request: that name means the request.
+    let timed = series.is_some_and(|name| {
+        ticks
+            .iter()
+            .filter_map(|t| t["rows"].as_array())
+            .flatten()
+            .any(|r| r["kind"] != "message" && of_series(r, name))
+    });
     let mut previous = start;
     for tick in &ticks {
         let end = tick["seconds"].as_f64().unwrap_or(previous + width);
@@ -562,7 +570,9 @@ fn chart(root: &Path, args: &Value) -> Result<Value> {
             rounded(tx_avg),
         ];
         if let Some(name) = series {
-            let (count, errors, avg, max) = sum(list, |r| of_series(r, name));
+            let (count, errors, avg, max) = sum(list, |r| {
+                of_series(r, name) && !(timed && r["kind"] == "message")
+            });
             found |= list.iter().any(|r| of_series(r, name));
             cells.extend([json!(count), json!(errors), rounded(avg), rounded(max)]);
         }

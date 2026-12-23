@@ -191,3 +191,21 @@ test("profile deletion follows local and imported aliases without matching unrel
   ]) assert.throws(() => remove(code), /Still used at a.ts/);
   assert.ok(remove('const selected = "staging"; function build(selected: string) { return { profile: selected }; }')[0].after);
 });
+
+test("profile deletion sees a name taken from an object, an enum or a default", () => {
+  const config = createEntity({ "": newTypeScriptProject("Shop") }, [], "profiles", "staging")[0].after!;
+  const node = typescriptOutline(config).outline.find(n => n.kind === "profile" && n.label === "staging")!;
+  const remove = (code: string) => deleteEntity({ "": config, "a.ts": code }, node);
+  for (const code of [
+    'const s = { env: "staging" } as const; const o = { profile: s["env"] };',
+    'const env = "staging"; const s = { env }; const o = { profile: s.env };',
+    'const { env } = { env: "staging" }; const o = { profile: env };',
+    'const { env: chosen = "staging" } = {} as { env?: string }; const o = { profile: chosen };',
+    'function f(env = "staging") { return { profile: env }; }',
+    'enum E { S = "staging" } const o = { profile: E.S };',
+  ]) assert.throws(() => remove(code), /Still used at a.ts/, code);
+  for (const code of [
+    'const s = { env: "local", other: "staging" }; const { env } = s; const o = { profile: env };',
+    'const { a } = b, { b } = a; const o = { profile: a };',
+  ]) assert.ok(remove(code)[0].after, code);
+});
