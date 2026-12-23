@@ -53,6 +53,12 @@ export function ensureRunTarget(options: RunOptions) {
   if (!Object.keys(options.targets).length) selectTarget(options, "local", true);
 }
 
+/** Whether a run needs the generator controller. This computer alone runs the test the
+ * ordinary way, which also applies Studio's proxy, error policy and response body options. */
+export function needsController(options: RunOptions): boolean {
+  return Object.keys(options.targets).some(id => id !== "local");
+}
+
 export function toggleRunTargets(
   options: RunOptions,
   ids: string[],

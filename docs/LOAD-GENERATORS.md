@@ -124,7 +124,8 @@ unsupported. CSV input files in the project are split by default.
 3. On **Run**, check that **worker-1** is selected. A green dot means connected,
    amber means busy, and a hollow dot means offline. Studio selects **local** by
    default and restores it if you clear the last generator. Deselect **local**
-   to run only on **worker-1**. **Configure → Test settings** contains
+   to run only on **worker-1**. With only **local** selected, the test runs
+   as an ordinary local run. **Configure → Test settings** contains
    flow assignments, CSV options and **Preview allocation**.
 4. Choose **Start test**. **Pause** holds the load schedule while active users
    continue working. Use **Resume** to advance the schedule or **Stop** to end

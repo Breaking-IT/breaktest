@@ -4,6 +4,7 @@ import type { RawRows, RawPoint, ScatterSeries, Tick, RunError } from "./backend
 import { GeneratorTimeline } from "./generator-timeline";
 import {
   ensureRunTarget,
+  needsController,
   toggleRunTargets,
   projectError,
   readOptions,
@@ -123,8 +124,9 @@ export class GeneratorSession {
   live = $state<Record<string, Generator>>({});
   options = $state(readOptions(null));
   known = $state<Record<string, Generator>>({});
+  /** The next run goes through the controller. */
   get enabled() {
-    return Object.keys(this.options.targets).length > 0;
+    return needsController(this.options);
   }
   // The controller learns the generator ID only after authentication.
   // Remember which test requested each endpoint until its first hello.
@@ -214,6 +216,7 @@ export class GeneratorSession {
   private path = "";
   private test = "";
   get problem() {
+    if (!this.enabled) return "";
     const { targets, assign } = this.options;
     const ids = Object.keys(targets);
     for (const id of ids) {
@@ -241,7 +244,8 @@ export class GeneratorSession {
     const first = !this.enabled;
     toggleRunTargets(this.options, ids, checked, this.peers);
     this.save();
-    if (first) void this.inspect();
+    if (!this.enabled) this.error = "";
+    else if (first) void this.inspect();
   }
   private get key() {
     return "bt-distribution:" + JSON.stringify([this.path, this.test]);
@@ -430,7 +434,10 @@ export class GeneratorSession {
     this.error = "";
     this.options = readOptions(localStorage.getItem(this.key));
     ensureRunTarget(this.options);
-    if (!this.busy) void this.inspect();
+    if (!this.busy) {
+      if (this.enabled) void this.inspect();
+      else if (!this.peers.local) void this.send({ type: "status" });
+    }
   }
   save() {
     this.preview = [];

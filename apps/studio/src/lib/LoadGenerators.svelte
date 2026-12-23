@@ -48,7 +48,7 @@
    try { return new URL(url).host; } catch { return "Invalid endpoint"; }
  }
  function manage(id?:string){
-   page=selected.length?"test":"connections";
+   page=s.enabled?"test":"connections";
    reveal=false;
    editShared=false;
    editor=undefined;
@@ -210,8 +210,8 @@
  {#if page==="cloud"}
    <CloudGeneratorPreview/>
  {:else if page==="test"}
-   {#if !selected.length}
-     <p class="dim">Select generators on the Run screen to set weights and assign flows.</p>
+   {#if !s.enabled}
+     <p class="dim">Select a generator besides this computer on the Run screen to set weights and assign flows.</p>
    {:else}
      {#if s.problem}<small class="bad">{s.problem}</small>{/if}
    {#if s.inspected}

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ensureRunTarget,
+  needsController,
   toggleRunTargets,
   loadShares,
   parseWeight,
@@ -222,4 +223,19 @@ test("clearing a group keeps local assignments and clearing the last remote rest
   assert.deepEqual(Object.keys(options.targets), ["one"]);
   toggleRunTargets(options, ["one"], false, {});
   assert.deepEqual(options.targets, { local: { weight: 2, location: "" } });
+});
+
+test("only a generator besides this computer needs the controller", () => {
+  const options = readOptions(null);
+  ensureRunTarget(options);
+  assert.equal(needsController(options), false);
+  toggleRunTargets(options, ["one"], true, {});
+  assert.equal(needsController(options), true);
+  toggleRunTargets(options, ["local"], false, {});
+  assert.equal(needsController(options), true);
+  // The flow was assigned to the remote alone: back on this computer nothing asks for its review.
+  options.assign = { "flows:0": ["one"] };
+  toggleRunTargets(options, ["one"], false, {});
+  assert.deepEqual(Object.keys(options.targets), ["local"]);
+  assert.equal(needsController(options), false);
 });
