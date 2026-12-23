@@ -1856,11 +1856,14 @@ fn sse_messages_survive_reopening_without_entering_pooled_request_timings() {
     f.write("breaktest.config.ts", &format!(r#"
         import {{defineProject, flow}} from 'breaktest';
         export const main = flow({{}}, async vu => {{
-            const socketId = "feed";
-            await vu.sseConnect({{socketId, url: "{}/feed", name: "Shipments", incomingSampleName:"Shipments"}});
-            await vu.sseReceive({{socketId, name:"Read", timeout:"2s"}});
-            await vu.sseReceive({{socketId, name:"Read", timeout:"2s"}});
-            await vu.sseClose({{socketId}});
+            for (const name of ["Shipments", "Reconnect"]) {{
+                if (name === "Reconnect") await vu.sleep("2s");
+                const socketId = name;
+                await vu.sseConnect({{socketId, url: "{}/feed", name, incomingSampleName:"Shipments"}});
+                await vu.sseReceive({{socketId, name:"Read", timeout:"2s"}});
+                await vu.sseReceive({{socketId, name:"Read", timeout:"2s"}});
+                await vu.sseClose({{socketId}});
+            }}
         }});
         export default defineProject({{tests:{{smoke:{{duration:"5s",flows:[{{flow:main,loops:1}}]}}}}}});
     "#, server.base_url()));
@@ -1882,11 +1885,11 @@ fn sse_messages_survive_reopening_without_entering_pooled_request_timings() {
         serde_json::from_str(bt_results::dashboard(&root, id).unwrap().json()).unwrap();
     let live = summary(&output);
     for result in [&live, &dashboard["summary"]] {
-        assert_eq!(result["requests"], 4, "{result}");
+        assert_eq!(result["requests"], 8, "{result}");
         let rows = result["rows"].as_array().unwrap();
         let pushes = rows.iter().find(|r| r["kind"] == "message").unwrap();
         assert_eq!(pushes["name"], "Shipments");
-        assert_eq!(pushes["count"], 2);
+        assert_eq!(pushes["count"], 4);
         assert!(pushes["p95Ms"].is_null());
         assert!(
             rows.iter()
@@ -1894,7 +1897,7 @@ fn sse_messages_survive_reopening_without_entering_pooled_request_timings() {
         );
     }
     let totals = bt_results::record(&root, id).unwrap().totals().unwrap();
-    assert_eq!(totals.requests.count, 4);
+    assert_eq!(totals.requests.count, 8);
     // The chat's chart of "Shipments" is of the connect, not of the messages named like it.
     let mut agent = bt_agent::Server::new(&f.dir, env!("CARGO_BIN_EXE_bt").into(), false).unwrap();
     agent
@@ -1919,4 +1922,18 @@ fn sse_messages_survive_reopening_without_entering_pooled_request_timings() {
         .map(|r| r[column].as_f64().unwrap())
         .sum();
     assert_eq!(count, 1., "{chart}");
+    // Only the reconnect and its messages land in this window. "Shipments" still
+    // names the original connect, even though its only rows here are messages.
+    let later = agent
+        .call(
+            "result_chart",
+            &serde_json::json!({"id":id, "series":"Shipments", "from":1.8}),
+        )
+        .unwrap();
+    let intervals = later["intervals"].as_array().unwrap();
+    assert!(!intervals.is_empty());
+    assert!(
+        intervals.iter().all(|r| r[column].as_f64() == Some(0.)),
+        "{later}"
+    );
 }

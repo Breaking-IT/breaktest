@@ -154,3 +154,11 @@ test('a stored copy matches its live failure as the store splits and omits its r
   assert.deepEqual(latestErrors([live], [{ ...live, ...store(live.requestHeaders) }]), [live]);
   assert.equal(latestErrors([live], [{ ...live, ...store(live.requestHeaders + '\n{"x":2}') }]).length, 2);
 });
+
+test('matching live errors preserves whitespace in payloads, headers and reasons', () => {
+  for (const field of ['requestBody', 'responseBody', 'requestHeaders', 'responseHeaders', 'error']) {
+    const live = { ...failedRequest, [field]: '{"sku":"AB 12"}' };
+    const stored = { ...live, endMs: live.endMs + 500, [field]: '{"sku":"AB12"}' };
+    assert.deepEqual(latestErrors([live], [stored]), [stored, live], field);
+  }
+});

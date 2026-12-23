@@ -364,9 +364,16 @@ function referencesProfile(property: ts.PropertyAssignment | ts.ShorthandPropert
     if (ts.isCallExpression(value)) return value.arguments.some(matches);
     if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isNonNullExpression(value))
       return matches(value.expression);
+    if (ts.isElementAccessExpression(value)) {
+      // The key selects a property. Its own initializer is not the profile value.
+      const object = checker.getTypeAtLocation(value.expression).getNonNullableType();
+      const key = checker.getTypeAtLocation(value.argumentExpression);
+      return (key.isUnion() ? key.types : [key]).some(k =>
+        (k.isStringLiteral() || k.isNumberLiteral()) && declared(object.getProperty(String(k.value))));
+    }
     return declared(ts.isShorthandPropertyAssignment(value.parent)
       ? checker.getShorthandAssignmentValueSymbol(value.parent)
-      : checker.getSymbolAtLocation(ts.isElementAccessExpression(value) ? value.argumentExpression : value));
+      : checker.getSymbolAtLocation(value));
   }
   function declared(symbol: ts.Symbol | undefined): boolean {
     if (!symbol) return false;

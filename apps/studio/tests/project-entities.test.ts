@@ -197,6 +197,8 @@ test("profile deletion sees a name taken from an object, an enum or a default", 
   const node = typescriptOutline(config).outline.find(n => n.kind === "profile" && n.label === "staging")!;
   const remove = (code: string) => deleteEntity({ "": config, "a.ts": code }, node);
   for (const code of [
+    'const key = "env"; const s = { env: "staging" }; const o = { profile: s[key] };',
+    'const key = "env"; const s = { env: "staging" } as const; const o = { profile: s[key] };',
     'const s = { env: "staging" } as const; const o = { profile: s["env"] };',
     'const env = "staging"; const s = { env }; const o = { profile: s.env };',
     'const { env } = { env: "staging" }; const o = { profile: env };',
@@ -205,6 +207,7 @@ test("profile deletion sees a name taken from an object, an enum or a default", 
     'enum E { S = "staging" } const o = { profile: E.S };',
   ]) assert.throws(() => remove(code), /Still used at a.ts/, code);
   for (const code of [
+    'const key = "staging"; const s = { staging: "local" }; const o = { profile: s[key] };',
     'const s = { env: "local", other: "staging" }; const { env } = s; const o = { profile: env };',
     'const { a } = b, { b } = a; const o = { profile: a };',
   ]) assert.ok(remove(code)[0].after, code);

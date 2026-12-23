@@ -522,7 +522,7 @@ fn ticks(root: &Path, id: &str, window: [f64; 2], width: f64) -> Result<(f64, f6
 fn chart(root: &Path, args: &Value) -> Result<Value> {
     let id = id(args)?;
     let run = find(root, id, true)?;
-    let (window, _) = range(args, &run)?;
+    let (window, zoomed) = range(args, &run)?;
     let span = window[1].min(timeline_seconds(&run).unwrap_or(window[1])) - window[0];
     let width = nice((span.max(1.) / INTERVALS).ceil());
     let (start, width, ticks) = ticks(root, id, window, width)?;
@@ -544,13 +544,29 @@ fn chart(root: &Path, args: &Value) -> Result<Value> {
     let mut rows = Vec::new();
     let mut found = series.is_none();
     // A stream's incoming messages can have the name of its request: that name means the request.
-    let timed = series.is_some_and(|name| {
-        ticks
-            .iter()
-            .filter_map(|t| t["rows"].as_array())
-            .flatten()
-            .any(|r| r["kind"] != "message" && of_series(r, name))
-    });
+    let mut timed = false;
+    if let Some(name) = series {
+        for row in ticks.iter().filter_map(|t| t["rows"].as_array()).flatten() {
+            if of_series(row, name) {
+                found = true;
+                if row["kind"] != "message" {
+                    timed = true;
+                    break;
+                }
+            }
+        }
+        // Only a window containing messages alone is ambiguous. A connect
+        // outside that window still takes precedence over same-named pushes.
+        if zoomed && found && !timed {
+            let stats = bt_results::statistics(root, id).map_err(err)?;
+            timed = stats.requests.iter().chain(&stats.transactions).any(|s| {
+                s.name == name
+                    || s.parent
+                        .as_ref()
+                        .is_some_and(|p| format!("{p} / {}", s.name) == name)
+            });
+        }
+    }
     let mut previous = start;
     for tick in &ticks {
         let end = tick["seconds"].as_f64().unwrap_or(previous + width);
@@ -573,7 +589,6 @@ fn chart(root: &Path, args: &Value) -> Result<Value> {
             let (count, errors, avg, max) = sum(list, |r| {
                 of_series(r, name) && !(timed && r["kind"] == "message")
             });
-            found |= list.iter().any(|r| of_series(r, name));
             cells.extend([json!(count), json!(errors), rounded(avg), rounded(max)]);
         }
         let types: Vec<String> = tick["errorTypes"]

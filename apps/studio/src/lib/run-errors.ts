@@ -36,13 +36,19 @@ export function latestErrors(live: RunError[], stored: RunError[]): RunError[] {
   // History may omit captured details. Conflicting values identify separate failures
   // even when a busy endpoint produces the same status and duration in one tick.
   const details = ["errorType", "error", "requestBodyBase64", "responseHeaders", "responseBody", "screenshotHash"] as const;
-  const bare = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, "");
-  const agree = (a: string | null | undefined, b: string | null | undefined) => !a || !b || a === b || bare(a) === bare(b);
-  // The store keeps the request as one text and splits it at its first blank line: the headers
-  // lose their line end, and a multipart body is split in the body. Compare the two together.
-  const sameRequest = (a: RunError, b: RunError) => a.requestBody && b.requestBody
-    ? agree(bare(a.requestHeaders) + bare(a.requestBody), bare(b.requestHeaders) + bare(b.requestBody))
-    : agree(a.requestHeaders, b.requestHeaders);
+  const agree = (a: string | null | undefined, b: string | null | undefined) => a == null || b == null || a === b;
+  // Reproduce only the writer's header/body separator and the reader's split.
+  // Multipart bodies can contain the first CRLF blank line in the stored text.
+  function sameRequest(a: RunError, b: RunError) {
+    if (agree(a.requestHeaders, b.requestHeaders) && (!a.requestBody || !b.requestBody || a.requestBody === b.requestBody)) return true;
+    if (!a.requestBody || b.requestHeaders == null) return false;
+    const headers = a.requestHeaders ?? "";
+    const wire = headers + (headers.endsWith("\n") ? "\n" : "\n\n") + a.requestBody;
+    const separator = wire.includes("\r\n\r\n") ? "\r\n\r\n" : "\n\n";
+    const split = wire.indexOf(separator);
+    return split === b.requestHeaders.length && wire.startsWith(b.requestHeaders)
+      && wire.slice(split + separator.length) === b.requestBody;
+  }
   const compatible = (a: RunError, b: RunError) => sameRequest(a, b) && details.every(field => agree(a[field], b[field]));
   const unmatched = live.map(row => ({ row, id: key(row) }));
   /** Takes the closest live row that `stored` is a copy of, at most `late` ms before it. */
@@ -51,7 +57,7 @@ export function latestErrors(live: RunError[], stored: RunError[]): RunError[] {
     let best = -1;
     unmatched.forEach(({ row, id: other }, i) => {
       const delay = stored.endMs - row.endMs;
-      if (id === other && delay >= 0 && delay <= late && sameTime(stored.ms, row.ms) && compatible(stored, row)
+      if (id === other && delay >= 0 && delay <= late && sameTime(stored.ms, row.ms) && compatible(row, stored)
         && (best < 0 || row.endMs > unmatched[best].row.endMs)) best = i;
     });
     if (best >= 0) unmatched.splice(best, 1);
