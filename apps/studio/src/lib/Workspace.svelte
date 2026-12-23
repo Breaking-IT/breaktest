@@ -4,7 +4,10 @@
   import { drag } from "./pointer-drag";
   // `outlineRight`: the explorer is on the right, which the chat panel (ChatDock.svelte) then
   // leaves for the left. `onReset`: Reset layout, for what is laid out outside the workspace.
-  let { outline, editor, outlineRight = $bindable(false), onReset, flagCount, onFlags }: { outline: Snippet; editor: Snippet; outlineRight?: boolean; onReset?: () => void; flagCount: number; onFlags: () => void } = $props();
+  let { outline, editor, toolbar, maximized, outlineRight = $bindable(false), onReset, flagCount, onFlags }: {
+    outline: Snippet; editor: Snippet; toolbar: Snippet<[() => void]>; maximized: boolean;
+    outlineRight?: boolean; onReset?: () => void; flagCount: number; onFlags: () => void;
+  } = $props();
   let sidebar = $state(280);
   let host: HTMLDivElement;
   onMount(() => {
@@ -24,7 +27,7 @@
   function reset() { sidebar=280; outlineRight=false; onReset?.(); }
 </script>
 
-<div class="workspace" bind:this={host} class:outlineRight style:--sidebar="{sidebar}px">
+<div class="workspace" class:maximized bind:this={host} class:outlineRight style:--sidebar="{sidebar}px">
   <aside class="outline">
     <div class="title">
       <strong>Plan explorer</strong>
@@ -36,7 +39,7 @@
   <button class="divider vertical" aria-label="Resize plan explorer" title="Drag to resize; arrow keys adjust width" onpointerdown={resizeSidebar} onkeydown={(e) => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) { e.preventDefault(); sidebar = Math.max(200, Math.min(host.clientWidth * .45, sidebar + (e.key === "ArrowRight" ? 20 : -20))); } }}></button>
   <div class="work">
     <main class="editor">
-      <div class="title"><strong>Editor</strong><span></span><button class="ghost" onclick={reset} title="Restore default layout">Reset layout</button></div>
+      {@render toolbar(reset)}
       <div class="content">{@render editor()}</div>
     </main>
   </div>
@@ -49,7 +52,8 @@
   .tree { flex: 1; overflow: auto; padding: 4px 0 12px; }
   .title { height: 37px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: var(--raised); border-bottom: 1px solid var(--line); }
   .title strong { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); }
-  .title span, .outline .title strong { flex: 1; }
+  .outline .title strong { flex: 1; }
+  .maximized .outline, .maximized .divider { display: none; }
   .title button, .title :global(.dropdown) { font-size: 11px; padding: 2px 5px; }
   .divider { padding: 0; height: 6px; flex: none; border: 0; border-radius: 0; background: var(--bg); cursor: row-resize; touch-action: none; }
   .divider.vertical { width: 6px; height: auto; cursor: col-resize; }

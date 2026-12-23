@@ -310,6 +310,7 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
         labels,
         http,
         failures,
+        messages,
         ..
     } = chart;
     let elapsed = metadata["seconds"]
@@ -326,6 +327,12 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
             summary_rows.push(json!({"kind":if is_tx{"transaction"}else{kind(&key)},"name":key.0,"parent":key.1,"count":r["count"],"errors":r["errors"],
                 "avgMs":r["avg"],"minMs":r["min"],"maxMs":r["max"],"p50Ms":r["p50"],"p95Ms":r["p95"],"p99Ms":r["p99"],"perSecond":r["count"].as_f64().unwrap_or(0.)/rate_seconds.unwrap_or(elapsed).max(0.001),"reasons":{}}));
         }
+    }
+    for (name, count) in messages {
+        summary_rows.push(
+            json!({"kind":"message","name":name,"parent":null,"count":count,"errors":0,
+            "perSecond":count as f64 / elapsed.max(0.001), "reasons":{}}),
+        );
     }
     let errors = latest_errors(&db, id, w.origin / 1000 * 1000, w.end, &[])?;
     let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
@@ -669,6 +676,7 @@ struct Chart {
     labels: Vec<Series>,
     http: i64,
     failures: i64,
+    messages: BTreeMap<String, i64>,
 }
 
 fn chart_ticks(
@@ -824,6 +832,7 @@ fn chart_ticks(
     }
     let mut error_types = vec![BTreeMap::<String, i64>::new(); n];
     // Keep the latest observation in each chart bucket. Bound query memory on long runs.
+    let mut messages = BTreeMap::new();
     let mut resources = vec![BTreeMap::<String, f64>::new(); n];
     let mut left = start;
     while left < w.end {
@@ -850,8 +859,8 @@ fn chart_ticks(
                 json!({"columns":["time","metric_name","metric_value"],"filters":{"runtime":["breaktest"]}})
             } else {
                 json!({
-                    "columns":["time","metric_name","metric_value","location"], "filters":{"runtime":["breaktest","breaktest-rs"],
-                    "metric_name":["generator_sent_bytes_per_second","generator_received_bytes_per_second","generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes",
+                    "columns":["time","metric_name","metric_value","location","source"], "filters":{"runtime":["breaktest","breaktest-rs"],
+                    "metric_name":["incoming_messages","generator_sent_bytes_per_second","generator_received_bytes_per_second","generator_cpu_percent","generator_rss_bytes","controller_cpu_percent","controller_rss_bytes",
                         "host_cpu_percent","host_user_cpu_percent","host_system_cpu_percent",
                         "browser_cpu_percent","browser_pss_bytes","browser_footprint_bytes","browser_rss_bytes","browser_processes"]}
                 })
@@ -861,6 +870,18 @@ fn chart_ticks(
             if let (Some(time), Some(name), Some(value)) =
                 (row[0].as_i64(), row[1].as_str(), number(&row[2]))
             {
+                // Counters from every batch and generator add up, unlike resource gauges.
+                if name == "incoming_messages"
+                    && let Some(label) = row[4].as_str()
+                {
+                    let count = value as i64;
+                    *messages.entry(label.to_owned()).or_default() += count;
+                    buckets[slot(time)]
+                        .entry(("message", label.to_owned(), None))
+                        .or_default()
+                        .count += count;
+                    continue;
+                }
                 let bucket = &mut resources[slot(time)];
                 // For a distributed run the DB location column is the unique
                 // generator ID, even when several share one display location.
@@ -925,6 +946,7 @@ fn chart_ticks(
         labels,
         http,
         failures,
+        messages,
     })
 }
 
@@ -1015,13 +1037,15 @@ mod tests {
                 Some(name.as_bytes().to_vec()),
                 Some(value.to_be_bytes().to_vec()),
                 None,
-                None,
+                Some(b"Push".to_vec()),
             ]
         };
         let metrics = vec![
             sample("breaktest-rs", "generator_cpu_percent", 32.5),
             sample("breaktest", "generator_rss_bytes", 4096.0),
             sample("other", "controller_cpu_percent", 99.0),
+            sample("breaktest", "incoming_messages", 3.0),
+            sample("breaktest", "incoming_messages", 7.0),
         ];
         db.ingest_typed(
             "/runs/test/ingest/batch",
@@ -1049,6 +1073,10 @@ mod tests {
             generator_cpus: BTreeMap::new(),
         };
         let chart = chart_ticks(&db, "test", &window, 0, &BTreeSet::new(), 0, false).unwrap();
+        assert_eq!(chart.messages["Push"], 10);
+        assert_eq!(chart.http, 0);
+        assert_eq!(chart.ticks[0]["rows"][0]["kind"], "message");
+        assert_eq!(chart.ticks[0]["rows"][0]["count"], 10);
         assert_eq!(
             chart.ticks[0]["resources"],
             json!({
