@@ -199,6 +199,7 @@ pub struct Rows {
     transactions: Vec<u8>,
     errors: Vec<u8>,
     screenshots: Vec<u8>,
+    messages: std::collections::BTreeMap<String, Vec<(i64, u64)>>,
     precision: TimestampPrecision,
     /// Latest time handed out, so the promise "nothing older will follow" holds even if the
     /// wall clock steps back.
@@ -217,6 +218,7 @@ pub struct Chunk {
     transactions: Vec<u8>,
     errors: Vec<u8>,
     screenshots: Vec<u8>,
+    messages: std::collections::BTreeMap<String, Vec<(i64, u64)>>,
     /// The worker will send no row with a time before this.
     before_us: i64,
 }
@@ -240,6 +242,7 @@ impl Rows {
             transactions: Vec::new(),
             errors: Vec::new(),
             screenshots: Vec::new(),
+            messages: Default::default(),
             precision,
             clock: 0,
             backdated: true,
@@ -481,6 +484,22 @@ impl Rows {
     /// Encodes one result of the engine.
     pub fn add(&mut self, row: &bt_sink::Row<'_>) {
         match row.kind {
+            // Count by stream and second within each worker batch. Writing arrivals to requests_raw
+            // would add zeroes to pooled response times and inflate request rates.
+            Kind::Message => {
+                let time = self.time(row.end);
+                let counters = match self.messages.get_mut(row.name) {
+                    Some(counters) => counters,
+                    None => self.messages.entry(row.name.to_owned()).or_default(),
+                };
+                if let Some((at, count)) = counters.last_mut()
+                    && *at / 1_000_000 == time / 1_000_000
+                {
+                    *count += 1;
+                } else {
+                    counters.push((time, 1));
+                }
+            }
             Kind::Transaction => {
                 self.transaction(
                     row.end,
@@ -546,6 +565,7 @@ impl Rows {
             transactions: std::mem::take(&mut self.transactions),
             errors: std::mem::take(&mut self.errors),
             screenshots: std::mem::take(&mut self.screenshots),
+            messages: std::mem::take(&mut self.messages),
             before_us: self.clock,
         }
     }
@@ -1134,6 +1154,15 @@ impl Message {
                         + chunk.transactions.capacity()
                         + chunk.errors.capacity()
                         + chunk.screenshots.capacity()
+                        + chunk
+                            .messages
+                            .iter()
+                            .map(|(name, counters)| {
+                                name.capacity()
+                                    + size_of_val(counters.as_slice())
+                                    + size_of::<(String, Vec<(i64, u64)>)>()
+                            })
+                            .sum::<usize>()
                 }
                 Message::Users { .. } => 0,
                 Message::Resource { name, .. } => name.len(),
@@ -1611,6 +1640,19 @@ fn pump(
                         (None, None) => request_rows += count_rows(&chunk.requests),
                         _ => return Err("BreakTest DB worker and writer transport mismatch".into()),
                     }
+                    for (name, counters) in chunk.messages {
+                        for (time, count) in counters {
+                            runtime_row(
+                                pending.as_mut(),
+                                &mut runtime,
+                                &config,
+                                time,
+                                "incoming_messages",
+                                count as f64,
+                                ("messages", &name),
+                            );
+                        }
+                    }
                     requests.extend_from_slice(&chunk.requests);
                     transactions.extend_from_slice(&chunk.transactions);
                     errors.extend_from_slice(&chunk.errors);
@@ -1632,7 +1674,7 @@ fn pump(
                         time,
                         &name,
                         value,
-                        unit,
+                        (unit, "bt-writer-db"),
                     );
                 }
                 Ok(Message::Users {
@@ -1818,7 +1860,7 @@ fn runtime_metrics(
             time,
             name,
             value,
-            unit,
+            (unit, "bt-writer-db"),
         );
     }
 }
@@ -1830,7 +1872,7 @@ fn runtime_row(
     time: i64,
     name: &str,
     value: f64,
-    unit: &str,
+    (unit, source): (&str, &str),
 ) {
     let rows = &mut Fields::new(rows, pending, "runtime_metrics", 9);
     int64(rows, time);
@@ -1841,7 +1883,7 @@ fn runtime_row(
     text(rows, name.as_bytes());
     text(rows, &value.to_be_bytes());
     text(rows, unit.as_bytes());
-    text(rows, b"bt-writer-db");
+    text(rows, source.as_bytes());
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1959,6 +2001,21 @@ mod tests {
         via_engine.add(&engine(Kind::Transaction, 0));
         expected.transaction(end, "pay", false, 3, 4, Duration::from_millis(7));
         assert_eq!(via_engine.transactions, expected.transactions);
+        let mut arrival = engine(Kind::Message, 200);
+        via_engine.add(&arrival);
+        via_engine.add(&arrival);
+        arrival.end += Duration::from_secs(1);
+        via_engine.add(&arrival);
+        let chunk = via_engine.take_pending();
+        assert_eq!(
+            chunk.messages["pay"]
+                .iter()
+                .map(|(_, count)| *count)
+                .collect::<Vec<_>>(),
+            [2, 1]
+        );
+        assert!(chunk.requests.is_empty());
+        assert!(via_engine.messages.is_empty());
         assert!(via_engine.requests.is_empty());
     }
 

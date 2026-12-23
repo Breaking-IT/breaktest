@@ -81,7 +81,10 @@ my-test/
 Studio sets up editor support when it creates a project or imports HAR or JMX.
 For an existing project, choose **Tools → Enable editor support** in desktop Studio,
 use the same action in the command palette, or run `bt init-types` in the project folder.
-Each uses the declarations bundled with BreakTest. If you supply a custom
+Each uses the declarations bundled with BreakTest. Desktop Studio also refreshes existing
+`breaktest.d.ts`, `native.d.ts`, `playwright.d.ts` and `expect.d.ts` files when you open
+a project. Only files matching known BreakTest versions are upgraded. Studio adds any missing declarations referenced by a recognized `breaktest.d.ts`.
+Custom declarations stay in place. If you supply a custom
 `tsconfig.json`, the action preserves it and writes a local type entry in
 `node_modules/breaktest`. Run the action again if a package manager removes that entry.
 
@@ -110,7 +113,12 @@ The flows of a project are the flows of the modules `breaktest.config.ts` import
 needs no test. It is checked and validated (`bt validate --flow Browse`)
 like the others; a test is what runs it under load. A flow module nothing imports is not part
 of the project, and `bt check` says so.
-`bt run --test load` prints a progress row about every five seconds. Average response
+`bt run --test load` prints a progress row about every five seconds by default.
+For shorter CI logs, use `bt run --test load --progress-interval 30s` or
+`--quiet` to suppress progress rows. The interval accepts durations of at least
+`1s` and controls console output for both local and [distributed runs](LOAD-GENERATORS.md).
+Studio updates, JSON events and
+stored metrics keep their usual timing. Average response
 time, requests per second and current errors cover requests completed since the previous row.
 Total errors and their percentage cover all completed requests since the run started.
 
@@ -633,7 +641,7 @@ await vu.wsClose({ socketId });
 - Strings send UTF-8 text. An `ArrayBuffer` or view sends binary. A string matcher searches a text message, `{exact}` compares the whole text, `{regex}` uses Rust regular-expression syntax and a `Uint8Array` searches a binary message. Matching operates on complete, reassembled messages.
 - `wsSend` normally completes on write. Supplying `match` enables a reply wait unless `waitForResponse: false` is explicit. With `waitForResponse: true` alone, the next data message completes the send. The socket checks pending sends in registration order before routing other data to the default receive queue. Use a correlation ID when requests overlap.
 - `wsReceive` waits for a matching message and can consume messages already queued on the socket. Each WebSocket Match handler receives its own copy of matching messages, including replies matched by a send, and runs its callbacks in arrival order. Handlers share the VU's variables and state. Closing or replacing a connection stops its handlers from taking new messages. Reusing a connection keeps its original handlers and ignores any passed with the reusing connect, which returns 200 instead of 101. A connection supports up to 16 handlers. The socket and each handler can queue up to 64 messages or 4 MiB. Overflow empties the queue and fails the next receive or ends the affected handler with a diagnostic. Messages that arrive before that receive are not kept, so a queue the flow never reads holds no memory.
-- Every incoming data message records a zero-duration custom sample named `<connect name> / message` in load runs and validation. Studio counts these in request charts with a duration of zero. The CLI counts them separately. Set `incomingSampleName` to group samples under a fixed name, or set `countIncoming: false` to turn them off. Explicit sends and receives still record their own samples.
+- Each incoming data message increments `<connect name> / message`. Studio shows the total received and messages per second. These arrivals are excluded from request counts, RPS, response times and percentiles. Validation keeps the individual payloads under **Custom samples**. Set `incomingSampleName` to group samples under a fixed name, or set `countIncoming: false` to turn them off. Explicit sends and receives still record their own samples.
 - The connection answers incoming ping frames automatically. Ping and pong frames are excluded from sampler metrics.
 - Every operation records a sampler. Connect succeeds with 101, a received message with 200, and a send-only operation with 204. Read upgrade response headers with `response.header()`. A rejected upgrade retains up to 64 KiB of its HTTP response body. The handshake uses the VU’s cookie jar. The default operation timeout is 10 seconds and produces a failed sample with status 408. The connection uses the profile's proxy, fixed host addresses and source address like an HTTP request. A proxy tunnels `ws://` as it does `wss://`. `wss://` uses the run’s TLS verification settings and client certificate. `compression: true` offers permessage-deflate to the peer.
 - Use `await vu.sleep("250ms")` before a WebSocket operation to pause the flow. The pause is separate from the sampler duration and timeout. Validation skips pauses unless think time is enabled.
@@ -668,7 +676,7 @@ Right-click **SSE Connect** and choose **Add SSE Match** to add a handler in Stu
 
 - **Connections.** Socket IDs belong to a VU and can span iterations. Connect defaults to GET and accepts a method, headers, and a text or binary request body. HTTP/1.1 and negotiated TLS HTTP/2 streams share the VU’s cookie jar with HTTP requests. Use the final stream URL. A redirect is returned as a failed connect with its status and headers.
 - **Matching.** A string searches for a substring of the assembled UTF-8 data. An object can combine `eventName`, `eventId`, `exact`, `contains` and a Rust `regex`. The first matching event completes the receive. Earlier unrelated events remain available. Each named listener has its own queue starting at connect. Heartbeat comments never satisfy a wait. Use `.text()` or `.json()` to read event data. The default type is `message`, and the last event ID carries over until the server changes or clears it.
-- **Metrics.** Connect measures time to headers. Receive measures time spent waiting, including an immediate hit in the queue. Additionally, each arriving event records a zero-duration custom sample named `<connect name> / <event type>`. Studio counts these in request charts with a duration of zero. The CLI counts them separately. The first 32 event types for a connect sampler name get their own name, shared across VUs and reconnects in the run. Later types are recorded as `<connect name> / other`. Set `incomingSampleName` to group arrivals or `countIncoming: false` to keep only the explicit sampler metrics.
+- **Metrics.** Connect measures time to headers. Receive measures time spent waiting, including an immediate hit in the queue. Each incoming event increments `<connect name> / <event type>`. Studio shows the total received and messages per second. These arrivals are excluded from request counts, RPS, response times and percentiles. Validation keeps the payload and opening request under **Custom samples**. The first 32 event types for a connect sampler name get their own name, shared across VUs and reconnects in the run. Later types are recorded as `<connect name> / other`. Set `incomingSampleName` to group arrivals or `countIncoming: false` to keep only the explicit sampler metrics.
 - **Timeouts and disconnects.** Connect and receive default to 10 seconds. A required wait times out with status 408. Set `failOnTimeout: false` for a successful empty 204 on timeout. After the peer disconnects, complete queued events remain available and a wait with no matching event fails immediately. Reconnect explicitly with `sseConnect` and a `Last-Event-ID` header to resume from an ID. The server’s `retry:` field does not schedule a connection. Reopening an ID replaces the old stream by default. Use `existingSessionAction: "reuse"` to keep a live stream or `"fail"` to reject a duplicate.
 - **Limits.** Each VU supports 64 named streams, with up to 16 named listeners and 16 match handlers per stream. Each queue retains up to 4,096 events or 8 MiB of event data and metadata. Overflow empties the queue and fails the next receive on it. Events that arrive before that receive are not kept, so a queue the flow never reads holds no memory. The parser’s default size limit is 1 MiB per event, configurable via `maxEventBytes`. Identity, gzip and deflate encodings support incremental delivery.
 - **Recording.** The proxy streams the response to the browser and records complete events as they arrive. Studio shows arrival offsets, event types, IDs and data previews under the recorded connection. Generated flows wait for the captured event types in sequence. Add ID or data matchers where several events of the same type have different meanings. The recording marks a trail incomplete if it exceeds 4,096 events or 8 MiB, or if decoding fails.
@@ -1480,8 +1488,11 @@ Only such requests are samples, in a run and in a validation alike:
   A run's error charts group these as `CORS`, `Blocked`, `DNS`, `Connection timeout`, `TLS`
   and `Transport error`, or by the status a refused response had (`HTTP 403`).
 - **Inspection.** A validation run shows each request's headers, its request body and its
-  response body (text whole, an image as an image, other binaries noted with their size). A run
-  keeps headers and bodies of failed requests only, when its results store keeps error details.
+  response body (text whole, an image as an image, other binaries noted with their size).
+  In a local Studio run, click **Failed requests** to inspect the latest 20 errors.
+  Saved results keep failure headers by default. To also store up to 64 KiB of text
+  per failed response, select **Save failed response bodies for this run** before starting
+  or pass `--db-response-bodies` to `bt run`. Bodies can contain sensitive data.
   A body is fetched from Chromium after the request finished: it never counts toward a
   transaction's time, and a transaction (and the flow) waits at most 2 s for the bodies of its
   requests before it is recorded. A body Chromium no longer has (the page navigated away) is
@@ -2007,11 +2018,10 @@ export default flow({ name: "Account", onError: "continue" }, async (vu) => {
 });
 ```
 
-Projects made before browser flows have an older `breaktest.d.ts`. `bt init-types` (Studio:
-**Enable editor support**) does not overwrite a declaration that differs from the bundled one: it
-stops with `existing declaration differs; kept the original` and writes none of the files after
-it, so `playwright.d.ts` and `expect.d.ts` do not appear. Delete `breaktest.d.ts` and `native.d.ts`, then run it
-again. Inside a `page.evaluate` callback, `document` and `window` are typed only where the DOM
+If an older project lacks `playwright.d.ts` or `expect.d.ts`, run `bt init-types` or choose
+**Tools → Enable editor support** to install missing declarations. If the command reports
+a custom declaration, compare it with a fresh copy from `bt init-types` in an empty folder
+and merge your edits. Inside a `page.evaluate` callback, `document` and `window` are typed only where the DOM
 library is loaded (plain `tsc`), not in Studio's editor.
 
 ### When the browser or the server fails

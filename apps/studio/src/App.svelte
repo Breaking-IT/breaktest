@@ -11,6 +11,7 @@
   import helpLinks from "./lib/help-links.json";
   import catalog from "./lib/agents.json";
   import TraceparentDialog from "./lib/TraceparentDialog.svelte";
+  import SaveConflictDialog from "./lib/SaveConflict.svelte";
   import ConfirmDialog from "./lib/ConfirmDialog.svelte";
   import { appConfirmation, deleteEntriesQuestion, unusedRecordingsQuestion } from "./lib/confirm";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
@@ -35,7 +36,7 @@
   import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
-  import { functionsFile, moveFunctionFile, createEntity, UnresolvedCollectionName, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
+  import { functionsFile, moveFunctionFile, nextEntityName, createEntity, UnresolvedCollectionName, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
   import ProjectSearch from "./lib/ProjectSearch.svelte";
@@ -47,6 +48,8 @@
   import ChatHost from "./lib/ChatHost.svelte";
   import ElementAgent from "./lib/ElementAgent.svelte";
   import { askShortcut, elementReference, inspectorField } from "./lib/element-agent";
+  import EditorToolbar from "./lib/EditorToolbar.svelte";
+  import { visit as visitEditor, type Navigation } from "./lib/editor-navigation";
   import ChatDock from "./lib/ChatDock.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { BridgeTexts, RESEND } from "./lib/bridge-texts";
@@ -56,7 +59,8 @@
   let agentRun = $state(false);
   import { listen } from "@tauri-apps/api/event";
   import type { ChatState } from "./lib/agent-chat";
-  import { conflictQuestion, diskChanges, newConflicts, saveChecked, syncPoint, type Buffer } from "./lib/disk-sync";
+  import { conflictQuestion, diskChanges, newConflicts, afterSave, saveChecked, syncPoint, withEndingsOf, type Buffer, type SaveConflict, type SaveDecision } from "./lib/disk-sync";
+  import { sameText } from "./lib/text-change";
   import { getIn } from "./lib/form-value";
   import { plannedPeaks } from "./lib/load-model";
   import { runCommand } from "./lib/run-command";
@@ -83,7 +87,7 @@
   import { choiceArguments, readChoice } from "./lib/chat-model";
   import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
   import { runSearch, type SearchProgress, type SearchQuery } from "./lib/validation-search";
-  import { MAX_LOG_LINES, applyAction, bridgePageStats, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, networkArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
+  import { MAX_LOG_LINES, validationProfiles, applyAction, bridgePageStats, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, networkArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
@@ -137,6 +141,14 @@
 
   let api = $state.raw<Backend | undefined>();
   let codeEditor = $state<Editor>();
+  let previewEditor = $state<Editor>();
+  let maximized = $state(false);
+  let quickOpen = $state(false);
+  let idsShown = $state(localStorage.getItem("bt-show-request-ids") === "1");
+  function toggleIds() {
+    idsShown = !idsShown;
+    localStorage.setItem("bt-show-request-ids", idsShown ? "1" : "0");
+  }
 
   // The project: the source text is the single source of truth for both views. The editor holds
   // one of its files at a time: `path` and `text` are that file, `plan` is the project's
@@ -288,6 +300,12 @@
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
   let validationChoice = $state("");
+  let savedProfile = $state<string | null>(null);
+  const validationSelection = $derived(validationProfiles(checked.outline, savedProfile));
+  function rememberProfile(profile: string) {
+    savedProfile = profile;
+    localStorage.setItem("bt-validation-profile:" + plan, profile);
+  }
   /** The target picked in the validation's dropdown, and the flow the user was on then. */
   let targetPick: TargetPick = null;
   const validationFlows = $derived(checked.outline.filter(n => n.kind === "flow"));
@@ -507,6 +525,11 @@
         // Only the window's own validation, which the engine reports back (`paused`, `resumed`).
         if (running && runMode === "validate" && !validation.agent) void api?.pause(command.type === "pause").catch((error) => { message = String(error); });
         break;
+      case "profile":
+        if (!running && plan && (!command.value || validationSelection.profiles.some(p => p.value === command.value))) {
+          rememberProfile(command.value);
+        }
+        break;
       case "target":
         if (!running && plan && (validationFlows.some(n => n.detail === command.value) || ["all-sequential", "all-parallel"].includes(command.value))) {
           validationChoice = command.value;
@@ -605,7 +628,7 @@
   }
   // The validation window names the plan and knows when the engine is busy with a load run.
   $effect(() => {
-    const fields = { flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, browser: validationBrowser(checked.browser, validationTarget), planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
+    const fields = { ...validationSelection, flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, browser: validationBrowser(checked.browser, validationTarget), planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
     untrack(() => {
       const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => validation[key as keyof typeof fields] !== value));
       if (Object.keys(changed).length) dispatch({ type: "patch", fields: changed });
@@ -726,8 +749,8 @@
     for (const file of Object.keys(changes.reload)) await load(file, buffers[file]);
     for (const [file, disk] of Object.entries(changes.settled)) {
       await api.readFile(file);
-      if (file === path && text === disk) savedText = disk;
-      else if (others[file]?.text === disk) others[file] = { text: disk, saved: disk };
+      if (file === path && sameText(text, disk)) { changed(disk); savedText = disk; }
+      else if (others[file] && sameText(others[file].text, disk)) others[file] = { text: disk, saved: disk };
     }
     const conflicts = newConflicts(changes.conflicts, askedConflicts);
     if (conflicts.length && !ended) message = `${conflicts.map(nameOf).join(", ")} changed on disk while you have unsaved edits; Studio asks when the chat has finished`;
@@ -1034,14 +1057,16 @@
   // editor from the start, beside a run or the results once it is opened there.
   let chatOpen = $state({design:true, run:false, results:false});
   let chatDetached = $state(false);
-  const assistantOpen = $derived(chatOpen[section] && !chatDetached);
+  const assistantOpen = $derived(chatOpen[section] && !chatDetached && !(section === "design" && maximized));
   function showChat(toggle = false) {
+    if (section === "design" && maximized) { maximized = false; toggle = false; }
     if (chatDetached) assistant?.focus();
     else chatOpen[section] = !toggle || !chatOpen[section];
   }
   // The explorer on the right puts the chat on the left, under every tab.
   let outlineRight = $state(false);
   let runSetups: RunSetup[] = [];
+  let saveErrorBodies = $state(false);
   let selectedTest = $state(""), runTitle = $state(""), description = $state("");
   let lastRun = $state(""), reviewLast = $state(false), historyRevision = $state(0);
   const selectedRunTest = $derived(checked.tests.some(([id])=>id===selectedTest) ? selectedTest : "");
@@ -1059,7 +1084,7 @@
     try {
       showRunCommand(runCommand(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description},
         generators.enabled ? "plan" : onError, localStorage.getItem("bt-proxy") ?? "", windowsShell,
-        generators.enabled ? generators : undefined));
+        generators.enabled ? generators : undefined, saveErrorBodies));
     } catch (error) {
       generators.error = String(error);
     }
@@ -1139,6 +1164,7 @@
   const finalising = $derived(activeRun && ticks.at(-1)?.finished && !summary && !savedRun);
   function openRun() { section="run"; reviewLast=false; }
   function changeTest(test: string) {
+    saveErrorBodies = false;
     const last = runSetups.find(row => row.test === test);
     selectedTest = test;
     runTitle = last?.name ?? test;
@@ -1564,6 +1590,7 @@
   const errors = $derived(checked.diagnostics.filter((d) => d.severity === "error"));
   const visibleErrors = $derived(visibleProblems.filter(d => d.severity === "error").length);
   const visibleWarnings = $derived(visibleProblems.filter(d => d.severity === "warning").length);
+  const editorFile = $derived(previewShown && filePreview ? filePreview.file : activeFile);
   const fileName = $derived(activeFile || (plan?.split(/[\\/]/).pop() ?? ""));
   const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
 
@@ -1578,6 +1605,60 @@
 
   function flatten(nodes: OutlineNode[], trail = ""): { node: OutlineNode; trail: string }[] {
     return nodes.flatMap((node) => [{ node, trail }, ...flatten(node.children, trail ? `${trail} › ${node.label}` : node.label)]);
+  }
+
+  // Keep only file names and stable explorer identities, never old syntax trees.
+  let navigation = $state.raw<Navigation>({ places: [], index: -1 });
+  let navigating = $state(false);
+  /** Selections and explorer edits under way: one in another file opens that file first, which is
+   * no place of its own. */
+  let selecting = $state(0);
+  async function asOneVisit<T>(run: () => Promise<T>): Promise<T> {
+    untrack(() => selecting++);
+    try { return await run(); } finally { selecting--; }
+  }
+  const position = $derived({
+    file: editorFile,
+    uid: selected && selected.kind !== "file" && (selected.file ?? "") === editorFile ? selected.uid : undefined,
+  });
+  $effect(() => {
+    const current = position;
+    if (plan && !navigating && !selecting) untrack(() => navigation = visitEditor(navigation, current));
+  });
+  const fileChoices = $derived(flatten(fileTree).filter(({node}) => node.kind === "file").map(({node}) => ({
+    id: nodeKey(node), title: node.file!, run: () => void select(node),
+  })));
+  async function navigateEditor(direction: -1 | 1) {
+    if (navigating) return;
+    const project = plan;
+    navigating = true;
+    try {
+      for (let i = navigation.index + direction; navigation.places[i]; i += direction) {
+        const place = navigation.places[i];
+        const node = place.uid === undefined
+          ? findNode(fileTree, nodeKey({file: place.file || nameOf(plan!), path: ["@file"]}))
+          : flatten(checked.outline).find(({node}) => node.uid === place.uid)?.node;
+        if (!node) continue;
+        await select(node);
+        if (plan === project && position.file === place.file && position.uid === place.uid)
+          navigation = { ...navigation, index: i };
+        return;
+      }
+    } finally { navigating = false; }
+  }
+  async function editorAction(action: "find" | "format") {
+    if (previewShown) { if (action === "find") previewEditor?.find(); return; }
+    if (!textView) {
+      view = "code";
+      await tick();
+      if (inspectedNode) revealNode(inspectedNode, false);
+    }
+    if (action === "find") codeEditor?.find();
+    else await codeEditor?.format();
+  }
+  async function copyEditorPath(value: string) {
+    try { await navigator.clipboard.writeText(value); message = "Copied " + value; }
+    catch { message = "Could not copy the path."; }
   }
 
   let checkTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1649,7 +1730,8 @@
   /** Edits made in the explorer, one after the other. */
   let editQueue: Promise<unknown> = Promise.resolve();
   function queued(edit: () => Promise<void>): Promise<void> {
-    const next = editQueue.then(edit, edit);
+    const run = () => asOneVisit(edit);
+    const next = editQueue.then(run, run);
     editQueue = next.catch(() => {});
     return next;
   }
@@ -1722,7 +1804,8 @@
 
   /** The last explorer edit (its file, and the key of the element to select once it is undone)
    * and the last one undone: undo and redo from the explorer go to that file first. */
-  type ExplorerEdit = { file: string; key: string; after: string; beforeText: string; afterText: string; patches?:Patch[]; testRename?: [string, string] };
+  type Rename = { kind: "test" | "profile"; from: string; to: string };
+  type ExplorerEdit = { file: string; key: string; after: string; beforeText: string; afterText: string; patches?:Patch[]; rename?: Rename };
   const explorerEdits: ExplorerEdit[] = [], explorerRedos: ExplorerEdit[] = [];
   let outlineView = $state<Outline>();
   /** The status message that offers Undo (a removal from the explorer), while it does:
@@ -1818,7 +1901,7 @@
     for(const p of edits){
       const present=p.file==="" || savedFiles.has(p.file);
       const value=present ? await editorProject!.read(p.file) : null;
-      if(value!==p.before)throw new Error((p.file||"Configuration")+" changed. Refresh and try again.");
+      if(!sameText(value,p.before))throw new Error((p.file||"Configuration")+" changed. Refresh and try again.");
     }
     const applied:Patch[]=[];
     try {
@@ -1833,11 +1916,13 @@
           delete others[target];
         } else {
           await switchFile(p.file);
-          if(activeFile!==p.file || text!==p.before)throw new Error("The active file changed.");
+          if(activeFile!==p.file || !sameText(text,p.before))throw new Error("The active file changed.");
           if (p.persist) {
-            if (savedText !== p.before) throw new Error("The saved configuration changed. Review it before continuing.");
-            await api!.save(target, p.after);
-            savedText = p.after;
+            if (!sameText(savedText, p.before)) throw new Error("The saved configuration changed. Review it before continuing.");
+            const written = withEndingsOf(p.after, savedText);
+            await api!.save(target, written, savedText);
+            savedText = written;
+            p.after = written;
           }
           await tick(); codeEditor?.isolateNextChange(); changed(p.after); await tick();
         }
@@ -1849,29 +1934,47 @@
     }
     await refreshFiles(); clearTimeout(checkTimer); await recheck();
   }
-  async function editEntities(patches:Patch[], key="", testRename?: [string, string]) {
+  /** What Studio remembers by name goes along with a renamed test or profile. */
+  function followRename({ kind, from, to }: Rename) {
+    if (kind === "test") { if (selectedTest === from) selectedTest = to; }
+    else if (savedProfile === from) rememberProfile(to);
+  }
+  async function editEntities(patches:Patch[], key="", rename?: Rename) {
     const file=activeFile;
     const savedManifest = path === plan ? savedText : (plan && others[plan]?.saved) ?? patches.find(p => p.file === "")?.before;
     patches = prepareModuleRemoval(patches, savedManifest ?? undefined);
     await applyPatches(patches);
-    if (testRename && selectedTest === testRename[0]) selectedTest = testRename[1];
-    explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches, testRename });
+    if (rename) followRename(rename);
+    explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches, rename });
     explorerRedos.length=0;
   }
   function renameSelectedEntity(kind: "test" | "profile", from: string, to: string) {
     return queued(async () => {
       try {
         const patches = (kind === "profile" ? renameProfile : renameTest)(await projectSources(), from, to);
-        await editEntities(patches, "", kind === "test" ? [from, to.trim()] : undefined);
+        await editEntities(patches, "", { kind, from, to: to.trim() });
         const renamed = checked.outline.find(n => n.kind === kind && n.label === to.trim());
         if (renamed) await select(renamed, "scroll");
       } catch (error) { message = String(error); }
     });
   }
-  let warnedConfig = $state<string>();
   let creatingEntity = $state(false);
-  function submitEntity(){
-    const section=entitySection, name=entityName;
+  /** An addition to a collection with generated names, waiting for the user's Create anyway. */
+  let unresolvedEntity = $state.raw<{ section: Entity; name: string; config: string }>();
+  function closeEntityError() {
+    entityError = "";
+    unresolvedEntity = undefined;
+  }
+  function beginEntity(section: Entity) {
+    if (section === "tests" || section === "profiles") {
+      void submitEntity(section, nextEntityName(checked.outline, section, configText));
+      return;
+    }
+    entitySection = section;
+    entityName = "";
+    entityError = "";
+  }
+  function submitEntity(section = entitySection, name = entityName, confirmedConfig?: string) {
     if(!section || creatingEntity)return;
     creatingEntity=true;
     return queued(async()=>{
@@ -1879,17 +1982,18 @@
         const sources = await projectSources();
         let patches: Patch[];
         try {
-          patches = createEntity(sources,checked.outline,section,name,warnedConfig);
+          patches = createEntity(sources,checked.outline,section,name,confirmedConfig);
         } catch (error) {
           if (!(error instanceof UnresolvedCollectionName)) throw error;
-          warnedConfig = sources[""];
+          unresolvedEntity = { section, name, config: sources[""] };
           entityError = error.message;
           return;
         }
         await editEntities(patches);
-        entitySection=null; entityError=""; message="Added "+name.trim();
+        entitySection=null; closeEntityError(); message="Added "+name.trim();
         const node=checked.outline.find(n=>n.section===section && n.label===name.trim());
         const block = patches.find(patch => patch.cursor !== undefined);
+        if (section === "tests" || section === "profiles") view = "ui";
         if (view === "code" && block) {
           pendingLine = null;
           if (node) await select(node, "none");
@@ -1898,7 +2002,7 @@
           focusInsertion(absOf(block.file), block.after, block.cursor!);
         } else if (node) await select(node, "scroll");
       }
-      catch(error){entityError=String(error);message=entityError;}
+      catch(error){unresolvedEntity=undefined;entityError=String(error);message=entityError;}
       finally{creatingEntity=false;}
     });
   }
@@ -1910,10 +2014,7 @@
         const last = history.at(-1);
         if(last?.patches){
           await applyPatches(last.patches,!redo);
-          if (last.testRename) {
-            const [from, to] = last.testRename;
-            if (selectedTest === (redo ? from : to)) selectedTest = redo ? to : from;
-          }
+          if (last.rename) followRename(redo ? last.rename : { ...last.rename, from: last.rename.to, to: last.rename.from });
           history.pop(); (redo?explorerEdits:explorerRedos).push(last);
           if(!redo && last.key){const node=findNode(checked.outline,last.key);if(node)await select(node,"none");}
           message=redo?"Redone":"Undone";return;
@@ -1923,7 +2024,7 @@
           if (last.file !== activeFile) return;
         }
         await tick(); // the editor shows that file's own history
-        const matches = last && text === (redo ? last.beforeText : last.afterText);
+        const matches = last && sameText(text, redo ? last.beforeText : last.afterText);
         const done = redo ? codeEditor?.redo() : codeEditor?.undo();
         if (!done) { message = redo ? "Nothing to redo" : "Nothing to undo"; return; }
         if (matches) { history.pop(); (redo ? explorerEdits : explorerRedos).push(last); }
@@ -1949,10 +2050,13 @@
       searchDisk.clear();
       explorerEdits.length = explorerRedos.length = 0;
       if (plan) pendingRecordings.delete(plan);
+      navigation = { places: [], index: -1 };
+      maximized = quickOpen = false;
       section="design"; lastRun=""; reviewLast=false; plan = path = opened.path;
       runSetups = setups;
       const tests = new Set(opened.checked.tests.map(([id]) => id));
       changeTest(setups.find(row => tests.has(row.test))?.test ?? opened.checked.tests[0]?.[0] ?? "");
+      savedProfile = localStorage.getItem("bt-validation-profile:" + opened.path);
       validationChoice = localStorage.getItem("bt-validation-target:" + opened.path) ?? "";
       targetPick = null;
       activeFile = "";
@@ -1973,6 +2077,10 @@
       selected = null;
       flags = [];
       message = "";
+      if (!isPreview && base) {
+        try { message = await api.enableEditorSupport(base, true); }
+        catch (error) { message = `Editor support: ${errorText(error)}`; }
+      }
       files = [];
       await refreshFiles();
     } catch (error) {
@@ -2251,24 +2359,62 @@
       for (const id of removed) ids.delete(id);
     }
   }
-  async function saveFile(file: string, next: string): Promise<boolean> {
-    const saved = await saveChecked(file, nameOf(file), next, { save: (f, t) => api!.save(f, t), read: (f) => api!.readFile(f), confirm: (q) => api!.confirm(q) });
-    if (!saved) message = `Not saved: ${nameOf(file)} changed on disk. Your edits are still in the editor.`;
-    return saved;
+  let saveConflict = $state.raw<{ conflict: SaveConflict; answer: (choice: SaveDecision) => void } | null>(null);
+  function reviewSave(conflict: SaveConflict): Promise<SaveDecision> {
+    if (saveConflict) return Promise.resolve(null);
+    return new Promise(resolve => {
+      saveConflict = { conflict, answer: choice => { saveConflict = null; resolve(choice); } };
+    });
+  }
+
+  async function saveFile(file: string): Promise<boolean> {
+    const project = plan, backend = api!;
+    const buffer = () => file === path ? { text, saved: savedText } : others[file];
+    const initial = buffer();
+    if (!initial) return false;
+    const before = { ...initial };
+    const unchanged = () => project === plan && buffer()?.text === before.text && buffer()?.saved === before.saved;
+    const result = await saveChecked(file, nameOf(file), before, {
+      save: (f, t, expected) => backend.save(f, t, expected),
+      read: f => backend.readFile(f, false),
+      resolve: async conflict => {
+        if (!unchanged()) return null;
+        const choice = await reviewSave(conflict);
+        return unchanged() ? choice : null;
+      },
+    });
+    const now = buffer();
+    const next = result !== null && project === plan && now ? afterSave(before, now, result) : null;
+    if (result === null || !next) {
+      message = `Save stopped. Review ${nameOf(file)} before trying again.`;
+      return false;
+    }
+    if (file === path) {
+      if (text !== next.text) {
+        if (!sameText(text, next.text)) codeEditor?.isolateNextChange();
+        changed(next.text);
+      }
+      savedText = next.saved;
+    } else {
+      others[file] = next;
+      if (before.text !== result) projectTextChanged();
+    }
+    if (before.text !== result) { clearTimeout(checkTimer); await recheck(); }
+    return true;
   }
 
   async function save() {
     if (!api || path === null) return false;
     try {
-      for (const [file, other] of Object.entries(others)) {
-        if (other.text === other.saved) continue;
-        const next = other.text;
-        if (!(await saveFile(file, next))) return false;
-        other.saved = next;
+      const current = path;
+      // Text typed while the files were written is saved too: what follows may close the project.
+      for (let round = 0; round === 0 || dirty; round++) {
+        if (round === 5) { message = "The files kept changing while they were saved. Try again."; return false; }
+        for (const [file, other] of Object.entries(others)) {
+          if (other.text !== other.saved && !(await saveFile(file))) return false;
+        }
+        if (path !== current || !(await saveFile(current))) return false;
       }
-      const next = text;
-      if (!(await saveFile(path, next))) return false;
-      savedText = next;
       await cleanupSavedRecordings();
       message = "Saved";
       void refreshFiles();
@@ -2282,9 +2428,7 @@
   async function saveCurrent() {
     if (!api || path === null) return;
     try {
-      const next = text;
-      if (!(await saveFile(path, next))) return;
-      savedText = next;
+      if (!(await saveFile(path))) return;
       await cleanupSavedRecordings();
       message = `Saved ${fileName}`;
       void refreshFiles();
@@ -2393,11 +2537,13 @@
     if (!validate && section==="run" && test && test===selectedRunTest && !chat && generators.enabled) {
       if (!generators.ready) return "Check generator selection and flow assignments";
       if(dirty && !(await save()))return "Save the project before starting a distributed test";
+      if (errors.length) return message = errorsNotice(errors.length);
       closeValidation();
       await generators.start(runTitle.trim()||test,description);
       return generators.error;
     }
     const target = chat?.target ?? validationTarget;
+    const profile = validate && !chat ? validationSelection.profile : "";
     // A validation without a browser flow runs without the browser options chosen for those.
     const options = validate ? runOptions(chat?.options ?? validation.options, validationBrowser(checked.browser, target)) : chat?.options ?? validation.options;
     if (!supportChecked && usesBrowser(checked.browser, { validate, target, test })) {
@@ -2417,6 +2563,12 @@
     starting = true;
     try {
       if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return `The plan could not be saved${message ? ` (${message})` : ""}, so the ${validate ? "validation" : "load test"} did not start`; } // the engine reads the file
+      // Resolving a save conflict can change the project after the initial check.
+      if (errors.length) {
+        message = errorsNotice(errors.length);
+        if (validate) dispatch({ type: "patch", fields: { notice: message } });
+        return message;
+      }
       if (validate && plan && !chat) {
         validationChoice = target;
         localStorage.setItem("bt-validation-target:" + plan, target);
@@ -2431,7 +2583,7 @@
     } finally { starting = false; }
     if (validate) {
       eventQueue = [];
-      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, viewport: viewportArgument(options) ?? "", network: networkArgument(options) ?? "" });
+      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, profile, viewport: viewportArgument(options) ?? "", network: networkArgument(options) ?? "" });
     } else {
       localStartup="engine";
       baselineKey = plan && test ? historyKey(plan, test) : "";
@@ -2447,7 +2599,7 @@
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
     const previousSetups = runSetups;
     try {
-      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
+      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description,profile:profile || null,saveErrorBodies: !validate && !chat && saveErrorBodies}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
       if (!validate) {
         const latest = rememberRunSetup(localStorage, runProject, previousSetups, setup);
         if (plan === runProject) {
@@ -2869,7 +3021,10 @@
    * (`"scroll"`: stepping from a panel keeps the keyboard there), or not at all (`"none"`). */
   /** The latest selection: one that finishes after a later one (its file read slower) is dropped. */
   let selectSeq = 0;
-  async function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
+  function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
+    return asOneVisit(() => selectNow(node, reveal));
+  }
+  async function selectNow(node: OutlineNode, reveal: "focus" | "scroll" | "none") {
     if (node.kind === "result" || node.kind === "folder" || node.kind === "sharedGroup") return;
     const seq = ++selectSeq;
     pendingLine = null;
@@ -2981,8 +3136,9 @@
     }
     if (activeFile) await switchFile("");
     still("");
-    const profile = validationProfile(text, settings.profile);
-    if (!profile) throw new Error(settings.profile ? `The profile ${settings.profile} is not in the project configuration.` : "The project has no default profile to add the block pattern to.");
+    const selectedProfile = validation.runProfile || settings.profile;
+    const profile = validationProfile(text, selectedProfile);
+    if (!profile) throw new Error(selectedProfile ? `The profile ${selectedProfile} is not in the project configuration.` : "The project has no default profile to add the block pattern to.");
     const next = addBrowserBlock(text, profile, pattern, { config: text });
     const notice = next === text ? `Profile ${profile.label}'s browser.block already has ${pattern}.` : `Added ${pattern} to profile ${profile.label}'s browser.block.`;
     if (next !== text) await showEdit(next, null);
@@ -2990,7 +3146,8 @@
     message = notice;
   }
 
-  async function navigateSample(sample: Sample) {
+  const navigateSample = (sample: Sample) => asOneVisit(() => goToSample(sample));
+  async function goToSample(sample: Sample) {
     const at = actionAt(sample);
     if (at) {
       const seq = ++selectSeq;
@@ -3025,7 +3182,8 @@
   /** An edit asked for by the results (an assertion or extractor from a response, or showing
    * a request's tab): the request's file comes into the editor and the edit goes in as a form
    * edit does, so undo works. */
-  async function editRequest(edit: RequestEdit): Promise<RequestEditResult> {
+  const editRequest = (edit: RequestEdit) => asOneVisit(() => applyRequestEdit(edit));
+  async function applyRequestEdit(edit: RequestEdit): Promise<RequestEditResult> {
     const target = edit.target;
     try {
       // The plan's files are found through the outline: it must be that of the text.
@@ -3377,9 +3535,10 @@
   const commands = $derived<Command[]>([
     { id: "ask-ai", title: "Open agent chat", run: () => showChat() },
     ...(plan ? [{ id: "problems", title: "Problems…", run: () => (problemsOpen = true) }] : []),
-    ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "across the project", keys: `${mod}⇧F`, run: findInCode }] : []),
+    ...(path ? [{ id: "find-replace", title: "Find in project", hint: "Search and replace across files", keys: `${mod}⇧F`, run: findInCode }] : []),
+    ...(path && section === "design" ? [{ id: "find-file", title: "Find / Replace", hint: "in the current file", keys: textView ? `${mod}F` : undefined, run: () => editorAction("find") }] : []),
     ...(path && isTypeScript(path) && textView ? [{ id: "definition", title: "Go to Definition", keys: "F12", run: () => codeEditor?.goToDefinition() }] : []),
-    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", keys: `${mod}F`, run: openFlags },
+    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", keys: section === "design" && textView ? undefined : `${mod}F`, run: openFlags },
     { id: "validate", title: "Validate", hint: "run the selected flows once and show each request", keys: `${mod}↵`, run: () => start(true) },
     ...(path ? [{ id: "validation-window", title: "Show validation window", hint: "the requests of the last validation, without starting one", run: () => openValidation() }] : []),
     { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
@@ -3416,7 +3575,8 @@
     if (event.target instanceof Element && event.target.closest("dialog")) return;
     event.preventDefault();
     event.stopPropagation();
-    openFlags();
+    if (section === "design" && textView) void editorAction("find");
+    else openFlags();
   }
 
   function keydown(event: KeyboardEvent) {
@@ -3636,9 +3796,19 @@
   {:else}
     {#key plan}<ElementAgent bind:this={elementAgent} reference={referenceElement} ask={askAgent} />{/key}
     <ChatDock bind:this={chatDock} open={assistantOpen} left={outlineRight}>
-    <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight onReset={()=>chatDock?.reset()} {flagCount} onFlags={openFlags}>
+    <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight {maximized}
+      onReset={()=>{maximized=false;chatDock?.reset();}} {flagCount} onFlags={openFlags}>
+      {#snippet toolbar(reset)}
+        <EditorToolbar file={editorFile || nameOf(plan!)} fullPath={absOf(editorFile)} modified={!previewShown && text !== savedText}
+          preview={previewShown} {maximized} {idsShown}
+          back={!navigating && navigation.index > 0 ? () => navigateEditor(-1) : undefined}
+          forward={!navigating && navigation.index + 1 < navigation.places.length ? () => navigateEditor(1) : undefined}
+          onOpen={() => quickOpen = true} onFind={() => editorAction("find")} onProjectFind={findInCode}
+          onFormat={() => editorAction("format")} onCopy={copyEditorPath} onMaximize={() => maximized = !maximized}
+          onReset={reset} onIds={toggleIds} />
+      {/snippet}
       {#snippet outline()}
-        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;warnedConfig=undefined;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={beginEntity} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -3647,11 +3817,11 @@
             <p class="preview-bar" role="status">
               <span>Read-only preview: the first {lineCount(filePreview.text).toLocaleString("en-US")} lines ({sizeLabel(filePreview.text.length)}) of {sizeLabel(filePreview.size)}. Too large to open in the editor; edit it in another program.</span>
             </p>
-            {#key filePreview}<Editor text={filePreview.text} file={filePreview.file} readonly diagnostics={[]} onChange={() => {}} />{/key}
+            {#key filePreview}<Editor bind:this={previewEditor} {idsShown} text={filePreview.text} file={filePreview.file} readonly diagnostics={[]} onChange={() => {}} />{/key}
           </div>
         {/if}
         <div class="pane" class:hidden={!textView || previewShown}>
-          <Editor bind:this={codeEditor} onAsk={askAgent} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
+          <Editor {idsShown} bind:this={codeEditor} onAsk={askAgent} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
         </div>
         {#if !textView}<div class="pane" role="group" aria-label="Plan element inspector" oncontextmenu={event=>elementAgent?.inspector(event, inspectedNode)}><TypeScriptInspector browserUse={checked.browser} onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={inspectedNode} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
@@ -3700,6 +3870,14 @@
                 window.history.pushState({...window.history.state,studioResult:{plan,id:generators.result?.id}}, "");
                 section="results";
               }}/>
+            {/if}
+            {#if !generators.enabled}
+              <label class="save-bodies">
+                <input type="checkbox" bind:checked={saveErrorBodies} />
+                <span>Save failed response bodies for this run
+                  <small class="dim">Stores up to 64 KiB of text per failure in Results. Responses may contain sensitive data.</small>
+                </span>
+              </label>
             {/if}
             {#if !checked.tests.length}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
@@ -3842,13 +4020,22 @@
   <dialog class="preferences" use:openDialog oncancel={()=>{entitySection=null;entityError="";}}>
     <h2>Add to {entitySection}</h2>
     <form onsubmit={(e)=>{e.preventDefault();void submitEntity();}}>
-      <label>Name <input bind:value={entityName} disabled={creatingEntity} oninput={()=>{warnedConfig=undefined;entityError="";}} required /></label>
+      <label>Name <input bind:value={entityName} required /></label>
       {#if entityError}<p role="alert">{entityError}</p>{/if}
-      <div class="actions"><button type="button" onclick={()=>{entitySection=null;entityError="";}}>Cancel</button><button class="primary" disabled={creatingEntity}>{warnedConfig === undefined ? "Create" : "Create anyway"}</button></div>
+      <div class="actions"><button type="button" onclick={()=>{entitySection=null;entityError="";}}>Cancel</button><button class="primary" disabled={creatingEntity}>Create</button></div>
     </form>
   </dialog>
 {:else if entityError}
-  <dialog class="preferences" use:openDialog oncancel={()=>entityError=""}><p role="alert">{entityError}</p><button onclick={()=>entityError=""}>Close</button></dialog>
+  <dialog class="preferences" use:openDialog oncancel={closeEntityError}>
+    <p role="alert">{entityError}</p>
+    {#if unresolvedEntity}
+      {@const {section,name,config} = unresolvedEntity}
+      <div class="actions">
+        <button onclick={closeEntityError}>Cancel</button>
+        <button class="primary" disabled={creatingEntity} onclick={()=>void submitEntity(section,name,config)}>Create anyway</button>
+      </div>
+    {:else}<button onclick={closeEntityError}>Close</button>{/if}
+  </dialog>
 {/if}
 {#if path && (flagsOpen || searchOpen)}
   <dialog class="project-tools" use:openDialog oncancel={()=>{flagsOpen=false;searchOpen=false;}}>
@@ -3905,6 +4092,7 @@
 {/if}
 
 {#if allowanceSteps}<Palette commands={allowanceSteps} placeholder="Insert the browser error rule before which step?" onClose={() => allowanceSteps = null} />{/if}
+{#if quickOpen}<Palette commands={fileChoices} placeholder="Open a project file…" onClose={() => quickOpen = false} />{/if}
 {#if palette}<Palette {commands} onClose={() => (palette = false)} />{/if}
 
 {#if importing && ready && api}
@@ -4055,6 +4243,9 @@
   />
 {/if}
 
+{#if saveConflict}
+  {#key saveConflict}<SaveConflictDialog conflict={saveConflict.conflict} answer={saveConflict.answer} />{/key}
+{/if}
 <ConfirmDialog confirmation={appConfirmation} />
 {#if tracePrompts.length}
   {#key tracePrompts[0]}
@@ -4218,6 +4409,8 @@
   .start-test:hover:not(:disabled) { box-shadow:0 3px 10px color-mix(in srgb,var(--accent) 36%,transparent); }
   .start-test:active:not(:disabled) { box-shadow:inset 0 2px 3px #0002; }
   .play-icon { width:12px; height:14px; background:currentColor; clip-path:polygon(0 0,100% 50%,0 100%); }
+  .run-setup > label.save-bodies { grid-template-columns:auto 1fr; align-items:start; gap:8px; }
+  .save-bodies small { display:block; margin-top:4px; }
   .run-setup h1 {font-size:1.45rem}
   .run-setup > label {display:grid;gap:5px;margin:14px 0}
   .run-setup input:not([type=checkbox]),.run-setup :global(.dropdown),.run-setup textarea {width:100%;padding:7px;box-sizing:border-box}

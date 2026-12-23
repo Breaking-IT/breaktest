@@ -2,7 +2,7 @@
 // history: undo in a file never brings back text of the file that was in the editor before
 // it (the switch itself is no edit), and an edit made in another file is undone in that file.
 import type { ChangeSpec, EditorState } from "@codemirror/state";
-import { textChange } from "./text-change.ts";
+import { textChange, withLf } from "./text-change.ts";
 
 export type FileSwitch = {
   /** The state to show: the one kept for the file, or a new one. */
@@ -19,6 +19,7 @@ export function switchFile(states: Map<string, EditorState>, from: string, curre
   const kept = states.get(to);
   if (!kept) return { state: create(text), change: null };
   const doc = kept.doc.toString();
+  text = withLf(text);
   return { state: kept, change: doc === text ? null : textChange(doc, text) };
 }
 

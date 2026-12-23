@@ -410,6 +410,33 @@ async fn send(pipe: &mut ChildStdin, msg: &Value) -> Result<()> {
     pipe.write_all(&line).await?;
     Ok(())
 }
+/// Use controller-aligned tick times so network jitter and buffered deliveries
+/// don't shift the reporting windows. Each generator gets its own row.
+#[derive(Default)]
+struct ProgressRows {
+    last_window: HashMap<String, u64>,
+}
+
+impl ProgressRows {
+    fn due(&mut self, event: &Value, interval: Duration) -> bool {
+        if event["type"] != "progress" {
+            return true;
+        }
+        let (Some(id), Some(seconds)) = (
+            event["item"]["id"].as_str(),
+            event["tick"]["seconds"].as_f64(),
+        ) else {
+            return false;
+        };
+        let window = (seconds / interval.as_secs_f64()).floor() as u64;
+        if window <= self.last_window.get(id).copied().unwrap_or(0) {
+            return false;
+        }
+        self.last_window.insert(id.to_owned(), window);
+        true
+    }
+}
+
 fn display(event: &Value, quiet: bool, events: bool) {
     if events {
         println!("{event}");
@@ -483,7 +510,14 @@ async fn interrupt() {
     let _ = tokio::signal::ctrl_c().await;
 }
 impl Fleet {
-    pub fn run(self, start: Value, quiet: bool, events: bool, control: bool) -> Result<Value> {
+    pub fn run(
+        self,
+        start: Value,
+        quiet: bool,
+        interval: Option<Duration>,
+        events: bool,
+        control: bool,
+    ) -> Result<Value> {
         let setup = self.setup(start)?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -492,6 +526,7 @@ impl Fleet {
                 setup,
                 self.lg_timeout.unwrap_or(Duration::from_secs(60)),
                 quiet,
+                interval,
                 events,
                 control,
             ))
@@ -501,6 +536,7 @@ async fn drive(
     mut setup: Setup,
     wait: Duration,
     quiet: bool,
+    interval: Option<Duration>,
     events: bool,
     control: bool,
 ) -> Result<Value> {
@@ -556,6 +592,7 @@ async fn drive(
     }
     let deadline = tokio::time::sleep(wait);
     tokio::pin!(deadline);
+    let mut progress = ProgressRows::default();
     let mut started = false;
     let mut peers = json!({});
     if !quiet && !events {
@@ -596,7 +633,7 @@ async fn drive(
                 let event: Value = serde_json::from_str(&line)?;
                 let command_failed = matches!(event["type"].as_str(), Some("error" | "connectionError"))
                     && matches!(event["command"].as_str(), Some("listen" | "connect" | "start"));
-                if events || !command_failed {
+                if events || (!command_failed && interval.is_none_or(|period| progress.due(&event, period))) {
                     display(&event, quiet, events);
                 }
                 match event["type"].as_str().unwrap_or_default() {
@@ -651,6 +688,23 @@ async fn drive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distributed_progress_interval_is_per_generator_and_only_filters_ticks() {
+        let mut rows = ProgressRows::default();
+        let period = Duration::from_secs(10);
+        let tick = |id: &str, seconds: f64| json!({"type":"progress","item":{"id":id},"tick":{"seconds":seconds}});
+        assert!(!rows.due(&tick("A", 9.9), period));
+        assert!(rows.due(&tick("A", 10.0), period));
+        assert!(rows.due(&tick("B", 10.1), period));
+        assert!(!rows.due(&tick("A", 19.9), period));
+        assert!(rows.due(&tick("A", 20.1), period));
+        assert!(!rows.due(&tick("A", 12.0), period));
+        assert!(rows.due(&tick("B", 35.0), period));
+        for kind in ["stage", "error", "reconnecting", "finished"] {
+            assert!(rows.due(&json!({"type":kind}), period));
+        }
+    }
+
     #[test]
     fn listener_does_not_consume_the_project() {
         #[derive(clap::Parser)]

@@ -78,3 +78,10 @@ test("distributed command preserves selections, weights and routing without cred
   fleet.settings.outgoing=[];
   assert.throws(make,/Reconnect a/);
 });
+
+test("saving failed response bodies is opt-in for a local run", () => {
+  const setup = { test: "load", name: "Load", description: "" };
+  const usual = runCommand(".", setup, "plan", "", false);
+  assert.doesNotMatch(usual, /--db-response-bodies/);
+  assert.equal(runCommand(".", setup, "plan", "", false, undefined, true), usual + " --db-response-bodies");
+});

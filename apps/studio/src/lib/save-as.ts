@@ -64,7 +64,7 @@ export function parentFolder(path: string): string {
  *  which is free beside it. */
 export const copyName = (folder: string) => `${folder.split(/[\\/]/).filter(Boolean).pop() || "project"}-copy`;
 
-const perProject = ["bt-run-setup:", "bt-validation-target:", "bt-ignored-problems:"];
+const perProject = ["bt-run-setup:", "bt-validation-target:", "bt-validation-profile:", "bt-ignored-problems:"];
 const thresholdRuns = "bt-threshold-runs:";
 
 /** What Studio remembers per project (the run setups, the validation target, the ignored

@@ -23,6 +23,8 @@ pub enum Kind {
     Request,
     Transaction,
     Custom,
+    /// An unsolicited SSE event or WebSocket data frame, with no request duration.
+    Message,
 }
 
 impl Kind {
@@ -31,6 +33,7 @@ impl Kind {
             Self::Request => "request",
             Self::Transaction => "transaction",
             Self::Custom => "custom",
+            Self::Message => "message",
         }
     }
 }
