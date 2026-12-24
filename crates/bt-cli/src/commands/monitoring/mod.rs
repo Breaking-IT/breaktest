@@ -1,5 +1,7 @@
 //! A run owns one writer. Pollers may fail or lag without blocking load.
+pub(crate) mod askpass;
 pub(crate) mod collect;
+mod identity;
 use bt_results::monitoring::{Store, fields};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +34,9 @@ pub(crate) struct Target {
     include: Vec<String>,
     #[serde(default)]
     exclude: Vec<String>,
+    // An absent device list follows all devices, including newly attached ones.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    devices: BTreeMap<String, Vec<String>>,
     #[serde(default = "interval")]
     interval_seconds: u64,
 }
@@ -86,6 +91,7 @@ pub(crate) struct Credentials {
     via: String,
     token: Option<String>,
     user: Option<String>,
+    password: Option<String>,
     key: Option<String>,
     known_hosts: Option<String>,
     // Never allow a remote assignment to select identities owned by the agent.
@@ -111,11 +117,7 @@ fn project(path: &Path) -> &Path {
     }
 }
 fn entry(path: &Path, name: &str) -> Result<keyring::Entry> {
-    use sha2::{Digest, Sha256};
-    let root = project(path)
-        .canonicalize()
-        .map_err(|_| "Unknown project")?;
-    let id = hex::encode(Sha256::digest(format!("{}\0{name}", root.display())));
+    let id = identity::binding(path, name)?;
     keyring::Entry::new("BreakTest Monitoring", &id).map_err(|_| "Credential store unavailable")
 }
 fn secret(path: &Path, file: Option<&Value>, name: &str) -> Result<Value> {
@@ -125,9 +127,17 @@ fn secret(path: &Path, file: Option<&Value>, name: &str) -> Result<Value> {
             .cloned()
             .ok_or("Missing monitoring credential");
     }
+    if name.starts_with(identity::PREFIX) {
+        return identity::read(path, name);
+    }
     let s = entry(path, name)?
         .get_password()
-        .map_err(|_| "Monitoring credential unavailable")?;
+        .map_err(|err| match err {
+        keyring::Error::NoEntry if name.starts_with("agent:")=>"Collector credential missing. Check Collect via in Connect.",
+        keyring::Error::NoEntry=>"Monitoring credential missing. Enter credentials in Connect and discover metrics again.",
+        keyring::Error::NoStorageAccess(_)=>"Access denied to the system credential store. Check its permissions and unlock it.",
+        _=>"Monitoring credential unavailable. Check system credential access and reconnect in Studio.",
+    })?;
     serde_json::from_str(&s).map_err(|_| "Invalid credential")
 }
 fn resolve(path: &Path, file: Option<&Value>, t: &Target) -> Result<(Credentials, Option<Value>)> {
@@ -157,6 +167,7 @@ fn resolve(path: &Path, file: Option<&Value>, t: &Target) -> Result<(Credentials
         if t.source == "ssh" {
             c.token = None
         } else {
+            c.password = None;
             c.key = None;
             c.known_hosts = None;
             c.user = None;
@@ -168,7 +179,7 @@ fn resolve(path: &Path, file: Option<&Value>, t: &Target) -> Result<(Credentials
     } else {
         Credentials::default()
     };
-    if t.source == "ssh" && !c.local_identity && c.key.is_none() {
+    if t.source == "ssh" && !c.local_identity && c.key.is_none() && c.password.is_none() {
         return Err("Missing SSH credential");
     }
     if !t.credential.is_empty() && t.source == "prometheus" && c.token.is_none() {
@@ -191,7 +202,18 @@ pub(crate) fn poll_local(t: &Target, c: &Credentials) -> Result<Vec<Reading>> {
 fn poll(t: &Target, auth: &Result<(Credentials, Option<Value>)>) -> Result<Vec<Reading>> {
     let (c, remote) = auth.as_ref().map_err(|e| *e)?;
     if let Some(v) = remote {
-        return super::generator::monitor_poll(v, &t.via, t, c, false);
+        let mut rows: Vec<Reading> = super::generator::monitor_poll(v, &t.via, t, c, false)?;
+        // Older agents do not apply the device filter.
+        rows.retain(|r| {
+            t.devices
+                .get(&r.table)
+                .is_none_or(|ids| r.labels.values().any(|id| ids.contains(id)))
+        });
+        return if rows.is_empty() {
+            Err("No selected metrics available")
+        } else {
+            Ok(rows)
+        };
     }
     poll_local(t, c)
 }
@@ -221,6 +243,10 @@ impl Setup {
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .ok_or("Missing credential name")?;
+                if name.starts_with(identity::PREFIX) {
+                    identity::update(&self.project, name, v["value"].clone())?;
+                    return Ok(json!(true));
+                }
                 let e = entry(&self.project, name)?;
                 if v["value"].is_null() {
                     e.delete_credential()
@@ -234,15 +260,16 @@ impl Setup {
             "discover" => {
                 v["preset"] = json!("all");
                 v["exclude"] = json!([]);
+                v["devices"] = json!({});
                 let t: Target =
                     serde_json::from_value(v).map_err(|_| "Invalid monitoring target")?;
                 let (c, remote) = resolve(&self.project, None, &t)?;
-                let names: BTreeMap<String, usize> = if let Some(v) = remote {
+                let names: Value = if let Some(v) = remote {
                     super::generator::monitor_poll(&v, &t.via, &t, &c, true)?
                 } else {
                     collect::discover(&t, &c)?
                 };
-                Ok(json!(names))
+                Ok(names)
             }
             _ => Err("Unknown monitoring action"),
         }
@@ -253,6 +280,8 @@ impl Setup {
 struct Project {
     configurations: BTreeMap<String, Vec<Target>>,
     tests: BTreeMap<String, Vec<String>>,
+    #[serde(default, rename = "selectedMachines")]
+    selected_machines: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 fn targets(config: &Project, test: &str) -> Vec<Target> {
     let mut list = BTreeMap::new();
@@ -261,7 +290,14 @@ fn targets(config: &Project, test: &str) -> Vec<Target> {
             eprintln!("Monitoring warning: unknown configuration {name}");
             continue;
         };
+        let selection = config
+            .selected_machines
+            .get(test)
+            .and_then(|groups| groups.get(name));
         for t in items {
+            if selection.is_some_and(|ids| !ids.contains(&t.id)) {
+                continue;
+            }
             if t.id.is_empty() || t.id.len() > 128 || !(1..=3600).contains(&t.interval_seconds) {
                 eprintln!("Monitoring warning: invalid target or interval");
                 continue;
@@ -278,7 +314,25 @@ fn targets(config: &Project, test: &str) -> Vec<Target> {
     }
     list.into_values().flatten().take(64).collect()
 }
+#[derive(Default)]
+struct MonitorLog {
+    id: String,
+    emit: Option<fn(Value)>,
+}
+impl MonitorLog {
+    fn send(&self, level: &str, message: impl std::fmt::Display) {
+        let line = format!("[{level}] Monitoring: {message}").replace(['\n', '\r'], " ");
+        bt_engine::run_log::record(format_args!("{line}"));
+        if let Some(emit) = self.emit {
+            emit(json!({"type":"monitorLog","run":self.id,"message":line}));
+        } else {
+            eprintln!("{line}");
+        }
+    }
+}
+
 pub struct Session {
+    capture: Option<bt_engine::run_log::Capture>,
     cancel: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -289,6 +343,11 @@ impl Drop for Session {
             task.thread().unpark();
             let _ = task.join();
         }
+        if let Some(capture) = self.capture.take()
+            && let Err(e) = capture.finish()
+        {
+            eprintln!("Monitoring log could not be finalized: {e}");
+        }
     }
 }
 pub fn start(
@@ -296,13 +355,25 @@ pub fn start(
     test: &str,
     secrets: Option<&Path>,
     run: &bt_results::Run,
+    emit: Option<fn(Value)>,
 ) -> Option<Session> {
     let file = project(path).join("monitoring.json");
     if !file.is_file() {
         return None;
     }
+    let log = MonitorLog {
+        id: run.id().into(),
+        emit,
+    };
+    // Ordinary CLI runs already capture diagnostics. A generator controller
+    // stays alive between tests, so scope its capture to this session only.
+    let capture = emit.and_then(|_| {
+        bt_engine::run_log::Capture::start(&run.directory())
+            .map_err(|e| log.send("warn", format_args!("Cannot save run log: {e}")))
+            .ok()
+    });
     let config: Project = serde_json::from_slice(&std::fs::read(file).unwrap_or_default())
-        .map_err(|_| eprintln!("Monitoring warning: invalid monitoring.json"))
+        .map_err(|_| log.send("warn", "Invalid monitoring.json"))
         .ok()?;
     let targets = targets(&config, test);
     if targets.is_empty() {
@@ -310,7 +381,7 @@ pub fn start(
     }
     let secrets = secrets.map(|s| {
         serde_json::from_slice(&std::fs::read(s).unwrap_or_default()).unwrap_or_else(|_| {
-            eprintln!("Monitoring warning: invalid or missing secrets file");
+            log.send("warn", "Invalid or missing secrets file");
             json!({})
         })
     });
@@ -322,22 +393,45 @@ pub fn start(
     let worker = thread::Builder::new()
         .name("monitoring".into())
         .spawn(move || {
+            let mut view = View {
+                log,
+                ..Default::default()
+            };
             let result = (|| -> std::result::Result<(), String> {
                 let db = Store::create(&dir, origin)?;
                 let (tx, rx) = mpsc::sync_channel(32);
                 let mut tasks = vec![];
+                let mut resolving = Vec::new();
                 let secrets = Arc::new(secrets);
-                let mut view = View::default();
                 for t in targets {
+                    let via = if t.local() {
+                        "controller"
+                    } else {
+                        t.via.as_str()
+                    };
+                    view.log.send(
+                        "info",
+                        format_args!("{} · connecting via {} ({})", t.id, via, t.source),
+                    );
                     let (tx, stop, path, secrets) =
                         (tx.clone(), stop.clone(), project.clone(), secrets.clone());
+                    let pending = Arc::new(AtomicBool::new(true));
+                    resolving.push((t.id.clone(), pending.clone(), Instant::now()));
                     let task = thread::Builder::new()
                         .name("monitor-poll".into())
                         .spawn(move || {
-                            let auth = resolve(&path, secrets.as_ref().as_ref(), &t);
+                            let mut auth = resolve(&path, secrets.as_ref().as_ref(), &t);
+                            pending.store(false, Ordering::Release);
                             let mut failures = 0;
                             while !stop.load(Ordering::Acquire) {
                                 let now = Instant::now();
+                                // A local approval can be corrected while a test is running.
+                                if failures > 0
+                                    && auth.is_err()
+                                    && t.credential.starts_with(identity::PREFIX)
+                                {
+                                    auth = resolve(&path, secrets.as_ref().as_ref(), &t);
+                                }
                                 let result = poll(&t, &auth);
                                 if stop.load(Ordering::Acquire) {
                                     break;
@@ -347,12 +441,18 @@ pub fn start(
                                 } else {
                                     0
                                 };
+                                // A rejected password must not repeatedly lock out the account.
+                                let halt = result.is_err()
+                                    && auth.as_ref().is_ok_and(|(c, _)| c.password.is_some());
                                 let ms = SystemTime::now()
                                     .duration_since(UNIX_EPOCH)
                                     .unwrap_or_default()
                                     .as_millis() as i64;
                                 if tx.try_send((t.clone(), ms, result)).is_err() {
                                     eprintln!("Monitoring warning: sample dropped")
+                                }
+                                if halt {
+                                    break;
                                 }
                                 let wait =
                                     Duration::from_secs(t.interval_seconds * (1 << failures));
@@ -377,9 +477,25 @@ pub fn start(
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         _ => {}
                     }
+                    resolving.retain(|(id, pending, since)| {
+                        if !pending.load(Ordering::Acquire) {
+                            return false;
+                        }
+                        if since.elapsed() < Duration::from_secs(3) {
+                            return true;
+                        }
+                        view.log.send(
+                            "warn",
+                            format_args!(
+                                "{id} · waiting for credential lookup. Check for a system prompt."
+                            ),
+                        );
+                        false
+                    });
                     if dirty && published.elapsed() >= Duration::from_secs(1) {
                         if let Err(e) = db.publish(&json!(view.live)) {
-                            eprintln!("Monitoring preview warning: {e}")
+                            view.log
+                                .send("warn", format_args!("Preview unavailable: {e}"))
                         }
                         published = Instant::now();
                         dirty = false;
@@ -395,18 +511,20 @@ pub fn start(
             })();
             stop.store(true, Ordering::Release);
             if let Err(e) = result {
-                eprintln!("Monitoring warning: {e}")
+                view.log.send("warn", e)
             }
         })
         .map_err(|e| eprintln!("Monitoring warning: {e}"))
         .ok()?;
     Some(Session {
+        capture,
         cancel,
         worker: Some(worker),
     })
 }
 #[derive(Default)]
 struct View {
+    log: MonitorLog,
     ids: HashMap<String, String>,
     states: HashMap<String, String>,
     live: BTreeMap<String, std::collections::VecDeque<Value>>,
@@ -422,8 +540,22 @@ impl View {
         let state = result.as_ref().err().copied().unwrap_or("Connected");
         let mut batches = BTreeMap::<String, Vec<Value>>::new();
         if self.states.get(&t.id).map(String::as_str) != Some(state) {
-            if result.is_err() {
-                eprintln!("Monitoring warning for {}: {state}", t.id)
+            match &result {
+                Ok(rows) => {
+                    let action = if self.states.contains_key(&t.id) {
+                        "reconnected"
+                    } else {
+                        "connected"
+                    };
+                    self.log.send(
+                        "info",
+                        format_args!("{} · {action} · {} streams", t.id, rows.len()),
+                    );
+                }
+                Err(reason) => self.log.send(
+                    "warn",
+                    format_args!("{} · collection failed · {reason}", t.id),
+                ),
             }
             self.states.insert(t.id.clone(), state.into());
             batches.insert(
@@ -454,7 +586,7 @@ impl View {
             .to_string();
             if !self.ids.contains_key(&key) {
                 if self.ids.len() >= 4096 {
-                    eprintln!("Monitoring warning: series limit reached");
+                    self.log.send("warn", "Series limit reached");
                     break;
                 }
                 let id = self.ids.len().to_string();
@@ -537,10 +669,10 @@ mod tests {
     #[test]
     fn secret_binding_requires_the_approved_destination_and_collector() {
         let mut t:Target=serde_json::from_value(json!({"id":"app","source":"prometheus","credential":"read","address":"https://app.example/metrics"})).unwrap();
-        let file = json!({"read":{"address":t.address,"token":"example","key":"unrelated"}});
+        let file = json!({"read":{"address":t.address,"token":"example","key":"unrelated","password":"unrelated"}});
         let lookup = |target: &Target| resolve(Path::new("."), Some(&file), target);
         let (c, _) = lookup(&t).unwrap();
-        assert!(c.key.is_none());
+        assert!(c.key.is_none() && c.password.is_none());
         assert_eq!(c.token.as_deref(), Some("example"));
         t.via = "remote".into();
         assert!(lookup(&t).is_err());
@@ -550,13 +682,44 @@ mod tests {
     }
 
     #[test]
+    fn ssh_password_only_goes_to_approved_collector_and_never_into_target() {
+        let target: Target = serde_json::from_value(json!({
+            "source":"ssh","id":"app","address":"host","via":"lg","credential":"reader"
+        }))
+        .unwrap();
+        let file = json!({
+            "reader":{"address":"host","via":"lg","user":"reader","password":"secret-value","knownHosts":"verified"},
+            "agent:lg":{"url":"wss://lg"}
+        });
+        let (auth, _) = resolve(Path::new("."), Some(&file), &target).unwrap();
+        assert_eq!(auth.password.as_deref(), Some("secret-value"));
+        assert!(
+            !serde_json::to_string(&target)
+                .unwrap()
+                .contains("secret-value")
+        );
+        let mut changed = target.clone();
+        changed.via.clear();
+        assert!(resolve(Path::new("."), Some(&file), &changed).is_err());
+        let forged: Credentials = serde_json::from_value(json!({"useLocalIdentity":true})).unwrap();
+        assert!(!forged.local_identity);
+    }
+
+    #[test]
     fn availability_changes_and_metric_definitions_round_trip() {
+        static MESSAGES: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("test");
         std::fs::create_dir(&dir).unwrap();
         let db = Store::create(&dir, 0).unwrap();
         let t:Target=serde_json::from_value(json!({"id":"app","source":"prometheus","preset":"all","address":"https://app.example/metrics"})).unwrap();
-        let mut view = View::default();
+        let mut view = View {
+            log: MonitorLog {
+                id: "test".into(),
+                emit: Some(|e| MESSAGES.lock().unwrap().push(e)),
+            },
+            ..View::default()
+        };
         let rows = || {
             Ok(vec![Reading {
                 metric: "used".into(),
@@ -572,6 +735,15 @@ mod tests {
         view.write(&db, &t, 6000, Err("timeout")).unwrap();
         view.write(&db, &t, 11000, Err("timeout")).unwrap();
         view.write(&db, &t, 16000, rows()).unwrap();
+        let logs = MESSAGES.lock().unwrap();
+        assert_eq!(logs.len(), 3);
+        assert!(
+            logs.iter()
+                .all(|e| e["run"] == "test" && e["type"] == "monitorLog")
+        );
+        assert!(logs[0]["message"].as_str().unwrap().contains("connected"));
+        assert!(logs[1]["message"].as_str().unwrap().starts_with("[warn]"));
+        assert!(logs[2]["message"].as_str().unwrap().contains("reconnected"));
         db.publish(&json!(view.live)).unwrap();
         let snap = || bt_results::monitoring::snapshot(tmp.path(), "test").unwrap();
         let live = snap();
@@ -579,5 +751,17 @@ mod tests {
         assert_eq!(live["data"]["catalog"].as_array().unwrap().len(), 1);
         db.seal().unwrap();
         assert_eq!(snap(), live);
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    #[test]
+    fn machines_are_selected_per_test() {
+        let config:Project=serde_json::from_value(json!({"configurations":{"pair":[{"id":"a","source":"ssh","address":"host1"},{"id":"b","source":"ssh","address":"host2"}]},"tests":{"load":["pair"],"smoke":["pair"]},"selectedMachines":{"smoke":{"pair":["b"]}}})).unwrap();
+        assert_eq!(targets(&config, "load").len(), 2);
+        assert_eq!(targets(&config, "smoke").len(), 1);
+        assert_eq!(targets(&config, "smoke")[0].id, "b");
     }
 }

@@ -313,6 +313,12 @@ select:focus-visible {
   outline-offset: 1px;
 }
 
+/* Keep the focus ring visible at the edges of scrolling dialog panels. */
+dialog :is(button, input:not([type="checkbox"], [type="radio"]), select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 input,
 select {
   font: inherit;

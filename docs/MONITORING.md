@@ -1,8 +1,16 @@
 # System monitoring
 
-Use **Run → Configure monitoring…** in Studio. Choose a test, create a named configuration and add a target. Give it a stable logical name such as `checkout-api`. Select **Discover metrics** to test access and change the default selection. Save the configuration. Other tests can select it using the same dialog.
+Choose a test in **Run** and select **Set up monitoring → Add machine**.
 
-Choose **Monitoring** in a live run, a saved result or Compare. Filter by target or metric, choose a calculation and move the elapsed-time cursor to line up the measurements with request duration. **Latest** follows the latest reading. Changes to calculations and display units apply to the current view. The recorded values stay unchanged.
+1. Give the machine a stable logical name such as `checkout-api`. Choose **Linux over SSH** or **Prometheus**.
+2. Enter the destination and polling interval. Select **Controller (local)** or a load generator in **Collect via**. Supply credentials or reference an existing credential, then select **Discover metrics**.
+3. Choose a preset and adjust the selection. For a Linux machine with many virtual interfaces, select **None** beside **Network interfaces**, search for the device and check it. Use **All** to follow every device, including new ones. Select **Save machine**.
+
+Each machine is reusable throughout the project. Its checkbox in **Set up monitoring** saves the selection for the current test. Editing a machine changes it for every test that uses it. Existing configurations with multiple machines retain their grouping. The optional `selectedMachines` setting narrows a group for a specific test, for example `{"smoke":{"acceptance":["db-primary"]}}`.
+
+During a run, **Live Metrics** shows workload, requests, transactions and errors. **Load Generators** shows network throughput, CPU and memory, plus result delivery for distributed runs. Open **System Monitoring** for the selected machines. In saved results and Compare, use **Monitoring**.
+
+Charts group compatible metrics and show up to twelve lines apiece, with twelve charts per page. Filter by machine or search for a device. Choose a single metric to adjust its calculation or units for this view. Use the legend to isolate a line and drag to zoom. Request duration appears when the test recorded requests.
 
 ## Configure a project
 
@@ -29,7 +37,8 @@ Studio stores the selections in `monitoring.json` beside `breaktest.config.ts`. 
         "credential": "db-read",
         "intervalSeconds": 5,
         "preset": "custom",
-        "include": ["linux_cpu", "linux_memory", "linux_disk", "linux_network"]
+        "include": ["linux_cpu", "linux_memory", "linux_disk", "linux_network"],
+        "devices": {"linux_network": ["ens18"], "linux_disk": ["sda"]}
       }
     ]
   },
@@ -40,8 +49,8 @@ Studio stores the selections in `monitoring.json` beside `breaktest.config.ts`. 
 A test can select several configurations. BreakTest polls each matching target once per interval, irrespective of how many users or flows are running. Conflicting definitions with the same ID are skipped. The default interval is five seconds. Valid intervals range from one second to one hour.
 
 - **Prometheus** reads a direct HTTP or HTTPS text endpoint. Use HTTPS for bearer tokens. Avoid embedded credentials, query strings and redirects. A load balancer that switches between processes can invalidate counter rates. Use a stable endpoint per instance. The collector uses process start time for restart detection when available.
-- **Linux over SSH** uses OpenSSH on the collecting machine. It reads boot identity, CPU, memory, interface and disk counters from `/proc` with a fixed command. Use a host or `host:port`. A regular account that can read these files needs no sudo privileges. SSH uses batch mode, strict host verification and no forwarding. It ignores per-host SSH configuration.
-- **Selection** supports `default` for common Node Exporter CPU, memory, network and disk metrics alongside JVM, process and HTTP metrics, `custom` for the inclusion list alone and `all` for every supported metric within the limits. Discovery counts series for up to 8,192 distinct names. If a target exceeds the 1,024-series recording limit, use a custom selection and check the counts before running. Exclusions take precedence. SSH selection is by metric group. Each network interface and disk device has its own series. Avoid adding partitions, virtual devices and their backing devices together.
+- **Linux over SSH** uses OpenSSH on the collecting machine. It reads boot identity, CPU, memory, interface and disk counters from `/proc` with a fixed command. Use a host or `host:port`. A regular account that can read these files needs no sudo privileges. SSH uses strict host verification and no forwarding. Key authentication uses batch mode. It ignores per-host SSH configuration.
+- **Selection** supports `default` for common Node Exporter CPU, memory, network and disk metrics alongside JVM, process and HTTP metrics, `custom` for the inclusion list alone and `all` for every supported metric within the limits. Discovery counts series for up to 8,192 distinct names. If a target exceeds the 1,024-series recording limit, use a custom selection and check the counts before running. Exclusions take precedence. SSH selection supports groups and exact device names. Omit a group from `devices` to include all its devices when the group is enabled. Each network interface and disk device has its own series. Avoid adding partitions, virtual devices and their backing devices together.
 
 ## Import Windows Performance Monitor logs
 
@@ -51,7 +60,7 @@ Open a saved test in **Results → Monitoring → Import PerfMon…** and select
 - Studio and the CLI read binary `.blg` files locally in Rust on macOS, Linux and Windows. Sequential PDH v3 logs can contain single counters, multiple instances and whole performance objects with embedded counter names. For unsupported formats or counter types, export a CSV on Windows with `relog input.blg -f CSV -o output.csv`.
 - BLG samples are sorted by timestamp before applying [Windows counter formulas](https://learn.microsoft.com/en-us/windows/win32/perfctrs/calculating-counter-values). The importer handles raw values, fractions, rates, timers, queue lengths, averages and elapsed time. Rates can use the sample immediately before the test. Missing baselines, counter resets and zero denominators leave gaps. Duplicate process instances receive suffixes such as `#1`. A changed process ID resets the baseline.
 - If the importer reports recovered alignment, check the readings against an independent export. Recovery only attempts a small alignment loss in unused header padding and requires matching buffer headers, fragment order and footer timestamps and counts. These checks cannot verify every counter value. The source file stays unchanged.
-- Text logs use the header's time-zone bias. BLG uses the difference between the UTC trace start and the first local event, rounded to the nearest minute. The recorded start and end are both included. Rows outside the run are discarded. A partial overlap retains its original position in the test. In **PerfMon time alignment**, enter the actual UTC offset of the recording in minutes if the header is missing or incorrect. UTC+01 is 60 and UTC−08 is −480. A fixed offset applies to the whole file. Split recordings at daylight-saving transitions when necessary.
+- Text logs use the header's time-zone bias. BLG uses the difference between the UTC trace start and the first local event, rounded to the nearest minute. The recorded start and end are both included. Rows outside the run are discarded. A partial overlap retains its original position in the test. For a missing or incorrect offset use the CLI option `--utc-offset-minutes`. UTC+01 is 60 and UTC−08 is −480. A fixed offset applies to the whole file. Split recordings at daylight-saving transitions when necessary.
 - The host and full counter path identify a series. Text logs contain precomputed percentages and rates. Missing or nonnumeric readings are skipped. The result stores readings, timestamps and metric descriptions in breaktest-db, including the host and instance names. The original log is not bundled.
 - Repeating the same import skips identical samples. Conflicting values for one series at the same time, invalid timestamps or a file without overlap cancel the entire selection. The original result is preserved. The limits are 128 MiB per log, 4,096 distinct counters per import and two million matching numeric readings per import.
 - Open **Compare → Monitoring** to compare matching series across runs by elapsed time. Exporting a `.btresult` includes the imported data.
@@ -74,7 +83,12 @@ Point two logical targets at the same host, one via SSH and one at Node Exporter
 
 ## Credentials and CI
 
-In Studio, name a credential and expand **Manage**. The system credential store binds the entry to the project path and reference. The configured destination and collector must match. Changing either requires updating the credential. Linux uses the kernel keyring, so availability can depend on the login session. Store an unencrypted SSH key and a verified known_hosts line or select **Use controller SSH identity and known hosts** for local collection. The second option uses the controller's existing OpenSSH keys or SSH agent without copying them. The agent cannot request that mode for remote polls.
+In **Connect**, choose an SSH authentication method. **Discover metrics** saves or replaces new credentials immediately, even if you cancel the wizard. **Save as** is the credential name. It defaults to the machine name followed by `-ssh`.
+
+- **Username and password** uses SSH password authentication with one noninteractive prompt. The controller checks its known_hosts file. For a remote collector supply a verified known_hosts entry. The CLI passes the password to OpenSSH through a one-time askpass helper. A failed password poll stops collection for that target for the run to avoid repeated login attempts.
+- **Machine defaults (SSH keys)** is the default for new machines using **Controller (local)**. Enter the remote SSH username. OpenSSH uses its default keys or the controller’s SSH agent and checks the server against known_hosts. The server must already trust the matching public key. Password prompts and per-host SSH configuration are disabled. The `controller-ssh:` reference points to an approval under `~/.bt/monitoring-identities/` containing the username and destination settings only. No private key is copied.
+- **Explicit private key** accepts the remote username, an unencrypted SSH private key and the verified server entry from known_hosts. Remote collectors support explicit keys or passwords. They cannot use their own default keys on a controller’s request. Keys and Prometheus bearer tokens use the system credential store. On Linux, availability of the kernel keyring can depend on the login session.
+- **Use saved SSH credential** reuses the named credential for the same project, host and collector. This is the default when editing a configured machine. To replace a missing credential, clear the checkbox, enter the new login and discover again. For Prometheus, leave the bearer token blank to reuse the named credential.
 
 For CI, mount a separate JSON file outside the project. Its entries use the same names as the project. Do not pass monitoring credentials to test flows. This example uses a controller identity already provisioned with the correct host key.
 
@@ -98,7 +112,7 @@ bt run ./performance --test load \
   --export-result checkout.btresult
 ```
 
-With a supplied secrets file, missing entries do not fall back to the OS store. For SSH key authentication specify `keyFile`, `user` and `knownHosts` containing the verified host key line. A collector using an explicit key temporarily writes that key and known hosts to private files for OpenSSH. Those files are removed when the poll ends. An abrupt process kill can leave temporary files behind.
+With a supplied secrets file, missing entries do not fall back to the OS store. For password authentication specify `user` and `password` in the separate secrets file. For SSH key authentication specify `keyFile`, `user` and `knownHosts` containing the verified host key line. A collector using an explicit key temporarily writes that key and known hosts to private files for OpenSSH. Those files are removed when the poll ends. An abrupt process kill can leave temporary files behind.
 
 ## Remote collectors
 
@@ -111,13 +125,13 @@ bt monitoring-agent --id private-01 --listen 10.1.0.5:7358 \
 
 To collect on a machine that also generates load, use `bt load-generator --monitoring` with the same listener arguments. The monitoring-only process rejects load commands. Controller-initiated WSS is required for monitoring. Reverse connections and unverified TLS are unsupported. Each poll uses a separate connection and checks the advertised ID and capability. Its timestamp is recorded at the controller on receipt.
 
-In Studio, supply the collector URL and token under **Connection**. In CI add a separate credential under `agent:private-01` with `url` (for example `wss://private-01.example:7358`) and `token`. For a private trust root supply the certificate as `caPem`. Remote SSH collection requires an explicit key and verified host entry. Only the assigned target's credential goes to its collector.
+Studio lists known load generators in **Collect via**. It can reuse a verified direct outgoing WSS endpoint and token. For a separate agent select **Other monitoring agent…** and supply the agent ID, URL and token. Use **Override collector connection** to specify a private CA or alternate endpoint. In CI add a separate credential under `agent:private-01` with `url` (for example `wss://private-01.example:7358`) and `token`. For a private trust root supply the certificate as `caPem`. Remote SSH collection requires an explicit key or password and a verified host entry. Only the assigned target's credential goes to its collector.
 
 ## Interpretation and failure behavior
 
 A gauge displays the current reading. For a counter, divide the change by the actual elapsed seconds. An increase from 1,200 to 1,350 in 10 seconds gives 15 per second. Matching sum and count series produce an interval mean when the denominator increases. A 30-second change over 150 requests gives 200 ms. CPU utilization excludes idle and I/O wait. Linux memory uses bytes. Raw disk sector counters retain their original units.
 
-Monitoring is best effort. A failed poll never changes the workload verdict. Collection errors produce warnings, gaps and retry delays. Expand **Partial coverage** to see events. Counter resets and gaps require another pair of readings. Compare pairs logical targets, labels, fields, kinds and units. A missing side shows no delta.
+Open **Engine log** to see each connection attempt, the first successful poll and its stream count, and any subsequent failure or recovery. Identical failures are logged once until the state changes. A delayed credential lookup produces a warning after three seconds. Monitoring is best effort. A failed poll never changes the workload verdict. Collection errors produce warnings, gaps and retry delays. Expand **Partial coverage** to see events. Counter resets and gaps require another pair of readings. Compare pairs logical targets, labels, fields, kinds and units. A missing side shows no delta.
 
 Limit the selection for long tests. The collector allows up to 64 targets, 1,024 selected streams per poll and 4,096 catalog streams per run. It limits each Prometheus response to 8 MiB. The live preview retains a rolling window of 16,384 rows per data table. Saved results query the full stored history for the selected streams.
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { applyObservedTimings, dashboardRequests, latestRequestValues, stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
+import { isGeneratorChart, applyObservedTimings, dashboardRequests, latestRequestValues, stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs, refineComparisonRun } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -536,4 +536,17 @@ test("host CPU is whole-machine usage, independent of generator CPU capacity", (
   assert.deepEqual(host({"a:cpu_capacity": 14, "a:host_cpu_percent": 99,
     "b:cpu_capacity": 2, "b:host_cpu_percent": 99})
     ?.series.map(s => [s.name, s.values[0], s.cpuCapacity]), [["a · Total",99,undefined], ["b · Total",99,undefined]]);
+});
+
+test("live generator resources stay separate from request, load and error charts", () => {
+  const sample = {...tick(1, 2, 20), resources: {
+    "worker:cpu_capacity": 4, "worker:host_cpu_percent": 42,
+    "worker:generator_cpu_percent": 25, "worker:generator_rss_bytes": 1000,
+    "worker:generator_received_bytes_per_second": 2048,
+  }};
+  const keys = runSeries([sample]).charts.map(c => c.key);
+  assert.deepEqual(keys.filter(isGeneratorChart), ["network", "cpu", "host-cpu", "memory"]);
+  const live = keys.filter(key => !isGeneratorChart(key));
+  for (const key of ["load-overview", "request-overview", "transaction-duration", "error-types"])
+    assert.ok(live.includes(key));
 });

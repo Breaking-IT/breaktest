@@ -20,9 +20,12 @@ export type Snapshot = {
     events?: Event[];
   };
 };
-export type Point = { time: number; value: number | null };
+export type Point = { time: number; value: number | null; weight?: number };
 export type Calculation = "raw" | "rate" | "change" | "mean" | "cpu";
 export type Line = {
+  table: string;
+  metric: string;
+  labels: Record<string, string>;
   streams: string[];
   key: string;
   target: string;
@@ -31,6 +34,7 @@ export type Line = {
   unit: string;
   interval: number;
   points: Point[];
+  mode: Calculation;
   paired: boolean;
 };
 function diff(a: Cell, b: Cell, allowDecrease = false) {
@@ -44,13 +48,15 @@ function diff(a: Cell, b: Cell, allowDecrease = false) {
 export function series(
   snapshot: Snapshot | null,
   overrides: Record<string, Calculation> = {},
+  wanted?: Set<string>,
 ) {
   const lines = new Map<string, Line>();
   if (!snapshot) return lines;
   const { data, origin, tables } = snapshot;
   const streams = new Map<string, Sample[]>();
   for (const [table, rows] of Object.entries(data)) {
-    if (table === "catalog" || table === "events") continue;
+    if (table === "catalog" || table === "events" || wanted?.size === 0)
+      continue;
     for (const row of rows) {
       const id = table + "/" + row[1];
       if (!streams.has(id)) streams.set(id, []);
@@ -108,6 +114,7 @@ export function series(
         field.kind === "sum" &&
           countIds.has(pair(d, field.metric.slice(0, -4))),
       ]);
+      if (wanted?.size && !wanted.has(key)) continue;
       const count =
         field.kind === "sum"
           ? counts.get(pair(d, field.metric.slice(0, -4)))
@@ -124,6 +131,9 @@ export function series(
       const unit =
         mode === "rate" ? (field.unit || "count") + "/s" : field.unit;
       const line: Line = lines.get(key) ?? {
+        table: d.table,
+        metric: field.metric,
+        labels: d.labels,
         streams: [],
         key,
         title: title.trim(),
@@ -132,6 +142,7 @@ export function series(
         unit,
         interval: d.interval,
         points: [],
+        mode,
         paired: !!count,
       };
       line.streams.push(d.table + "/" + id);
@@ -155,6 +166,7 @@ export function series(
             dt > d.interval * 1.6 ||
             errors.some((e) => e[0] > prev![0] && e[0] <= row[0]));
         if (gap) line.points.push({ time: time - dt / 2, value: null });
+        let weight: number | undefined;
         let value: number | null = null;
         if (mode === "raw")
           value = row[column] == null ? null : Number(row[column]);
@@ -163,6 +175,7 @@ export function series(
             const before = prev;
             const changes = row.slice(2).map((v, i) => diff(before[i + 2], v));
             const total = changes.reduce<number>((s, n) => s + (n ?? 0), 0);
+            weight = total;
             if (total && changes.every((n) => n != null))
               value = (100 * (total - changes[3]! - changes[4]!)) / total;
           } else {
@@ -177,12 +190,18 @@ export function series(
                   count?.get(prev[0]) ?? null,
                   count?.get(row[0]) ?? null,
                 );
-                if (delta) value = change / delta;
-              } else value = mode === "rate" ? change / dt : change;
+                if (delta) {
+                  weight = delta;
+                  value = change / delta;
+                }
+              } else if (mode === "rate") {
+                weight = dt;
+                value = change / dt;
+              } else value = change;
             }
           }
         }
-        line.points.push({ time, value });
+        line.points.push({ time, value, weight });
         prev = row;
       }
       lines.set(key, line);
@@ -205,4 +224,147 @@ export function closest(line: Line | undefined, time: number) {
     b = line.points[left];
   const p = !a ? b : !b || time - a.time < b.time - time ? a : b;
   return p && Math.abs(time - p.time) <= line.interval * 0.55 ? p.value : null;
+}
+
+import type { Series, Unit } from "./live-chart.ts";
+
+export type Chart = { id: string; title: string; lines: Line[]; unit: string };
+function category(l: Line) {
+  const m = l.metric;
+  switch (l.table) {
+    case "linux_cpu":
+      return l.kind === "cpu" ? "CPU utilization" : "CPU time";
+    case "linux_memory":
+      return "Memory";
+    case "linux_disk":
+      return m.includes("sectors")
+        ? "Disk sectors"
+        : m.endsWith("_ms")
+          ? "Disk time"
+          : "Disk operations";
+    case "linux_network":
+      return m.includes("bytes")
+        ? "Network traffic"
+        : m.includes("packets")
+          ? "Network packets"
+          : "Network errors & drops";
+    case "perfmon":
+      return m.split("\\")[0];
+    default:
+      return m;
+  }
+}
+export function charts(lines: Line[], units: Record<string, string> = {}) {
+  const groups = new Map<string, Chart[]>();
+  for (const l of lines) {
+    const display = units[l.key];
+    const unit = display
+      ? display + (l.unit.endsWith("/s") ? "/s" : "")
+      : l.unit;
+    const name = category(l);
+    const key = JSON.stringify([l.target, l.table, name, unit]);
+    const pages = groups.get(key) ?? [];
+    let chart = pages.at(-1);
+    if (!chart || chart.lines.length >= 12) {
+      chart = {
+        id: key + pages.length,
+        title: l.target + " · " + name,
+        lines: [],
+        unit,
+      };
+      pages.push(chart);
+      groups.set(key, pages);
+    }
+    chart.lines.push(l);
+  }
+  // Show each family once before continuing through high-cardinality devices.
+  const output: Chart[][] = [];
+  for (const pages of groups.values())
+    pages.forEach((c, i) => {
+      if (pages.length > 1) c.title += " · " + (i + 1) + "/" + pages.length;
+      (output[i] ??= []).push(c);
+    });
+  return output.flat();
+}
+// Intervals end on the run clock. Keep actual sample times and never
+// combine observations across a missing reading or counter reset.
+export function bucketPoints(
+  points: Point[],
+  width: number,
+  aggregation: "average" | "sum" | "last" = "average",
+): Point[] {
+  if (width <= 0) return points;
+  const result: Point[] = [];
+  let bucket = NaN, total = 0, count = 0;
+  for (const { time, value, weight = 1 } of points) {
+    if (value === null) {
+      result.push({ time, value });
+      bucket = NaN;
+      continue;
+    }
+    const index = Math.max(1, Math.ceil(time / width));
+    if (index !== bucket) {
+      bucket = index;
+      total = count = 0;
+      result.push({ time, value });
+    }
+    total += value * weight;
+    count += weight;
+    const point = result[result.length - 1];
+    point.time = time;
+    point.value = aggregation === "last" ? value : aggregation === "sum" ? total : total / count;
+  }
+  return result;
+}
+
+export function plotSeries(
+  chart: Chart,
+  sets: Map<string, Line>[],
+  units: Record<string, string> = {},
+  width = 0,
+): Series[] {
+  const result: Series[] = [];
+  for (const l of chart.lines) {
+    const name = l.title
+      .replace(/^(cpu|memory|network|disk)\./, "")
+      .replace(/ (interface|device)=/, " · ");
+    const display = units[l.key];
+    const scale =
+      display === "MiB"
+        ? 1 / 1048576
+        : display === "ms"
+          ? 1000
+          : display === "%"
+            ? 100
+            : 1;
+    const unit = (chart.unit || "value") as Unit;
+    sets.forEach((set, i) => {
+      const line = set.get(l.key);
+      if (!line) return;
+      const cumulative = line.kind === "counter" || line.kind === "sum";
+      const aggregation = line.mode === "change" ? "sum" :
+        line.mode === "raw" && cumulative ? "last" : "average";
+      const points = width > line.interval ? bucketPoints(line.points, width, aggregation) : line.points;
+      const values = points.map((p) =>
+        p.value == null ? null : p.value * scale,
+      );
+      const times = points.map((p) => p.time);
+      const comparison =
+        sets.length > 1
+          ? { side: i as 0 | 1, group: name, starts: [] }
+          : undefined;
+      result.push({
+        name: comparison ? (i ? "B · " : "A · ") + name : name,
+        comparison,
+        unit,
+        times,
+        values,
+        min: values.reduce<number | null>(
+          (a, b) => (b == null ? a : Math.min(a ?? b, b)),
+          null,
+        ),
+      });
+    });
+  }
+  return result;
 }

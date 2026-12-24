@@ -125,6 +125,9 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = commands::monitoring::askpass::helper() {
+        return code;
+    }
     bt_engine::startup::launched();
     let Cli { format, command } = Cli::parse();
     match command {

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import GeneratorStats from "./GeneratorStats.svelte";
   import { onMount, untrack } from "svelte";
   import { formatDuration } from "./load-model";
   import EditRun from "./EditRun.svelte";
@@ -302,7 +301,6 @@
     <RunComparison {api} {plan} runs={comparison} onSwap={swapTests} onBack={showAllRuns} />
   {:else if selected}
     {#if !data && (!selected.totals || loadError)}<header>{@render heading(selected)}<ResultStatus precision={selected.metricsPrecision} scriptErrors={selected.scriptErrors} error={selected.error} status={selected.status} rules={selected.thresholds} name={selected.name}/>{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{@render allRuns()}</header>{/if}
-    {#if selected.generators?.length}<GeneratorStats items={selected.generators}/>{/if}
     {#if selected.recovered && data}<p role="status">Showing partial results recovered from saved measurements.</p>{/if}
     {#if selected.error}<p class="bad">Run ended with error — {selected.error}</p>{/if}
     {#if loadError}<p class="bad">{loadError} <button onclick={()=>retry++}>Retry</button></p>{/if}

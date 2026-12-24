@@ -1,512 +1,823 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
+  import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  type Target = {
-    id: string;
-    source: string;
-    address: string;
-    via: string;
-    credential: string;
-    intervalSeconds: number;
-    preset: string;
-    include: string[];
-    exclude: string[];
-  };
-  type Config = { configurations: Record<string, Target[]>; tests: Record<string, string[]> };
-  let { path, test }: { path: string; test: string } = $props();
+  import type { GeneratorSession } from "./generators.svelte";
+  import {
+    settings,
+    machines,
+    machine,
+    editMachine,
+    selectMachine,
+    enabled,
+    picked,
+    toggle,
+    selectDevices,
+    type Machine,
+    type Config,
+    type Discovery,
+  } from "./monitoring-setup";
+  let {
+    path,
+    test,
+    session,
+    saving = $bindable(false),
+  }: { path: string; test: string; session: GeneratorSession; saving?: boolean } = $props();
+  let config = $state<Config>(settings("")),
+    original = "",
+    loaded = $state(false);
+  let manager: HTMLDialogElement;
   let dialog: HTMLDialogElement;
-  let config = $state<Config>({ configurations: {}, tests: {} });
-  let original = $state(""),
-    group = $state(""),
-    name = $state(""),
-    index = $state(0),
+  let step = $state(0),
+    editing = $state<Machine>(),
+    t = $state(machine()),
+    busy = $state(false),
     error = $state(""),
-    status = $state(""),
-    busy = $state(false);
-  let useLocalIdentity = $state(false);
-  let token = $state(""),
+    message = $state("");
+  let found = $state<Discovery>({}),
+    filter = $state(""),
     user = $state(""),
+    password = $state(""),
     key = $state(""),
-    knownHosts = $state(""),
-    agentUrl = $state(""),
+    hosts = $state(""),
+    token = $state(""),
+    authMode = $state("local");
+  let other = $state(false),
+    reuseCollector = $state(false);
+  let agentUrl = $state(""),
     agentToken = $state(""),
-    caPem = $state("");
-  let discovered = $state<Record<string, number>>({});
-  const active = $derived(config.tests[test] ?? []);
-  const targets = $derived(config.configurations[group] ?? []);
-  const target = $derived(targets[index]);
-  function reset() {
-    useLocalIdentity = false;
-    token = user = key = knownHosts = agentToken = agentUrl = caPem = status = error = "";
-    discovered = {};
+    ca = $state(""),
+    manual = $state(false),
+    remove = $state(false);
+  const list = $derived(machines(config));
+  const count = $derived(list.filter((m) => enabled(config, test, m)).length);
+  const remote = $derived(!!t.via && t.via !== "controller");
+  const generators = $derived(
+    [
+      ...new Set([
+        ...Object.keys(session.peers),
+        ...Object.keys(session.known),
+        ...Object.keys(session.options.targets),
+        ...(remote && !other ? [t.via] : []),
+      ]),
+    ]
+      .filter((id) => id !== "controller")
+      .sort(),
+  );
+  const connection = $derived((session.peers[t.via] ?? session.known[t.via])?.connection);
+  const endpoint = $derived(
+    session.settings.outgoing.find(
+      (e) => e.label === connection && e.url.startsWith("wss://") && !e.insecure && !e.proxy,
+    ),
+  );
+  const names: Record<string, string> = {
+    linux_cpu: "CPU",
+    linux_memory: "Memory",
+    linux_network: "Network interfaces",
+    linux_disk: "Disk devices",
+  };
+  const metrics = $derived(Object.keys(found).sort());
+  const chosen = $derived(metrics.filter((m) => picked(t, m)));
+  const search = $derived(filter.trim().toLowerCase());
+  function devices(m: string) {
+    const info = found[m];
+    return typeof info === "number" ? undefined : info?.devices;
   }
-  function select(g: string, i = 0) {
-    group = g;
-    index = i;
-    reset();
+  function matches(m: string) {
+    return (m + " " + (names[m] ?? "")).toLowerCase().includes(search);
   }
-  function add() {
-    targets.push({
-      id: "",
-      source: "prometheus",
-      address: "",
-      via: "",
-      credential: "",
-      intervalSeconds: 5,
-      preset: "default",
-      include: [],
-      exclude: [],
-    });
-    select(group, targets.length - 1);
+  function selected(m: string, id: string) {
+    return picked(t, m) && (t.devices[m]?.includes(id) ?? true);
   }
-  function create() {
-    const g = name.trim();
-    if (!g || g in config.configurations) {
-      error = "Choose a new configuration name.";
-      return;
-    }
-    config.configurations[g] = [];
-    config.tests[test] = [...active, g];
-    select(g);
-    name = "";
-    add();
+  function updateDevice(m: string, id: string, on: boolean) {
+    const set = new Set(picked(t, m) ? (t.devices[m] ?? devices(m)) : []);
+    if (on) set.add(id);
+    else set.delete(id);
+    selectDevices(t, m, [...set]);
   }
-  async function open() {
-    reset();
-    dialog.showModal();
-    busy = true;
+  onMount(() => {
+    void read();
+  });
+  async function read() {
     try {
       original = await invoke<string>("monitoring_settings", { path });
-      const raw: Config = JSON.parse(original || '{"configurations":{},"tests":{}}');
-      for (const list of Object.values(raw.configurations))
-        for (const t of list) {
-          t.intervalSeconds ??= 5;
-          t.preset ??= "default";
-          t.via ??= "";
-          t.credential ??= "";
-          t.include ??= [];
-          t.exclude ??= [];
-        }
-      config = raw;
-      select(active[0] ?? Object.keys(config.configurations)[0] ?? "");
+      config = settings(original);
+      loaded = true;
+      error = "";
     } catch (e) {
       error = String(e);
-    } finally {
-      busy = false;
     }
   }
-  async function save() {
+  async function write(next: Config) {
     error = "";
-    for (const list of Object.values(config.configurations)) {
-      for (const t of list)
-        if (
-          !t.id.trim() ||
-          !t.address.trim() ||
-          !Number.isInteger(t.intervalSeconds) ||
-          t.intervalSeconds < 1 ||
-          t.intervalSeconds > 3600 ||
-          t.credential.startsWith("agent:")
-        ) {
-          error =
-            "Give each target a name, destination and interval between 1 and 3600 seconds. The agent: prefix is reserved.";
-          return;
+    saving = true;
+    try {
+      const text = JSON.stringify(next, null, 2) + "\n";
+      await invoke("monitoring_settings", { path, expected: original || null, text });
+      original = text;
+      config = next;
+      return true;
+    } catch (e) {
+      error = String(e);
+      return false;
+    } finally {
+      saving = false;
+    }
+  }
+  async function choose(m: Machine, on: boolean) {
+    const next = settings(original);
+    selectMachine(next, test, m, on);
+    await write(next);
+  }
+  function clearSecrets() {
+    user = password = key = hosts = token = agentUrl = agentToken = ca = "";
+    manual = false;
+  }
+  function open(m?: Machine) {
+    clearSecrets();
+    other = false;
+    reuseCollector = !!m;
+    editing = m;
+    t = m ? structuredClone($state.snapshot(m.target)) : machine();
+    authMode = t.credential ? "stored" : remote ? "key" : "local";
+    step = 1;
+    error = message = filter = "";
+    found = {};
+    remove = false;
+    dialog.showModal();
+  }
+  function changeCollector() {
+    clearSecrets();
+    reuseCollector = false;
+    authMode = remote || other ? "key" : "local";
+    found = {};
+    message = error = "";
+  }
+  async function store(name: string, value: unknown) {
+    await invoke("monitoring_setup", { path, action: "credential", input: { name, value } });
+  }
+  async function forget() {
+    busy = true;
+    error = "";
+    try {
+      await store(t.credential, null);
+      authMode = remote || other ? "key" : "local";
+      message = "Credential removed.";
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+  async function discover() {
+    error = message = "";
+    busy = true;
+    try {
+      t.address = t.address.trim();
+      t.credential = t.credential.trim();
+      if (
+        !t.address ||
+        !Number.isInteger(t.intervalSeconds) ||
+        t.intervalSeconds < 1 ||
+        t.intervalSeconds > 3600
+      )
+        throw Error("Enter a destination and an interval between 1 and 3600 seconds.");
+      if (t.credential.startsWith("agent:")) throw Error("The agent: prefix is reserved.");
+      if (other && (!remote || !t.via.trim() || t.via === "local"))
+        throw Error("Enter the monitoring agent ID.");
+      const ssh = t.source === "ssh";
+      if (ssh) {
+        if (!t.credential) throw Error("Enter an SSH credential name.");
+        if (authMode !== "stored") {
+          user = user.trim();
+          if (!user) throw Error("Enter the SSH username you use to sign in to this server.");
+          if (!/^[a-zA-Z0-9._-]+$/.test(user)) throw Error("Enter just the SSH username, without the host.");
+          if (authMode === "local" && (remote || other))
+            throw Error("Local keys require controller collection.");
+          if (authMode === "password" && !password) throw Error("Enter the SSH password.");
+          if (authMode === "password" && remote && !hosts.trim())
+            throw Error("Paste the verified known_hosts entry for the remote collector.");
+          if (authMode === "key") {
+            if (!/^-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(key.trim()))
+              throw Error("Paste the complete unencrypted private key, including the BEGIN and END lines.");
+            if (!hosts.trim()) throw Error("Paste the verified known_hosts entry for this host.");
+          }
         }
-    }
-    busy = true;
-    try {
-      await invoke("monitoring_settings", {
-        path,
-        expected: original || null,
-        text: JSON.stringify(config, null, 2) + "\n",
-      });
-      dialog.close();
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
-    }
-  }
-  async function setup(action: string, input: unknown) {
-    error = status = "";
-    busy = true;
-    try {
-      const result = await invoke<Record<string, number>>("monitoring_setup", { path, action, input });
-      if (action === "discover") {
-        discovered = result;
-        status = "Available metrics or groups · " + Object.keys(result).length;
-      } else {
-        reset();
-        status = "Credential updated in the system store.";
       }
+      if (remote) {
+        if (manual) {
+          if (!agentUrl.startsWith("wss://") || !agentToken)
+            throw Error("Enter a verified WSS URL and collector token.");
+          await store("agent:" + t.via, { url: agentUrl, token: agentToken, caPem: ca || undefined });
+        } else if (endpoint && !other && !reuseCollector) {
+          const auth = endpoint.shared ? session.settings.shared : endpoint.token;
+          if (!auth) throw Error("The selected generator needs an access token.");
+          await store("agent:" + t.via, { url: endpoint.url, token: auth });
+        }
+      }
+      if (ssh ? authMode !== "stored" : !!token) {
+        const name = t.credential.replace(/^controller-ssh:/, "");
+        if (!name || name.startsWith("agent:")) throw Error("Choose another credential name.");
+        const identity = ssh && authMode === "local";
+        const reference = identity ? "controller-ssh:" + name : name;
+        const auth = !ssh
+          ? { token }
+          : identity
+            ? { user, useLocalIdentity: true }
+            : authMode === "password"
+              ? { user, password, knownHosts: hosts.trim() || undefined }
+              : { user, key: key.trim().replace(/\r\n/g, "\n") + "\n", knownHosts: hosts.trim() };
+        await store(reference, { address: t.address, via: t.via, ...auth });
+        t.credential = reference;
+        if (ssh) authMode = "stored";
+      }
+      clearSecrets();
+      reuseCollector = true;
+      found = await invoke<Discovery>("monitoring_setup", { path, action: "discover", input: t });
+      filter = "";
+      step = 3;
     } catch (e) {
       error = String(e);
     } finally {
       busy = false;
     }
   }
-  function toggle(metric: string, checked: boolean) {
-    const change = (list: string[], add: boolean) => [
-      ...list.filter((m) => m !== metric),
-      ...(add ? [metric] : []),
-    ];
-    target.include = change(target.include, checked);
-    target.exclude = change(target.exclude, !checked);
+  async function save(deleting = false) {
+    const next = settings(original);
+    editMachine(next, test, editing, deleting ? undefined : $state.snapshot(t));
+    if (await write(next)) dialog.close();
   }
-  const defaults = [
-    "node_cpu_seconds_total",
-    "node_memory_MemTotal_bytes",
-    "node_memory_MemAvailable_bytes",
-    "node_network_receive_bytes_total",
-    "node_network_transmit_bytes_total",
-    "node_disk_read_bytes_total",
-    "node_disk_written_bytes_total",
-    "process_cpu_usage",
-    "system_cpu_usage",
-    "jvm_memory_used_bytes",
-    "jvm_memory_max_bytes",
-    "process_resident_memory_bytes",
-    "process_cpu_seconds_total",
-    "http_server_requests_seconds_count",
-    "http_server_requests_seconds_sum",
-    "jvm_gc_pause_seconds_sum",
-    "jvm_gc_pause_seconds_count",
-  ];
-  function picked(m: string) {
-    return (
-      !target.exclude.includes(m) &&
-      (target.include.includes(m) ||
-        target.preset === "all" ||
-        (target.preset !== "custom" && (m.startsWith("linux_") || defaults.includes(m))))
-    );
+  function next() {
+    t.id = t.id.trim();
+    error = message = "";
+    if (
+      !t.id ||
+      new TextEncoder().encode(t.id).length > 128 ||
+      list.some((m) => m.target.id === t.id && (m.group !== editing?.group || m.index !== editing.index))
+    ) {
+      error = "Choose a unique machine name of up to 128 bytes.";
+      return;
+    }
+    if (t.source === "ssh" && !t.credential) t.credential = t.id + "-ssh";
+    step = 2;
   }
 </script>
 
-<button type="button" disabled={!test} onclick={open}>Configure monitoring…</button>
+<div class="setup">
+  <button type="button" aria-haspopup="dialog" disabled={!test || saving} onclick={() => manager.showModal()}>
+    Set up monitoring
+  </button>
+  <span class="dim" aria-live="polite">
+    {loaded
+      ? count + (count === 1 ? " server selected" : " servers selected")
+      : error
+        ? "Unavailable"
+        : "Loading…"}
+  </span>
+</div>
+<dialog
+  bind:this={manager}
+  aria-label="System monitoring"
+  oncancel={(e) => {
+    if (saving) e.preventDefault();
+  }}
+>
+  <header>
+    <h2>System monitoring</h2>
+    <button type="button" disabled={!loaded || saving} onclick={() => open()}>Add machine</button>
+  </header>
+  <div class="scroll">
+    {#if loaded && !list.length}<span class="dim">Add a machine to monitor during {test}.</span>{/if}
+    {#each list as m}
+      <div class="machine">
+        <label class="check"
+          ><input
+            type="checkbox"
+            disabled={saving || !test}
+            checked={!!enabled(config, test, m)}
+            onchange={(e) => choose(m, e.currentTarget.checked)}
+          />
+          <b>{m.target.id}</b></label
+        >
+        <small class="dim"
+          >{m.target.source === "ssh" ? "SSH" : "Prometheus"} · {m.target.address} · {m.target
+            .intervalSeconds}s · {m.target.via || "Controller"}</small
+        >
+        <button type="button" disabled={saving || !test} onclick={() => open(m)}>Edit</button>
+      </div>
+    {/each}
+  </div>
+  {#if error && !step}<div role="alert">
+      {error} <button type="button" onclick={read}>Reload</button>
+    </div>{/if}
+  <footer>
+    <span class="dim">{count} selected for {test}</span>
+    <button type="button" class="primary" disabled={saving} onclick={() => manager.close()}>Done</button>
+  </footer>
+</dialog>
 <dialog
   bind:this={dialog}
-  onclose={reset}
-  aria-label="System monitoring"
+  aria-label="Monitoring machine"
+  oncancel={(e) => {
+    if (busy || saving) e.preventDefault();
+  }}
+  onclose={() => {
+    step = 0;
+    clearSecrets();
+    error = "";
+  }}
   onkeydown={(e) => {
     if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault();
   }}
 >
   <header>
-    <h2>System monitoring</h2>
-    <button type="button" onclick={() => dialog.close()}>Close</button>
+    <h2>{editing ? "Edit machine" : "Add machine"}</h2>
+    <button type="button" disabled={busy || saving} onclick={() => dialog.close()}>Cancel</button>
   </header>
-  <p>
-    Select configurations for <strong>{test}</strong>. Editing a configuration affects every test that uses
-    it.
-  </p>
-  <fieldset disabled={busy}>
-    <div class="columns">
-      <aside>
-        {#each Object.keys(config.configurations) as g}
+  <ol>
+    {#each ["Name & type", "Connect", "Select metrics"] as title, i}<li
+        class:active={step === i + 1}
+        aria-current={step === i + 1 ? "step" : undefined}
+      >
+        <b>{i + 1}</b>
+        {title}
+      </li>{/each}
+  </ol>
+  {#key step}<div class="scroll">
+      <fieldset disabled={busy || saving}>
+        {#if step === 1}
+          <label>Machine name<input bind:value={t.id} placeholder="web-server" /></label>
           <div class="pair">
-            <input
-              type="checkbox"
-              aria-label={"Use " + g}
-              checked={active.includes(g)}
-              onchange={(e) =>
-                (config.tests[test] = e.currentTarget.checked
-                  ? [...active, g]
-                  : active.filter((n) => n !== g))}
-            /><button type="button" aria-pressed={g === group} onclick={() => select(g)}>{g}</button>
-          </div>
-        {/each}
-        <label>New configuration<input bind:value={name} placeholder="Acceptance" /></label>
-        <button type="button" onclick={create}>Create configuration</button>
-      </aside>
-      <section>
-        {#if group}
-          <div class="pair">
-            <select
-              aria-label="Target"
-              value={index}
-              onchange={(e) => select(group, Number(e.currentTarget.value))}
-              >{#each targets as t, i}<option value={i}>{t.id || "New target"}</option>{/each}</select
-            >
-            <button type="button" onclick={add}>Add target</button>
-            {#if target}<button
+            {#each ["ssh", "prometheus"] as source}
+              <button
                 type="button"
+                class="source"
+                aria-pressed={t.source === source}
                 onclick={() => {
-                  targets.splice(index, 1);
-                  select(group);
-                }}>Remove</button
-              >{/if}
+                  if (t.source !== source) {
+                    other = false;
+                    t = { ...machine(), id: t.id, source };
+                    changeCollector();
+                  }
+                }}
+              >
+                <strong>{source === "ssh" ? "Linux over SSH" : "Prometheus"}</strong>
+                <small
+                  >{source === "ssh"
+                    ? "CPU, memory, disks and network interfaces"
+                    : "Metrics from an exporter or application endpoint"}</small
+                >
+              </button>{/each}
           </div>
-          {#if target}
-            <div class="pair">
-              <label>Logical name<input bind:value={target.id} placeholder="checkout-api" /></label>
-              <label
-                >Source<select
-                  bind:value={target.source}
-                  onchange={() => {
-                    reset();
-                    target.credential = "";
-                    target.include = [];
-                    target.exclude = [];
-                  }}
-                  ><option value="prometheus">Prometheus</option><option value="ssh">Linux over SSH</option></select
-                ></label
-              >
-            </div>
-            <label
-              >{target.source !== "prometheus" ? "Host" : "Metrics URL"}<input
-                bind:value={target.address}
-                placeholder={target.source !== "prometheus"
-                  ? "db.example.net"
-                  : "https://app.example/actuator/prometheus"}
-                oninput={reset}
-              /></label
-            >
-            <div class="pair">
-              <label
-                >Collect via<input placeholder="controller" bind:value={target.via} oninput={reset} /></label
-              >
-              <label
-                >Poll interval (s)<input
-                  type="number"
-                  min="1"
-                  max="3600"
-                  bind:value={target.intervalSeconds}
-                /></label
-              >
-            </div>
-            {#if target.via && target.via !== "controller"}
-              <details>
-                <summary>Connection to {target.via}</summary>
-                <label
-                  >Verified collector URL<input
-                    bind:value={agentUrl}
-                    placeholder="wss://agent.example:7358"
-                  /></label
+          {#if editing}
+            <p class="dim">Changes apply to every test using this machine.</p>
+            {#if remove}<div class="machine">
+                Remove from all tests?<button type="button" onclick={() => save(true)}>Confirm removal</button
                 >
-                <label
-                  >Private CA certificate (optional PEM)<textarea bind:value={caPem} spellcheck={false}
-                  ></textarea></label
-                >
-                <label
-                  >Collector token<input type="password" autocomplete="off" bind:value={agentToken} /></label
-                >
-                <button
-                  type="button"
-                  disabled={!agentUrl.startsWith("wss://") || !agentToken}
-                  onclick={() =>
-                    setup("credential", {
-                      name: "agent:" + target.via,
-                      value: { url: agentUrl, token: agentToken, caPem: caPem || undefined },
-                    })}>Store connection</button
-                >
-              </details>
-            {/if}
-            <label
-              >Credential reference<input
-                placeholder={target.source === "ssh" ? "linux-read" : "Optional"}
-                bind:value={target.credential}
-                oninput={reset}
-              /></label
-            >
-            {#if target.credential && !target.credential.startsWith("agent:")}
-              <details>
-                <summary>Manage {target.credential}</summary>
-                <p>
-                  Stored separately for this project, destination and collector. Changes here apply
-                  immediately.
-                </p>
-                {#if target.source !== "prometheus"}
-                  <label>SSH user<input bind:value={user} /></label>
-                  {#if !target.via || target.via === "controller"}<label class="local"
-                      ><input type="checkbox" bind:checked={useLocalIdentity} />Use controller SSH identity
-                      and known hosts</label
-                    >{/if}
-                  {#if !useLocalIdentity}<label
-                      >Unencrypted private key<textarea bind:value={key} autocomplete="off" spellcheck={false}
-                      ></textarea></label
-                    >
-                    <label
-                      >Verified known_hosts entry<textarea bind:value={knownHosts} spellcheck={false}
-                      ></textarea></label
-                    >{/if}
-                {:else}<label
-                    >Bearer token<input type="password" autocomplete="off" bind:value={token} /></label
-                  >{/if}
-                <div class="pair">
-                  <button
-                    type="button"
-                    disabled={!target.address ||
-                      (target.source !== "prometheus"
-                        ? !user || (!useLocalIdentity && (!key || !knownHosts))
-                        : !token)}
-                    onclick={() =>
-                      setup("credential", {
-                        name: target.credential,
-                        value: {
-                          address: target.address,
-                          via: target.via,
-                          ...(target.source !== "prometheus"
-                            ? useLocalIdentity
-                              ? { user, useLocalIdentity }
-                              : { key, user, knownHosts }
-                            : { token }),
-                        },
-                      })}>Store credential</button
-                  >
-                  <button
-                    type="button"
-                    onclick={() => setup("credential", { name: target.credential, value: null })}
-                    >Delete credential</button
-                  >
-                </div>
-              </details>
-            {/if}
-            <div class="pair">
-              <label
-                >Selection<select bind:value={target.preset}
-                  ><option value="default">Common metrics</option><option value="custom">Selected only</option
-                  ><option value="all">All available</option></select
-                ></label
-              >
-              <button type="button" disabled={!target.address} onclick={() => setup("discover", target)}
-                >Discover metrics</button
-              >
-            </div>
-            {#if Object.keys(discovered).length}
-              <div class="metrics">
-                {#each Object.entries(discovered) as [metric, n]}
-                  <label
-                    ><input
-                      type="checkbox"
-                      checked={picked(metric)}
-                      onchange={(e) => toggle(metric, e.currentTarget.checked)}
-                    />{metric} ({n})</label
-                  >
-                {/each}
               </div>
-            {:else if target.include.length || target.exclude.length}<small
-                >{target.include.length} included · {target.exclude.length} excluded</small
+            {:else}<button type="button" onclick={() => (remove = true)}>Remove machine…</button>{/if}
+          {/if}
+        {:else if step === 2}
+          <label
+            >{t.source === "ssh" ? "Host" : "Metrics URL"}<input
+              bind:value={t.address}
+              placeholder={t.source === "ssh"
+                ? "server.example.com:22"
+                : "https://app.example/actuator/prometheus"}
+            /></label
+          >
+          <div class="pair">
+            <label
+              >Collect via<Dropdown
+                aria-label="Collect via"
+                value={other ? "@manual" : t.via}
+                options={[
+                  { value: t.via === "controller" ? "controller" : "", label: "Controller (local)" },
+                  ...generators.map((id) => ({
+                    value: id,
+                    label: id + " · " + (session.peers[id] ? "Online" : "Offline"),
+                  })),
+                  { value: "@manual", label: "Other monitoring agent…" },
+                ]}
+                onchange={(value) => {
+                  other = value === "@manual";
+                  t.via = other ? "" : value;
+                  changeCollector();
+                  manual = other;
+                }}
+              /></label
+            >
+            <label
+              >Poll interval (seconds)<input
+                type="number"
+                min="1"
+                max="3600"
+                bind:value={t.intervalSeconds}
+              /></label
+            >
+          </div>
+          {#if other}<label>Agent ID<input bind:value={t.via} /></label>{/if}
+          {#if remote || other}
+            <small class="dim">Load generators require --monitoring and a verified TLS listener.</small>
+            <label class="check"
+              ><input type="checkbox" bind:checked={manual} />Override collector connection</label
+            >
+            {#if manual}
+              <label>Collector URL<input placeholder="wss://generator.example" bind:value={agentUrl} /></label
+              >
+              <label>Collector token<input type="password" bind:value={agentToken} /></label>
+              <label>Private CA certificate (optional)<textarea bind:value={ca}></textarea></label>
+            {:else}<small class="dim"
+                >{endpoint && !other && !reuseCollector
+                  ? "Use verified WSS connection " + endpoint.label
+                  : "Uses a stored collector connection. For incoming or unverified generators, provide a verified WSS endpoint."}</small
               >{/if}
           {/if}
-        {:else}<p>Create a configuration to add your first monitoring target.</p>{/if}
-      </section>
-    </div>
-  </fieldset>
-  {#if error}<p class="bad" role="alert">{error}</p>{/if}
+          {#if t.source === "ssh"}
+            <label class="check"
+              ><input
+                type="checkbox"
+                checked={authMode === "stored"}
+                onchange={(e) => {
+                  authMode = e.currentTarget.checked ? "stored" : remote || other ? "key" : "local";
+                  key = password = hosts = error = message = "";
+                  if (authMode === "stored" && editing) t.credential = editing.target.credential;
+                  else if (authMode !== "stored") t.credential = t.credential.replace(/^controller-ssh:/, "");
+                }}
+              />Use saved SSH credential</label
+            >
+            {#if authMode === "stored"}
+              <label
+                >Credential name<input bind:value={t.credential} placeholder="Saved credential name" /></label
+              >
+              <small class="dim"
+                >{t.credential.startsWith("controller-ssh:")
+                  ? "Uses the saved username and the controller’s default SSH keys."
+                  : "Reuses an existing credential for this project, host and collector."} Clear the checkbox to
+                change the login.</small
+              >
+            {:else}
+              <div class="pair">
+                <label
+                  >SSH authentication
+                  <Dropdown
+                    aria-label="SSH authentication"
+                    value={authMode}
+                    options={[
+                      { value: "password", label: "Username and password" },
+                      { value: "key", label: "Explicit private key" },
+                      ...(!remote && !other
+                        ? [{ value: "local", label: "Machine defaults (SSH keys)" }]
+                        : []),
+                    ]}
+                    onchange={(value) => {
+                      authMode = value;
+                      key = password = hosts = error = message = "";
+                    }}
+                  />
+                </label>
+                <label
+                  >SSH user<input
+                    bind:value={user}
+                    required
+                    placeholder="Username on the server"
+                    autocapitalize="off"
+                    spellcheck="false"
+                  /></label
+                >
+              </div>
+              {#if authMode === "local"}
+                <small class="dim"
+                  >Uses the controller’s default OpenSSH keys or SSH agent and known_hosts. The server must
+                  trust your public key. SSH config files are ignored.</small
+                >
+              {:else}
+                {#if authMode === "password"}
+                  <label
+                    >SSH password<input
+                      type="password"
+                      bind:value={password}
+                      autocomplete="off"
+                      required
+                    /></label
+                  >
+                {:else}
+                  <label
+                    >Unencrypted SSH private key<textarea
+                      rows="4"
+                      spellcheck="false"
+                      autocomplete="off"
+                      bind:value={key}
+                      placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                    ></textarea></label
+                  >
+                {/if}
+                {#if authMode === "key" || remote || other}
+                  <label
+                    >Verified server entry from known_hosts<textarea
+                      rows="2"
+                      spellcheck="false"
+                      autocomplete="off"
+                      bind:value={hosts}
+                      placeholder="hostname ssh-ed25519 …"
+                    ></textarea></label
+                  >
+                {:else}
+                  <small class="dim">The controller must already trust the server in known_hosts.</small>
+                {/if}
+                <small class="dim"
+                  >The system credential store keeps the {authMode === "key" ? "key" : "password"} outside the project.{remote ||
+                  other
+                    ? " The selected collector receives this credential over TLS."
+                    : ""}</small
+                >
+              {/if}
+              <label>Save as<input bind:value={t.credential} placeholder="Credential name" /></label>
+              <small class="dim"
+                >Discovery immediately saves or replaces this {authMode === "local"
+                  ? "approval without copying your keys"
+                  : "credential"}, even if you cancel later.</small
+              >
+            {/if}
+          {:else}
+            <label
+              >Credential name (optional)<input
+                bind:value={t.credential}
+                placeholder="Stored credential"
+              /></label
+            >
+            {#if t.credential}<label
+                >Bearer token<input
+                  type="password"
+                  bind:value={token}
+                  placeholder="Leave blank to reuse"
+                /></label
+              >
+              <small class="dim">Discovery saves new tokens in the system credential store immediately.</small
+              >
+            {/if}
+          {/if}
+          {#if editing && (t.source !== "ssh" || authMode === "stored") && t.credential && !t.credential.startsWith("agent:")}
+            <details>
+              <summary>Remove stored credential</summary>
+              <p>All machines using {t.credential} will lose access.</p>
+              <button type="button" onclick={forget}>Delete credential</button>
+            </details>
+          {/if}
+        {:else if step === 3}
+          <div class="tools">
+            <strong>{t.id}</strong><small class="dim">{chosen.length} of {metrics.length} groups</small>
+            <button type="button" onclick={discover}>Rediscover</button>
+          </div>
+          <div class="tools metric-filters">
+            <input
+              aria-label="Filter metrics and devices"
+              placeholder="Find a metric or device"
+              bind:value={filter}
+            />
+            <Dropdown
+              aria-label="Metric preset"
+              value={t.preset}
+              options={[
+                { value: "default", label: "Default preset" },
+                { value: "all", label: "All metrics" },
+                { value: "custom", label: "Selected only" },
+              ]}
+              onchange={(value) => {
+                t.preset = value;
+                t.include = [];
+                t.exclude = [];
+                t.devices = {};
+              }}
+            /><button
+              type="button"
+              onclick={() => {
+                t.preset = "custom";
+                t.include = [];
+                t.exclude = [];
+                t.devices = {};
+              }}>Clear all</button
+            >
+          </div>
+          {#each metrics as m}
+            {@const ids = devices(m)}
+            {@const visible = ids?.filter((id) => matches(m) || id.toLowerCase().includes(search))}
+            {#if matches(m) || visible?.length}
+              <div class="group">
+                <div class="tools">
+                  <label class="check"
+                    ><input
+                      type="checkbox"
+                      checked={picked(t, m)}
+                      onchange={(e) => toggle(t, m, e.currentTarget.checked)}
+                    /><b>{names[m] ?? m}</b></label
+                  >
+                  {#if ids}
+                    <small>{ids.filter((id) => selected(m, id)).length} / {ids.length}</small>
+                    <button type="button" onclick={() => selectDevices(t, m, undefined)}>All</button>
+                    <button type="button" onclick={() => selectDevices(t, m, [])}>None</button>
+                  {:else}<small class="dim">{found[m]} series</small>{/if}
+                </div>
+                {#if visible}<div class="devices">
+                    {#each visible as id}<label class="check"
+                        ><input
+                          type="checkbox"
+                          checked={selected(m, id)}
+                          onchange={(e) => updateDevice(m, id, e.currentTarget.checked)}
+                        />{id}</label
+                      >{/each}
+                  </div>{/if}
+              </div>
+            {/if}
+          {/each}
+        {/if}
+      </fieldset>
+    </div>{/key}
+  {#if error}<div role="alert">{error}</div>{/if}
   <footer>
-    <span role="status">{busy ? "Working…" : status}</span><button
+    {#if step > 1}<button
+        type="button"
+        disabled={busy || saving}
+        onclick={() => {
+          step--;
+          error = message = "";
+        }}>Back</button
+      >{/if}
+    <small role="status">{busy ? "Connecting…" : message}</small>
+    <button
       type="button"
       class="primary"
-      disabled={busy}
-      onclick={save}>Save monitoring</button
+      disabled={busy || saving || (step === 3 && !chosen.length)}
+      onclick={() => {
+        if (step === 1) next();
+        else if (step === 2) void discover();
+        else void save();
+      }}>{step === 1 ? "Continue" : step === 2 ? "Discover metrics" : "Save machine"}</button
     >
   </footer>
 </dialog>
 
 <style>
-  .local {
-    display: flex;
-    align-items: center;
-  }
-  dialog {
-    width: min(780px, 90vw);
-    max-height: 86vh;
-    overflow: auto;
+  dialog,
+  .group {
     background: var(--panel);
-    color: var(--text);
     border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 20px;
+    border-radius: 9px;
+    color: var(--text);
+    padding: 14px;
   }
-  dialog::backdrop {
-    background: #0006;
-  }
-  header,
-  footer,
-  .pair {
+  .setup {
     display: flex;
     align-items: center;
     gap: 10px;
-    justify-content: space-between;
+    margin: 14px 0;
   }
-  footer {
-    margin-top: 16px;
+  header,
+  .machine,
+  footer,
+  .check,
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
   }
-  h2 {
-    font-size: 17px;
-    margin: 0;
+  header button,
+  .machine button,
+  footer .primary,
+  .tools small {
+    margin-left: auto;
   }
-  fieldset {
-    border: 0;
-    padding: 0;
-    min-width: 0;
+  .machine + .machine {
+    border-top: 1px solid var(--line);
+    margin-top: 10px;
+    padding-top: 10px;
   }
-  .columns {
-    display: grid;
-    grid-template-columns: minmax(150px, 1fr) minmax(0, 2.4fr);
-    gap: 20px;
-  }
-  aside {
-    border-right: 1px solid var(--line);
-    padding-right: 14px;
-  }
-  aside button,
-  select,
-  label {
-    min-width: 0;
-    flex: 1;
-  }
-  aside button {
+  .machine {
     overflow-wrap: anywhere;
   }
-  button[aria-pressed="true"] {
-    border-color: #408fdd;
-    background: #408fdd22;
+  dialog {
+    width: min(680px, 90vw);
+    max-height: 86vh;
+    padding: 22px;
+    box-sizing: border-box;
   }
-  label {
+  dialog[open] {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  dialog::backdrop {
+    background: #0008;
+  }
+  h2 {
+    font-size: 18px;
+    margin: 0;
+  }
+  ol,
+  .pair {
     display: grid;
-    gap: 4px;
-    margin: 9px 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+  }
+  ol {
+    grid-template-columns: repeat(3, 1fr);
+    list-style: none;
+  }
+  li {
+    padding: 10px 0;
+    border-bottom: 2px solid var(--line);
+    opacity: 0.65;
+  }
+  li.active {
+    border-color: var(--accent, #579df4);
+    opacity: 1;
+  }
+  li b {
+    margin-right: 6px;
+  }
+  .scroll {
+    overflow: auto;
+    min-height: 0;
+  }
+  fieldset {
+    min-width: 0;
+    min-height: 0;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  label:not(.check),
+  .source {
+    display: grid;
+    gap: 7px;
+  }
+  .check {
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .source {
+    padding: 16px;
+    text-align: left;
+    line-height: 1.5;
+    white-space: normal;
+  }
+  .source[aria-pressed="true"] {
+    border-color: #549df5;
+    background: #549df518;
   }
   input:not([type="checkbox"]),
-  textarea,
-  select {
+  textarea {
+    width: 100%;
     min-width: 0;
+    box-sizing: border-box;
+    padding: 8px;
     background: var(--bg);
     color: inherit;
     border: 1px solid var(--line);
     border-radius: 5px;
     font: inherit;
-    padding: 6px;
   }
-  details {
-    margin: 8px 0;
-  }
-  summary {
-    cursor: pointer;
-  }
-  .metrics {
+  .devices {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+    max-height: 180px;
     overflow: auto;
-    max-height: 200px;
   }
-  .metrics label {
-    display: flex;
-    align-items: center;
+  .group {
+    padding: 12px;
+  }
+  .metric-filters {
+    flex-wrap: wrap;
+  }
+  .metric-filters input {
+    flex: 1 1 220px;
+  }
+  .metric-filters :global(.dropdown) {
+    width: auto;
+    flex: 0 0 auto;
+  }
+  .tools button {
+    white-space: nowrap;
+  }
+  label :global(.dropdown) {
+    width: 100%;
+    min-width: 0;
+    padding: 8px;
+  }
+  footer {
+    border-top: 1px solid var(--line);
+    padding-top: 14px;
+  }
+  [role="alert"] {
+    color: #e76c70;
     overflow-wrap: anywhere;
-  }
-  .pair {
-    margin: 5px 0;
-  }
-  p {
-    line-height: 1.5;
-  }
-  @media (max-width: 650px) {
-    .columns {
-      display: block;
-    }
-    aside {
-      border: 0;
-    }
-    .pair {
-      flex-wrap: wrap;
-    }
   }
 </style>

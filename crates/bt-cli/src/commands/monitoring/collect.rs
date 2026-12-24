@@ -57,19 +57,31 @@ fn fetch(t: &Target, c: &Credentials) -> Result<Vec<u8>> {
         .map_err(|_| "Invalid or oversized response")
 }
 
-pub(crate) fn discover(t: &Target, c: &Credentials) -> Result<BTreeMap<String, usize>> {
+pub(crate) fn discover(t: &Target, c: &Credentials) -> Result<Value> {
     let mut names = BTreeMap::new();
+    let mut devices: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if t.source == "prometheus" {
         prometheus(t, &fetch(t, c)?, Some(&mut names))?;
     } else {
         for r in poll(t, c)? {
+            if let Some(id) = r.labels.values().next() {
+                devices
+                    .entry(r.metric.clone())
+                    .or_default()
+                    .push(id.clone());
+            }
             *names.entry(r.metric).or_default() += 1;
         }
     }
     if names.is_empty() {
         return Err("No metrics available");
     }
-    Ok(names)
+    let mut result = json!(names);
+    for (metric, mut ids) in devices {
+        ids.sort();
+        result[metric] = json!({"count":ids.len(),"devices":ids});
+    }
+    Ok(result)
 }
 
 fn prometheus(
@@ -249,7 +261,11 @@ fn ssh(t: &Target, c: &Credentials) -> Result<String> {
             "none",
             "-T",
             "-o",
-            "BatchMode=yes",
+            if c.password.is_some() {
+                "BatchMode=no"
+            } else {
+                "BatchMode=yes"
+            },
             "-o",
             "StrictHostKeyChecking=yes",
             "-o",
@@ -259,34 +275,51 @@ fn ssh(t: &Target, c: &Credentials) -> Result<String> {
             "-o",
             "ClearAllForwardings=yes",
         ]);
-    // Keep the protected files alive only while OpenSSH uses them.
-    let _files = if c.local_identity {
-        None
-    } else {
-        let mut key = tempfile::NamedTempFile::new().map_err(|_| "SSH key unavailable")?;
-        let mut known = tempfile::NamedTempFile::new().map_err(|_| "Host key unavailable")?;
-        key.write_all(c.key.as_deref().ok_or("Missing SSH key")?.as_bytes())
-            .map_err(|_| "SSH key unavailable")?;
-        writeln!(
-            known,
-            "{}",
-            c.known_hosts.as_deref().ok_or("Missing SSH host key")?
-        )
-        .map_err(|_| "Host key unavailable")?;
+    if usize::from(c.local_identity)
+        + usize::from(c.password.is_some())
+        + usize::from(c.key.is_some())
+        != 1
+    {
+        return Err("Select one SSH authentication method");
+    }
+    // Keep protected files alive only while OpenSSH uses them.
+    let mut files = Vec::new();
+    if let Some(password) = &c.password {
+        if password.is_empty() {
+            return Err("Missing SSH password");
+        }
         cmd.args([
             "-o",
-            "IdentitiesOnly=yes",
+            "PreferredAuthentications=password",
+            "-o",
+            "NumberOfPasswordPrompts=1",
+            "-o",
+            "PubkeyAuthentication=no",
             "-o",
             "IdentityAgent=none",
-            "-o",
-            "GlobalKnownHostsFile=none",
-            "-o",
-        ])
-        .arg(format!("UserKnownHostsFile=\"{}\"", known.path().display()))
-        .arg("-i")
-        .arg(key.path());
-        Some((key, known))
-    };
+        ]);
+    } else {
+        cmd.args(["-o", "PreferredAuthentications=publickey"]);
+    }
+    if let Some(data) = &c.key {
+        let mut key = tempfile::NamedTempFile::new().map_err(|_| "SSH key unavailable")?;
+        key.write_all(data.as_bytes())
+            .map_err(|_| "SSH key unavailable")?;
+        cmd.args(["-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i"])
+            .arg(key.path());
+        files.push(key);
+    }
+    if !c.local_identity {
+        if let Some(entry) = c.known_hosts.as_deref().filter(|s| !s.trim().is_empty()) {
+            let mut known = tempfile::NamedTempFile::new().map_err(|_| "Host key unavailable")?;
+            writeln!(known, "{entry}").map_err(|_| "Host key unavailable")?;
+            cmd.args(["-o", "GlobalKnownHostsFile=none", "-o"])
+                .arg(format!("UserKnownHostsFile=\"{}\"", known.path().display()));
+            files.push(known);
+        } else if !t.local() || c.key.is_some() {
+            return Err("Missing SSH host key");
+        }
+    }
     cmd.arg("-l")
         .arg(user)
         .arg(host)
@@ -300,6 +333,9 @@ fn ssh(t: &Target, c: &Credentials) -> Result<String> {
         .map_err(|_| "SSH runtime unavailable")?;
     rt.block_on(async {
         tokio::time::timeout(t.timeout(), async {
+            if let Some(password) = &c.password {
+                askpass::prepare(&mut cmd, password).await?;
+            }
             let mut child = cmd.spawn().map_err(|_| "OpenSSH unavailable")?;
             let mut body = String::new();
             child
@@ -311,7 +347,9 @@ fn ssh(t: &Target, c: &Credentials) -> Result<String> {
                 .await
                 .map_err(|_| "Invalid SSH output")?;
             if body.len() > MAX_BYTES as usize || !child.wait().await.is_ok_and(|s| s.success()) {
-                return Err("SSH collection failed");
+                return Err(if c.password.is_some() {
+                    "SSH password collection failed. Check host trust, username, password and server password authentication."
+                } else { "SSH collection failed" });
             }
             Ok(body)
         })
@@ -328,7 +366,11 @@ fn linux(t: &Target, body: &str) -> Result<Vec<Reading>> {
         .ok_or("Missing Linux boot identity")?;
     let mut out = vec![];
     let mut add = |table: &str, label: &str, id: &str, values: Vec<Value>| -> Result<()> {
-        if !t.selected(table, table) {
+        if !t.selected(table, table)
+            || t.devices
+                .get(table)
+                .is_some_and(|ids| !ids.iter().any(|v| v == id))
+        {
             return Ok(());
         }
         if out.len() >= MAX_STREAMS {
@@ -444,6 +486,16 @@ mod tests {
         );
         assert_eq!(names["x"], MAX_STREAMS + 1);
         assert!(prometheus(&target(), body.as_bytes(), None).is_err());
+    }
+    #[test]
+    fn filter_linux_devices_before_storage() {
+        let mut t = target();
+        t.devices
+            .insert("linux_network".into(), vec!["eth1".into()]);
+        t.devices.insert("linux_disk".into(), vec![]);
+        let rows=linux(&t,"00000000-0000-0000-0000-000000000001\nNET\neth0: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\neth1: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\nDISK\n8 0 sda 1 2 3 4 5 6 7 8 9 10 11\n").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].labels["interface"], "eth1");
     }
     #[test]
     fn proc_values() {

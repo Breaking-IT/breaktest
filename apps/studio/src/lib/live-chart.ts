@@ -295,6 +295,11 @@ export function metricLabel(kind: string, name: string): string {
 /** The key of a chart of page-metric times: this, then the transaction (or page). */
 export const PAGE_TIMES = "page-times:";
 
+/** Resource charts move to Load Generators only while the test is live. */
+export function isGeneratorChart(key: string) {
+  return key === "network" || key === "cpu" || key === "host-cpu" || key === "memory";
+}
+
 type ChartView = { charts: { key: string; series: Series[] }[] };
 
 /** The series of a chart of `view` that shows sample `name` of `kind` over time, in ms: where

@@ -1,6 +1,10 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import type { Snapshot } from "./monitoring";
+  import PerfMonImport from "./PerfMonImport.svelte";
   import Monitoring from "./Monitoring.svelte";
-  let monitoringOpen=$state(false);
+  import GeneratorDelivery from "./GeneratorDelivery.svelte";
+  import type { Generator } from "./generators.svelte";
   import LocalFind from "./LocalFind.svelte";
   import ResultStatus from "./ResultStatus.svelte";
   import { failedOnlyThresholds } from "./thresholds";
@@ -24,7 +28,7 @@
   import { ChartWindows, type WindowsState } from "./chart-windows";
   import RunErrors from "./RunErrors.svelte";
   import { errorsOfTypes, nothingPicked } from "./run-errors";
-  import { browserNote,formatChartMetric,runSeries,needsChartWindow,applyObservedTimings,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,dashboardRequests,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
+  import { isGeneratorChart,browserNote,formatChartMetric,runSeries,needsChartWindow,applyObservedTimings,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,dashboardRequests,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import ScreenshotView from "./ScreenshotView.svelte";
   import ConsoleList from "./ConsoleList.svelte";
@@ -49,7 +53,7 @@
 
   const chartCursor = createChartCursor();
   let {
-    onSamplerRewrite, onAllowBrowserError, onBlockBrowserRequest, onNavigate, onScatter, onZoom, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
+    generators, onSamplerRewrite, onAllowBrowserError, onBlockBrowserRequest, onNavigate, onScatter, onZoom, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
     pending,
     phase,
     mode,
@@ -79,7 +83,7 @@
     trails = {},
     paused = false,
     held = "",
-  }: { savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void;
+  }: { generators?:Record<string,Generator>; savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void;
     /** A load run's charts were zoomed to a time range, or back to the whole run (null): seconds from the run's start, as its saved run counts them. */
     onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./raw-samples").RawSamples>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onSamplerRewrite?: (sample: Sample, pattern: string, replacement: string) => void; onAllowBrowserError?:(sample:Sample | BrowserConsoleEvent, match:"url"|"status"|"domain"|"path")=>void; onBlockBrowserRequest?:(sample:Sample | BrowserConsoleEvent, scope:"domain"|"path")=>void; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
@@ -230,6 +234,40 @@
   // Notes pinned to graphs, kept with the run in the project. A live run takes them from the
   // moment the engine has created its stored run.
   const notesRunId=$derived(resultId ?? liveRunId ?? undefined);
+  let hasMonitoring = $state(false);
+  let monitoringError = $state("");
+  let imported = $state({stream:""});
+  $effect(() => {
+    const id = notesRunId, path = plan;
+    hasMonitoring = false;
+    monitoringError = "";
+    if (mode !== "run" || running || !path || !id) return;
+    let current = true;
+    invoke<Snapshot | null>("monitoring_read", {path, id, streams: []}).then(snapshot => {
+      if (current) hasMonitoring = !!(snapshot?.data.catalog?.length || snapshot?.data.events?.length);
+    }).catch(error => { if (current) monitoringError = String(error); });
+    return () => { current = false; };
+  });
+  const dashboardId = $props.id();
+  const allDashboards = ["Live Metrics", "Load Generators", "System Monitoring"] as const;
+  type Dashboard = typeof allDashboards[number];
+  const dashboards = $derived(running || hasMonitoring ? allDashboards : allDashboards.slice(0,2));
+  let selectedDashboard = $state<Dashboard>("Live Metrics");
+  function dashboardKey(event: KeyboardEvent, index: number) {
+    const n = dashboards.length;
+    const next = event.key === "ArrowRight" ? (index+1)%n : event.key === "ArrowLeft" ? (index+n-1)%n :
+      event.key === "Home" ? 0 : event.key === "End" ? n-1 : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    selectedDashboard = dashboards[next];
+    document.getElementById(dashboardId+"-tab-"+next)?.focus();
+  }
+  const tabbed = $derived(mode === "run");
+  const activeDashboard = $derived(dashboards.includes(selectedDashboard) ? selectedDashboard : "Live Metrics");
+  const showGenerators = $derived(tabbed && activeDashboard === "Load Generators");
+  const showMonitoring = $derived(tabbed && activeDashboard === "System Monitoring");
+  const panelId = dashboardId + "-panel";
+  const activeTabId = $derived(dashboardId + "-tab-" + dashboards.indexOf(activeDashboard));
   let noteError = $state("");
   const notes=runNotes(()=>api && plan && notesRunId ? {api,plan,id:notesRunId} : null, error=>noteError=error);
   let windowRows = $state.raw<MetricRow[]|null>(null);
@@ -591,22 +629,53 @@
 <svelte:window onkeydown={menuKey} />
 
 <div class="results">
-  <div class="run-toolbar">
+  <div class="run-toolbar" class:tabbed class:liveToolbar={tabbed && running}>
     {@render historyHeading?.()}
-    {#if runName}<h2 title={runName}>{runName}</h2>{/if}
+    {#if tabbed && running}
+      {@const status = stopping ? "Stopping" : phase || (runPausedAt !== undefined ? "Paused" : "Running")}
+      <div class="run-identity">
+        {#if runName}<h2 title={runName}>{runName}</h2>{/if}
+        <span class="run-stage" title={status}>{status}</span>
+      </div>
+    {:else if runName}<h2 title={runName}>{runName}</h2>{/if}
+    {#if tabbed}
+      <div class="dashboard-tabs" role="tablist" aria-label="Run views">
+        {#each dashboards as name, i}
+          <button type="button" role="tab" id={dashboardId+"-tab-"+i} aria-controls={panelId}
+            aria-selected={activeDashboard===name} tabindex={activeDashboard===name ? 0 : -1}
+            onclick={()=>selectedDashboard=name} onkeydown={e=>dashboardKey(e,i)}>{name}</button>
+        {/each}
+      </div>
+    {/if}
     {#if mode==="run"}<div class="chart-controls">
       {#if history || (!running && (summary || exitCode != null))}<ResultStatus {precision} status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds ?? history?.thresholds} scriptErrors={history?.scriptErrors ?? summary?.scriptErrors} error={history?.error ?? summary?.failure ?? summary?.written?.error ?? summary?.csv?.error} name={runName} showLabel />{/if}
-      {#if plan && notesRunId}<button aria-pressed={monitoringOpen} onclick={()=>monitoringOpen=!monitoringOpen}>{monitoringOpen?"Overview":"Monitoring"}</button>{/if}
+      {#if !running && plan && notesRunId && (!hasMonitoring || showMonitoring)}
+        <PerfMonImport path={plan} runId={notesRunId} onImported={stream=>{
+          imported = {stream};
+          hasMonitoring = true;
+          monitoringError = "";
+          selectedDashboard = "System Monitoring";
+        }}/>
+      {/if}
       {#if onCompare}<button onclick={onCompare}>Compare</button>{/if}
       {#if onNewRun}<button onclick={onNewRun}>New run</button>{/if}
       {#if history && api && plan}<RunLog lines={[]} load={offset=>api!.runLog(plan!,history!.id,offset)}/>{:else}<RunLog lines={logs} />{/if}
       <GraphColumns />
-      <label class="granularity">Granularity <Dropdown aria-label="Granularity" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedZoom ? sharedGraphs?.width ?? overviewWidth : autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} /></label>
+      <label class="granularity" title="Granularity"><span>Granularity</span> <Dropdown aria-label="Granularity" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedZoom ? sharedGraphs?.width ?? overviewWidth : autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} /></label>
     <ChartClock {absolute} onChange={changeClock}/>{@render historyAction?.()}</div>
     {:else if !history}<RunLog lines={logs}/>{/if}
   </div>
-  {#if mode==="run" && monitoringOpen && plan && notesRunId}
-    <Monitoring path={plan} ids={[notesRunId]} live={running} ticks={[ticks]}/>
+  {#if monitoringError}<p role="alert">Could not read monitoring data — {monitoringError}</p>{/if}
+  {#if showMonitoring}
+    <div class="live" id={panelId} role={tabbed?"tabpanel":undefined} aria-labelledby={tabbed?activeTabId:undefined}>
+      {#if plan && notesRunId}
+        {#key imported}
+        <Monitoring width={granularity || (sharedZoom ? sharedGraphs?.width : undefined) || autoWidth} focusStream={imported.stream} path={plan} ids={[notesRunId]} live={running} {liveSeconds} {absolute} onTimeChange={changeClock} ticks={[ticks]}/>
+        {/key}
+      {:else}
+        <p class="dim">Waiting for the run to start…</p>
+      {/if}
+    </div>
   {:else if mode === null}
     <p class="empty dim">Run <kbd>⌘R</kbd> starts the load and shows it here. Validate <kbd>⌘↵</kbd> runs every flow once and shows each request in the validation window.</p>
   {:else if mode === "validate"}
@@ -717,7 +786,11 @@
       </div>
     </div>
   {:else}
-    <div class="live">
+    {#key showGenerators}
+    <div class="live" id={panelId} role={tabbed?"tabpanel":undefined} aria-labelledby={tabbed?activeTabId:undefined}>
+      {#if showGenerators}
+        {#if generators}<GeneratorDelivery items={generators}/>{/if}
+      {:else}
       <div class="tiles">
         <div class="tile"><span class="dim">{history ? "Peak users" : "Users"}</span><b>{history ? history.peakVus ?? "—" : last?.users ?? 0}</b></div>
         <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : requestCount.toLocaleString()}</b></div>
@@ -737,10 +810,11 @@
         </div>
       </div>
 
+      {/if}
       <div class="charts" style:grid-template-columns={$graphColumns === "auto" ? undefined : `repeat(${$graphColumns}, minmax(0, 1fr))`}>
         {#if noteError}<p class="bad">{noteError}</p>{/if}
         {#if chartError}<p class="bad">{chartError}</p>{/if}
-        {#each graphs.charts as chart (chart.title)}
+        {#each graphs.charts.filter(c=>!tabbed || isGeneratorChart(c.key)===showGenerators) as chart (chart.title)}
           {@const localZoom = zooms[chart.title]}
           {@const view = localZoom ? graphsInRange(localZoom) : sharedGraphs ?? graphs}
           {@const visible = view.charts.find(c=>c.title===chart.title)}
@@ -749,6 +823,7 @@
             picked={chart.key==="error-types" ? errorTypes : undefined} onPick={chart.key==="error-types" ? names=>errorTypes=names : undefined} />
         {/each}
       </div>
+      {#if !showGenerators}
       <table class="metrics-table">
         {#if sharedZoom}<caption>{resultId ? windowError || (history?.rawCleared && windowRows ? "Requests from overlapping one-second aggregates · Request percentiles unavailable" : windowRows?.length ? "Statistics for the selected time range" : windowRows ? "No raw samples in the selected time range" : "Loading range statistics…") : "Zoomed time range · Includes reporting intervals that overlap the selection"}</caption>{/if}
         <thead>
@@ -778,7 +853,9 @@
       <div bind:this={errorSection} tabindex="-1"><RunErrors bind:this={errorList} {precision} runId={resultId ?? null} errors={visibleErrors} zoomed={!!sharedZoom} types={errorTypes} onShowAll={()=>errorTypes=null} message={errorQueryMessage || liveErrorWindow?.message || ((sharedZoom || errorTypes) && resultId && !storedErrors ? "Loading errors…" : "")} {plan} {api}/></div>
       {#if rawRow}<RawScatter score={isScore(rawRow.kind, rawRow.name)} {running} loading={scatterLoading} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} samples={rawPoints.get(metricKey(rawRow)) ?? NO_RAW_SAMPLES} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
+      {/if}
     </div>
+    {/key}
   {/if}
 </div>
 {#if compareSide && detail?.rec && api && plan}<CompareView {api} {plan} sample={detail} side={compareSide} onClose={() => (compareSide = null)} />{/if}
@@ -986,6 +1063,29 @@
   .failed-link { text-align: left; cursor: pointer; }
   .failed-link:hover .dim, .failed-link:focus-visible .dim { text-decoration: underline; }
 
+  .run-toolbar.tabbed {flex:none;gap:0 10px;padding-inline:14px}
+  .run-identity {display:flex;align-items:center;gap:8px;min-width:0;max-width:28%;padding-block:6px}
+  .run-toolbar .run-identity h2 {flex:0 1 auto;padding:0;font-size:14px}
+  .run-stage {color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:7ch}
+  .tabbed .chart-controls {padding-inline:0;gap:6px;min-width:0}
+  .liveToolbar .chart-controls {flex:none}
+  .dashboard-tabs {display:flex;align-self:stretch;flex:none;gap:2px;max-width:100%;overflow-x:auto}
+  @container (min-width:900px) {
+    .run-toolbar.liveToolbar {flex-wrap:nowrap}
+  }
+  @container (max-width:1120px) {
+    .run-toolbar.tabbed {padding-inline:8px;gap:0 6px}
+    .tabbed .dashboard-tabs button {padding-inline:7px}
+    .tabbed .granularity span,.tabbed :global(.graph-columns-label) {display:none}
+  }
+  @container (max-width:899px) {
+    .tabbed .chart-controls {flex:auto;min-width:0}
+    .run-identity {max-width:100%}
+  }
+  .dashboard-tabs button {padding:9px 10px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--dim);white-space:nowrap;font-weight:600}
+  .dashboard-tabs button:hover {background:var(--raised);color:var(--text)}
+  .dashboard-tabs button[aria-selected=true] {border-bottom-color:var(--accent);color:var(--accent)}
+  .dashboard-tabs button:focus-visible {outline-offset:-3px}
   .run-toolbar{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
   .run-toolbar h2{flex:1 1 12ch;min-width:0;margin:0;padding-inline-start:14px;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .chart-controls{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px 12px;margin-inline-start:auto;padding:4px 14px}
@@ -1012,7 +1112,7 @@
   .charts {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr));
-    gap: 8px;
+    gap: 6px;
     margin: 8px 0;
   }
 

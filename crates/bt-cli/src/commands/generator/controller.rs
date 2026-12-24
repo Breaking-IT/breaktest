@@ -321,6 +321,7 @@ impl Run {
             test,
             None,
             &db,
+            Some(emit),
         );
         Ok(Self {
             monitoring,

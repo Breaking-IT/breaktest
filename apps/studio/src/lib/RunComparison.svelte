@@ -245,18 +245,22 @@
       {/each}
     </div>
   {/snippet}
+  {#snippet chartSettings()}
+      <GraphColumns />
+      <label>Granularity <Dropdown aria-label="Comparison granularity" value={String(interval)} onchange={v=>interval=Number(v)}
+        options={[{value:"0",label:`Auto (${intervalLabel(auto)})`},
+          ...options.map(step=>({value:String(step),label:intervalLabel(step)}))]} /></label>
+  {/snippet}
   {#if monitoringOpen}
-    <Monitoring path={plan} ids={runs.map(r=>r.id)} ticks={details.map(d=>d.ticks)}/>
+    <div class="chart-controls">{@render chartSettings()}</div>
+    <Monitoring {width} path={plan} ids={runs.map(r=>r.id)} ticks={(refined ?? details).map(d=>d.ticks)}/>
   {:else}
   {@render summary(sidesDigits)}
   {#if notesError}<p class="bad" role="alert">Notes: {notesError}</p>{/if}
   {#if graphs.charts.length}
     <div class="chart-controls">
       <h2>Charts <span class="dim">· Elapsed time</span></h2>
-      <GraphColumns />
-      <label>Granularity <Dropdown aria-label="Comparison granularity" value={String(interval)} onchange={v=>interval=Number(v)}
-        options={[{value:"0",label:`Auto (${intervalLabel(auto)})`},
-          ...options.map(step=>({value:String(step),label:intervalLabel(step)}))]} /></label>
+      {@render chartSettings()}
       {#if refined && graphs.width > width}<span class="dim">Showing available {intervalLabel(graphs.width)} data</span>{/if}
       {#if anyZoom}<button onclick={()=>zoomAll(null)}>Reset zoom</button>{/if}
     </div>
@@ -373,5 +377,5 @@
   .chart-controls h2 {margin:0 auto 0 0;font-size:1rem}
   .chart-controls h2 span {font-weight:400}
   label {display:flex;align-items:center;gap:8px}
-  .charts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:12px}
+  .charts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:6px}
 </style>

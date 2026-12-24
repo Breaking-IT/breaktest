@@ -1079,6 +1079,7 @@ fn execute(
             options.test.as_deref()?,
             target.monitoring_secrets_file.as_deref(),
             run,
+            None,
         )
     });
     let outcome = bt_engine::run_controlled(

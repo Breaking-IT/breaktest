@@ -105,3 +105,116 @@ test("PerfMon throughput already represents bytes per second", () => {
     [220, 55],
   );
 });
+
+import { charts, plotSeries } from "../src/lib/monitoring.ts";
+import {
+  settings,
+  machines,
+  enabled,
+  selectMachine,
+  editMachine,
+  machine,
+  picked,
+  selectDevices,
+} from "../src/lib/monitoring-setup.ts";
+
+test("machine selection is independent for tests sharing a legacy group", () => {
+  const c = settings(
+    JSON.stringify({
+      configurations: { servers: [{ id: "app" }, { id: "db" }] },
+      tests: { load: ["servers"], smoke: ["servers"] },
+    }),
+  );
+  const [app, db] = machines(c);
+  selectMachine(c, "smoke", app, false);
+  assert.equal(enabled(c, "smoke", app), false);
+  assert.equal(enabled(c, "smoke", db), true);
+  assert.equal(enabled(c, "load", app), true);
+  editMachine(c, "load", db, { ...db.target, id: "postgres" });
+  assert.deepEqual(c.selectedMachines?.smoke.servers, ["postgres"]);
+  editMachine(c, "load", machines(c)[1]);
+  assert.deepEqual(c.tests.smoke, []);
+  assert.deepEqual(c.tests.load, ["servers"]);
+  editMachine(c, "load", undefined, { ...machine(), id: "cache" });
+  assert.equal(enabled(c, "load", machines(c)[1]), true);
+  assert.equal(enabled(c, "smoke", machines(c)[1]), false);
+});
+test("selecting a device persists, none excludes a default group and all follows new devices", () => {
+  const t = machine();
+  selectDevices(t, "linux_network", ["eth0"]);
+  const c = settings(
+    JSON.stringify({ configurations: { server: [t] }, tests: {} }),
+  );
+  const saved = machines(c)[0].target;
+  assert.deepEqual(saved.devices.linux_network, ["eth0"]);
+  selectDevices(saved, "linux_network", []);
+  assert.equal(picked(saved, "linux_network"), false);
+  assert.equal(picked(saved, "linux_memory"), true);
+  selectDevices(saved, "linux_network", undefined);
+  assert.equal(picked(saved, "linux_network"), true);
+  assert.equal(saved.devices.linux_network, undefined);
+});
+test("dashboard covers every interface and keeps quantity types separate", () => {
+  const line = [...series(fixture()).values()][0];
+  const lines = Array.from({ length: 99 }, (_, i) => ({
+    ...line,
+    key: "net" + i,
+    table: "linux_network",
+    metric: "rx_bytes",
+    unit: "B/s",
+    title: "network.rx_bytes interface=eth" + i,
+  }));
+  const groups = charts([
+    ...lines,
+    {
+      ...line,
+      table: "linux_cpu",
+      metric: "utilization",
+      kind: "cpu",
+      unit: "%",
+    },
+  ]);
+  assert.equal(groups[1].title, "app · CPU utilization");
+  assert.equal(
+    new Set(groups.flatMap((g) => g.lines.map((l) => l.key))).size,
+    100,
+  );
+  assert.ok(groups.every((g) => g.lines.length <= 12));
+});
+test("comparison aligns each side on its own sample times and preserves gaps", () => {
+  const first = series(fixture()),
+    second = series(fixture());
+  const line = [...first.values()][0];
+  second.get(line.key)!.points = [
+    { time: 3, value: 1 },
+    { time: 4, value: null },
+  ];
+  const plotted = plotSeries(charts([line])[0], [first, second]);
+  assert.equal(plotted[0].comparison?.group, plotted[1].comparison?.group);
+  assert.deepEqual(plotted[1].times, [3, 4]);
+  assert.deepEqual(plotted[1].values, [1, null]);
+});
+
+test("monitoring granularity respects counter semantics and collection gaps", () => {
+  const set = series(fixture());
+  const line = [...set.values()][1];
+  line.points = [
+    { time: 2, value: 10, weight: 2 },
+    { time: 10, value: 20, weight: 8 },
+    { time: 12, value: 6 },
+    { time: 14, value: null },
+    { time: 16, value: 3 },
+  ];
+  const plot = (width: number) => plotSeries(charts([line])[0], [set], {}, width)[0];
+  assert.deepEqual(plot(1).values, [10, 20, 6, null, 3]);
+  assert.deepEqual(plot(10).times, [10, 12, 14, 16]);
+  assert.deepEqual(plot(10).values, [18, 6, null, 3]);
+  line.mode = "raw";
+  assert.deepEqual(plot(10).values, [20, 6, null, 3]);
+  line.mode = "change";
+  line.points = line.points.map(({time,value}) => ({time,value}));
+  assert.deepEqual(plot(10).values, [30, 6, null, 3]);
+  line.kind = "gauge";
+  line.mode = "raw";
+  assert.deepEqual(plot(10).values, [15, 6, null, 3]);
+});

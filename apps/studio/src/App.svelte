@@ -17,7 +17,6 @@
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
-  import GeneratorDelivery from "./lib/GeneratorDelivery.svelte";
   import { standaloneMetricClock, compactLiveTicks, dashboardRequests, LiveScatter } from "./lib/live-chart";
   import { rawSamples, type RawSamples } from "./lib/raw-samples";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
@@ -1045,6 +1044,7 @@
   let runSetups: RunSetup[] = [];
   let selectedTest = $state(""), runTitle = $state(""), description = $state("");
   let lastRun = $state(""), reviewLast = $state(false), historyRevision = $state(0);
+  let savingMonitoring=$state(false);
   const selectedRunTest = $derived(checked.tests.some(([id])=>id===selectedTest) ? selectedTest : "");
   $effect(() => {
     // Only adopt a fallback when nothing is selected yet. A selection that is
@@ -3647,20 +3647,20 @@
           {#if !generators.ticks.length}
             <RunStartup session={generators} step={generators.startup} name={runTitle.trim()||selectedRunTest} {stop} stopping={generators.stopping}/>
           {:else}
+            {#if generators.notice || generators.error}
             <div class="distributed-summary">
-              <GeneratorDelivery items={generators.live} />
-              <strong>{generators.paused?"Schedule paused · Active users continue working":generators.stage}</strong>
               {#if generators.notice}<span role="status">{generators.notice}</span>{/if}
               {#if generators.error}<span role="alert">{generators.error}</span>{/if}
             </div>
-            <Results {plan} liveRunId={generators.runId ?? null} runName={runTitle.trim()||selectedRunTest} onNavigate={navigateSample}
-              mode="run" pending={NONE} phase="" running samples={NONE}
+            {/if}
+            <Results {plan} generators={generators.live} liveRunId={generators.runId ?? null} runName={runTitle.trim()||selectedRunTest} onNavigate={navigateSample}
+              mode="run" pending={NONE} phase={generators.paused?"Schedule paused · Active users continue working":generators.stage} running samples={NONE}
               runStartMs={generators.startMs} liveClockStart={generators.clockStart}
               runPausedAt={generators.pausedAt} stopping={generators.stopping}
               onScatter={generators.selectScatter} rawPoints={generators.rawPoints}
               scatterMessage={generators.scatterMessage || undefined}
               ticks={generators.ticks} runErrors={generators.recentErrors}
-              summary={null} logs={NONE} exitCode={undefined}/>
+              summary={null} logs={generators.logs} exitCode={undefined}/>
           {/if}
         {:else if activeRun || reviewLast}
           {#if activeRun && !metricClock && !summary}
@@ -3681,7 +3681,7 @@
             <label>Run name<input disabled={generators.busy} placeholder={selectedRunTest} bind:value={runTitle} /></label>
             <label>Description<textarea disabled={generators.busy} rows="3" bind:value={description}></textarea></label>
             {#if isDesktop}
-              {#if plan}<MonitoringSetup path={plan} test={selectedRunTest}/>{/if}
+              {#if plan}{#key plan}<MonitoringSetup bind:saving={savingMonitoring} path={plan} test={selectedRunTest} session={generators} />{/key}{/if}
               <LoadGenerators session={generators} refresh={refreshAssignments} showResults={()=>{
                 window.history.pushState({...window.history.state,studioResult:{plan,id:generators.result?.id}}, "");
                 section="results";
@@ -3689,7 +3689,7 @@
             {/if}
             {#if !checked.tests.length}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
-            <button type="submit" class="primary start-test" disabled={running || !selectedRunTest || generators.busy || (generators.enabled && !generators.ready)}>
+            <button type="submit" class="primary start-test" disabled={running || savingMonitoring || !selectedRunTest || generators.busy || (generators.enabled && !generators.ready)}>
               <span class="play-icon" aria-hidden="true"></span>Start test
             </button>
             <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest || generators.enabled} onclick={() => showRunCommand(commandFor(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description}))}>Command line</button>

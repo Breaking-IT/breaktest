@@ -366,14 +366,16 @@
       el.hidePopover();
     }};
   }
-  function path(s:Series) {
+  // Keep SVG coordinates near the plot scale. Raw byte counts can need
+  // near-singular transforms that WebKit drops with non-scaling strokes.
+  function path(s:Series, divisor:number) {
     let start = true, d = "";
     s.values.forEach((v,i) => {
       if (!s.times && i === s.values.length-1) return;
       if (v === null) { if (!s.connectSamples) start = true; return; }
       const x = measuredX(s.times?.[i] ?? times[i]).toFixed(2);
-      if (!start && s.comparison && s.unit === "VU") d += "H" + x + "V" + v;
-      else d += (start ? "M" : "L") + x + " " + v;
+      if (!start && s.comparison && s.unit === "VU") d += "H" + x + "V" + v/divisor;
+      else d += (start ? "M" : "L") + x + " " + v/divisor;
       start = false;
     });
     return d;
@@ -437,7 +439,8 @@
       <g transform={`translate(${left} 0) scale(${historyScale} 1)`}>
       {#each plotRows as row (row.name)}
         {#if visible(group(row))}
-          <g transform={`translate(0 ${bottom}) scale(1 ${-pixelsPerUnit(row.unit)})`}>
+          {@const divisor = row.unit==="errors" ? 1 : axes.find(a=>a.unit===row.unit)!.step}
+          <g transform={`translate(0 ${bottom}) scale(1 ${-pixelsPerUnit(row.unit)*divisor})`}>
           {#if row.unit==="errors" && row.comparison && row.times}
             {#each row.values as value,i}
               {#if value != null && value > 0}
@@ -453,7 +456,7 @@
               {#if value!=null && value>0 && (stacked || i < times.length-1)}<rect x={from+0.5} y={stack.offsets.get(row.name)?.[i] ?? 0} width={Math.max(.6,to-from-1)} height={value} fill={row.color}/>{/if}
             {/each}
           {:else}
-          <path d={path(row)} fill="none" stroke={row.color} stroke-width="1.6" stroke-dasharray={row.comparison?.side === 1 ? "5 4" : undefined} vector-effect="non-scaling-stroke" stroke-linecap="round"/>
+          <path d={path(row,divisor)} fill="none" stroke={row.color} stroke-width="1.6" stroke-dasharray={row.comparison?.side === 1 ? "5 4" : undefined} vector-effect="non-scaling-stroke" stroke-linecap="round"/>
           {/if}
           </g>
         {/if}
