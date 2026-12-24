@@ -126,8 +126,11 @@ const defaults = [
   "jvm_gc_pause_seconds_sum",
   "jvm_gc_pause_seconds_count",
 ];
+// Hosts run hundreds of processes, so this group records only the chosen names.
+export const named = (m: string) => m === "linux_process";
 export function picked(t: Target, m: string) {
   return (
+    (!named(m) || !!t.devices[m]?.length) &&
     !t.exclude.includes(m) &&
     (t.include.includes(m) ||
       t.preset === "all" ||

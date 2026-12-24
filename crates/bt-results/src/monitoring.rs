@@ -103,6 +103,56 @@ const TABLES: &[(&str, &[&str])] = &[
             "busy_ms",
         ],
     ),
+    (
+        "linux_load",
+        &["load1", "load5", "load15", "cores", "runnable", "tasks"],
+    ),
+    (
+        "linux_paging",
+        &["swap_in", "swap_out", "major_faults", "oom_kills"],
+    ),
+    (
+        "linux_filesystem",
+        &["used_pct", "used", "available", "total"],
+    ),
+    (
+        "linux_tcp",
+        &[
+            "established",
+            "time_wait",
+            "opened_out",
+            "opened_in",
+            "segments_in",
+            "segments_out",
+            "retransmits",
+            "failed",
+            "resets",
+            "listen_overflows",
+            "listen_drops",
+        ],
+    ),
+    (
+        "linux_process",
+        &["cpu_ms", "memory", "threads", "processes"],
+    ),
+];
+// Results recorded before a group existed lack its tables.
+const LATER_GROUPS: &[&[&str]] = &[
+    &["perfmon"],
+    &[
+        "windows_cpu",
+        "windows_memory",
+        "windows_system",
+        "windows_disk",
+        "windows_network",
+    ],
+    &[
+        "linux_load",
+        "linux_paging",
+        "linux_filesystem",
+        "linux_tcp",
+        "linux_process",
+    ],
 ];
 pub fn fields(name: &str) -> Option<&'static [&'static str]> {
     TABLES.iter().find(|t| t.0 == name).map(|t| t.1)
@@ -117,7 +167,7 @@ fn schema() -> Value {
         for field in cols {
             let kind = match name {
                 "catalog" | "events" => "json",
-                "prometheus" | "perfmon" => "float64",
+                "prometheus" | "perfmon" | "linux_load" | "linux_filesystem" => "float64",
                 n if n.starts_with("windows_") => "float64",
                 _ => "uint64",
             };
@@ -127,17 +177,15 @@ fn schema() -> Value {
     }
     tables
 }
-// Keep legacy Windows tables only when opening a result that already has them.
 fn supported_schema(tables: &Value) -> bool {
     let mut expected = schema();
-    if tables.get("perfmon").is_none() {
-        expected.as_object_mut().unwrap().remove("perfmon");
-    }
-    if tables.get("windows_cpu").is_none() {
-        expected
-            .as_object_mut()
-            .unwrap()
-            .retain(|name, _| !name.starts_with("windows_"));
+    for group in LATER_GROUPS {
+        if tables.get(group[0]).is_none() {
+            expected
+                .as_object_mut()
+                .unwrap()
+                .retain(|name, _| !group.contains(&name.as_str()));
+        }
     }
     tables == &expected
 }
@@ -446,6 +494,9 @@ mod tests {
             .unwrap()
             .retain(|name, _| !name.starts_with("windows_"));
         tables.as_object_mut().unwrap().remove("perfmon");
+        for name in LATER_GROUPS[2] {
+            tables.as_object_mut().unwrap().remove(*name);
+        }
         let old = json!({"version":1,"origin":0,"tables":tables}).to_string();
         let legacy = tmp.path().join("legacy");
         fs::create_dir(&legacy).unwrap();

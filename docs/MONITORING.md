@@ -49,8 +49,30 @@ Studio stores the selections in `monitoring.json` beside `breaktest.config.ts`. 
 A test can select several configurations. BreakTest polls each matching target once per interval, irrespective of how many users or flows are running. Conflicting definitions with the same ID are skipped. The default interval is five seconds. Valid intervals range from one second to one hour.
 
 - **Spring Boot** (`"source": "prometheus"` in `monitoring.json`) reads the application's `/actuator/prometheus` endpoint directly over HTTP or HTTPS. The application needs Spring Boot Actuator and `micrometer-registry-prometheus`, with the `prometheus` endpoint exposed. No Prometheus server is involved. Any other endpoint in the Prometheus text format, such as Node Exporter, works the same way. Use HTTPS for bearer tokens. Avoid embedded credentials, query strings and redirects. A load balancer that switches between processes can invalidate counter rates. Use a stable endpoint per instance. The collector uses process start time for restart detection when available.
-- **Linux over SSH** uses OpenSSH on the collecting machine. It reads boot identity, CPU, memory, interface and disk counters from `/proc` with a fixed command. Use a host or `host:port`. A regular account that can read these files needs no sudo privileges. SSH uses strict host verification and no forwarding. Key authentication uses batch mode. It ignores per-host SSH configuration.
+- **Linux over SSH** uses OpenSSH on the collecting machine. It runs one fixed command per poll, which reads `/proc` and calls `df` for disk space. Nothing needs to be installed on the server. Use a host or `host:port`. A regular account needs no sudo privileges. See [Linux metrics](#linux-metrics) for the list. SSH uses strict host verification and no forwarding. Key authentication uses batch mode. It ignores per-host SSH configuration.
 - **Selection** supports `default` for common Node Exporter CPU, memory, network and disk metrics alongside JVM, process and HTTP metrics, `custom` for the inclusion list alone and `all` for every supported metric within the limits. Discovery counts series for up to 8,192 distinct names. If a target exceeds the 1,024-series recording limit, use a custom selection and check the counts before running. Exclusions take precedence. SSH selection supports groups and exact device names. Omit a group from `devices` to include all its devices when the group is enabled. Each network interface and disk device has its own series. Avoid adding partitions, virtual devices and their backing devices together.
+
+### Linux metrics
+
+| Group | Name in `monitoring.json` | Contents |
+|---|---|---|
+| CPU | `linux_cpu` | Utilization and time per CPU mode |
+| Memory | `linux_memory` | Total, available, free, cached and swap space |
+| Network interfaces | `linux_network` | Bytes, packets, errors and drops per interface |
+| Disk devices | `linux_disk` | Operations, sectors and time per device |
+| Load average | `linux_load` | 1, 5 and 15 minute load, CPU cores, runnable and total tasks |
+| Swap activity | `linux_paging` | Pages swapped in and out, major page faults and out-of-memory kills |
+| Disk space | `linux_filesystem` | Percentage used, and used, available and total bytes per mount |
+| TCP connections | `linux_tcp` | Established and TIME_WAIT connections, connections opened, segments, retransmits, failures, resets and listen queue overflows and drops |
+| Processes | `linux_process` | CPU, resident memory, threads and count per process name |
+
+The default preset includes every group except **Processes**. Older kernels lack some counters, such as out-of-memory kills. Those stay empty.
+
+- **Processes** records only the names you choose in **Select metrics**, or list under `devices`, for example `"devices": {"linux_process": ["java", "postgres"]}`. Linux limits these names to 15 bytes. Processes with the same name are added together, so two `java` services cannot be told apart. A CPU value of 100% is one full core. Resident memory counts shared pages once per process, which overstates programs such as PostgreSQL.
+- A chosen process that stops reads as zero memory, threads and count. On servers that hide other users' processes (`hidepid`), it also reads as zero unless the SSH account can see it.
+- When a process of a group exits, its CPU time leaves the total. That interval shows a gap or a value that is too low.
+- **Disk space** covers local filesystems. Network mounts are skipped because an unreachable one can block the poll. BusyBox systems cannot skip them, so `df` stops after two seconds there. Memory-backed, image and container layer mounts are left out.
+- **TCP** values cover IPv4 and IPv6 for the SSH session's network namespace. Containers with their own network are not included.
 
 ## Import Windows Performance Monitor logs
 
@@ -137,7 +159,7 @@ Limit the selection for long tests. The collector allows up to 64 targets, 1,024
 
 ## Storage and compatibility
 
-The run directory contains a bounded breaktest-db dataset with dedicated Prometheus, Linux CPU, memory, network and disk tables, plus a shared catalog and events. Studio uses catalog bindings to read the numeric fields. A trimmed result keeps the catalog and clips samples and events to the retained time range.
+The run directory contains a bounded breaktest-db dataset with dedicated tables for Prometheus and each Linux group, plus a shared catalog and events. Studio uses catalog bindings to read the numeric fields. A trimmed result keeps the catalog and clips samples and events to the retained time range.
 
 Share the exported `.btresult` with a Studio build that supports monitoring. The archive includes a versioned stream of schema and table rows. Import recreates and seals the dataset without contacting the source. Older builds can reject the extra entry. Existing results without monitoring remain readable. Labels and logical target names are part of the shared result, so review their contents before sharing.
 

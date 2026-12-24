@@ -218,3 +218,50 @@ test("monitoring granularity respects counter semantics and collection gaps", ()
   line.mode = "raw";
   assert.deepEqual(plot(10).values, [15, 6, null, 3]);
 });
+
+test("process CPU reads as a percentage of one core and restarts leave a gap", () => {
+  const data = fixture();
+  const d = data.data.catalog![0][2];
+  data.data.catalog = [[1000, "p", d]];
+  d.table = "linux_process";
+  d.labels = { process: "java" };
+  d.fields = [
+    { metric: "cpu", column: "cpu_ms", kind: "counter", unit: "cpu_ms" },
+    { metric: "memory", column: "memory", kind: "gauge", unit: "B" },
+  ];
+  data.tables.linux_process = [
+    ...data.tables.prometheus.slice(0, 2),
+    ["cpu_ms", "uint64", true],
+    ["memory", "uint64", true],
+  ];
+  data.data.linux_process = [
+    [1000, "p", 1000, 10],
+    [6000, "p", 8500, 20],
+    [11000, "p", null, 0],
+    [16000, "p", 100, 5],
+    [21000, "p", 600, 5],
+  ];
+  const set = series(data);
+  const [cpu, memory] = set.values();
+  assert.equal(cpu.unit, "%");
+  assert.equal(closest(cpu, 5), 150);
+  assert.equal(closest(cpu, 10), null);
+  assert.equal(closest(cpu, 15), null);
+  assert.equal(closest(cpu, 20), 10);
+  assert.equal(closest(memory, 10), 0);
+  const [first, second] = charts([cpu, memory]);
+  assert.equal(first.title, "app · Process CPU (100% = one core)");
+  assert.equal(second.title, "app · Process memory");
+  assert.equal(plotSeries(first, [set])[0].name, "cpu · java");
+});
+test("processes are recorded only when chosen by name", () => {
+  const t = machine();
+  assert.equal(picked(t, "linux_filesystem"), true);
+  assert.equal(picked(t, "linux_process"), false);
+  t.preset = "all";
+  assert.equal(picked(t, "linux_process"), false);
+  selectDevices(t, "linux_process", ["java"]);
+  assert.equal(picked(t, "linux_process"), true);
+  selectDevices(t, "linux_process", []);
+  assert.equal(picked(t, "linux_process"), false);
+});

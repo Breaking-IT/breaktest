@@ -576,6 +576,24 @@ pub fn start(
         worker: Some(worker),
     })
 }
+/// The metric name, kind and unit of a Linux column.
+fn linux_field<'a>(table: &str, name: &'a str) -> (&'a str, &'static str, &'static str) {
+    match (table, name) {
+        ("linux_cpu", _) => (name, "counter", "ticks"),
+        ("linux_memory", _) => (name, "gauge", "B"),
+        ("linux_load", _) => (name, "gauge", ""),
+        ("linux_filesystem", "used_pct") => (name, "gauge", "%"),
+        ("linux_filesystem", _) => (name, "gauge", "B"),
+        ("linux_tcp", "established" | "time_wait") => (name, "gauge", ""),
+        // Studio shows the rate as a percentage of one core.
+        ("linux_process", "cpu_ms") => ("cpu", "counter", "cpu_ms"),
+        ("linux_process", "memory") => (name, "gauge", "B"),
+        ("linux_process", _) => (name, "gauge", ""),
+        (_, n) if n.ends_with("bytes") => (name, "counter", "B"),
+        (_, n) if n.ends_with("_ms") => (name, "counter", "ms"),
+        _ => (name, "counter", ""),
+    }
+}
 const MAX_SERIES: usize = 4096;
 #[derive(Default)]
 struct View {
@@ -626,10 +644,8 @@ impl View {
             let Some(cols) = fields(&row.table) else {
                 continue;
             };
-            if !matches!(
-                row.table.as_str(),
-                "prometheus" | "linux_cpu" | "linux_disk" | "linux_memory" | "linux_network"
-            ) || row.values.len() != cols.len()
+            if !(row.table == "prometheus" || row.table.starts_with("linux_"))
+                || row.values.len() != cols.len()
             {
                 continue;
             }
@@ -664,19 +680,7 @@ impl View {
                             "prometheus" => {
                                 (row.metric.as_str(), row.kind.as_str(), row.unit.as_str())
                             }
-                            "linux_memory" => (*name, "gauge", "B"),
-                            "linux_cpu" => (*name, "counter", "ticks"),
-                            _ => (
-                                *name,
-                                "counter",
-                                if name.ends_with("bytes") {
-                                    "B"
-                                } else if name.ends_with("_ms") {
-                                    "ms"
-                                } else {
-                                    ""
-                                },
-                            ),
+                            table => linux_field(table, name),
                         };
                         json!({"metric":metric,"kind":kind,"unit":unit,"column":name})
                     })

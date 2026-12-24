@@ -128,8 +128,11 @@ export function series(
             : field.kind === "counter" || field.kind === "sum"
               ? "rate"
               : "raw");
-      const unit =
-        mode === "rate" ? (field.unit || "count") + "/s" : field.unit;
+      // CPU milliseconds per second read as a percentage of one core.
+      const processCpu = field.unit === "cpu_ms";
+      const unit = processCpu
+        ? mode === "rate" ? "%" : "ms"
+        : mode === "rate" ? (field.unit || "count") + "/s" : field.unit;
       const line: Line = lines.get(key) ?? {
         table: d.table,
         metric: field.metric,
@@ -196,7 +199,7 @@ export function series(
                 }
               } else if (mode === "rate") {
                 weight = dt;
-                value = change / dt;
+                value = change / dt / (processCpu ? 10 : 1);
               } else value = change;
             }
           }
@@ -248,6 +251,32 @@ function category(l: Line) {
         : m.includes("packets")
           ? "Network packets"
           : "Network errors & drops";
+    case "linux_load":
+      return /^(load|cores)/.test(m) ? "Load average" : "Tasks";
+    case "linux_paging":
+      return m.startsWith("swap")
+        ? "Swap activity (pages)"
+        : m === "oom_kills"
+          ? "Out-of-memory kills"
+          : "Major page faults";
+    case "linux_filesystem":
+      return m === "used_pct" ? "Disk space used" : "Disk space";
+    case "linux_tcp":
+      return m === "established" || m === "time_wait"
+        ? "TCP connections"
+        : m.startsWith("opened")
+          ? "TCP connections opened"
+          : m.startsWith("segments")
+            ? "TCP segments"
+            : "TCP retransmits & errors";
+    case "linux_process":
+      return m === "cpu"
+        ? "Process CPU (100% = one core)"
+        : m === "memory"
+          ? "Process memory"
+          : m === "threads"
+            ? "Process threads"
+            : "Process count";
     case "perfmon":
       return m.split("\\")[0];
     default:
@@ -326,8 +355,8 @@ export function plotSeries(
   const result: Series[] = [];
   for (const l of chart.lines) {
     const name = l.title
-      .replace(/^(cpu|memory|network|disk)\./, "")
-      .replace(/ (interface|device)=/, " · ");
+      .replace(/^(cpu|memory|network|disk|load|paging|filesystem|tcp|process)\./, "")
+      .replace(/ (interface|device|mount|process)=/, " · ");
     const display = units[l.key];
     const scale =
       display === "MiB"
