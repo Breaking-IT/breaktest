@@ -1,4 +1,7 @@
 {
+  "awsInstall": "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html",
+  "awsSso": "https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html",
+  "awsProfiles": "https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html",
   "breaktest": "https://breaktest.io",
   "breakingIT": "https://www.breakingit.nl",
   "contact": "https://www.breakingit.nl/contact",

@@ -114,6 +114,13 @@ fn find_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
         .find(|candidate| runnable(candidate))
 }
 
+pub fn tool_path(name: &str) -> Option<PathBuf> {
+    find_in(
+        &AGENT_PATH,
+        &format!("{name}{}", std::env::consts::EXE_SUFFIX),
+    )
+}
+
 /// Node for the engine's browser flows, found on the PATH of the user's login shell: Studio
 /// opened from Finder has only the system's PATH, and the `bt` it starts would not find it.
 static NODE: OnceLock<Option<PathBuf>> = OnceLock::new();

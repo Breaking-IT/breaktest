@@ -79,7 +79,7 @@
     <p>{info.ip && info.ip !== id ? info.ip+" · " : ""}{info.os} · bt {info.version} · {info.cpu} CPUs{info.memory ? " · "+(info.memory/1073741824).toFixed(1)+" GiB" : ""}</p>
   {/if}
   {#if id}
-    <h3>Test settings</h3>
+    <h3>Flow settings</h3>
     <label>Location <input bind:this={locationField} bind:value={location} placeholder={info?.location || "Optional"}/></label>
     {#if info?.connection === "incoming"}
       <p>This generator connects to Studio. Manage the listener under Connections.</p>

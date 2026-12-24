@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "aws-guide",
+  "description": "The AWS guide can open bundled help links, but cannot operate EC2.",
+  "windows": ["aws-guide"],
+  "permissions": ["core:window:allow-close", "allow-note", "allow-open-help-link"]
+}

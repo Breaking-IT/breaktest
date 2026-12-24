@@ -104,6 +104,7 @@ pub struct Args {
 struct Network {
     #[serde(skip)]
     monitoring_ca: Option<String>,
+    trusted_cert: String,
     fixed_port: bool,
     url: String,
     token: String,

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-documentation"
+description = "Enables the cloud_documentation command without any pre-configured scope."
+commands.allow = ["cloud_documentation"]
+
+[[permission]]
+identifier = "deny-cloud-documentation"
+description = "Denies the cloud_documentation command without any pre-configured scope."
+commands.deny = ["cloud_documentation"]

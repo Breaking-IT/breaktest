@@ -2,6 +2,7 @@
 // an `allow-<command>` permission of each, which a capability grants to a window; a test
 // keeps this list and main.rs the same.
 &[
+    "cloud_close", "cloud_documentation", "cloud_setup", "cloud_profiles", "cloud_test_connection", "cloud_groups", "cloud_group", "cloud_launch", "cloud_connect", "cloud_terminate",
     "generator_settings", "generator_command",
     "monitoring_read", "monitoring_import_perfmon", "monitoring_setup", "monitoring_settings",
     "bridge_publish", "bridge_action_done",
