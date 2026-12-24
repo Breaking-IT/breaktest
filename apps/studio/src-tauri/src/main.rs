@@ -35,6 +35,7 @@ mod recorded;
 mod recorder_settings;
 mod report;
 mod rules;
+mod run_journal;
 mod save_as;
 mod translate;
 mod updater;
@@ -816,10 +817,22 @@ pub(crate) fn engine() -> PathBuf {
     engine::on_path(name).unwrap_or_else(|| PathBuf::from(name))
 }
 
+/// Sends an event of Studio's own engine to the interface, and keeps it for one that reloads.
+fn emit_event(app: &AppHandle, mut event: serde_json::Value) {
+    app.state::<run_journal::Journals>().local.event(&mut event);
+    let _ = app.emit("bt-event", event);
+}
+
+fn emit_log(app: &AppHandle, line: String) {
+    let line = app.state::<run_journal::Journals>().local.line(line);
+    let _ = app.emit("bt-log", line);
+}
+
 #[tauri::command]
 fn start(
     app: AppHandle,
     running: State<Running>,
+    journals: State<run_journal::Journals>,
     path: String,
     test: Option<String>,
     validate: bool,
@@ -868,10 +881,10 @@ fn start(
         if save_error_bodies == Some(true) {
             command.arg("--db-response-bodies");
         }
-        if let Some(name) = run_name {
+        if let Some(name) = &run_name {
             command.arg(format!("--run-name={name}"));
         }
-        if let Some(notes) = description {
+        if let Some(notes) = &description {
             command.arg(format!("--description={notes}"));
         }
     }
@@ -889,8 +902,8 @@ fn start(
             command.arg("--parallel");
         }
     }
-    if let Some(test) = test {
-        command.args(["--test", &test]);
+    if let Some(test) = &test {
+        command.args(["--test", test]);
     }
     if let Some(policy) = on_error {
         command.args(["--on-error", &policy]);
@@ -926,8 +939,18 @@ fn start(
     } else {
         "Running a load test"
     });
-    let _ = app.emit(
-        "bt-event",
+    if !validate {
+        // An interface that reloads during the run finds it again (`run_attach`).
+        let test = test.as_deref().unwrap_or_default();
+        journals.local.begin(
+            &path,
+            test,
+            run_name.as_deref().unwrap_or(test),
+            description.as_deref().unwrap_or_default(),
+        );
+    }
+    emit_event(
+        &app,
         serde_json::json!({"type": "engine", "path": engine, "pid": child.id()}),
     );
     *slot = Some(ActiveEngine {
@@ -942,14 +965,14 @@ fn start(
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             let (skipped, show) = limit.line(std::time::Instant::now());
             if let Some(note) = skipped {
-                let _ = logs.emit("bt-log", note);
+                emit_log(&logs, note);
             }
             if show {
-                let _ = logs.emit("bt-log", line);
+                emit_log(&logs, line);
             }
         }
         if let Some(note) = limit.end() {
-            let _ = logs.emit("bt-log", note);
+            emit_log(&logs, note);
         }
     });
     let events = app;
@@ -965,7 +988,7 @@ fn start(
                     Some("diagnostic") => {
                         let (skipped, show) = diagnostics.line(std::time::Instant::now());
                         if let Some(note) = skipped {
-                            let _ = events.emit("bt-log", note);
+                            emit_log(&events, note);
                         }
                         if !show {
                             continue;
@@ -973,11 +996,11 @@ fn start(
                     }
                     _ => (),
                 }
-                let _ = events.emit("bt-event", event);
+                emit_event(&events, event);
             }
         }
         if let Some(note) = diagnostics.end() {
-            let _ = events.emit("bt-log", note);
+            emit_log(&events, note);
         }
         // Standard output closing means the engine is done.
         let _ = log_thread.join();
@@ -991,23 +1014,26 @@ fn start(
             status?.code()
         });
         if let Some(id) = created_run {
-            let _ = events.emit("bt-log", "Engine exited; finalizing its saved results…");
+            emit_log(
+                &events,
+                "Engine exited; finalizing its saved results…".into(),
+            );
             match bt_results::recover(&bt_results::directory(Path::new(&path)), &id) {
                 Ok(run) => {
-                    let _ = events.emit(
-                        "bt-event",
+                    emit_event(
+                        &events,
                         serde_json::json!({"type":"savedRun","id":id,"startMs":run.started_ms()}),
                     );
                 }
                 Err(error) => {
-                    let _ =
-                        events.emit("bt-log", format!("Cannot finalize local results: {error}"));
+                    emit_log(&events, format!("Cannot finalize local results: {error}"));
                 }
             }
         }
         // Keep the slot occupied until recovery has published this run's results.
         let mut slot = state.0.lock().unwrap();
         *slot = None;
+        events.state::<run_journal::Journals>().local.end();
         let _ = events.emit("bt-exit", code);
     });
     Ok(())
@@ -1086,6 +1112,8 @@ async fn result_history(
         }
         let text = match (id, series, range, chart_width) {
             (Some(id), ..) if record == Some(true) => json(&bt_results::recover(&root, &id)?)?,
+            // Only reads: tells a run being written from one whose process ended.
+            (Some(id), ..) if record == Some(false) => json(&bt_results::record(&root, &id)?)?,
             (None, ..) if sizes == Some(true) => {
                 let mut rows = Vec::new();
                 for record in bt_results::list(&root)? {
@@ -1251,7 +1279,12 @@ fn validation_pause(running: State<Running>, paused: bool) -> Result<(), String>
 }
 
 #[tauri::command]
-fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<(), String> {
+fn stop(
+    app: AppHandle,
+    running: State<Running>,
+    journals: State<run_journal::Journals>,
+    force: Option<bool>,
+) -> Result<(), String> {
     if let Some(active) = running.0.lock().unwrap().as_mut() {
         if active.exited {
             // Nothing is left to stop; the slot frees once its results are published.
@@ -1259,9 +1292,13 @@ fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<
         }
         let child = &mut active.child;
         if force == Some(true) {
-            return child
+            child
                 .kill()
-                .map_err(|e| format!("cannot force stop engine: {e}"));
+                .map_err(|e| format!("cannot force stop engine: {e}"))?;
+            journals
+                .local
+                .event(&mut serde_json::json!({"type":"stopping","force":true}));
+            return Ok(());
         }
         let stdin = child
             .stdin
@@ -1271,6 +1308,10 @@ fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<
             .write_all(b"stop\n")
             .and_then(|_| stdin.flush())
             .map_err(|e| format!("cannot stop engine: {e}"))?;
+        // The engine acknowledges only a stop from outside Studio.
+        journals
+            .local
+            .event(&mut serde_json::json!({"type":"stopping"}));
         if active.validate {
             let pid = child.id();
             // Normally the engine cancels within one poll and flushes results. A synchronous
@@ -1317,6 +1358,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Running::default())
+        .manage(run_journal::Journals::default())
         .manage(cloud::Cloud::default())
         .manage(generators::Controller::default())
         .manage(record::Recorder::default())
@@ -1408,6 +1450,7 @@ fn main() {
             start,
             stop,
             validation_pause,
+            run_journal::run_attach,
             validation_har::validation_har,
             validation_har::validation_har_discard,
             result_history,
