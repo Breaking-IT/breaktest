@@ -4,6 +4,7 @@ mod host_cpu;
 
 use super::browser_processes;
 use super::*;
+use bt_live::eprintln;
 use bt_sink::Users;
 
 use std::collections::BTreeMap;
@@ -145,6 +146,12 @@ impl StudioReceiver {
         }
         true
     }
+}
+
+/// A progress row for people, which a follower's charts show better.
+fn console_row(row: std::fmt::Arguments<'_>) {
+    crate::run_log::record(row);
+    eprintln!("{row}");
 }
 
 /// What the reporter thread reads and how it reports.
@@ -386,7 +393,7 @@ impl Reporter {
                 if let Some(state) = browser_state {
                     tick["browserResources"] = state.into();
                 }
-                println!("{tick}");
+                bt_live::event(&tick);
                 true
             };
             let mut next_text = progress
@@ -411,14 +418,11 @@ impl Reporter {
                     Ok(Report::FirstUser { instant }) => {
                         next_users = report_users(false);
                         if final_tick {
-                            println!(
-                                "{}",
-                                serde_json::json!({
-                                    "type":"tick", "startup":range_details, "finished":false, "metricsPrecision":precision,
-                                    "seconds":instant.duration_since(run_started).as_secs_f64(),
-                                    "users":1, "requests":0, "errors":0, "rows":[], "droppedArrivals":0, "recentErrors":[],
-                                })
-                            );
+                            bt_live::event(&serde_json::json!({
+                                "type":"tick", "startup":range_details, "finished":false, "metricsPrecision":precision,
+                                "seconds":instant.duration_since(run_started).as_secs_f64(),
+                                "users":1, "requests":0, "errors":0, "rows":[], "droppedArrivals":0, "recentErrors":[],
+                            }));
                         }
                         if range_details && !distributed {
                             next_ui = Some(instant + Duration::from_secs(1));
@@ -488,7 +492,7 @@ impl Reporter {
                     let seconds = (now - run_started).as_secs();
                     let elapsed = format!("{:02}:{:02}", seconds / 60, seconds % 60);
                     if last_report == run_started {
-                        crate::run_log::stderr(format_args!(
+                        console_row(format_args!(
                             "{:<19}  {:>7}  {:>7}  {:>11}  {:>10}  {:>10}  Total errors (%)",
                             "Timestamp (local)",
                             "Elapsed",
@@ -498,7 +502,7 @@ impl Reporter {
                             "Cur errors"
                         ));
                     }
-                    crate::run_log::stderr(format_args!(
+                    console_row(format_args!(
                         "{}  {elapsed:>7}  {:>7}  {avg:>11}  {rps:>10.1}  {errors:>10}  {} ({percent:.2}%)",
                         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
                         progress.users.load(Ordering::Relaxed),

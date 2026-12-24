@@ -38,6 +38,18 @@ test("without a run under way its last events are dropped, others are not", () =
   assert.deepEqual(seen, ["generators"]);
 });
 
+test("events are held back again while another run is taken over", () => {
+  const seen: string[] = [];
+  const feed = new RunFeed();
+  feed.release();
+  feed.hold();
+  feed.receive(() => seen.push("in the run so far"), 11);
+  feed.receive(() => seen.push("next"), 12);
+  assert.deepEqual(seen, []);
+  feed.release(11);
+  assert.deepEqual(seen, ["next"]);
+});
+
 test("restored charts keep the clock of the first measurement", () => {
   const now = Date.now();
   // The older ticks were merged, so the first one left ends well after the start.

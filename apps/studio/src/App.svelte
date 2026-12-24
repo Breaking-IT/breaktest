@@ -2597,10 +2597,7 @@
       baselineKey = plan && test ? historyKey(plan, test) : "";
       section = "run"; lastRun = runTitle.trim() || test || ""; reviewLast=false; closeValidation();
 
-      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; savedScatter.select(null,null); savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
-      summary = null;
-      logs = [];
-      exitCode = undefined;
+      clearRun();
     }
     appendRunLog(validate ? "[info] Starting validation" : `[info] Starting load test ${test}`);
     const runProject = plan!;
@@ -2625,6 +2622,14 @@
       return `The engine did not start: ${String(error).replace(/^Error: /, "")}`;
     }
     return "";
+  }
+
+  /** Empties the dashboard for another run. */
+  function clearRun() {
+    cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; savedScatter.select(null,null); savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
+    summary = null;
+    logs = [];
+    exitCode = undefined;
   }
 
   async function stop() {
@@ -3645,15 +3650,42 @@
     ({ ticks, clock: metricClock } = restoreCharts(run));
     runErrors = run.errors;
   }
-  /** Shows the project and the live dashboard of the run this interface found under way. */
-  async function showRestored(run: Pick<AttachedRun, "path" | "test" | "name" | "description">) {
-    await openPath(run.path);
-    if (!plan) return;
+  /** Makes a run that another process started this window's run, and shows it live. Returns why it
+   * could not. */
+  async function followRun(id: string): Promise<string> {
+    if (!api || !plan) return "no project is open";
+    if (running || starting || generators.busy) return "another test is running in this window";
+    starting = true;
+    runFeed.hold();
+    let run: AttachedRun | null = null;
+    try {
+      await api.followRun(plan, id);
+      run = await api.attachRun();
+      if (!run) return "the test has just ended";
+      agentRun = false; runPausedAt = undefined; stopping = false; forceStopping = false; engineInfo = "";
+      clearRun(); closeValidation();
+      restoreRun(run);
+      showRun(run);
+      return "";
+    } catch (error) {
+      return String(error).replace(/^Error: /, "");
+    } finally {
+      starting = false;
+      runFeed.release(run?.seq);
+    }
+  }
+  function showRun(run: Pick<AttachedRun, "test" | "name" | "description">) {
     changeTest(run.test);
     runTitle = run.name;
     if (activeRun) lastRun = run.name; // a distributed run is reviewed in Results
     description = run.description;
-    section = "run";
+    section = "run"; reviewLast = false;
+  }
+  /** Shows the project and the live dashboard of the run this interface found under way. */
+  async function showRestored(run: Pick<AttachedRun, "path" | "test" | "name" | "description">) {
+    await openPath(run.path);
+    if (!plan) return;
+    showRun(run);
   }
   const runFeed = new RunFeed();
   let stopRunListeners: Promise<(() => void)[]> | undefined;
@@ -3938,7 +3970,7 @@
         {/if}
       </main>
     {:else if section==="results" && api && plan}
-      {#key plan}<RunHistory config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} liveRunId={followedRunId} onOpenLive={openRun} onView={shown=>resultsBrief=shown}/>{/key}
+      {#key plan}<RunHistory config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} liveRunId={followedRunId} onOpenLive={openRun} onFollow={run=>followRun(run.id)} onView={shown=>resultsBrief=shown}/>{/key}
     {/if}
     {#snippet chat()}
       {#key plan}

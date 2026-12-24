@@ -236,7 +236,7 @@ pub(super) fn log_callback(
         let message = arg(scope, &args, 1);
         crate::run_log::record(format_args!("[{label}] {message}"));
         if print {
-            eprintln!("[{label}] {message}");
+            bt_live::log(format_args!("[{label}] {message}"));
         }
     }
 }

@@ -2,10 +2,12 @@
   // A run that is still being written, opened in Results.
   import { onMount } from "svelte";
   import { formatDuration } from "./load-model";
-  let { startedMs, onOpenLive }: {
+  let { startedMs, onOpenLive, reason = "" }: {
     startedMs: number;
-    /** Set when this Studio runs the test. */
+    /** Set when this Studio runs or follows the test. */
     onOpenLive?: () => void;
+    /** Why this Studio does not follow it. */
+    reason?: string;
   } = $props();
   let now = $state(Date.now());
   onMount(() => {
@@ -20,7 +22,8 @@
   {#if onOpenLive}
     <button class="primary" onclick={onOpenLive}>Open live dashboard</button>
   {:else}
-    <p>It was started in another Studio window or with the <code>bt</code> command. Its live metrics, Pause and Stop are only available there.</p>
+    <p>Its live metrics cannot be shown here{reason ? `: ${reason}` : ""}.</p>
+    <p>To pause or stop it, use the window it was started in, or <code>bt control list</code> in a terminal.</p>
     <p>The results open here when the test ends.</p>
   {/if}
 </section>

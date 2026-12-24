@@ -2,8 +2,8 @@ import type { EngineEvent, RunError, RunRecord, Tick } from "./backend.ts";
 import type { Generator } from "./generators.svelte";
 import { compactLiveTicks, standaloneMetricClock } from "./live-chart.ts";
 
-/** The load run Studio's own engine or controller is on, as the desktop shell kept it for an
- * interface that lost its state (`run_journal.rs`). */
+/** A load run from its start: the one Studio's own engine or controller is on, for an interface
+ * that lost its state, or one another process started (`bt-live`'s journal). */
 export type AttachedRun<E = EngineEvent> = {
   path: string; test: string; name: string; description: string;
   /** The last event in here. */
@@ -26,6 +26,8 @@ export class RunFeed {
     if (this.held) this.held.push({ apply, seq });
     else apply();
   }
+  /** Holds back again, before another run is looked for. */
+  hold() { this.held ??= []; }
   /** `through`: the last event restored; without a run, numbered events are of one that ended. */
   release(through = Infinity) {
     const held = this.held ?? [];

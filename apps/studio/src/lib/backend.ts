@@ -505,6 +505,9 @@ export interface Backend {
   stop(force?: boolean): Promise<void>;
   /** The load run Studio's own engine is on, for an interface that starts during it. */
   attachRun(): Promise<import("./run-attach.ts").AttachedRun | null>;
+  /** Makes the load run of stored result `id`, which another process started, this Studio's run
+   * (`attachRun`). Fails when it cannot be reached or a run is under way here. */
+  followRun(path: string, id: string): Promise<void>;
   /** These listen until the function they resolve to is called. `seq` numbers what a load run
    * sends (`AttachedRun.seq`). */
   onEvent(handler: (event: EngineEvent, seq?: number) => void): Promise<() => void>;
@@ -701,6 +704,7 @@ async function tauriBackend(): Promise<Transport> {
     historicalWindow: (path,id,range) => invoke("result_history",{path,id,range}),
     scatter: series => invoke("scatter", {series}),
     stop: (force = false) => invoke("stop", { force }),
+    followRun: (path, id) => invoke("follow_run", { path, id }),
     attachRun: () => invoke("run_attach", { distributed: false }),
     onEvent: (handler) => listen<EngineEvent & {seq?:number}>("bt-event", (e) => handler(e.payload, e.payload.seq)),
     onLog: (handler) => listen<{line:string;seq?:number}>("bt-log", (e) => handler(e.payload.line, e.payload.seq)),
@@ -889,6 +893,7 @@ function previewBackend(): Transport {
     recoverRun: async () => { throw Error("No stored preview run"); },
     runRecord: async () => { throw Error("No stored preview run"); },
     attachRun: async () => null,
+    followRun: async () => { throw Error("Open Studio to follow a running test"); },
     history: async () => [],
     runLog: async () => ({lines:[],next:null}),
     runDetail: async () => { throw Error("No stored preview run"); },

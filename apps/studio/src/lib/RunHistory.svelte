@@ -16,7 +16,7 @@
   import { briefOf, comparableRun as comparable, dashboardDigest, editableRun as editable, runLine, runLines, until, type ResultsBrief, type TimeRange } from "./chat-view";
   // `onView`: what the tab shows changed (the list, a run and the range its charts are zoomed
   // to, a comparison), for the chat.
-  let {api, plan, config, tests, revision, liveRunId=null, onOpenLive, onView}: {liveRunId?:string|null; onOpenLive?:()=>void; api:Backend; config?:string; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
+  let {api, plan, config, tests, revision, liveRunId=null, onOpenLive, onFollow, onView}: {liveRunId?:string|null; onOpenLive?:()=>void; /** Shows a run another process started on the Run tab, or says why it cannot. */ onFollow?:(run:RunRecord)=>Promise<string>; api:Backend; config?:string; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
   let transferring = $state(false), exporting = $state(false), transferError = $state("");
   // One imported result opens; several are listed, with a note of any file that failed.
   async function importRun() {
@@ -230,7 +230,7 @@
   });
   // A run listed as being written may have ended since, or its process died. One that is still
   // written is read again until then.
-  let confirmed = $state("");
+  let confirmed = $state(""), notFollowed = $state("");
   $effect(() => {
     void retry;
     const record = selected, project = plan;
@@ -242,7 +242,12 @@
         const now = await api.runRecord(project, id);
         if (!current) return;
         if (now.status !== "unfinalized") { selected = now; refresh++; return; }
-        confirmed = id;
+        if (confirmed !== id) {
+          notFollowed = await onFollow?.(now) ?? "";
+          if (!current) return;
+          if (!notFollowed && onFollow) { selected = null; return; }
+          confirmed = id;
+        }
         timer = setTimeout(() => void look(id), 3000);
       } catch (error) {
         if (current) { confirmed = ""; loadError = String(error); }
@@ -347,7 +352,7 @@
     {:else if !loadError}
       {#if runPlace(selected, liveRunId) === "live"}<RunningRun startedMs={selected.startedMs} {onOpenLive}/>
       {:else if selected.status !== "unfinalized"}<p>Recovering stored results…</p>
-      {:else if confirmed === selected.id}<RunningRun startedMs={selected.startedMs}/>
+      {:else if confirmed === selected.id}<RunningRun startedMs={selected.startedMs} reason={notFollowed}/>
       {:else}<p>Checking the run…</p>{/if}
     {/if}
   {:else}

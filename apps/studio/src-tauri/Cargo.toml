@@ -22,6 +22,7 @@ sha2.workspace = true
 regex.workspace = true
 ureq.workspace = true
 bt-codegen.workspace = true
+bt-live.workspace = true
 bt-import.workspace = true
 bt-plan.workspace = true
 bt-recorder.workspace = true
