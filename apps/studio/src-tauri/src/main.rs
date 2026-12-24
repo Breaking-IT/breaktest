@@ -829,7 +829,6 @@ fn start(
     parallel: Option<bool>,
     proxy: Option<String>,
     run_name: Option<String>,
-    save_error_bodies: Option<bool>,
     description: Option<String>,
     headed: Option<bool>,
     viewport: Option<String>,
@@ -864,9 +863,6 @@ fn start(
             .env_remove("BT_DB_RUN_ID")
             .env_remove("BT_DB_TOKEN")
             .env_remove("BREAKTEST_DB_ADMIN_TOKEN");
-        if save_error_bodies == Some(true) {
-            command.arg("--db-response-bodies");
-        }
         if let Some(name) = run_name {
             command.arg(format!("--run-name={name}"));
         }

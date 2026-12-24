@@ -137,7 +137,7 @@ change local retention.
 | `--no-cache` | `BT_CLOUD_NO_CACHE` | false |
 | `--cloud-error-details` | `BT_CLOUD_ERROR_DETAILS` | true |
 | `--cloud-request-bodies` | `BT_CLOUD_REQUEST_BODIES` | true |
-| `--cloud-response-bodies` | `BT_CLOUD_RESPONSE_BODIES` | true |
+| `--cloud-response-bodies` | `BT_CLOUD_RESPONSE_BODIES` | The test's `saveFailedResponseBodies` (true) |
 | `--cloud-screenshots` | `BT_CLOUD_SCREENSHOTS` | true |
 
 If result registration fails due to a connection outage or server failure,

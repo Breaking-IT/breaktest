@@ -168,7 +168,7 @@ impl Run {
             options.retain(|key, v| match key.as_str() {
                 "users-per-browser" => v != 50,
                 "db-error-details" => v != true,
-                "db-response-bodies" | "verify-tls" => v == true,
+                "verify-tls" => v == true,
                 _ => !v.is_null(),
             });
         }
@@ -272,9 +272,11 @@ struct Store {
     /// Store failed HTTP exchange details. Failure counts are always written.
     #[arg(long = "db-error-details", env = "BT_DB_ERROR_DETAILS", action = clap::ArgAction::Set, default_value_t = true)]
     error_details: bool,
-    /// Also store the response body of failed requests.
-    #[arg(long = "db-response-bodies", env = "BT_DB_RESPONSE_BODIES")]
-    response_bodies: bool,
+    /// Store the response body of failed requests, whatever the test's
+    /// `saveFailedResponseBodies` says. Without a value: true.
+    #[arg(long = "db-response-bodies", env = "BT_DB_RESPONSE_BODIES", num_args = 0..=1,
+        require_equals = true, default_missing_value = "true")]
+    response_bodies: Option<bool>,
     /// Memory in MiB for results not yet delivered to the DB; the run fails when the store falls further behind.
     #[arg(long = "db-queue-mb", env = "BT_DB_QUEUE_MB", default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..=1 << 30))]
     queue_mb: u64,
@@ -554,7 +556,10 @@ fn writer(
         location: store.location,
         node_name,
         error_details: store.error_details,
-        response_bodies: store.response_bodies,
+        response_bodies: store.response_bodies.unwrap_or_else(|| {
+            test.and_then(|id| program.tests.get(id))
+                .is_none_or(|test| test.save_failed_response_bodies)
+        }),
         queue_bytes: (store.queue_mb as usize).saturating_mul(1024 * 1024),
     };
     let Some(url) = store.url else {

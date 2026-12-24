@@ -271,7 +271,7 @@ export type PackUnpacked = { folder: string; config: string; files: string[]; co
 /** What Studio asks of the desktop shell (or the browser stand-in). Opening and checking a
  * project is done here, in the front end, on top of `readFile` and `listFiles`
  * (typescript-backend.ts); the transports provide the rest (`Transport`). */
-export type RunOptions = {saveErrorBodies?: boolean; runName:string; description:string; profile?:string | null};
+export type RunOptions = {runName:string; description:string; profile?:string | null};
 export type ScatterSeries = [kind:string,name:string,parent:string|null];
 export type RunStats = {count:number;errors:number;min:number|null;avg:number|null;p50:number|null;p75:number|null;p90:number|null;p95:number|null;p99:number|null;max:number|null;maxRpm?:number};
 export type HistoryEdit =
