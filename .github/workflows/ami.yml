@@ -1,0 +1,60 @@
+name: Build private ARM64 AMI
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published BreakTest version without v (for example 0.2.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: marketplace-ami
+  cancel-in-progress: false
+
+jobs:
+  build:
+    environment: marketplace-ami
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check builder and fetch matching Linux controller
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 -B -m unittest discover tools/ami
+          PYTHONPATH=tools/ami python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from build import download
+
+          print(download(os.environ["VERSION"], Path("controller.tar.gz"), "x86_64"))
+          PY
+          mkdir controller
+          tar -xzf controller.tar.gz --strip-components=1 --no-same-owner -C controller
+          test "$(controller/bt --version)" = "bt $VERSION"
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708
+        with:
+          role-to-assume: ${{ vars.AMI_BUILD_ROLE }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.AMI_ACCOUNT_ID }}
+          role-duration-seconds: 5400
+      - name: Build, launch and verify
+        env:
+          VERSION: ${{ inputs.version }}
+          ACCOUNT: ${{ vars.AMI_ACCOUNT_ID }}
+        run: |
+          bash tools/ami/release.sh "$VERSION" "$ACCOUNT" "$PWD/controller/bt" evidence
+          jq -r '"Verified \(.ami) on c8g.medium and t4g.medium (\(.snapshot)) for BreakTest \(.version) in \(.region)"' evidence/c8g/ledger.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: ami-evidence
+          path: evidence/

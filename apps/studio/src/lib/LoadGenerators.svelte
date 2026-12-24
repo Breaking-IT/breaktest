@@ -1,8 +1,9 @@
 <script lang="ts">
+ import { awsLocation, unregisteredMachines } from "./cloud-startup.ts";
  import { onDestroy } from "svelte";
  import GeneratorAssignments from "./GeneratorAssignments.svelte";
  import GeneratorEditor from "./GeneratorEditor.svelte";
- import CloudGeneratorPreview from "./CloudGeneratorPreview.svelte";
+ import CloudGenerators from "./CloudGenerators.svelte";
  import type { Endpoint, GeneratorSession } from "./generators.svelte";
  import GeneratorCapabilities from "./GeneratorCapabilities.svelte";
  import { SvelteSet } from "svelte/reactivity";
@@ -12,12 +13,15 @@
  let dialog:HTMLDialogElement;
  let weightDraft=$state<{id:string; text:string}>();
  let reveal=$state(false);
+ let now=$state(Date.now());
+ $effect(()=>{const timer=setInterval(()=>now=Date.now(),30_000);return ()=>clearInterval(timer);});
+ const timeLimit=$derived(s.timeLimit(now));
  let editShared=$state(false);
  let page=$state<"test"|"connections"|"cloud">("test");
  let editor=$state<{id?:string; endpoint?:Endpoint; adding:boolean; direct:boolean; cloud?:boolean}>();
  const liveByLabel=$derived(new Map(Object.values(s.peers).map(g=>[g.connection,g])));
  const knownByLabel=$derived(new Map(Object.values(s.known).map(g=>[g.connection,g])));
- const labels=$derived(new Set(s.settings.outgoing.map(e=>e.label)));
+ const labels=$derived(new Set([...s.settings.outgoing.map(e=>e.label),...Object.keys(s.cloud.machines)]));
  const known=$derived(Object.keys(s.known).filter(id=>{
    const label=s.known[id].connection;
    return label==="incoming" ? s.settings.incoming.enabled :
@@ -26,8 +30,27 @@
  const ids=$derived([...new Set([...Object.keys(s.peers),...known,...Object.keys(s.options.targets)])].sort());
  const selected=$derived(Object.keys(s.options.targets));
  const onlyLocal=$derived(selected.length===1 && selected[0]==="local");
- const groups=$derived(locationGroups(ids,s.options,id=>(s.peers[id]??s.known[id])?.location));
+ const pendingAWS=$derived(unregisteredMachines(s.cloud.machines,id=>liveByLabel.has(id)||knownByLabel.has(id)));
+ const requesting=$derived(s.cloud.batch?.ids===null ? s.cloud.batch.count : 0);
+ const launchLocation=$derived(awsLocation(s.cloud.region));
+ const pendingRegions=$derived(new Set(pendingAWS.map(m=>awsLocation(m.region))));
+ const groups=$derived.by(()=>{
+   const locations=locationGroups(ids,s.options,id=>(s.peers[id]??s.known[id])?.location);
+   const extra=new Set(pendingRegions);
+   if (requesting) extra.add(launchLocation);
+   for (const location of extra)
+     if (!locations.some(([name])=>name===location)) locations.unshift([location,[]]);
+   return locations;
+ });
  const expanded=new SvelteSet<string>();
+ $effect(()=>{
+   if (s.cloud.batch) expanded.add(launchLocation);
+   for (const location of pendingRegions) expanded.add(location);
+ });
+ function showGenerators() {
+   expanded.add(launchLocation);
+   dialog.close();
+ }
  const ips=$derived(generatorIPs(ids,s.peers));
  let feedback=$state("");
  let clearFeedback:ReturnType<typeof setTimeout>;
@@ -80,22 +103,35 @@
  }
  let previewLimit=$state(40);
 </script>
+{#snippet refreshButton()}
+ <button type="button" class="refresh" title="Refresh load generator connections" aria-label="Refresh load generator connections"
+   disabled={!s.loaded || s.busy || s.refreshing} onclick={()=>s.refreshConnections()}>
+   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+     <path d="M20 6v5h-5M4 18v-5h5M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4"/>
+   </svg>
+ </button>
+{/snippet}
 {#snippet cloudIcon()}<svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" aria-hidden="true"><path d="M6 19a5 5 0 0 1-.7-10A7 7 0 0 1 19 10a4.5 4.5 0 0 1 0 9Z"/></svg>{/snippet}
 {#snippet plusIcon()}<svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-linecap="round" stroke-width="1.7" aria-hidden="true"><path d="M2.5 8h11M8 2.5v11"/></svg>{/snippet}
 <section>
  <div class="top toolbar">
   <strong>Load generators</strong>
   {#if !s.busy}
-   <button type="button" aria-haspopup="dialog" disabled={!s.loaded} onclick={()=>{manage();page="cloud"}} title="Explore cloud load generators">{@render cloudIcon()} Cloud</button>
+   <button type="button" aria-haspopup="dialog" disabled={!s.loaded} onclick={()=>{manage();page="cloud"}} title="Launch an AWS load generator">{@render cloudIcon()} Cloud</button>
    <button type="button" aria-haspopup="dialog" disabled={!s.loaded} onclick={()=>{manage();page="connections";addGenerator()}} title="Add a load generator">{@render plusIcon()} Add</button>
-   <div class="copy">
-     <button type="button" disabled={!ips} onclick={copyIPs} title="Copy all connected generator IPs, one per line">Copy IPs</button>
-     <span role="status">{feedback}</span>
-   </div>
+   {@render refreshButton()}
   {/if}
   <button type="button" aria-haspopup="dialog" disabled={!s.loaded||s.busy} onclick={()=>manage()}>Configure</button>
  </div>
  {#if !s.busy}
+   {#if s.cloud.error}<small class="bad" role="alert">{s.cloud.error}</small>{/if}
+   {#if timeLimit}<small class="warn" role="status">{timeLimit}</small>{/if}
+   {#if s.cloud.pending && !requesting}<small role="status">{s.cloud.pending}</small>{/if}
+   {#if Object.keys(s.cloud.machines).length}
+     {@const total=Object.keys(s.cloud.machines).length}
+     {@const failed=Object.values(s.cloud.machines).some(m=>m.error)}
+     <small role="status" class:warn={failed}>EC2 · {s.cloud.connected} of {total} connected{failed?" · Check Cloud for errors":""}</small>
+   {/if}
    {#if s.pendingConnections.length}
      {@const failed=s.pendingConnections.filter(e=>s.connectionErrors[e.label]).length}
      <small role="status" class:warn={failed>0}>
@@ -108,6 +144,8 @@
        {@const name=location || "Unassigned"}
        {@const group=groupSelection(members,s.options.targets,s.peers)}
        {@const folded=!expanded.has(location)}
+       {@const pending=pendingAWS.filter(m=>awsLocation(m.region)===location)}
+       {@const starting=(location===launchLocation ? requesting : 0)+pending.filter(m=>m.waiting && !m.stopping).length}
        <div class="location">
          <input type="checkbox" aria-label={"All generators in "+name} checked={group.all}
            indeterminate={group.partial} disabled={(!group.count&&!group.available.length) || (onlyLocal && group.all && members.includes("local"))}
@@ -115,10 +153,28 @@
          <button type="button" aria-expanded={!folded} onclick={()=>folded?expanded.add(location):expanded.delete(location)}>
            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5 10.5 8 5 13.5" stroke="currentColor" stroke-width="1.7" fill="none"/></svg>
            <strong>{name}</strong>
-           <small>{group.count} / {members.length} selected</small>
+           {#if members.length}<small>{group.count} / {members.length} selected</small>{/if}
+           {#if starting}<small class="warn">{starting} pending</small>{/if}
+           {#if pending.some(m=>!m.waiting && !m.stopping)}<small class="bad">Check connection</small>{/if}
          </button>
        </div>
        {#if !folded}
+         {#if location===launchLocation && requesting}
+           <div class="pending" role="status"><span class="dot busy"></span><strong>Pending</strong>{s.cloud.pending}</div>
+         {/if}
+         {#each pending as machine (machine.instance)}
+           <div class="pending">
+             <span class="dot" class:busy={machine.waiting}></span>
+             <strong>{machine.ip ?? machine.instance}</strong>
+             <small>{machine.size}{machine.ip ? " · "+machine.instance : ""}</small>
+             <span class:warn={machine.waiting} class:bad={!machine.stopping&&!machine.waiting}>
+               {machine.stopping?"Terminating…":machine.waiting?"Pending · "+machine.status:"Offline"}
+             </span>
+             {#if !machine.stopping && !machine.waiting}
+               <button type="button" onclick={()=>{manage();page="cloud"}}>Check Cloud</button>
+             {/if}
+           </div>
+         {/each}
      {#each members as id (id)}
        {@const g=s.peers[id]}
        {@const info=g??s.known[id]}
@@ -172,7 +228,7 @@
  </p>{/if}
  {#if s.result}<p>{s.result.name} · {s.result.status} · {s.result.totals?.requests.count??0} requests <button type="button" onclick={showResults}>View results</button></p>{/if}
 </section>
-<dialog class:compact={!editor&&page==="connections"} class:wide={!editor || editor.cloud} bind:this={dialog} aria-label={editor?.adding?"Add load generator":editor?.id?"Configure "+editor.id:"Load generators"} onclose={()=>editor=undefined} onkeydown={e=>{if(e.key==="Enter" && e.target instanceof HTMLInputElement)e.preventDefault()}}>
+<dialog class:compact={!editor&&page==="connections"} class:wide={!editor || editor.cloud} bind:this={dialog} aria-label={editor?.adding?"Add load generator":editor?.id?"Configure "+editor.id:"Load generators"} onclose={()=>{editor=undefined;page="test"}} onkeydown={e=>{if(e.key==="Enter" && e.target instanceof HTMLInputElement)e.preventDefault()}}>
  {#if editor}
    {#if editor.adding}
      <div class="top">
@@ -184,7 +240,7 @@
        <button type="button" aria-pressed={!!editor.cloud} onclick={()=>{if(editor)editor.cloud=true}}>{@render cloudIcon()} Cloud</button>
      </div>
    {/if}
-   {#if editor.cloud}<CloudGeneratorPreview/>{/if}
+   {#if editor.cloud}<CloudGenerators session={s} onfinish={showGenerators}/>{/if}
    <div hidden={editor.cloud}>
      <GeneratorEditor session={s} id={editor.id} endpoint={editor.endpoint} adding={editor.adding}
        cancel={()=>finishEditor(false)} done={()=>finishEditor(true)}/>
@@ -192,6 +248,10 @@
  {:else}
  <div class="top">
    <h2>Load generators</h2>
+   <div class="copy">
+     <button type="button" disabled={!ips} onclick={copyIPs} title="Copy all connected generator IPs, one per line">Copy IPs</button>
+     <span role="status">{feedback}</span>
+   </div>
    <button type="button" onclick={addGenerator} title="Add a load generator">
      {@render plusIcon()}
      Add generator
@@ -200,7 +260,7 @@
  </div>
  {#if s.error}<p role="alert">{s.error}</p>{/if}
  <div class="tabs">
-   <button type="button" aria-pressed={page==="test"} onclick={()=>page="test"}>Test settings</button>
+   <button type="button" aria-pressed={page==="test"} onclick={()=>page="test"}>Flow settings</button>
    <button type="button" aria-pressed={page==="connections"} onclick={()=>page="connections"}>Connections</button>
    <button type="button" aria-pressed={page==="cloud"} onclick={()=>page="cloud"}>
      {@render cloudIcon()}
@@ -208,7 +268,7 @@
    </button>
  </div>
  {#if page==="cloud"}
-   <CloudGeneratorPreview/>
+   <CloudGenerators session={s} onfinish={showGenerators}/>
  {:else if page==="test"}
    {#if !s.enabled}
      <p class="dim">Select a generator besides this computer on the Run screen to set weights and assign flows.</p>
@@ -246,6 +306,8 @@
    {/if}
    {/if}
  {:else}
+ <div class="top subsection"><h3>Connections</h3>{@render refreshButton()}</div>
+ {#if Object.keys(s.cloud.machines).length}<CloudGenerators session={s} listOnly/>{/if}
  <details>
    <summary>Connected generators · {Object.keys(s.peers).length}</summary>
  <div class="connections">
@@ -328,9 +390,12 @@
  dialog::backdrop{background:#0007}
  .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0}
  .top>:first-child{margin-right:auto}
+ .refresh{display:inline-flex;align-items:center;justify-content:center}
  .toolbar{gap:6px}
  .toolbar button{display:inline-flex;align-items:center;gap:4px;padding:5px 8px;white-space:nowrap}
  .toolbar>button:first-of-type{color:var(--accent)}
+ .pending{padding:7px 8px 7px 42px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
+ .pending small{color:var(--dim);margin-right:auto;font-size:12px}
  .workers{display:grid;gap:2px;max-height:280px;overflow:auto;margin:4px 0 8px}
  .location,.location button{display:flex;align-items:center;gap:8px;min-width:0}
  .location{padding:4px 8px 0}

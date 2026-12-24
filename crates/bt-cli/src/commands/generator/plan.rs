@@ -99,7 +99,9 @@ pub(super) fn inspect(request: &Value) -> Result<Value> {
         .files()
         .filter(|s| s.to_ascii_lowercase().ends_with(".csv"))
         .collect::<Vec<_>>();
-    Ok(json!({"type":"plan","path":path,"test":test,"flows":flows,"files":files}))
+    Ok(
+        json!({"type":"plan","path":path,"test":test,"flows":flows,"files":files,"durationSeconds":t.duration.0.as_secs_f64()}),
+    )
 }
 /// Largest remainder with a stable tie break in configured order.
 fn shares(total: usize, weights: &[f64]) -> Vec<usize> {

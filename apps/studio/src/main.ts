@@ -1,5 +1,6 @@
 import { mount } from "svelte";
 import "./app.css";
+import AwsSetupGuide from "./lib/AwsSetupGuide.svelte";
 import App from "./App.svelte";
 import ChatWindow from "./lib/ChatWindow.svelte";
 import ValidationWindow from "./lib/ValidationWindow.svelte";
@@ -50,7 +51,7 @@ let app: unknown;
 try {
   const chat = "__BT_CHAT__" in window;
   const detached = isValidationWindow();
-  app = mount(chat ? ChatWindow : detached ? ValidationWindow : App, { target: document.getElementById("app")! });
+  app = mount("__BT_AWS_GUIDE__" in window ? AwsSetupGuide : chat ? ChatWindow : detached ? ValidationWindow : App, { target: document.getElementById("app")! });
   mounted = true;
   note(chat ? "chat window mounted" : detached ? "validation window mounted" : "mounted");
 } catch (problem) {
