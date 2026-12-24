@@ -2371,6 +2371,79 @@ fn studio_load_run_details_show_a_failed_response_without_wire_capture_or_db() {
 }
 
 #[test]
+fn saved_results_keep_failed_response_bodies_unless_the_test_or_run_says_no() {
+    let (dir, plan, _) = fixture();
+    write_flow(
+        &plan,
+        "  await vu.get('/', { name: 'Wrong status', check: { status: 201 } });",
+    );
+    edit_config(
+        &plan,
+        "load: { duration: '30s', profile: 'local', flows: [{ flow: main, pacing: '10ms' }] }",
+        "usual: { duration: '30s', profile: 'local', flows: [{ flow: main, loops: 1 }] },
+         off: { duration: '30s', profile: 'local', saveFailedResponseBodies: false, flows: [{ flow: main, loops: 1 }] }",
+    );
+    for (index, (test, args, env, expected)) in [
+        ("usual", &[][..], None, true),
+        ("off", &[], None, false),
+        ("usual", &["--db-response-bodies=false"], None, false),
+        ("off", &["--db-response-bodies"], None, true),
+        ("usual", &[], Some("false"), false),
+        ("off", &[], Some("true"), true),
+        // The controller and its generator read the same setting.
+        ("usual", &["--lg", "local"], None, true),
+        ("off", &["--lg", "local"], None, false),
+        (
+            "usual",
+            &["--lg", "local", "--db-response-bodies=false"],
+            None,
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = dir.join(format!("results-{index}"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bt"));
+        command
+            .arg("run")
+            .arg(&plan)
+            .args(["--test", test, "--quiet", "--workers", "1", "--results-dir"])
+            .arg(&root)
+            .args(args)
+            .env_remove("BT_DB_URL")
+            .env_remove("BT_DB_RESPONSE_BODIES");
+        if let Some(value) = env {
+            command.env("BT_DB_RESPONSE_BODIES", value);
+        }
+        let output = command.output().unwrap();
+        let runs = bt_results::list(&root).unwrap();
+        assert_eq!(
+            runs.len(),
+            1,
+            "{test} {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let dashboard =
+            serde_json::to_value(bt_results::dashboard(&root, runs[0].id()).unwrap()).unwrap();
+        let error = dashboard["runErrors"]
+            .as_array()
+            .and_then(|errors| errors.iter().find(|e| e["name"] == "Wrong status"))
+            .unwrap_or_else(|| panic!("{test} {args:?}: no saved error: {dashboard}"));
+        assert_eq!(
+            error["responseBody"],
+            if expected {
+                serde_json::json!("ok")
+            } else {
+                serde_json::Value::Null
+            },
+            "{test} {args:?} {env:?}: {error}"
+        );
+        assert!(!error["responseHeaders"].is_null(), "{error}");
+    }
+}
+
+#[test]
 fn sampler_name_rewrites_group_load_results_and_preserve_validation_names() {
     let (_dir, plan, _) = fixture();
     edit_config(&plan, "pacing: '10ms'", "loops: 1");

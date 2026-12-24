@@ -23,6 +23,10 @@ pub struct LoadTest {
     /// Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds.
     #[serde(default, skip_serializing_if = "MetricsPrecision::is_default")]
     pub metrics_precision: MetricsPrecision,
+    /// Save up to 64 KiB of response text with each failed request in the results. Defaults to
+    /// true. Set it to false when responses may contain sensitive data.
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    pub save_failed_response_bodies: bool,
     /// `together` (default): every flow entry starts with the run. `sequence`: each starts
     /// when the one before it has finished (JMeter: "Run Thread Groups consecutively"), so
     /// every entry but the last must end on its own: `loops`, a per-user `duration`, or
@@ -37,6 +41,14 @@ pub struct LoadTest {
     pub teardown: Vec<String>,
     /// The flows to run, each with its own load model.
     pub flows: Vec<Workload>,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn is_enabled(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
