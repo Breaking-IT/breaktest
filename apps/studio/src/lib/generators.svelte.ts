@@ -5,6 +5,7 @@ import { LiveScatter, mergeScatterSamples, scatterLimit } from "./live-chart.ts"
 import { rawSamples, type RawSamples } from "./raw-samples.ts";
 import type { RawRows, RawPoint, ScatterSeries, Tick, RunError } from "./backend";
 import { GeneratorTimeline } from "./generator-timeline";
+import { generatorTicks, monotonic, RunFeed, type AttachedRun } from "./run-attach.ts";
 import {
   ensureRunTarget,
   needsController,
@@ -283,10 +284,33 @@ export class GeneratorSession {
   private get key() {
     return "bt-distribution:" + JSON.stringify([this.path, this.test]);
   }
+  private foundRun!: (run: AttachedRun<Event> | null) => void;
+  /** The distributed run this interface found under way when it started, once it has looked. */
+  readonly restored = new Promise<AttachedRun<Event> | null>((resolve) => { this.foundRun = resolve; });
+  /** Shows what the desktop shell kept of a run, up to where its events go on. */
+  private restore(run: AttachedRun<Event>, apply: (event: { payload: Event }, at: number) => void) {
+    this.path = run.path;
+    this.test = run.test;
+    this.options = readOptions(localStorage.getItem(this.key));
+    this.stage = "Starting";
+    this.busy = true;
+    for (const { at, event } of run.entries) {
+      if (!event) continue;
+      apply({ payload: event }, at);
+      if (event.type === "running")
+        for (const item of Object.values(run.items))
+          apply({ payload: { type: "progress", item } as ControllerEvent }, at);
+    }
+    for (const { id, tick } of generatorTicks(run))
+      this.timeline.add(id, run.items[id]?.cpu ?? 0, tick);
+    this.ticks = this.timeline.snapshot();
+    this.recentErrors = run.errors;
+  }
   async open(onFinish: () => void) {
-    const unlisten = await listen<Event>(
-      "generator-event",
-      ({ payload: e }) => {
+    const feed = new RunFeed();
+    let connectAfter = false;
+    const apply = (
+      { payload: e }: { payload: Event }, at = Date.now()) => {
         switch (e.type) {
           case "token":
             this.settings.incoming.token = e.value;
@@ -366,7 +390,7 @@ export class GeneratorSession {
           }
           case "monitorLog":
             if (e.run === this.runId) {
-              this.logs.push(timestampLog(e.message));
+              this.logs.push(timestampLog(e.message, new Date(at)));
               if (this.logs.length > 2000) this.logs.shift();
             }
             break;
@@ -388,8 +412,8 @@ export class GeneratorSession {
           case "stage": {
             if (this.clockStart === undefined) {
               this.startup = "metrics";
-              this.clockStart = performance.now();
-              this.startMs = Date.now();
+              this.clockStart = monotonic(at);
+              this.startMs = at;
             }
             const [group, index] = e.stage.split(":");
             const flow = this.flows.find((item) => item.key === e.stage);
@@ -407,7 +431,7 @@ export class GeneratorSession {
             this.paused = e.action === "pause";
             this.finalizing = e.action === "finalize";
             this.stopping = this.finalizing || e.action === "stop";
-            this.pausedAt = this.paused ? performance.now() : undefined;
+            this.pausedAt = this.paused ? this.pausedAt ?? monotonic(at) : undefined;
             break;
           case "reconnecting":
             this.notice = "Reconnecting to " + e.generator + " (30 seconds)";
@@ -424,6 +448,8 @@ export class GeneratorSession {
             this.result = e.summary;
             this.busy = this.paused = this.stopping = this.finalizing = false;
             onFinish();
+            if (connectAfter) void this.configure(false);
+            connectAfter = false;
             break;
           case "error":
             if (
@@ -443,13 +469,22 @@ export class GeneratorSession {
             this.busy = false;
             break;
         }
-      },
-    );
+    };
+    const unlisten = await listen<Event & { seq?: number }>("generator-event",
+      (event) => feed.receive(() => apply(event), event.payload.seq));
+    const run = await invoke<AttachedRun<Event> | null>("run_attach", { distributed: true }).catch(() => null);
+    if (run) this.restore(run, apply);
+    feed.release(run?.seq);
+    this.foundRun(run);
     try {
       const saved = await invoke<Settings | null>("generator_settings");
       if (saved) this.settings = saved;
       this.loaded = true;
-      if (saved && (saved.incoming.enabled || saved.outgoing.length))
+      if (run) {
+        // The controller keeps its connections, and changes none of them during a run.
+        connectAfter = true;
+        await this.send({ type: "status" });
+      } else if (saved && (saved.incoming.enabled || saved.outgoing.length))
         await this.configure(false);
     } catch (e) {
       this.loaded = true;

@@ -64,7 +64,8 @@ pub fn record(message: std::fmt::Arguments<'_>) {
     }
 }
 
+/// A log line of the run: saved, printed and passed on to followers.
 pub(crate) fn stderr(message: std::fmt::Arguments<'_>) {
     record(message);
-    eprintln!("{message}");
+    bt_live::log(message);
 }

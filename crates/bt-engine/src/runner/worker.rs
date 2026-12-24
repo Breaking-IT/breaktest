@@ -2,6 +2,7 @@
 //! setup and teardown flows.
 
 use super::*;
+use bt_live::println;
 use std::cell::Cell;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 

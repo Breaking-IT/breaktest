@@ -106,6 +106,10 @@
     <label><span>Flow entries start</span>
       <Dropdown unset={test.order == null} value={show(test.order)} onchange={v => act(() => setValue(data, [...path, 'order'], v))} options={[{ value: '', label: 'Together (default)' }, { value: 'together', label: 'Together' }, { value: 'sequence', label: 'One after the other' }]} />
     </label>
+    <label><span>Save failed response bodies</span>
+      <input type="checkbox" checked={test.saveFailedResponseBodies !== false} onchange={e => act(() => setValue(data, [...path, 'saveFailedResponseBodies'], e.currentTarget.checked ? undefined : false))} />
+      <small class="dim">Stores up to 64 KiB of text per failure in Results. Responses may contain sensitive data.</small>
+    </label>
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
@@ -242,6 +246,7 @@
   label small { font-size: 11px; }
   label i { color: var(--warn); font-style: normal; margin-left: 3px; }
   input.short { max-width: 160px; }
+  .fields input[type="checkbox"] { justify-self: start; margin: 0; }
   h4 { margin: 16px 0 8px; font-size: 13px; }
   .entry { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
   .entry.collapsed header { margin-bottom: 0; }

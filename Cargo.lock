@@ -416,6 +416,7 @@ dependencies = [
  "bt-codegen",
  "bt-engine",
  "bt-import",
+ "bt-live",
  "bt-local-db",
  "bt-plan",
  "bt-recorder",
@@ -479,6 +480,7 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "brotli",
+ "bt-live",
  "bt-plan",
  "bt-sink",
  "bt-test-support",
@@ -571,6 +573,14 @@ checksum = "084902ab9a492a4ff3762edeed3bf14ff59e53bd12f8f2656a53d9a5e81f6b4c"
 dependencies = [
  "sha2 0.11.3",
  "zstd",
+]
+
+[[package]]
+name = "bt-live"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -688,6 +698,7 @@ dependencies = [
  "bt-check",
  "bt-codegen",
  "bt-import",
+ "bt-live",
  "bt-plan",
  "bt-recorder",
  "bt-report",
@@ -734,6 +745,7 @@ name = "bt-writer-db"
 version = "0.2.0"
 dependencies = [
  "bt-ingest",
+ "bt-live",
  "bt-sink",
  "fastrand",
  "libc",

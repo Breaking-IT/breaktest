@@ -472,7 +472,8 @@ Use the producer token assigned to this generator, or its comma-separated list o
 distinct lane tokens. Pass credentials in the process environment to keep them out of command
 lines and test plans. The corresponding flags are `--db-url`, `--db-run-id`, and `--db-token`.
 Optional settings are `BT_DB_LOCATION` (default `Local`), `BT_DB_NODE_NAME` (default hostname),
-and `BT_DB_RESPONSE_BODIES=true` to capture the first 64 KiB of a failed response as text.
+and `BT_DB_RESPONSE_BODIES` (`true` or `false`), which overrides the test's
+`saveFailedResponseBodies` setting. By default the first 64 KiB of a failed response is stored as text.
 A failed request's row holds its request line, headers and body (first 64 KiB, text only); they are
 put together only when a request fails. With response bodies on, each response keeps at most its
 first 64 KiB on the wire, undecoded, until the request passes or fails.
@@ -527,10 +528,19 @@ bt control pause <id>
 bt control status <id>
 bt control resume <id>
 bt control stop <id>
+bt control follow <id>
 ```
 
+`bt control follow` prints a run's events as JSON lines until the run ends: first one
+`attached` line with the run so far, then the events that `bt run --events` prints. It takes the
+control ID or the ID of the run's stored result, accepts the same lines on standard input as
+`bt run --control`, and exits with the run's exit code. A run goes on when the program that
+started it ends. Opening such a run in Studio's **Results** follows it on the live dashboard,
+with **Pause** and **Stop**. This also works for a run started with `bt run`.
+
 For a controller on the runner host, `bt control list --format json` returns an array of
-objects with `id`, `pid`, `project`, `test` and `state` (`running`, `paused` or `stopping`).
+objects with `id`, `pid`, `project`, `test`, `run` (the ID of its stored result) and `state`
+(`running`, `paused` or `stopping`).
 Each action accepts that ID and returns the updated object with `--format json`. The ID
 identifies one process lifetime. Each runner listens on an authenticated loopback connection
 and publishes its credentials in the user's `~/.bt/runs` directory. Set `BT_RUN_CONTROL_DIR`

@@ -11,6 +11,8 @@ pub struct LoadTest {
     pub profile: Option<String>,
     pub thresholds: Vec<bt_plan::model::Threshold>,
     pub metrics_precision: bt_plan::model::MetricsPrecision,
+    /// Keep the response body of failed requests in the results, unless the run says otherwise.
+    pub save_failed_response_bodies: bool,
     pub setup: Vec<String>,
     pub teardown: Vec<String>,
     /// Each workload starts when the one before it has finished.

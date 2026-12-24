@@ -100,7 +100,7 @@
         {:else}
           {#if current.rec && recordingError}<p>{recordingError}</p>{/if}
           {#if diff}<DiffView lines={diff.lines} layout="unified" label={view+" compared with recording"} dim={line=>diff!.volatile.has(line)}/>
-          {:else}<h5>Headers</h5><pre>{(view==="request"?current.requestHeaders:current.responseHeaders) || "No headers captured"}</pre><h5>Body</h5><pre>{view === "request" ? current.requestBody || "No request body captured" : current.responseBody ?? (runId ? "No saved response body. For future local runs, select “Save failed response bodies for this run” before starting." : "No response body captured")}</pre>{/if}
+          {:else}<h5>Headers</h5><pre>{(view==="request"?current.requestHeaders:current.responseHeaders) || "No headers captured"}</pre><h5>Body</h5><pre>{view === "request" ? current.requestBody || "No request body captured" : current.responseBody ?? (runId ? "No saved response body. To keep them in future runs, turn on “Save failed response bodies” in the test’s settings." : "No response body captured")}</pre>{/if}
         {/if}
       </article>
       <aside><h4>Error details</h4><dl><dt>Code</dt><dd>{current.status || current.errorType || "—"}</dd><dt>Reason</dt><dd>{current.error || "—"}</dd><dt>Path / URL</dt><dd>{current.url || "—"}</dd><dt>Name</dt><dd>{current.name}</dd><dt>Response time</dt><dd>{millisText(current.ms)}</dd>

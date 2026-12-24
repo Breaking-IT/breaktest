@@ -2,6 +2,7 @@
 pub(crate) mod askpass;
 pub(crate) mod collect;
 mod identity;
+use bt_live::eprintln;
 use bt_results::monitoring::{Store, fields};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -367,7 +368,8 @@ impl MonitorLog {
         if let Some(emit) = self.emit {
             emit(json!({"type":"monitorLog","run":self.id,"message":line}));
         } else {
-            eprintln!("{line}");
+            // Also reaches a Studio that follows this run.
+            bt_live::log(format_args!("{line}"));
         }
     }
 }

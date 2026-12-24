@@ -5,6 +5,8 @@
   import Dropdown from "./Dropdown.svelte";
   import ResultStatus from "./ResultStatus.svelte";
   import RunLog from "./RunLog.svelte";
+  import RunningRun from "./RunningRun.svelte";
+  import { runPlace } from "./run-attach";
   import Results from "./Results.svelte";
   import {formatChartMetric,timingDigits} from "./live-chart";
   import RunComparison from "./RunComparison.svelte";
@@ -13,7 +15,7 @@
   import { briefOf, comparableRun as comparable, dashboardDigest, editableRun as editable, runLine, runLines, until, type ResultsBrief, type TimeRange } from "./chat-view";
   // `onView`: what the tab shows changed (the list, a run and the range its charts are zoomed
   // to, a comparison), for the chat.
-  let {api, plan, config, tests, revision, onView}: {api:Backend; config?:string; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
+  let {api, plan, config, tests, revision, liveRunId=null, onOpenLive, onFollow, onView}: {liveRunId?:string|null; onOpenLive?:()=>void; /** Shows a run another process started on the Run tab, or says why it cannot. */ onFollow?:(run:RunRecord)=>Promise<string>; api:Backend; config?:string; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
   let transferring = $state(false), exporting = $state(false), transferError = $state("");
   // One imported result opens; several are listed, with a note of any file that failed.
   async function importRun() {
@@ -97,6 +99,7 @@
   }
 
   function openRun(run: RunRecord) {
+    if (runPlace(run, liveRunId) === "live") { onOpenLive?.(); return; }
     window.history.pushState({ ...window.history.state, studioResult: { plan, id: run.id } }, "");
     selected = run;
   }
@@ -224,6 +227,34 @@
     void load(record, plan);
     return () => { current = false; };
   });
+  // A run listed as being written may have ended since, or its process died. One that is still
+  // written is read again until then.
+  let confirmed = $state(""), notFollowed = $state("");
+  $effect(() => {
+    void retry;
+    const record = selected, project = plan;
+    confirmed = "";
+    if (!record || runPlace(record, liveRunId) !== "elsewhere") return;
+    let current = true, timer: ReturnType<typeof setTimeout> | undefined;
+    async function look(id: string) {
+      try {
+        const now = await api.runRecord(project, id);
+        if (!current) return;
+        if (now.status !== "unfinalized") { selected = now; refresh++; return; }
+        if (confirmed !== id) {
+          notFollowed = await onFollow?.(now) ?? "";
+          if (!current) return;
+          if (!notFollowed && onFollow) { selected = null; return; }
+          confirmed = id;
+        }
+        timer = setTimeout(() => void look(id), 3000);
+      } catch (error) {
+        if (current) { confirmed = ""; loadError = String(error); }
+      }
+    }
+    void look(record.id);
+    return () => { current = false; clearTimeout(timer); };
+  });
   const number = (n:number|null|undefined) => n == null ? "—" : n.toLocaleString(undefined,{maximumFractionDigits:2});
   const date = (ms:number) => Number.isFinite(ms) ? new Date(ms).toLocaleString() : "—";
   function runSeconds(run: RunRecord) {
@@ -277,7 +308,7 @@
   {#snippet heading(run: RunRecord)}
     <div class="run-heading">
       <h1>{run.name}</h1>
-      <span class="dim">{date(run.startedMs)}{run.test && run.test !== run.name ? " · " + run.test : ""} · {number(run.maxVus)} peak VUs</span>
+      <span class="dim">{date(run.startedMs)}{run.test && run.test !== run.name ? " · " + run.test : ""}{run.status === "unfinalized" ? "" : ` · ${number(run.maxVus)} peak VUs`}</span>
       {#if run.description}<p>{run.description}</p>{/if}
     </div>
   {/snippet}
@@ -300,7 +331,7 @@
   {#if comparison}
     <RunComparison {api} {plan} runs={comparison} onSwap={swapTests} onBack={showAllRuns} />
   {:else if selected}
-    {#if !data && (!selected.totals || loadError)}<header>{@render heading(selected)}<ResultStatus precision={selected.metricsPrecision} scriptErrors={selected.scriptErrors} error={selected.error} status={selected.status} rules={selected.thresholds} name={selected.name}/>{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{@render allRuns()}</header>{/if}
+    {#if !data && (!selected.totals || loadError)}<header>{@render heading(selected)}<ResultStatus precision={selected.metricsPrecision} scriptErrors={selected.scriptErrors} error={selected.error} status={selected.status} rules={selected.thresholds} name={selected.name}/>{#if selected.status !== "unfinalized"}{#key selected.id}<RunLog lines={[]} load={offset=>api.runLog(plan,selected!.id,offset)}/>{/key}{/if}{@render allRuns()}</header>{/if}
     {#if selected.recovered && data}<p role="status">Showing partial results recovered from saved measurements.</p>{/if}
     {#if selected.error}<p class="bad">Run ended with error — {selected.error}</p>{/if}
     {#if loadError}<p class="bad">{loadError} <button onclick={()=>retry++}>Retry</button></p>{/if}
@@ -316,7 +347,12 @@
           </Results>
         </div>
       {/key}
-    {:else if !loadError}<p>{selected.status === "unfinalized" ? "This run is still being written." : "Recovering stored results…"}</p>{/if}
+    {:else if !loadError}
+      {#if runPlace(selected, liveRunId) === "live"}<RunningRun startedMs={selected.startedMs} {onOpenLive}/>
+      {:else if selected.status !== "unfinalized"}<p>Recovering stored results…</p>
+      {:else if confirmed === selected.id}<RunningRun startedMs={selected.startedMs} reason={notFollowed}/>
+      {:else}<p>Checking the run…</p>{/if}
+    {/if}
   {:else}
     <!-- One row: the title and test filter on the left, the run actions on the right. -->
     <header class="list-header"><h1>Results</h1>
