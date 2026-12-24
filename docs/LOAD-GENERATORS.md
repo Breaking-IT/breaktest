@@ -178,16 +178,35 @@ IAM policies that list specific image ARNs must allow each new Marketplace copy.
 See the [AMI release guide](../tools/ami/README.md) for buyer verification.
 Private development builds can explicitly set `LISTING` to `None`.
 
-Choose **Documentation** in Cloud to open the AWS guide in a separate window. Install [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
-on the Studio computer and verify with `aws --version`. Restart Studio after installation.
+### Prepare AWS
+
+Choose **Documentation** in **Run → Cloud** for the full setup guide. It opens in a separate window
+and has the IAM policy and a request for your AWS administrator, ready to copy.
+
+- **Your AWS administrator, once per account:** gives you access with that policy, preferably as an
+  IAM Identity Center permission set. They also subscribe the account to the Marketplace listing and check the
+  region, default VPC and EC2 quota.
+- **You, on the Studio computer:** install [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html),
+  restart Studio and sign in:
+
+```bash
+aws configure sso --profile breaktest
+aws sts get-caller-identity --profile breaktest
+```
+
+The second command should show the right account ID. With an access key pair, use
+`aws configure --profile breaktest` instead of the first command. When an SSO session expires, run
+`aws sso login --profile breaktest`.
+
+The policy allows launching only c8g.medium and t4g.medium machines named `BreakTest Studio`, and
+terminating only machines with that name. **Create for my IP** needs an optional extra part, because
+AWS cannot limit it to Studio's own security groups. Without it, use a group your administrator created.
+The policy itself is in [aws-policy.ts](../apps/studio/src/lib/aws-policy.ts).
+
+### Launch
 
 1. Select your local **AWS profile**. Studio lists profiles with `aws configure list-profiles`.
-   Use an existing working profile or configure a new one in a terminal.
-   For [IAM Identity Center](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html),
-   obtain the start URL, SSO region, account and role from your administrator.
-   Run `aws configure sso --profile breaktest`, then `aws sso login --profile breaktest`.
-   For an issued access key pair, use `aws configure --profile breaktest` instead
-   and skip SSO login. Choose **Refresh profiles** and select the profile.
+   Choose **Refresh profiles** if yours is missing.
    Studio checks for a named SSO session or a legacy SSO start URL to tailor its help.
    Select a region from the menu or map. Use the wheel to zoom around the pointer,
    or use **+** and **−** and drag the map. **Reset** keeps your region selection.
@@ -196,7 +215,7 @@ on the Studio computer and verify with `aws --version`. Restart Studio after ins
    Choose **Test connection** to see the account ID and principal ARN from
    `aws sts get-caller-identity`. This checks AWS authentication without
    creating resources. With an active subscription Studio also checks AMI visibility.
-   Launch permissions are checked during provisioning. Choose **Continue** to move to Generators. Studio tests
+   It cannot check launch permissions: a missing one only shows when you launch. Choose **Continue** to move to Generators. Studio tests
    the connection automatically if you have not checked it yet.
 2. Studio uses the Marketplace ARM64 AMI displayed in Cloud. Choose **c8g.medium** for general workloads or
    **t4g.medium** for browser tests. Enter a positive whole number of load
@@ -247,13 +266,6 @@ last local profile and saves group IDs locally per profile, AWS
 account, region and VPC. It restores a group only if it still appears and
 passes the rule check. Studio excludes keys and tokens from saved settings. Use **Configure → Copy IPs**
 for public IPs.
-
-The AWS principal needs EC2 DescribeImages, DescribeSecurityGroups,
-RunInstances, CreateTags, DescribeInstances and TerminateInstances.
-Listing groups also requires DescribeVpcs. Creating
-a group also uses CreateSecurityGroup, AuthorizeSecurityGroupIngress
-and DeleteSecurityGroup for rollback. Use a dedicated test account or scope
-the role to the necessary resources.
 
 ## Connect to a fleet
 
