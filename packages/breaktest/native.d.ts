@@ -43,6 +43,8 @@ declare module "breaktest/native" {
         "profile"?: string | null;
         /** Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds. */
         "metricsPrecision"?: MetricsPrecision;
+        /** Save up to 64 KiB of response text with each failed request in the results. Defaults to true. Set it to false when responses may contain sensitive data. */
+        "saveFailedResponseBodies"?: boolean;
         /** `together` (default): every flow entry starts with the run. `sequence`: each starts when the one before it has finished (JMeter: "Run Thread Groups consecutively"), so every entry but the last must end on its own: `loops`, a per-user `duration`, or stages that end on 0. */
         "order"?: (Order) | (null);
         /** Flows run sequentially with one user before the load starts. */

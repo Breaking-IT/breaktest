@@ -242,6 +242,7 @@ async fn worker(
         "users-per-browser",
         "browser-low-memory",
         "db-error-details",
+        "db-response-bodies",
         "db-queue-mb",
     ] {
         let v = &options[key];
@@ -253,10 +254,8 @@ async fn worker(
             cmd.arg(format!("--{key}={val}"));
         }
     }
-    for key in ["verify-tls", "db-response-bodies"] {
-        if options[key] == true {
-            cmd.arg(format!("--{key}"));
-        }
+    if options["verify-tls"] == true {
+        cmd.arg("--verify-tls");
     }
     cmd.env_remove("BT_GENERATOR_STATISTICS");
     if statistics {

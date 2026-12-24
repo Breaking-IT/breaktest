@@ -845,6 +845,9 @@ declare module "breaktest" {
             profile?: string;
             /** Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds. */
             metricsPrecision?: Native.MetricsPrecision;
+            /** Save up to 64 KiB of response text with each failed request in the results.
+             *  Defaults to true. Set it to false when responses may contain sensitive data. */
+            saveFailedResponseBodies?: boolean;
             /** Evaluated once after a load run; every threshold must pass. */
             thresholds?: readonly Threshold[];
             /** Workloads and load models for this test. */

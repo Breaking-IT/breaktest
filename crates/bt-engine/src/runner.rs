@@ -510,6 +510,7 @@ pub fn run_controlled(
             duration: Duration::ZERO,
             profile: None,
             metrics_precision: MetricsPrecision::default(),
+            save_failed_response_bodies: true,
             setup: Vec::new(),
             teardown: Vec::new(),
             sequence: false,

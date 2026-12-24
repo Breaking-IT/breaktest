@@ -466,7 +466,8 @@ Use the producer token assigned to this generator, or its comma-separated list o
 distinct lane tokens. Pass credentials in the process environment to keep them out of command
 lines and test plans. The corresponding flags are `--db-url`, `--db-run-id`, and `--db-token`.
 Optional settings are `BT_DB_LOCATION` (default `Local`), `BT_DB_NODE_NAME` (default hostname),
-and `BT_DB_RESPONSE_BODIES=true` to capture the first 64 KiB of a failed response as text.
+and `BT_DB_RESPONSE_BODIES` (`true` or `false`), which overrides the test's
+`saveFailedResponseBodies` setting. By default the first 64 KiB of a failed response is stored as text.
 A failed request's row holds its request line, headers and body (first 64 KiB, text only); they are
 put together only when a request fails. With response bodies on, each response keeps at most its
 first 64 KiB on the wire, undecoded, until the request passes or fails.

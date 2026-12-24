@@ -377,6 +377,7 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
                 duration: test.duration.0,
                 profile: test.profile.clone(),
                 metrics_precision: test.metrics_precision,
+                save_failed_response_bodies: test.save_failed_response_bodies,
                 sequence: test.order == Some(m::Order::Sequence),
                 workloads,
                 setup: test.setup.clone(),

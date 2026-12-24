@@ -1069,7 +1069,6 @@
   // The explorer on the right puts the chat on the left, under every tab.
   let outlineRight = $state(false);
   let runSetups: RunSetup[] = [];
-  let saveErrorBodies = $state(false);
   let selectedTest = $state(""), runTitle = $state(""), description = $state("");
   let lastRun = $state(""), reviewLast = $state(false), historyRevision = $state(0);
   const selectedRunTest = $derived(checked.tests.some(([id])=>id===selectedTest) ? selectedTest : "");
@@ -1087,7 +1086,7 @@
     try {
       showRunCommand(runCommand(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description},
         generators.enabled ? "plan" : onError, localStorage.getItem("bt-proxy") ?? "", windowsShell,
-        generators.enabled ? generators : undefined, saveErrorBodies));
+        generators.enabled ? generators : undefined));
     } catch (error) {
       generators.error = String(error);
     }
@@ -1172,7 +1171,6 @@
   const finalising = $derived(activeRun && ticks.at(-1)?.finished && !summary && !savedRun);
   function openRun() { section="run"; reviewLast=false; }
   function changeTest(test: string) {
-    saveErrorBodies = false;
     const last = runSetups.find(row => row.test === test);
     selectedTest = test;
     runTitle = last?.name ?? test;
@@ -2604,7 +2602,7 @@
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
     const previousSetups = runSetups;
     try {
-      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description,profile:profile || null,saveErrorBodies: !validate && !chat && saveErrorBodies}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
+      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description,profile:profile || null}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
       if (!validate) {
         const latest = rememberRunSetup(localStorage, runProject, previousSetups, setup);
         if (plan === runProject) {
@@ -3952,14 +3950,6 @@
                 section="results";
               }}/>
             {/if}
-            {#if !generators.enabled}
-              <label class="save-bodies">
-                <input type="checkbox" bind:checked={saveErrorBodies} />
-                <span>Save failed response bodies for this run
-                  <small class="dim">Stores up to 64 KiB of text per failure in Results. Responses may contain sensitive data.</small>
-                </span>
-              </label>
-            {/if}
             {#if !checked.tests.length}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
             <button type="submit" class="primary start-test" disabled={running || !selectedRunTest || generators.busy || generators.cloud.stopping || (generators.enabled && !generators.ready)}>
@@ -4491,8 +4481,6 @@
   .start-test:hover:not(:disabled) { box-shadow:0 3px 10px color-mix(in srgb,var(--accent) 36%,transparent); }
   .start-test:active:not(:disabled) { box-shadow:inset 0 2px 3px #0002; }
   .play-icon { width:12px; height:14px; background:currentColor; clip-path:polygon(0 0,100% 50%,0 100%); }
-  .run-setup > label.save-bodies { grid-template-columns:auto 1fr; align-items:start; gap:8px; }
-  .save-bodies small { display:block; margin-top:4px; }
   .run-setup h1 {font-size:1.45rem}
   .run-setup > label {display:grid;gap:5px;margin:14px 0}
   .run-setup input:not([type=checkbox]),.run-setup :global(.dropdown),.run-setup textarea {width:100%;padding:7px;box-sizing:border-box}
