@@ -1,6 +1,7 @@
 //! `bt validate` and `bt run`: both load the project and run it through [`execute`].
 use super::Format;
 use crate::{parameters, project};
+use bt_live::{eprintln, println};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -971,6 +972,11 @@ fn execute(
     let banner = (!validate && !progress.quiet && !target.events && !csv_stdout)
         .then_some(target.test.as_deref())
         .flatten();
+    let (run_name, description) = store.as_ref().map_or_else(Default::default, |store| {
+        let name = store.run_name.as_deref().map(str::trim);
+        let name = name.filter(|name| !name.is_empty()).map(str::to_owned);
+        (name, store.description.clone())
+    });
     let (writer, local_run) = match store
         .map(|store| {
             writer(
@@ -1015,10 +1021,33 @@ fn execute(
         }
         .print();
     }
-    if target.events
-        && let Some(run) = &local_run
-    {
-        println!("{}", serde_json::json!({"type":"runCreated","id":run.id()}));
+    let distributed = !validate
+        && target.control
+        && writer.as_ref().is_some_and(|c| c.url == "generator:pipe")
+        && std::env::var_os("BT_GENERATOR_WORKER").is_some();
+    // The test this run is of, also when it is the project's only one.
+    let test_name = target
+        .test
+        .clone()
+        .or_else(|| program.tests.keys().next().cloned());
+    if !validate && !distributed {
+        // Whoever follows the run later (`bt control follow`) gets it from here on.
+        let test = test_name.as_deref().unwrap_or_default();
+        bt_live::begin(
+            &plan.to_string_lossy(),
+            test,
+            run_name.as_deref().unwrap_or(test),
+            &description,
+            target.events,
+        );
+        if let Ok(path) = std::env::current_exe() {
+            bt_live::publish(
+                &serde_json::json!({"type":"engine","path":path,"pid":std::process::id()}),
+            );
+        }
+        if let Some(run) = &local_run {
+            bt_live::event(&serde_json::json!({"type":"runCreated","id":run.id()}));
+        }
     }
     let capture = match local_run
         .as_ref()
@@ -1071,18 +1100,58 @@ fn execute(
         target.events,
         validate,
     ));
-    let distributed = !validate
-        && target.control
-        && writer.as_ref().is_some_and(|c| c.url == "generator:pipe")
-        && std::env::var_os("BT_GENERATOR_WORKER").is_some();
+    // What the run's own output or a follower asks for beside pausing and stopping: the errors
+    // and samples a dashboard shows.
+    let queries: std::sync::Arc<dyn Fn(&serde_json::Value) + Send + Sync> = {
+        let scatter = scatter.clone();
+        let errors = local_run.as_ref().map(|run| {
+            run.error_history(|(range, types), result| {
+                bt_live::event(&match result {
+                    Ok(rows) => serde_json::json!({"type":"errorHistory","range":range,"types":types,"errors":rows}),
+                    Err(e) => serde_json::json!({"type":"errorHistory","range":range,"types":types,"message":e.to_string()}),
+                });
+            })
+        });
+        let history = local_run.as_ref().map(|run| {
+            run.scatter_history(|series, points| match points {
+                Ok(points) => bt_live::event(
+                    &serde_json::json!({"type":"scatterHistory","series":series,"points":points}),
+                ),
+                Err(error) => bt_live::log(format_args!("Scatter history: {error}")),
+            })
+        });
+        std::sync::Arc::new(move |value| {
+            if let Some(range) = value.get("errorRange")
+                && let Ok(selected) = serde_json::from_value::<Option<[i64; 2]>>(range.clone())
+                && let Some(errors) = &errors
+            {
+                // Of the errors chart's series picked, if any.
+                let types = serde_json::from_value::<Vec<String>>(value["errorTypes"].clone())
+                    .unwrap_or_default();
+                let _ = errors.send(selected.map(|range| (range, types)));
+            }
+            if let Some(series) = value.get("scatter")
+                && let Ok(selected) =
+                    serde_json::from_value::<Option<bt_engine::ScatterSeries>>(series.clone())
+            {
+                scatter.send_replace(selected.clone());
+                if let Some(history) = &history {
+                    let _ = history.send(selected);
+                }
+            }
+        })
+    };
     let registration = if validate || distributed {
         None
     } else {
-        let test = target
-            .test
-            .as_deref()
-            .or_else(|| program.tests.keys().next().map(String::as_str));
-        match super::control::Registration::start(plan, test, switch.clone()) {
+        let run = local_run.as_ref().map(|run| run.id());
+        match super::control::Registration::start(
+            plan,
+            test_name.as_deref(),
+            run,
+            switch.clone(),
+            queries.clone(),
+        ) {
             Ok(registration) => Some(registration),
             Err(error) => {
                 eprintln!("warning: external run control unavailable: {error}");
@@ -1091,23 +1160,6 @@ fn execute(
         }
     };
     if target.control && !distributed {
-        let scatter = scatter.clone();
-        let errors = local_run.as_ref().map(|run| run.error_history(|(range, types), result| {
-            let event = match result {
-                Ok(rows) => serde_json::json!({"type":"errorHistory","range":range,"types":types,"errors":rows}),
-                Err(e) => serde_json::json!({"type":"errorHistory","range":range,"types":types,"message":e.to_string()}),
-            };
-            println!("{event}");
-        }));
-        let history = local_run.as_ref().map(|run| {
-            run.scatter_history(|series, points| match points {
-                Ok(points) => println!(
-                    "{}",
-                    serde_json::json!({"type":"scatterHistory","series":series,"points":points})
-                ),
-                Err(error) => eprintln!("Scatter history: {error}"),
-            })
-        });
         let switch = switch.clone();
         std::thread::spawn(move || {
             use std::io::BufRead;
@@ -1118,28 +1170,8 @@ fn execute(
                     if command == "stop" {
                         break;
                     }
-                    continue;
-                }
-                let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-                    continue;
-                };
-                if let Some(range) = value.get("errorRange")
-                    && let Ok(selected) = serde_json::from_value::<Option<[i64; 2]>>(range.clone())
-                    && let Some(errors) = &errors
-                {
-                    // Of the errors chart's series picked, if any.
-                    let types = serde_json::from_value::<Vec<String>>(value["errorTypes"].clone())
-                        .unwrap_or_default();
-                    let _ = errors.send(selected.map(|range| (range, types)));
-                }
-                if let Some(series) = value.get("scatter")
-                    && let Ok(selected) =
-                        serde_json::from_value::<Option<bt_engine::ScatterSeries>>(series.clone())
-                {
-                    scatter.send_replace(selected.clone());
-                    if let Some(history) = &history {
-                        let _ = history.send(selected);
-                    }
+                } else if let Ok(value) = serde_json::from_str(&line) {
+                    queries(&value);
                 }
             }
         });
@@ -1151,7 +1183,9 @@ fn execute(
         .quiet(progress.quiet)
         .events(events)
         .stop(stop.clone())
-        .run_details(studio_run_details);
+        .run_details(studio_run_details || (registration.is_some() && !events));
+    // Printed or not, a run that can be followed collects what a dashboard shows.
+    options.live = registration.is_some();
     options.progress_interval = progress.interval;
     if validate
         && !events
@@ -1192,7 +1226,8 @@ fn execute(
         &options,
         flow.as_deref(),
         parallel,
-        target.control.then_some(subscription),
+        // `--events` alone prints every sample; otherwise only those of the series asked for.
+        (target.control || (options.live && !events)).then_some(subscription),
     );
     drop(registration);
     switch.flush();
@@ -1254,9 +1289,7 @@ fn execute(
         let source = outputs
             .requested()
             .then(|| (run.root().to_owned(), run.id().to_owned()));
-        let saved = events.then(
-            || serde_json::json!({"type":"savedRun","id":run.id(),"startMs":run.started_ms()}),
-        );
+        let saved = serde_json::json!({"type":"savedRun","id":run.id(),"startMs":run.started_ms()});
         let recorded = outcome
             .as_ref()
             .map(recorded_outcome)
@@ -1272,8 +1305,8 @@ fn execute(
             {
                 eprintln!("Cannot finalize local results: {message}");
             }
-        } else if let Some(event) = saved {
-            println!("{event}");
+        } else {
+            bt_live::event(&saved);
         }
         // A failed threshold still leaves a sealed, reportable run. Try the
         // requested artifacts even when delivery itself reported an error.
@@ -1284,10 +1317,10 @@ fn execute(
             output_failed = true;
         }
     }
-    let status = match outcome {
+    let failed = match outcome {
         Ok(summary) => {
             if let Some(failure) = &summary.failure {
-                eprintln!("error: {failure}");
+                bt_live::log(format_args!("error: {failure}"));
             }
             if distributed {
                 // Pass the worker's failure through to Studio even in quiet mode.
@@ -1301,39 +1334,35 @@ fn execute(
                     serde_json::json!({"type":"counters","delivery":delivery.as_ref().map(|d| d.snapshot()),"failure":failure,"requests":summary.requests(),"errors":summary.errors(),"peak":summary.max_users,"scriptErrors":summary.script_errors,"droppedArrivals":summary.dropped_arrivals,"interrupted":summary.interrupted})
                 );
             } else if events {
-                println!("{}", summary.to_json());
+                bt_live::event(&summary.to_json());
             } else if csv_stdout {
-                eprint!("{summary}");
+                bt_live::eprint(format_args!("{summary}"));
             } else {
-                print!("{summary}");
+                bt_live::print(format_args!("{summary}"));
+            }
+            if options.live && !events {
+                bt_live::publish(&summary.to_json());
             }
             let unwritten = matches!(summary.written, Some(Err(_)))
                 || matches!(summary.csv_written, Some(Err(_)));
-            if summary.thresholds.results.iter().any(|rule| !rule.passed)
+            summary.thresholds.results.iter().any(|rule| !rule.passed)
                 // A validation fails on a failed sample, but not on a failed request of a
                 // browser: a browser flow fails only by what it throws (a script error).
                 || (validate && summary.errors() > summary.browser_errors)
                 || (!distributed && summary.script_errors > 0)
                 || summary.failure.is_some()
                 || unwritten
-            {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            }
         }
         Err(error) => {
             for message in error.messages() {
-                eprintln!("error: {message}");
+                bt_live::log(format_args!("error: {message}"));
             }
-            ExitCode::FAILURE
+            true
         }
     };
-    if output_failed {
-        ExitCode::FAILURE
-    } else {
-        status
-    }
+    let code = u8::from(output_failed || failed);
+    bt_live::finish(code);
+    ExitCode::from(code)
 }
 
 /// What a saved run's record keeps of the engine's summary.

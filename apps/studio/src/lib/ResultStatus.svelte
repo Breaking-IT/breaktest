@@ -13,6 +13,7 @@
   const label = $derived(outcome === "neutral" ? "No thresholds" : outcome === "passed" ? "Thresholds passed" : "Thresholds failed");
   const execution = $derived(scriptErrors ? `${scriptErrors.toLocaleString()} flow execution ${scriptErrors === 1 ? "error" : "errors"}`
     : error ? "Run error" : status === "failed" && !failed ? "Execution failed"
+    : status === "unfinalized" ? "Running"
     : status && !["finished","failed"].includes(status) ? status.charAt(0).toUpperCase()+status.slice(1) : "");
   const description = $derived([name,label,execution,error].filter(Boolean).join(" · "));
   let opened = $state(false);

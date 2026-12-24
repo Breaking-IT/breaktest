@@ -67,6 +67,7 @@
   import { runCommand } from "./lib/run-command";
   import { readRunSetups, rememberRunSetup, type RunSetup } from "./lib/run-setup";
   import RunHistory from "./lib/RunHistory.svelte";
+  import { monotonic, restoreCharts, RunFeed, type AttachedRun } from "./lib/run-attach";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
   import { applyForm, formModel } from "./lib/typescript-forms";
@@ -332,8 +333,8 @@
   let validationLink: Link<MainMessage> | undefined;
   /** A detached window asked for a snapshot and takes the actions that follow it. */
   let replicaLive = false;
-  function appendRunLog(message: string) {
-    const line = timestampLog(message);
+  function appendRunLog(message: string, time = new Date()) {
+    const line = timestampLog(message, time);
     if (runMode === "validate") queueValidation({ type: "log", line });
     else {
       logs.push(line);
@@ -1164,6 +1165,8 @@
     void select(runTestNode);
   }
   const activeRun = $derived(running && runMode==="run");
+  /** The stored run the Run tab follows now, with its controls: opening it in Results leads there. */
+  const followedRunId = $derived(activeRun ? liveRunId : generators.busy ? generators.runId ?? null : null);
   // The final tick ends the workload. The engine can still be sealing the results.
   const finalising = $derived(activeRun && ticks.at(-1)?.finished && !summary && !savedRun);
   function openRun() { section="run"; reviewLast=false; }
@@ -2592,10 +2595,7 @@
       baselineKey = plan && test ? historyKey(plan, test) : "";
       section = "run"; lastRun = runTitle.trim() || test || ""; reviewLast=false; closeValidation();
 
-      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; savedScatter.select(null,null); savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
-      summary = null;
-      logs = [];
-      exitCode = undefined;
+      clearRun();
     }
     appendRunLog(validate ? "[info] Starting validation" : `[info] Starting load test ${test}`);
     const runProject = plan!;
@@ -2620,6 +2620,14 @@
       return `The engine did not start: ${String(error).replace(/^Error: /, "")}`;
     }
     return "";
+  }
+
+  /** Empties the dashboard for another run. */
+  function clearRun() {
+    cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; savedScatter.select(null,null); savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
+    summary = null;
+    logs = [];
+    exitCode = undefined;
   }
 
   async function stop() {
@@ -3626,6 +3634,97 @@
     }
   }
 
+  /** Follows a load run again that Studio's engine was on when this interface started. */
+  function restoreRun(run: AttachedRun) {
+    runMode = "run"; running = true;
+    baselineKey = historyKey(run.path, run.test);
+    const started = run.entries[0]?.at ?? Date.now();
+    runStartMs = started;
+    appendRunLog(`[info] Starting load test ${run.test}`, new Date(started));
+    for (const { at, event, line } of run.entries) {
+      if (event) runEvent(event, at);
+      else if (line !== undefined) appendRunLog(line, new Date(at));
+    }
+    ({ ticks, clock: metricClock } = restoreCharts(run));
+    runErrors = run.errors;
+  }
+  /** Makes a run that another process started this window's run, and shows it live. Returns why it
+   * could not. */
+  async function followRun(id: string): Promise<string> {
+    if (!api || !plan) return "no project is open";
+    if (running || starting || generators.busy) return "another test is running in this window";
+    starting = true;
+    runFeed.hold();
+    let run: AttachedRun | null = null;
+    try {
+      await api.followRun(plan, id);
+      run = await api.attachRun();
+      if (!run) return "the test has just ended";
+      agentRun = false; runPausedAt = undefined; stopping = false; forceStopping = false; engineInfo = "";
+      clearRun(); closeValidation();
+      restoreRun(run);
+      showRun(run);
+      return "";
+    } catch (error) {
+      return String(error).replace(/^Error: /, "");
+    } finally {
+      starting = false;
+      runFeed.release(run?.seq);
+    }
+  }
+  function showRun(run: Pick<AttachedRun, "test" | "name" | "description">) {
+    changeTest(run.test);
+    runTitle = run.name;
+    if (activeRun) lastRun = run.name; // a distributed run is reviewed in Results
+    description = run.description;
+    section = "run"; reviewLast = false;
+  }
+  /** Shows the project and the live dashboard of the run this interface found under way. */
+  async function showRestored(run: Pick<AttachedRun, "path" | "test" | "name" | "description">) {
+    await openPath(run.path);
+    if (!plan) return;
+    showRun(run);
+  }
+  const runFeed = new RunFeed();
+  let stopRunListeners: Promise<(() => void)[]> | undefined;
+  onDestroy(() => void stopRunListeners?.then((stops) => stops.forEach((stop) => stop())));
+  /** What a load run's engine reports, now or at `at` when it is restored. */
+  const runEvent = (event: EngineEvent, at?: number) => {
+    const time = at === undefined ? performance.now() : monotonic(at);
+    if (!runMode) return; // of a run this interface did not start and cannot follow
+    for (const line of eventLogLines(event)) appendRunLog(line, at === undefined ? undefined : new Date(at));
+    if (event.type === "engine") {
+      engineInfo = `${event.path} · PID ${event.pid}`;
+      localStartup="scripts";
+    }
+    else if (runMode === "validate") queueValidation(event);
+    else if (event.type === "stopping") { stopping = true; forceStopping ||= !!event.force; }
+    else if (event.type === "paused") runPausedAt ??= time;
+    else if (event.type === "resumed" && runPausedAt !== undefined) {
+      if (workload) workload = { ...workload, start: workload.start + time - Math.max(workload.start, runPausedAt) };
+      runPausedAt = undefined;
+    }
+    else if(event.type==="workloadStarted") { workload={start:performance.now() - (Date.now()-event.startMs),duration:event.durationSeconds}; }
+    else if(event.type==="savedRun") savedRun=event;
+    else if(event.type==="runCreated") liveRunId=event.id;
+    else if(event.type==="runClock") { localStartup="metrics"; runStartMs=event.startMs; runPrecision=event.metricsPrecision; }
+    else if(event.type==="errorHistory") errorHistory=event;
+    else if(event.type==="scatterHistory") {
+      if(scatterKey && JSON.stringify(event.series)===scatterKey) {
+        rawPoints=new Map([[scatterKey,rawSamples(liveScatter.snapshot(event.points))]]);
+      }
+    }
+    else if(event.type==="rawPoints") {
+      if (!metricClock) {
+        let earliest = Infinity;
+        for (const row of event.rows) for (const point of row.points ?? []) earliest = Math.min(earliest, point[0]);
+        if (Number.isFinite(earliest)) observeMetric((earliest-runStartMs)/1000);
+      }
+      collectPoints(event.rows);
+    }
+    else if (event.type === "tick") addTick(event);
+    else if (event.type === "summary") { summary = event; if (at === undefined) rememberRun(event); }
+  };
   onMount(async () => {
     api = await backend;
     ready = true;
@@ -3634,42 +3733,8 @@
     if (!isPreview) void refreshRecentNames(api);
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
     api.agents().then((found) => { chatAgents = found; translator = found.includes(defaultAgent) ? defaultAgent : (found[0] ?? ""); }).catch(() => {});
-    api.onEvent((event) => {
-      for (const line of eventLogLines(event)) appendRunLog(line);
-      if (event.type === "engine") {
-        engineInfo = `${event.path} · PID ${event.pid}`;
-        localStartup="scripts";
-      }
-      else if (runMode === "validate") queueValidation(event);
-      else if (event.type === "stopping") stopping = true;
-      else if (event.type === "paused") runPausedAt ??= performance.now();
-      else if (event.type === "resumed" && runPausedAt !== undefined) {
-        if (workload) workload = { ...workload, start: workload.start + performance.now() - Math.max(workload.start, runPausedAt) };
-        runPausedAt = undefined;
-      }
-      else if(event.type==="workloadStarted") { workload={start:performance.now() - (Date.now()-event.startMs),duration:event.durationSeconds}; }
-      else if(event.type==="savedRun") savedRun=event;
-      else if(event.type==="runCreated") liveRunId=event.id;
-      else if(event.type==="runClock") { localStartup="metrics"; runStartMs=event.startMs; runPrecision=event.metricsPrecision; }
-      else if(event.type==="errorHistory") errorHistory=event;
-      else if(event.type==="scatterHistory") {
-        if(scatterKey && JSON.stringify(event.series)===scatterKey) {
-          rawPoints=new Map([[scatterKey,rawSamples(liveScatter.snapshot(event.points))]]);
-        }
-      }
-      else if(event.type==="rawPoints") {
-        if (!metricClock) {
-          let earliest = Infinity;
-          for (const row of event.rows) for (const point of row.points ?? []) earliest = Math.min(earliest, point[0]);
-          if (Number.isFinite(earliest)) observeMetric((earliest-runStartMs)/1000);
-        }
-        collectPoints(event.rows);
-      }
-      else if (event.type === "tick") addTick(event);
-      else if (event.type === "summary") { summary = event; rememberRun(event); }
-    });
-    api.onLog(appendRunLog);
-    api.onExit((code) => {
+    const runExit = (code: number | null) => {
+      if (!runMode) return;
       const thresholdsFailed = runMode !== "validate" && failedOnlyThresholds(summary, code, !!savedRun);
       const stoppedCleanly = stopping && code === 0;
       appendRunLog(forceStopping ? "[info] Test force stopped" : stoppedCleanly ? "[info] Test stopped" : code === 0 ? "[info] Engine finished"
@@ -3679,15 +3744,26 @@
       if (runMode === "validate") { flushValidation(); dispatch({ type: "exit", code }); }
       // The finished run stays on screen; "New run" returns to the form.
       else { exitCode = forceStopping ? undefined : code; historyRevision++; reviewLast = true; }
-    });
+    };
+    stopRunListeners = Promise.all([
+      api.onEvent((event, seq) => runFeed.receive(() => runEvent(event), seq)),
+      api.onLog((line, seq) => runFeed.receive(() => appendRunLog(line), seq)),
+      api.onExit((code) => runFeed.receive(() => runExit(code))),
+    ]);
+    await stopRunListeners;
+    const ownRun = await api.attachRun().catch((error) => { message = `Cannot follow the running test: ${error}`; return null; });
+    if (ownRun) restoreRun(ownRun);
+    runFeed.release(ownRun?.seq);
+    const underWay = ownRun ?? (isDesktop ? await generators.restored : null);
     // The detached validation window: what it asks for, and that it was closed. One that is
     // still there from before this window loaded gets the state as it is now.
     void mainLink(wireCommand, () => reattach(NO_PICK)).then((link) => {
       validationLink = link;
       if (validationDetached) { host.open(); replicaLive = true; snapshots.request("", -1); }
     });
-    const initial = await api.initialPath();
-    if (initial && /\.har$/i.test(initial)) {
+    const initial = underWay ? null : await api.initialPath();
+    if (underWay) await showRestored(underWay);
+    else if (initial && /\.har$/i.test(initial)) {
       importFrom = initial;
       importing = "import";
     } else if (initial) {
@@ -3884,7 +3960,7 @@
         {/if}
       </main>
     {:else if section==="results" && api && plan}
-      {#key plan}<RunHistory config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} onView={shown=>resultsBrief=shown}/>{/key}
+      {#key plan}<RunHistory config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} liveRunId={followedRunId} onOpenLive={openRun} onFollow={run=>followRun(run.id)} onView={shown=>resultsBrief=shown}/>{/key}
     {/if}
     {#snippet chat()}
       {#key plan}

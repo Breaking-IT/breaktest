@@ -177,7 +177,7 @@ export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
 export type EngineEvent = ErrorHistory | {type:"runCreated";id:string} | {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null; flowId?: string; flowName?: string; transactionId?: string; transaction?: string } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string }
   /** A validation paused and resumed by hand (`pause` and `resume` control lines), and where
    * a flow then holds: before a transaction (`name`), a sleep, or a browser call (`name`). */
-  | { type: "stopping" } | { type: "paused" } | { type: "resumed" } | { type: "held"; at: "transaction" | "sleep" | "browser"; name?: string | null; flowId?: string; flowName?: string }
+  | { type: "stopping"; force?: boolean } | { type: "paused" } | { type: "resumed" } | { type: "held"; at: "transaction" | "sleep" | "browser"; name?: string | null; flowId?: string; flowName?: string }
   /** A validation's page-load mark of a browser transaction, on the clock of `startMs`. */
   | { type: "browserMark"; transactionId: string; name: "domContentLoaded" | "load"; startMs: number }
   /** A validation's browser console line: what the page logged, an uncaught error, or what
@@ -486,6 +486,8 @@ export interface Backend {
    *  several (a one-file export); a file that fails does not stop the rest. */
   importResults(path:string):Promise<{imported:RunRecord[];failed:string[]}>;
   recoverRun(path:string,id:string):Promise<RunRecord>;
+  /** A run's record as it is now. Never changes the store. */
+  runRecord(path:string,id:string):Promise<RunRecord>;
   history(path:string, sizes?:boolean):Promise<RunRecord[]>;
   runLog(path:string,id:string,offset:number):Promise<{lines:string[]; next:number|null}>;
   runDetail(path:string,id:string):Promise<RunDetail>;
@@ -501,9 +503,16 @@ export interface Backend {
   historicalWindow(path:string,id:string,range:[number,number]):Promise<SummaryRow[]>;
   scatter(series:ScatterSeries|null):Promise<void>;
   stop(force?: boolean): Promise<void>;
-  onEvent(handler: (event: EngineEvent) => void): void;
-  onLog(handler: (line: string) => void): void;
-  onExit(handler: (code: number | null) => void): void;
+  /** The load run Studio's own engine is on, for an interface that starts during it. */
+  attachRun(): Promise<import("./run-attach.ts").AttachedRun | null>;
+  /** Makes the load run of stored result `id`, which another process started, this Studio's run
+   * (`attachRun`). Fails when it cannot be reached or a run is under way here. */
+  followRun(path: string, id: string): Promise<void>;
+  /** These listen until the function they resolve to is called. `seq` numbers what a load run
+   * sends (`AttachedRun.seq`). */
+  onEvent(handler: (event: EngineEvent, seq?: number) => void): Promise<() => void>;
+  onLog(handler: (line: string, seq?: number) => void): Promise<() => void>;
+  onExit(handler: (code: number | null) => void): Promise<() => void>;
 }
 /** What a transport (Tauri, the HTTP bridge, the browser stand-in) provides. */
 export type Transport = Omit<Backend, "open" | "check">;
@@ -683,6 +692,7 @@ async function tauriBackend(): Promise<Transport> {
       return {imported,failed};
     },
     recoverRun: (path,id) => invoke("result_history",{path,id,record:true}),
+    runRecord: (path,id) => invoke("result_history",{path,id,record:false}),
     history: (path,sizes) => invoke("result_history", {path,sizes}),
     runLog: (path,id,logOffset) => invoke("result_history",{path,id,logOffset}),
     runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id}).then(decodeDashboard),
@@ -694,9 +704,11 @@ async function tauriBackend(): Promise<Transport> {
     historicalWindow: (path,id,range) => invoke("result_history",{path,id,range}),
     scatter: series => invoke("scatter", {series}),
     stop: (force = false) => invoke("stop", { force }),
-    onEvent: (handler) => void listen<EngineEvent>("bt-event", (e) => handler(e.payload)),
-    onLog: (handler) => void listen<string>("bt-log", (e) => handler(e.payload)),
-    onExit: (handler) => void listen<number | null>("bt-exit", (e) => handler(e.payload)),
+    followRun: (path, id) => invoke("follow_run", { path, id }),
+    attachRun: () => invoke("run_attach", { distributed: false }),
+    onEvent: (handler) => listen<EngineEvent & {seq?:number}>("bt-event", (e) => handler(e.payload, e.payload.seq)),
+    onLog: (handler) => listen<{line:string;seq?:number}>("bt-log", (e) => handler(e.payload.line, e.payload.seq)),
+    onExit: (handler) => listen<number | null>("bt-exit", (e) => handler(e.payload)),
   };
 }
 
@@ -879,6 +891,9 @@ function previewBackend(): Transport {
     exportResult: async () => {throw new Error("Open Studio to export a result");},
     exportReport: async () => {throw new Error("Open Studio to export a report");},
     recoverRun: async () => { throw Error("No stored preview run"); },
+    runRecord: async () => { throw Error("No stored preview run"); },
+    attachRun: async () => null,
+    followRun: async () => { throw Error("Open Studio to follow a running test"); },
     history: async () => [],
     runLog: async () => ({lines:[],next:null}),
     runDetail: async () => { throw Error("No stored preview run"); },
@@ -1113,9 +1128,9 @@ function previewBackend(): Transport {
       onExit(null);
     },
     pause: async (paused) => { pauseStream?.(paused); },
-    onEvent: (handler) => (onEvent = handler),
-    onLog: () => {},
-    onExit: (handler) => (onExit = handler),
+    onEvent: async (handler) => { onEvent = handler; return () => {}; },
+    onLog: async () => () => {},
+    onExit: async (handler) => { onExit = handler; return () => {}; },
   };
 }
 

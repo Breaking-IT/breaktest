@@ -6,6 +6,7 @@ use crate::exec::{Abort, User};
 use crate::http::{Client, Dns, Tls, Versions};
 use crate::metrics::{Progress, Recorder, SeriesEntries, SeriesKey, Summary, Window, merge_series};
 use crate::program::{LoadTest, OnError, Program, Shape, Workload};
+use bt_live::{eprintln, println};
 use bt_plan::model::{HttpVersion, MetricsPrecision};
 use bt_sink::{Handover, Role, RunInfo, RunSink, Sink, Wants, WorkerSink};
 use std::cell::RefCell;
@@ -54,10 +55,12 @@ pub struct Options {
     /// Print what happens as JSON lines on standard output: one `tick` a second during a run,
     /// one `sample` per request during validation. For the Studio.
     pub events: bool,
+    /// Collect the same during a load run for `bt_live`'s followers, whatever is printed.
+    pub live: bool,
     /// External stop: cancel validation immediately; drain in-flight load-test requests.
     pub stop: Option<Arc<AtomicBool>>,
     /// Also print what only the Studio shows: the clock a run started on, and per-range
-    /// details in the final tick. Needs `events`.
+    /// details in the final tick. Needs `events` or `live`.
     pub run_details: bool,
     /// Playwright browser server endpoints (`ws://…`), or comma lists of them, for the
     /// browser flows of the run. A run with a browser flow needs these or `browser_launch`.
@@ -234,10 +237,7 @@ fn browser_config(
             n => format!("Starting {n} browsers…"),
         };
         if options.events {
-            println!(
-                "{}",
-                serde_json::json!({"type": "phase", "message": message})
-            );
+            bt_live::event(&serde_json::json!({"type": "phase", "message": message}));
         } else if options.validate || !options.quiet {
             eprintln!("{message}");
         }
@@ -762,10 +762,10 @@ pub fn run_controlled(
     if let Some(runtime) = &script_runtime {
         runtime.test_started_ms.store(start_ms, Ordering::Relaxed);
     }
-    if options.events && !options.validate && options.run_details {
-        println!(
-            "{}",
-            serde_json::json!({"type":"runClock","startMs":start_ms,"metricsPrecision":precision})
+    let events = options.events || options.live;
+    if events && !options.validate && options.run_details {
+        bt_live::event(
+            &serde_json::json!({"type":"runClock","startMs":start_ms,"metricsPrecision":precision}),
         );
     }
     let test_name = test_name.clone();
@@ -845,16 +845,15 @@ pub fn run_controlled(
     // Local CLI runs print a final per-series table even with --quiet.
     let retain_summary = !rules.is_empty()
         || !roles.contains(&Role::Database { local: false })
-        || options.events
+        || events
         || roles.iter().any(|role| matches!(role, Role::Csv { .. }));
     crate::startup::phase("results store ready");
 
     let (live_sender, live_receiver) = std::sync::mpsc::channel::<LiveWindow>();
-    let live_sender = options.events.then_some(live_sender);
+    let live_sender = events.then_some(live_sender);
     let (report, signals) = std::sync::mpsc::channel();
 
     let print = !(options.quiet || options.validate || options.events || csv_stdout);
-    let events = options.events;
     let final_tick = events && !options.validate;
     let capture_baseline =
         !options.validate && (final_tick || roles.contains(&Role::Database { local: true }));
@@ -961,7 +960,7 @@ pub fn run_controlled(
             recorder.sampler_name_rewrites = program.sampler_name_rewrites.clone();
             recorder.studio_details = range_details;
             recorder.all_scatter = scatter.is_none();
-            recorder.window = options.events.then(Default::default);
+            recorder.window = events.then(Default::default);
             first_request_handover(&mut recorder, live_sender.clone(), report.as_ref().clone());
         }
         let scripts = checked.take().map(|engine| Rc::new(RefCell::new(engine)));
@@ -1026,9 +1025,8 @@ pub fn run_controlled(
         }
         let workload_start_ms =
             start_ms + workload_start.duration_since(run_started).as_millis() as u64;
-        println!(
-            "{}",
-            serde_json::json!({"type":"workloadStarted","startMs":workload_start_ms,"durationSeconds":test.duration.as_secs_f64()})
+        bt_live::event(
+            &serde_json::json!({"type":"workloadStarted","startMs":workload_start_ms,"durationSeconds":test.duration.as_secs_f64()}),
         );
     }
 
@@ -1048,7 +1046,7 @@ pub fn run_controlled(
             let studio = studio_streams.pop();
             let scatter = scatter.clone();
             let script_stop = script_stop.clone();
-            let (events, live_to) = (options.events, live_sender.clone());
+            let (json, live_to) = (options.events, live_sender.clone());
             let report = report.as_ref().clone();
             let (program, tls, progress, stop, test_name) = (
                 program.clone(),
@@ -1147,7 +1145,7 @@ pub fn run_controlled(
                 });
                 if events {
                     let mut recorder = recorder.borrow_mut();
-                    recorder.json = true;
+                    recorder.json = json;
                     recorder.studio = studio;
                     recorder.all_scatter = scatter.is_none();
                     recorder.studio_details = range_details;

@@ -3669,3 +3669,142 @@ fn report_output_failures_do_not_suppress_other_artifacts() {
         serde_json::from_slice(&std::fs::read(dir.path().join("other.json")).unwrap()).unwrap();
     assert_eq!(data["run"]["status"], "finished");
 }
+
+/// A run in the background with a control directory of its own.
+fn spawn_run(dir: &Path, plan: &Path, args: &[&str]) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_bt"))
+        .env("BT_RUN_CONTROL_DIR", dir.join("control"))
+        .env_remove("BT_DB_URL")
+        .arg("run")
+        .arg(plan)
+        .args(["--test", "load", "--workers", "1", "--run-name=Night run"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn follow_run(dir: &Path, id: &str) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_bt"))
+        .env("BT_RUN_CONTROL_DIR", dir.join("control"))
+        .args(["control", "follow", id])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// The record of the only stored run of the project at `plan`, and its ID.
+fn stored_run(plan: &Path) -> (String, serde_json::Value) {
+    let root = bt_results::directory(plan);
+    let runs = serde_json::to_value(bt_results::list(&root).unwrap()).unwrap();
+    let run = runs[0].clone();
+    (run["id"].as_str().unwrap().to_owned(), run)
+}
+
+fn next_of(
+    events: &mut impl Iterator<Item = serde_json::Value>,
+    wanted: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    events.find(wanted).expect("the run ended first")
+}
+
+fn json_lines(child: &mut std::process::Child) -> impl Iterator<Item = serde_json::Value> + use<> {
+    BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+}
+
+#[test]
+fn a_run_outlives_the_studio_that_started_it_and_is_followed_by_another() {
+    let (dir, plan, _) = fixture();
+    let mut run = spawn_run(&dir, &plan, &["--control", "--events"]);
+    let mut events = json_lines(&mut run);
+    next_of(&mut events, |e| e["type"] == "tick" && e["requests"] != 0);
+    // Studio crashes: every pipe of the run closes.
+    drop(events);
+    drop((run.stdin.take(), run.stderr.take()));
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let (id, _) = stored_run(&plan);
+    let mut follower = follow_run(&dir, &id);
+    let mut commands = follower.stdin.take().unwrap();
+    let mut events = json_lines(&mut follower);
+    let attached = events.next().unwrap();
+    assert_eq!(attached["type"], "attached");
+    let so_far = &attached["run"];
+    assert_eq!(
+        (&so_far["test"], &so_far["name"]),
+        (&"load".into(), &"Night run".into())
+    );
+    assert!(
+        so_far["ticks"][""].as_array().unwrap().len() >= 2,
+        "{so_far}"
+    );
+    assert!(so_far.to_string().contains(&id));
+
+    next_of(&mut events, |e| e["type"] == "tick" && e["requests"] != 0);
+    writeln!(commands, "pause").unwrap();
+    next_of(&mut events, |e| e["type"] == "paused");
+    writeln!(commands, "resume").unwrap();
+    next_of(&mut events, |e| e["type"] == "resumed");
+    writeln!(commands, r#"{{"scatter":["request","GET /",null]}}"#).unwrap();
+    next_of(&mut events, |e| e["type"] == "scatterHistory");
+    writeln!(commands, "stop").unwrap();
+    next_of(&mut events, |e| e["type"] == "stopping");
+    assert_eq!(
+        next_of(&mut events, |e| e["type"] == "savedRun")["id"],
+        id.as_str()
+    );
+    next_of(&mut events, |e| e["type"] == "summary");
+    assert!(run.wait().unwrap().success());
+    assert!(follower.wait().unwrap().success(), "exits as the run does");
+    let (_, record) = stored_run(&plan);
+    assert_eq!(record["status"], "stopped", "{record}");
+    // Nothing is left to follow.
+    assert!(!follow_run(&dir, &id).wait().unwrap().success());
+}
+
+#[test]
+fn a_run_started_in_a_terminal_is_followed_and_can_be_ended_at_once() {
+    let (dir, plan, _) = fixture();
+    let run = spawn_run(&dir, &plan, &["--progress-interval", "1s"]);
+    let mut id = None;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(100));
+        let root = bt_results::directory(&plan);
+        id = bt_results::list(&root)
+            .ok()
+            .and_then(|runs| Some(runs.first()?.id().to_owned()));
+        if id.is_some() {
+            break;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut follower = follow_run(&dir, &id.expect("the run is listed"));
+    let mut commands = follower.stdin.take().unwrap();
+    let mut events = json_lines(&mut follower);
+    let attached = events.next().unwrap();
+    let ticks = attached["run"]["ticks"][""].as_array().unwrap();
+    assert!(
+        ticks
+            .iter()
+            .any(|t| t["rows"][0]["p95Ms"].is_number() && t["rows"][0]["latencyBins"].is_array()),
+        "{attached}"
+    );
+    next_of(&mut events, |e| e["type"] == "tick" && e["requests"] != 0);
+    writeln!(commands, "kill").unwrap();
+    assert_eq!(events.find(|e| e["type"] == "summary"), None);
+    assert!(!follower.wait().unwrap().success());
+    let output = run.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        !text.contains(r#""type":"#),
+        "events are not printed: {text}"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Elapsed"));
+}
