@@ -246,7 +246,8 @@
   h3 {margin:24px 0 4px;font-size:17px}
   p {margin:6px 0 14px}
   .lead {font-size:15px;color:var(--dim);margin-bottom:20px}
-  aside {padding:14px 18px;border-radius:8px;background:color-mix(in srgb,var(--accent) 8%,var(--panel));border-left:3px solid var(--accent);margin:18px 0}
+  aside {padding:14px 16px;border:1px solid var(--line);border-radius:8px;margin:18px 0}
+  aside details {margin-bottom:0}
   strong {display:block;margin-bottom:3px}
   .methods,footer,.command {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .methods button,footer button {font-size:13px}
