@@ -13,6 +13,8 @@ tauri-build = { version = "2.8", features = [] }
 [dependencies]
 sysinfo = { version = "0.40", default-features = false, features = ["network"] }
 base64 = "0.22"
+rcgen.workspace = true
+rustls = { workspace = true, features = ["std", "ring"] }
 tempfile.workspace = true
 chrono.workspace = true
 hex.workspace = true

@@ -78,3 +78,13 @@ test("distributed command preserves selections, weights and routing without cred
   fleet.settings.outgoing=[];
   assert.throws(make,/Reconnect a/);
 });
+
+test("AWS generators, whose keys only Studio has, are named instead of asking to reconnect", () => {
+  const fleet = {
+    options: { targets: { "ip-1": { weight: 1, location: "" } }, inactive: {}, assign: {}, csv: {} },
+    peers: { "ip-1": { connection: "i-1" } },
+    settings: { outgoing: [] }, listenAddress: "", cloud: { machines: { "i-1": {} } },
+  };
+  assert.throws(() => runCommand(".", { test: "t", name: "t", description: "" }, "plan", "", false, fleet),
+    /only from Studio.*Deselect ip-1/);
+});

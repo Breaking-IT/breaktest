@@ -17,6 +17,7 @@ mod browser_support;
 mod chat_models;
 mod chat_window;
 mod check;
+mod cloud;
 mod engine;
 mod file_head;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1312,6 +1313,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Running::default())
+        .manage(cloud::Cloud::default())
         .manage(generators::Controller::default())
         .manage(record::Recorder::default())
         .manage(bridge::Bridge::default())
@@ -1343,6 +1345,16 @@ fn main() {
             )
         })
         .invoke_handler(tauri::generate_handler![
+            cloud::cloud_close,
+            cloud::cloud_documentation,
+            cloud::cloud_setup,
+            cloud::cloud_profiles,
+            cloud::cloud_test_connection,
+            cloud::cloud_groups,
+            cloud::cloud_group,
+            cloud::cloud_launch,
+            cloud::cloud_connect,
+            cloud::cloud_terminate,
             generators::generator_command,
             generators::generator_settings,
             bridge::bridge_publish,
@@ -1469,6 +1481,7 @@ fn main() {
                 validation_window::closing(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<cloud::Cloud>().cleanup();
                 app.state::<bridge::Bridge>().cleanup();
             }
         });

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-launch"
+description = "Enables the cloud_launch command without any pre-configured scope."
+commands.allow = ["cloud_launch"]
+
+[[permission]]
+identifier = "deny-cloud-launch"
+description = "Denies the cloud_launch command without any pre-configured scope."
+commands.deny = ["cloud_launch"]

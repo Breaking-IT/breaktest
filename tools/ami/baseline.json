@@ -1,0 +1,17 @@
+{
+  "region": "us-east-1",
+  "version": "0.2.0",
+  "run": "bt-37327af219434fd8",
+  "ami": "ami-0b8a3bf69f5e97367",
+  "snapshot": "snap-0b5a5bb6b4999ed92",
+  "base": "ami-01ab018feb98907e2",
+  "base_name": "ubuntu-minimal/images/hvm-ssd-gp3/ubuntu-resolute-26.04-arm64-minimal-20260821",
+  "sha256": "01ba4787c7acef55362c904228d1f89141387cbb618fcc1cc071ff14b0391138",
+  "kernel": "7.0.0-1021-aws",
+  "root_gib": 8,
+  "rollback_ami": "ami-05a617206c2159c30",
+  "verification": {
+    "c8g.medium": ["first_boot", "http", "browser", "reboot", "direct_wss"],
+    "t4g.medium": ["first_boot", "http", "browser", "reboot", "direct_wss"]
+  }
+}

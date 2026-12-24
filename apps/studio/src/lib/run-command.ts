@@ -13,6 +13,7 @@ type Distribution = {
   peers: Record<string, { connection?: string }>;
   settings: { outgoing: { label: string; url: string }[] };
   listenAddress: string;
+  cloud?: { machines: Record<string, unknown> };
 };
 
 function distributedArgs(fleet: Distribution, quote: (s: string) => string) {
@@ -29,6 +30,8 @@ function distributedArgs(fleet: Distribution, quote: (s: string) => string) {
         url = "incoming";
         incoming++;
       } else {
+        if (label && fleet.cloud?.machines[label])
+          throw new Error("AWS generators work only from Studio. Deselect " + id + " to copy the command.");
         const saved = label && endpoints.get(label);
         if (!saved) throw new Error("Reconnect " + id + " before copying the command.");
         // Paths, query strings and user info may carry credentials.
