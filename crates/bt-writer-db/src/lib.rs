@@ -3,6 +3,7 @@
 mod feedback;
 mod native;
 pub use bt_ingest::Batch as TypedBatch;
+use bt_live::eprintln;
 use native::{Cell, Fields, Pending};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender as Queue, channel};

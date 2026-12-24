@@ -210,6 +210,8 @@ A **test** has a `duration` and a list of workloads, each a flow with a load mod
 - optional `maxUsers` on the test caps concurrent users across all entries. Each entry can also
   set its own `maxUsers`. Closed users wait for capacity within their scheduled window. If the window ends first, the user never starts. Open
   arrivals are dropped and counted when either limit is full. Omit either limit for no cap at that scope;
+- optional `saveFailedResponseBodies: false` on the test keeps the response bodies of failed
+  requests out of the results (default: up to 64 KiB of text each);
 - also `name`; a test can run its flows `order: "sequence"` and has
   `setup` and `teardown` flows.
 
@@ -1490,9 +1492,10 @@ Only such requests are samples, in a run and in a validation alike:
 - **Inspection.** A validation run shows each request's headers, its request body and its
   response body (text whole, an image as an image, other binaries noted with their size).
   In a local Studio run, click **Failed requests** to inspect the latest 20 errors.
-  Saved results keep failure headers by default. To also store up to 64 KiB of text
-  per failed response, select **Save failed response bodies for this run** before starting
-  or pass `--db-response-bodies` to `bt run`. Bodies can contain sensitive data.
+  Saved results keep failure headers by default. They also keep up to 64 KiB of text
+  per failed response. Bodies can contain sensitive data: to leave them out, clear
+  **Save failed response bodies** in the test's settings (`saveFailedResponseBodies: false`),
+  or pass `--db-response-bodies=false` to `bt run` for one run.
   A body is fetched from Chromium after the request finished: it never counts toward a
   transaction's time, and a transaction (and the flow) waits at most 2 s for the bodies of its
   requests before it is recorded. A body Chromium no longer has (the page navigated away) is

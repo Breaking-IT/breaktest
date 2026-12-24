@@ -1,10 +1,11 @@
 //! Discovery and control of live load runs belonging to the current OS user.
 //! The discovery file is private. Only the public run description goes to clients.
 use super::{Format, failed};
+use bt_live::{eprintln, println};
 use clap::Subcommand;
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -30,6 +31,12 @@ enum Action {
     Resume { id: String },
     /// Request a graceful stop.
     Stop { id: String },
+    /// Print a run's events as JSON lines, starting with what it did so far, until it ends.
+    /// Takes the same lines on standard input as `bt run --control`.
+    Follow {
+        /// The control ID, or the ID of the run's stored result.
+        id: String,
+    },
 }
 
 impl Control {
@@ -40,6 +47,9 @@ impl Control {
             Action::Pause { id } => request(&id, "pause"),
             Action::Resume { id } => request(&id, "resume"),
             Action::Stop { id } => request(&id, "stop"),
+            Action::Follow { id } => {
+                return follow(&id).unwrap_or_else(failed);
+            }
         };
         let value = match reply {
             Ok(value) => value,
@@ -142,7 +152,11 @@ impl Switch {
         match action {
             "status" => {}
             "stop" => {
-                if !self.stop.swap(true, Ordering::AcqRel) && external {
+                let first = !self.stop.swap(true, Ordering::AcqRel);
+                if first {
+                    bt_live::publish(&json!({"type":"stopping"}));
+                }
+                if first && external {
                     say(if self.events {
                         Ack::Event(json!({"type":"stopping"}))
                     } else {
@@ -153,6 +167,7 @@ impl Switch {
             "pause" | "resume" => {
                 let paused = action == "pause";
                 if !self.stop.load(Ordering::Acquire) && self.pause.is_paused() != paused {
+                    bt_live::publish(&json!({"type":if paused {"paused"} else {"resumed"}}));
                     // In validation the acknowledgement precedes the first held step.
                     if self.events {
                         say(Ack::Event(
@@ -227,14 +242,17 @@ fn read_message(mut stream: &TcpStream, limit: usize) -> io::Result<Value> {
         }
         stream.set_read_timeout(Some(left))?;
         let capacity = buffer.len().min(limit - line.len());
-        let size = stream.read(&mut buffer[..capacity])?;
+        // Only the message is taken: what follows it is a run's events.
+        let size = stream.peek(&mut buffer[..capacity])?;
         if size == 0 {
             break;
         }
         if let Some(end) = buffer[..size].iter().position(|&b| b == b'\n') {
+            stream.read_exact(&mut buffer[..=end])?;
             line.extend_from_slice(&buffer[..end]);
             return Ok(serde_json::from_slice(&line)?);
         }
+        stream.read_exact(&mut buffer[..size])?;
         line.extend_from_slice(&buffer[..size]);
     }
     Err(io::Error::other(
@@ -251,7 +269,15 @@ pub(super) struct Registration {
 }
 
 impl Registration {
-    pub fn start(plan: &Path, test: Option<&str>, switch: Arc<Switch>) -> io::Result<Self> {
+    /// `run` is the ID of the run's stored result; `queries` takes what a follower asks for
+    /// beside pausing and stopping.
+    pub fn start(
+        plan: &Path,
+        test: Option<&str>,
+        run: Option<&str>,
+        switch: Arc<Switch>,
+        queries: Queries,
+    ) -> io::Result<Self> {
         let root = root()?;
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -277,7 +303,7 @@ impl Registration {
         let port = listener.local_addr()?.port();
         let token = secret()?;
         let id = secret()?;
-        let info = json!({"id":id, "pid":std::process::id(), "project":bt_plan::load::resolve(plan).canonicalize()?.to_string_lossy(), "test":test});
+        let info = json!({"id":id, "pid":std::process::id(), "project":bt_plan::load::resolve(plan).canonicalize()?.to_string_lossy(), "test":test, "run":run});
         let mut file = tempfile::NamedTempFile::new_in(&root)?;
         writeln!(file, "{}", json!({"token":token, "port":port}))?;
         // A shared lock permits reading the credentials. An exclusive lock can
@@ -312,8 +338,9 @@ impl Registration {
                         handlers.fetch_sub(1, Ordering::AcqRel);
                         continue;
                     }
-                    let (info, credential, switch, active) = (
+                    let (info, queries, credential, switch, active) = (
                         info.clone(),
+                        queries.clone(),
                         credential.clone(),
                         switch.clone(),
                         handlers.clone(),
@@ -321,8 +348,11 @@ impl Registration {
                     let spawned = std::thread::Builder::new()
                         .name("bt-run-control-client".into())
                         .spawn(move || {
-                            serve(stream, &info, &credential, &switch);
+                            let follower = serve(stream, &info, &credential, &switch);
                             active.fetch_sub(1, Ordering::AcqRel);
+                            if let Some((stream, follower)) = follower {
+                                let _ = feed(stream, follower, switch, queries);
+                            }
                         });
                     if spawned.is_err() {
                         handlers.fetch_sub(1, Ordering::AcqRel);
@@ -339,9 +369,17 @@ impl Registration {
     }
 }
 
-/// Answers one controller: its action applied, then the run's description and state.
-fn serve(mut stream: TcpStream, info: &Value, credential: &(String, String), switch: &Switch) {
-    let reply = (|| -> io::Result<Value> {
+type Queries = Arc<dyn Fn(&Value) + Send + Sync>;
+
+/// Answers one controller: its action applied, then the run's description and state. One that
+/// follows the run is given back with what to send it.
+fn serve(
+    mut stream: TcpStream,
+    info: &Value,
+    credential: &(String, String),
+    switch: &Switch,
+) -> Option<(TcpStream, bt_live::Follower)> {
+    let reply = (|| -> io::Result<_> {
         stream.set_write_timeout(Some(TIMEOUT))?;
         let message = read_message(&stream, 1024)?;
         let (id, token) = credential;
@@ -350,15 +388,118 @@ fn serve(mut stream: TcpStream, info: &Value, credential: &(String, String), swi
         {
             return Err(io::Error::other("invalid run control credential"));
         }
-        let state = switch.apply(message["action"].as_str().unwrap_or_default(), true)?;
+        let action = message["action"].as_str().unwrap_or_default();
+        let follower = (action == "follow")
+            .then(bt_live::follow)
+            .transpose()
+            .map_err(io::Error::other)?;
+        let action = if follower.is_some() { "status" } else { action };
+        let state = switch.apply(action, true)?;
         let mut reply = info.clone();
         reply["state"] = state.into();
-        Ok(reply)
+        Ok((reply, follower))
     })();
-    let _ = match reply {
-        Ok(reply) => writeln!(stream, "{reply}"),
-        Err(e) => writeln!(stream, "{}", json!({"error":e.to_string()})),
+    match reply {
+        Ok((reply, follower)) => {
+            writeln!(stream, "{reply}").ok()?;
+            Some((stream, follower?))
+        }
+        Err(e) => {
+            let _ = writeln!(stream, "{}", json!({"error":e.to_string()}));
+            None
+        }
+    }
+}
+
+/// Sends a follower the run so far and then all it tells, and takes its commands meanwhile.
+fn feed(
+    mut stream: TcpStream,
+    follower: bt_live::Follower,
+    switch: Arc<Switch>,
+    queries: Queries,
+) -> io::Result<()> {
+    stream.set_read_timeout(None)?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let commands = stream.try_clone()?;
+    std::thread::Builder::new()
+        .name("bt-run-control-commands".into())
+        .spawn(move || {
+            for line in BufReader::new(commands).lines().map_while(Result::ok) {
+                match line.trim() {
+                    command @ ("stop" | "pause" | "resume") => {
+                        let _ = switch.apply(command, true);
+                    }
+                    "kill" => kill_this_process(),
+                    _ => {
+                        if let Ok(value) = serde_json::from_str(&line) {
+                            queries(&value);
+                        }
+                    }
+                }
+            }
+        })?;
+    writeln!(stream, "{{\"type\":\"attached\",\"run\":{}}}", follower.run)?;
+    let sent = (|| {
+        for line in follower {
+            writeln!(stream, "{line}")?;
+        }
+        Ok(())
+    })();
+    // Also ends the thread that reads commands.
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    sent
+}
+
+/// A follower's force stop: ends the run at once, as Studio does with an engine it started.
+fn kill_this_process() {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    std::process::abort();
+}
+
+/// Prints what the run `id` tells until it ends, passing on commands from standard input.
+/// Exits as the run does.
+fn follow(id: &str) -> io::Result<ExitCode> {
+    let (stream, _) = if is_control_id(id) {
+        connect(id, "follow")?
+    } else {
+        let rows = list()?;
+        let row = rows.iter().find(|row| row["run"].as_str() == Some(id));
+        let id = row.and_then(|row| row["id"].as_str()).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no running test on this computer writes result {id}"),
+            )
+        })?;
+        connect(id, "follow")?
     };
+    stream.set_read_timeout(None)?;
+    let mut commands = stream.try_clone()?;
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if writeln!(commands, "{line}").is_err() {
+                break;
+            }
+        }
+    });
+    for line in BufReader::new(stream).lines() {
+        let line = line?;
+        // Log lines and the exit are for this process to repeat; the rest is passed on.
+        if line.starts_with("{\"type\":\"line\"") || line.starts_with("{\"type\":\"exit\"") {
+            let message: Value = serde_json::from_str(&line)?;
+            if message["type"] == "exit" {
+                return Ok(ExitCode::from(message["code"].as_u64().unwrap_or(1) as u8));
+            }
+            eprintln!("{}", message["line"].as_str().unwrap_or_default());
+        } else {
+            // Without a reader there is no reason to go on.
+            writeln!(io::stdout().lock(), "{line}")?;
+        }
+    }
+    Err(io::Error::other("the connection to the run was lost"))
 }
 
 impl Drop for Registration {
@@ -376,8 +517,17 @@ impl Drop for Registration {
     }
 }
 
+fn is_control_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn request(id: &str, action: &str) -> io::Result<Value> {
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    connect(id, action).map(|(_, reply)| reply)
+}
+
+/// Sends `action` to a run: the connection, and the run's description and state.
+fn connect(id: &str, action: &str) -> io::Result<(TcpStream, Value)> {
+    if !is_control_id(id) {
         return Err(io::Error::other("invalid run ID (see bt control list)"));
     }
     let file = root()?.join(format!("bt-run-{id}.json"));
@@ -411,11 +561,12 @@ fn request(id: &str, action: &str) -> io::Result<Value> {
     )?;
     let reply = read_message(&stream, 131072)?;
     if reply["id"].as_str() != Some(id) {
-        return Err(io::Error::other(
-            "run is unavailable or its control credential was rejected",
-        ));
+        return Err(io::Error::other(match reply["error"].as_str() {
+            Some(error) => format!("the run refused: {error}"),
+            None => "run is unavailable or its control credential was rejected".into(),
+        }));
     }
-    Ok(reply)
+    Ok((stream, reply))
 }
 
 fn list() -> io::Result<Vec<Value>> {

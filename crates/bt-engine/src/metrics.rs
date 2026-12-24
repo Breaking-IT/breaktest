@@ -2,6 +2,7 @@
 //! per-worker results are merged when the run ends.
 
 pub(crate) mod distributed;
+use bt_live::{eprintln, println};
 use bt_plan::model::MetricsPrecision;
 use hdrhistogram::Histogram;
 use indexmap::IndexMap;
@@ -629,14 +630,14 @@ impl Recorder {
             })
             .collect();
         if !rows.is_empty() {
-            println!("{}", serde_json::json!({"type":"rawPoints","rows":rows}));
+            bt_live::event(&serde_json::json!({"type":"rawPoints","rows":rows}));
         }
     }
 
     /// A validation event that is no sample (`held`, `browserMark`), printed among the samples.
     pub(crate) fn show_event(&self, event: serde_json::Value) {
         if self.trace && self.json {
-            println!("{event}");
+            bt_live::event(&event);
         }
     }
 
@@ -717,7 +718,7 @@ impl Recorder {
         };
         let message = message.as_ref();
         crate::run_log::record(format_args!("[error] {name}: {message}"));
-        if self.json {
+        if self.json || bt_live::active() {
             let mut event = serde_json::json!({"type":"diagnostic", "severity":"error", "name":name, "message":message, "sourcePath":source_path});
             if let Some((count, _)) = repeated {
                 event["repeated"] = count.into();
@@ -730,8 +731,9 @@ impl Recorder {
                 event["transactionId"] = id.into();
                 event["transaction"] = tx.into();
             }
-            println!("{event}");
-        } else {
+            bt_live::event(&event);
+        }
+        if !self.json {
             eprintln!("{name}: {message}");
         }
     }
@@ -1174,12 +1176,12 @@ impl Recorder {
             over.as_secs_f64().max(1.0),
         );
         crate::run_log::record(format_args!("[error] Errors: {message}"));
-        if self.json {
-            println!(
-                "{}",
-                serde_json::json!({"type":"diagnostic", "severity":"error", "name":"Errors", "message":message, "sourcePath":null, "others":count})
+        if self.json || bt_live::active() {
+            bt_live::event(
+                &serde_json::json!({"type":"diagnostic", "severity":"error", "name":"Errors", "message":message, "sourcePath":null, "others":count}),
             );
-        } else {
+        }
+        if !self.json {
             eprintln!("Errors: {message}");
         }
     }

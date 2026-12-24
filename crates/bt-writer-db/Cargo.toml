@@ -8,6 +8,7 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+bt-live.workspace = true
 bt-ingest = "=0.1.0"
 bt-sink.workspace = true
 fastrand.workspace = true

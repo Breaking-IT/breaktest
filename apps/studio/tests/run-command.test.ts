@@ -88,10 +88,3 @@ test("AWS generators, whose keys only Studio has, are named instead of asking to
   assert.throws(() => runCommand(".", { test: "t", name: "t", description: "" }, "plan", "", false, fleet),
     /only from Studio.*Deselect ip-1/);
 });
-
-test("saving failed response bodies is opt-in for a local run", () => {
-  const setup = { test: "load", name: "Load", description: "" };
-  const usual = runCommand(".", setup, "plan", "", false);
-  assert.doesNotMatch(usual, /--db-response-bodies/);
-  assert.equal(runCommand(".", setup, "plan", "", false, undefined, true), usual + " --db-response-bodies");
-});
