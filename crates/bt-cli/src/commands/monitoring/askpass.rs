@@ -1,6 +1,6 @@
 //! OpenSSH invokes bt as its askpass helper. Only a one-use capability is
 //! inherited by ssh. The password stays out of argv, environment and files.
-use super::{Duration, Result};
+use super::{Arc, AtomicBool, Duration, Ordering, Result};
 use std::io::{Read, Write};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -33,7 +33,13 @@ pub(crate) fn helper() -> Option<std::process::ExitCode> {
     })
 }
 
-pub(super) async fn prepare(cmd: &mut tokio::process::Command, password: &str) -> Result<()> {
+/// Sets `sent` once ssh asks for the password, so a failure before that point
+/// is known not to count as a login attempt.
+pub(super) async fn prepare(
+    cmd: &mut tokio::process::Command,
+    password: &str,
+    sent: Arc<AtomicBool>,
+) -> Result<()> {
     if password.is_empty() || password.len() > 65536 || password.contains(['\n', '\r', '\0']) {
         return Err("Invalid SSH password");
     }
@@ -54,6 +60,7 @@ pub(super) async fn prepare(cmd: &mut tokio::process::Command, password: &str) -
         if let Ok((mut stream, _)) = listener.accept().await {
             let mut proof = [0; 64];
             if stream.read_exact(&mut proof).await.is_ok() && proof == nonce.as_bytes() {
+                sent.store(true, Ordering::Release);
                 let _ = stream.write_all(password.as_bytes()).await;
             }
         }

@@ -11,10 +11,10 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_STREAMS: usize = 1024;
 const LINUX: &str = "cat /proc/sys/kernel/random/boot_id; echo CPU; cat /proc/stat; echo MEM; cat /proc/meminfo; echo NET; cat /proc/net/dev; echo DISK; cat /proc/diskstats";
 
-pub(super) fn poll(t: &Target, c: &Credentials) -> Result<Vec<Reading>> {
+pub(super) fn poll(t: &Target, c: &Credentials, stop: &AtomicBool) -> Result<Vec<Reading>> {
     match t.source.as_str() {
         "prometheus" => prometheus(t, &fetch(t, c)?, None),
-        "ssh" => linux(t, &ssh(t, c)?),
+        "ssh" => linux(t, &ssh(t, c, stop)?),
         _ => Err("Unknown monitoring source"),
     }
 }
@@ -63,7 +63,7 @@ pub(crate) fn discover(t: &Target, c: &Credentials) -> Result<Value> {
     if t.source == "prometheus" {
         prometheus(t, &fetch(t, c)?, Some(&mut names))?;
     } else {
-        for r in poll(t, c)? {
+        for r in poll(t, c, &AtomicBool::new(false))? {
             if let Some(id) = r.labels.values().next() {
                 devices
                     .entry(r.metric.clone())
@@ -221,7 +221,31 @@ fn prometheus(
     Ok(out)
 }
 
-fn ssh(t: &Target, c: &Credentials) -> Result<String> {
+// Classify a failed password login. Output means the server accepted it.
+fn password_failure(sent: bool, output: bool, stderr: &str) -> &'static str {
+    if output {
+        "SSH collection failed after sign-in"
+    } else if stderr.contains("Permission denied") {
+        PASSWORD_REJECTED
+    } else if sent {
+        PASSWORD_UNCONFIRMED
+    } else {
+        "SSH connection failed before sign-in. Check the network and known_hosts."
+    }
+}
+
+// Drain a pipe to its end so ssh never blocks, keeping only the last part.
+async fn tail(mut pipe: impl tokio::io::AsyncRead + Unpin, keep: &mut Vec<u8>) {
+    let mut chunk = [0; 4096];
+    while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
+        keep.extend_from_slice(&chunk[..n]);
+        if keep.len() > 16384 {
+            keep.drain(..keep.len() - 8192);
+        }
+    }
+}
+
+fn ssh(t: &Target, c: &Credentials, stop: &AtomicBool) -> Result<String> {
     let (host, port) = match t.address.split_once(':') {
         Some((host, port)) if !port.contains(':') => (
             host,
@@ -325,37 +349,62 @@ fn ssh(t: &Target, c: &Credentials) -> Result<String> {
         .arg(host)
         .arg(LINUX)
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped());
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| "SSH runtime unavailable")?;
-    rt.block_on(async {
-        tokio::time::timeout(t.timeout(), async {
+    let sent = Arc::new(AtomicBool::new(false));
+    let mut body = Vec::new();
+    let mut errors = Vec::new();
+    let result = rt.block_on(async {
+        let run = async {
             if let Some(password) = &c.password {
-                askpass::prepare(&mut cmd, password).await?;
+                askpass::prepare(&mut cmd, password, sent.clone()).await?;
             }
             let mut child = cmd.spawn().map_err(|_| "OpenSSH unavailable")?;
-            let mut body = String::new();
-            child
-                .stdout
-                .take()
-                .ok_or("No SSH output")?
-                .take(MAX_BYTES + 1)
-                .read_to_string(&mut body)
-                .await
-                .map_err(|_| "Invalid SSH output")?;
-            if body.len() > MAX_BYTES as usize || !child.wait().await.is_ok_and(|s| s.success()) {
-                return Err(if c.password.is_some() {
-                    "SSH password collection failed. Check host trust, username, password and server password authentication."
-                } else { "SSH collection failed" });
+            let stdout = child.stdout.take().ok_or("No SSH output")?;
+            let stderr = child.stderr.take().ok_or("No SSH output")?;
+            let mut stdout = stdout.take(MAX_BYTES + 1);
+            let (read, ()) = tokio::join!(
+                async {
+                    let read = stdout.read_to_end(&mut body).await;
+                    // Close the pipe, or ssh waits to send the oversized rest.
+                    drop(stdout);
+                    read
+                },
+                tail(stderr, &mut errors)
+            );
+            read.map_err(|_| "Invalid SSH output")?;
+            if !child.wait().await.is_ok_and(|s| s.success()) {
+                return Err("SSH collection failed");
             }
-            Ok(body)
-        })
-        .await
-        .map_err(|_| "SSH timed out")?
-    })
+            Ok(())
+        };
+        // Leaving this block kills ssh, and the key files are removed on return.
+        tokio::select! {
+            result = tokio::time::timeout(t.timeout(), run) => result.map_err(|_| "SSH timed out")?,
+            () = async {
+                while !stop.load(Ordering::Acquire) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            } => Err("Monitoring stopped"),
+        }
+    });
+    drop(files);
+    if body.len() > MAX_BYTES as usize {
+        return Err("Oversized SSH output");
+    }
+    match result {
+        Err(_) if c.password.is_some() => Err(password_failure(
+            sent.load(Ordering::Acquire),
+            !body.is_empty(),
+            &String::from_utf8_lossy(&errors),
+        )),
+        Err(e) => Err(e),
+        Ok(()) => String::from_utf8(body).map_err(|_| "Invalid SSH output"),
+    }
 }
 
 fn linux(t: &Target, body: &str) -> Result<Vec<Reading>> {
@@ -496,6 +545,18 @@ mod tests {
         let rows=linux(&t,"00000000-0000-0000-0000-000000000001\nNET\neth0: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\neth1: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\nDISK\n8 0 sda 1 2 3 4 5 6 7 8 9 10 11\n").unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].labels["interface"], "eth1");
+    }
+    #[test]
+    fn only_a_password_the_server_saw_counts_as_a_login() {
+        let denied = "u@h: Permission denied (password).";
+        assert_eq!(password_failure(true, false, denied), PASSWORD_REJECTED);
+        assert_eq!(password_failure(true, false, ""), PASSWORD_UNCONFIRMED);
+        for safe in [
+            password_failure(false, false, "ssh: connect to host h: Connection refused"),
+            password_failure(true, true, "cat: /proc/diskstats: Permission denied"),
+        ] {
+            assert!(![PASSWORD_REJECTED, PASSWORD_UNCONFIRMED].contains(&safe));
+        }
     }
     #[test]
     fn proc_values() {

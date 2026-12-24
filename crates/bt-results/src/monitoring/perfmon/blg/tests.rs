@@ -24,7 +24,7 @@ fn event(page: &mut [u8], kind: u8, time: u64, part: u32, count: u32, payload: &
 }
 fn fixture() -> Vec<u8> {
     let mut b = vec![0; PAGE * 3];
-    for p in b.chunks_exact_mut(PAGE) {
+    for p in b.as_chunks_mut::<PAGE>().0 {
         put(p, 0, PAGE as u32);
         put(p, 48, 72);
     }

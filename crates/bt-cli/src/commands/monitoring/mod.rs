@@ -17,6 +17,35 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 type Result<T> = std::result::Result<T, &'static str>;
+/// A poll's failure. A remote collector supplies its own text.
+pub(crate) type Failure = std::borrow::Cow<'static, str>;
+
+// Collectors send these texts to the controller, which compares them. Keep them stable.
+const PASSWORD_REJECTED: &str =
+    "SSH password rejected. Check the username, password and server password authentication.";
+const PASSWORD_UNCONFIRMED: &str = "SSH password sent, but the server gave no answer";
+/// The assignment left the controller and no result came back.
+pub(crate) const NO_RESULT: &str = "Collector gave no result";
+/// Older collectors report failures without a reason.
+pub(crate) const NO_REASON: &str = "Remote collection failed";
+
+/// Decides when password polling must end, so a run cannot lock the account.
+/// Failures that never reached the login are retried.
+#[derive(Default)]
+struct PasswordGuard {
+    unanswered: u8,
+}
+impl PasswordGuard {
+    fn halt(&mut self, error: Option<&str>) -> bool {
+        match error {
+            None => self.unanswered = 0,
+            Some(PASSWORD_REJECTED) => return true,
+            Some(PASSWORD_UNCONFIRMED | NO_RESULT | NO_REASON) => self.unanswered += 1,
+            Some(_) => {}
+        }
+        self.unanswered >= 2
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -200,14 +229,18 @@ fn resolve(path: &Path, file: Option<&Value>, t: &Target) -> Result<(Credentials
     };
     Ok((c, remote))
 }
-pub(crate) fn poll_local(t: &Target, c: &Credentials) -> Result<Vec<Reading>> {
-    let rows = collect::poll(t, c)?;
+pub(crate) fn poll_local(t: &Target, c: &Credentials, stop: &AtomicBool) -> Result<Vec<Reading>> {
+    let rows = collect::poll(t, c, stop)?;
     if rows.is_empty() {
         return Err("No selected metrics available");
     }
     Ok(rows)
 }
-fn poll(t: &Target, auth: &Result<(Credentials, Option<Value>)>) -> Result<Vec<Reading>> {
+fn poll(
+    t: &Target,
+    auth: &Result<(Credentials, Option<Value>)>,
+    stop: &AtomicBool,
+) -> std::result::Result<Vec<Reading>, Failure> {
     let (c, remote) = auth.as_ref().map_err(|e| *e)?;
     if let Some(v) = remote {
         let mut rows: Vec<Reading> = super::generator::monitor_poll(v, &t.via, t, c, false)?;
@@ -218,12 +251,12 @@ fn poll(t: &Target, auth: &Result<(Credentials, Option<Value>)>) -> Result<Vec<R
                 .is_none_or(|ids| r.labels.values().any(|id| ids.contains(id)))
         });
         return if rows.is_empty() {
-            Err("No selected metrics available")
+            Err("No selected metrics available".into())
         } else {
             Ok(rows)
         };
     }
-    poll_local(t, c)
+    Ok(poll_local(t, c, stop)?)
 }
 
 #[derive(clap::Args)]
@@ -242,7 +275,7 @@ impl Setup {
             Err(e) => super::failed(e),
         }
     }
-    fn execute(self) -> Result<Value> {
+    fn execute(self) -> std::result::Result<Value, Failure> {
         let mut v: Value =
             serde_json::from_reader(std::io::stdin()).map_err(|_| "Invalid monitoring input")?;
         match self.action.as_str() {
@@ -279,7 +312,7 @@ impl Setup {
                 };
                 Ok(names)
             }
-            _ => Err("Unknown monitoring action"),
+            _ => Err("Unknown monitoring action".into()),
         }
     }
 }
@@ -405,10 +438,10 @@ pub fn start(
                 log,
                 ..Default::default()
             };
+            let mut tasks = vec![];
             let result = (|| -> std::result::Result<(), String> {
                 let db = Store::create(&dir, origin)?;
                 let (tx, rx) = mpsc::sync_channel(32);
-                let mut tasks = vec![];
                 let mut resolving = Vec::new();
                 let secrets = Arc::new(secrets);
                 for t in targets {
@@ -425,12 +458,15 @@ pub fn start(
                         (tx.clone(), stop.clone(), project.clone(), secrets.clone());
                     let pending = Arc::new(AtomicBool::new(true));
                     resolving.push((t.id.clone(), pending.clone(), Instant::now()));
+                    let holds_files = t.source == "ssh" && t.local();
+                    let resolved = pending.clone();
                     let task = thread::Builder::new()
                         .name("monitor-poll".into())
                         .spawn(move || {
                             let mut auth = resolve(&path, secrets.as_ref().as_ref(), &t);
                             pending.store(false, Ordering::Release);
                             let mut failures = 0;
+                            let mut guard = PasswordGuard::default();
                             while !stop.load(Ordering::Acquire) {
                                 let now = Instant::now();
                                 // A local approval can be corrected while a test is running.
@@ -440,7 +476,7 @@ pub fn start(
                                 {
                                     auth = resolve(&path, secrets.as_ref().as_ref(), &t);
                                 }
-                                let result = poll(&t, &auth);
+                                let result = poll(&t, &auth, &stop);
                                 if stop.load(Ordering::Acquire) {
                                     break;
                                 }
@@ -449,9 +485,8 @@ pub fn start(
                                 } else {
                                     0
                                 };
-                                // A rejected password must not repeatedly lock out the account.
-                                let halt = result.is_err()
-                                    && auth.as_ref().is_ok_and(|(c, _)| c.password.is_some());
+                                let halt = auth.as_ref().is_ok_and(|(c, _)| c.password.is_some())
+                                    && guard.halt(result.as_ref().err().map(AsRef::as_ref));
                                 let ms = SystemTime::now()
                                     .duration_since(UNIX_EPOCH)
                                     .unwrap_or_default()
@@ -471,7 +506,7 @@ pub fn start(
                             }
                         })
                         .map_err(|e| e.to_string())?;
-                    tasks.push(task);
+                    tasks.push((task, holds_files.then_some(resolved)));
                 }
                 drop(tx);
                 let mut published = Instant::now() - Duration::from_secs(2);
@@ -509,7 +544,7 @@ pub fn start(
                         dirty = false;
                     }
                 }
-                for task in tasks {
+                for (task, _) in &tasks {
                     task.thread().unpark()
                 }
                 while let Ok((t, time, result)) = rx.try_recv() {
@@ -521,6 +556,17 @@ pub fn start(
             if let Err(e) = result {
                 view.log.send("warn", e)
             }
+            // The process may exit right after this. Wait for local SSH polls to
+            // stop, so they remove their private key files. A thread still waiting
+            // for the credential store has none and may be behind a system prompt.
+            for (task, resolving) in tasks {
+                task.thread().unpark();
+                if resolving
+                    .is_some_and(|pending: Arc<AtomicBool>| !pending.load(Ordering::Acquire))
+                {
+                    let _ = task.join();
+                }
+            }
         })
         .map_err(|e| eprintln!("Monitoring warning: {e}"))
         .ok()?;
@@ -530,9 +576,11 @@ pub fn start(
         worker: Some(worker),
     })
 }
+const MAX_SERIES: usize = 4096;
 #[derive(Default)]
 struct View {
     log: MonitorLog,
+    limited: bool,
     ids: HashMap<String, String>,
     states: HashMap<String, String>,
     live: BTreeMap<String, std::collections::VecDeque<Value>>,
@@ -543,9 +591,12 @@ impl View {
         db: &Store,
         t: &Target,
         time: i64,
-        result: Result<Vec<Reading>>,
+        result: std::result::Result<Vec<Reading>, Failure>,
     ) -> std::result::Result<(), String> {
-        let state = result.as_ref().err().copied().unwrap_or("Connected");
+        let state = match &result {
+            Ok(_) => "Connected",
+            Err(reason) => reason.as_ref(),
+        };
         let mut batches = BTreeMap::<String, Vec<Value>>::new();
         if self.states.get(&t.id).map(String::as_str) != Some(state) {
             match &result {
@@ -593,9 +644,17 @@ impl View {
             ])
             .to_string();
             if !self.ids.contains_key(&key) {
-                if self.ids.len() >= 4096 {
-                    self.log.send("warn", "Series limit reached");
-                    break;
+                // Series already in the catalog keep recording past the limit.
+                if self.ids.len() >= MAX_SERIES {
+                    if !std::mem::replace(&mut self.limited, true) {
+                        self.log.send(
+                            "warn",
+                            format_args!(
+                                "Series limit of {MAX_SERIES} reached. New series are skipped."
+                            ),
+                        );
+                    }
+                    continue;
                 }
                 let id = self.ids.len().to_string();
                 let metrics: Vec<_> = cols
@@ -740,8 +799,8 @@ mod tests {
             }])
         };
         view.write(&db, &t, 1000, rows()).unwrap();
-        view.write(&db, &t, 6000, Err("timeout")).unwrap();
-        view.write(&db, &t, 11000, Err("timeout")).unwrap();
+        view.write(&db, &t, 6000, Err("timeout".into())).unwrap();
+        view.write(&db, &t, 11000, Err("timeout".into())).unwrap();
         view.write(&db, &t, 16000, rows()).unwrap();
         let logs = MESSAGES.lock().unwrap();
         assert_eq!(logs.len(), 3);
@@ -759,6 +818,70 @@ mod tests {
         assert_eq!(live["data"]["catalog"].as_array().unwrap().len(), 1);
         db.seal().unwrap();
         assert_eq!(snap(), live);
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    #[test]
+    fn password_polling_survives_failures_that_never_reached_the_login() {
+        let mut guard = PasswordGuard::default();
+        for _ in 0..10 {
+            assert!(!guard.halt(Some("Monitoring agent unavailable")));
+        }
+        assert!(!guard.halt(Some(PASSWORD_UNCONFIRMED)));
+        assert!(!guard.halt(None));
+        assert!(!guard.halt(Some(NO_RESULT)));
+        assert!(!guard.halt(Some("Monitoring agent unavailable")));
+        assert!(guard.halt(Some(NO_REASON)));
+        assert!(PasswordGuard::default().halt(Some(PASSWORD_REJECTED)));
+    }
+
+    #[test]
+    fn known_series_keep_recording_past_the_limit() {
+        static WARNINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("test");
+        std::fs::create_dir(&dir).unwrap();
+        let db = Store::create(&dir, 0).unwrap();
+        let t: Target = serde_json::from_value(
+            json!({"id":"app","source":"prometheus","address":"https://app.example/metrics"}),
+        )
+        .unwrap();
+        let mut view = View {
+            log: MonitorLog {
+                id: "test".into(),
+                emit: Some(|e| {
+                    if e["message"].as_str().unwrap().contains("Series limit") {
+                        WARNINGS.fetch_add(1, Ordering::Relaxed);
+                    }
+                }),
+            },
+            ..View::default()
+        };
+        let row = |name: String| Reading {
+            metric: name,
+            kind: "gauge".into(),
+            unit: String::new(),
+            labels: BTreeMap::new(),
+            table: "prometheus".into(),
+            values: vec![json!(1.0)],
+            instance: String::new(),
+        };
+        view.write(&db, &t, 1000, Ok(vec![row("known".into())]))
+            .unwrap();
+        for i in view.ids.len()..MAX_SERIES {
+            view.ids.insert(format!("filler {i}"), i.to_string());
+        }
+        for time in [2000, 3000] {
+            // The new series sorts ahead of the known one.
+            let rows = vec![row(format!("new {time}")), row("known".into())];
+            view.write(&db, &t, time, Ok(rows)).unwrap();
+        }
+        assert_eq!(view.live["prometheus"].len(), 3);
+        assert_eq!(view.live["catalog"].len(), 1);
+        assert_eq!(WARNINGS.load(Ordering::Relaxed), 1);
     }
 }
 
