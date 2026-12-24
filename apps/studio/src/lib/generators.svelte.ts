@@ -1,4 +1,6 @@
 import { timestampLog } from "./run-log";
+import { awsLocation, timeLimitWarning } from "./cloud-startup.ts";
+import { CloudSession } from "./cloud.svelte";
 import { LiveScatter, mergeScatterSamples, scatterLimit } from "./live-chart.ts";
 import { rawSamples, type RawSamples } from "./raw-samples.ts";
 import type { RawRows, RawPoint, ScatterSeries, Tick, RunError } from "./backend";
@@ -31,6 +33,7 @@ export type Generator = {
   wsTxBps?: number;
   delivery?: {
     queuedBytes: number;
+    peakQueuedBytes?: number;
     limitBytes: number;
     outstanding: number;
     retries: number;
@@ -40,6 +43,7 @@ export type Generator = {
   errors?: number;
   users?: number;
   lost?: boolean;
+  settled?: boolean;
   weight?: number;
 };
 export type Endpoint = {
@@ -90,6 +94,7 @@ type ControllerEvent = {
   rows: { id: string; label: string; load: string }[];
   flows: Entry[];
   files: string[];
+  durationSeconds?: number;
   path: string;
   test: string;
   generator: string;
@@ -116,6 +121,23 @@ export class GeneratorSession {
       enabled: false,
     },
   });
+  readonly cloud = new CloudSession(this);
+  refreshing = $state(false);
+  async refreshConnections() {
+    if (this.busy || this.refreshing) return;
+    this.refreshing = true;
+    try {
+      for (const entry of this.settings.outgoing) {
+        if (!Object.values(this.peers).some(p => p.connection === entry.label))
+          await this.connect(entry);
+      }
+      for (const instance of Object.keys(this.cloud.machines))
+        void this.cloud.connect(instance);
+      await this.send({ type: "status" });
+    } finally {
+      this.refreshing = false;
+    }
+  }
   peers = $state<Record<string, Generator>>({});
   listenAddress = $state("");
   private listenerRevision = 0;
@@ -138,6 +160,14 @@ export class GeneratorSession {
   connectionErrors = $state<Record<string, string>>({});
   flows = $state<Entry[]>([]);
   files = $state<string[]>([]);
+  private testSeconds = $state(0);
+  /** Selected AWS machines that shut down before the test would end. */
+  timeLimit(now: number) {
+    const launched = Object.keys(this.options.targets)
+      .map((id) => this.cloud.machines[this.peers[id]?.connection ?? ""]?.launchedAt)
+      .filter((at) => at !== undefined);
+    return timeLimitWarning(launched, this.testSeconds, now);
+  }
   stage = $state("");
   startup = $state("scripts");
   readyWorkers = $state<string[]>([]);
@@ -210,6 +240,7 @@ export class GeneratorSession {
   busy = $state(false);
   paused = $state(false);
   stopping = $state(false);
+  finalizing = $state(false);
   result = $state<ControllerEvent["summary"]>();
   notice = $state("");
   error = $state("");
@@ -261,6 +292,13 @@ export class GeneratorSession {
             this.settings.incoming.token = e.value;
             break;
           case "generators":
+            for (const g of Object.values(e.items)) {
+              const m = g.connection && this.cloud.machines[g.connection];
+              if (m) {
+                g.ip = m.ip ?? g.ip;
+                g.location = awsLocation(m.region);
+              }
+            }
             this.peers = e.items;
             this.listenAddress = e.listeners?.incoming ?? "";
             if (this.activeListener?.address !== this.listenAddress)
@@ -301,6 +339,7 @@ export class GeneratorSession {
             if (e.path !== this.path || e.test !== this.test) break;
             this.flows = e.flows;
             this.files = e.files;
+            this.testSeconds = e.durationSeconds ?? 0;
             this.inspected = true;
             for (const f of e.files)
               this.options.csv[f] ??= { split: true, shuffle: false };
@@ -366,7 +405,8 @@ export class GeneratorSession {
           case "state":
             this.busy = e.action !== "idle";
             this.paused = e.action === "pause";
-            this.stopping = e.action === "stop";
+            this.finalizing = e.action === "finalize";
+            this.stopping = this.finalizing || e.action === "stop";
             this.pausedAt = this.paused ? performance.now() : undefined;
             break;
           case "reconnecting":
@@ -382,7 +422,7 @@ export class GeneratorSession {
           case "finished":
             this.runId = undefined;
             this.result = e.summary;
-            this.busy = this.paused = this.stopping = false;
+            this.busy = this.paused = this.stopping = this.finalizing = false;
             onFinish();
             break;
           case "error":
@@ -439,6 +479,7 @@ export class GeneratorSession {
     this.preview = [];
     this.flows = [];
     this.files = [];
+    this.testSeconds = 0;
     this.inspected = false;
     this.error = "";
     this.options = readOptions(localStorage.getItem(this.key));
@@ -563,7 +604,7 @@ export class GeneratorSession {
       this.totalWorkers = 0;
       this.live = {};
       this.result = undefined;
-      this.stopping = this.paused = false;
+      this.stopping = this.paused = this.finalizing = false;
       this.startup = "scripts";
       this.stage = "Starting";
       this.busy = true;

@@ -32,6 +32,7 @@
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import BrowserSupport from "./lib/BrowserSupport.svelte";
+  import CloseStudio from "./lib/CloseStudio.svelte";
   import UpdateDialog from "./lib/UpdateDialog.svelte";
   import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
@@ -77,6 +78,8 @@
   import { rewriteSettingsKey, type ProjectRewriteSettings } from "./lib/sampler-rewrite";
   import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, insertSamplerRewrite, insertBrowserAllowance, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
+  import DeliveryStatus from "./lib/DeliveryStatus.svelte";
+  import { deliveryStatus } from "./lib/delivery.ts";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import { ValidationDiffs } from "./lib/validation-diffs";
   import ValidationView from "./lib/ValidationView.svelte";
@@ -861,6 +864,7 @@
     void listen<string>("traceparent-detected", ({payload}) => tracePrompts.push(payload)).then(keep);
     void listen<string>("traceparent-expired", ({payload}) => dismissTrace(payload)).then(keep);
     void listen<AgentAction>("bt-agent-action", ({ payload }) => { void agentAction(payload); }).then(keep);
+    void listen("close-studio", () => { closingStudio = true; }).then(keep);
     void listen<string>("menu", ({ payload }) => menuAction(payload)).then(keep);
     void listen<ChatState>("bt-agent-chat", ({payload}) => {
       if (payload.path === plan && !payload.running && agentRun && running) {
@@ -993,7 +997,7 @@
   }
   async function installUpdate() {
     const version = update.check?.latest;
-    if (!api?.updateInstall || !version || running) return;
+    if (!api?.updateInstall || !version || running || generators.busy || holdsMachines) return;
     // Studio restarts to install: what is not saved would be lost.
     if (dirty && !(await save())) { changeUpdate({ type: "refused", error: `Your changes could not be saved${message ? ` (${message})` : ""}, so the update did not start.` }); return; }
     changeUpdate({ type: "install" });
@@ -1105,6 +1109,10 @@
     }
   }
   const generators = new GeneratorSession(currentBuffers);
+  const delivery = $derived(deliveryStatus(Object.values(generators.live)));
+  /** Studio was asked to close while it has EC2 machines. */
+  let closingStudio = $state(false);
+  const holdsMachines = $derived(!!generators.cloud.pending || Object.keys(generators.cloud.machines).length > 0);
 
   async function refreshAssignments() {
     // A missing flow may have been restored outside Studio. Refresh the
@@ -3741,7 +3749,7 @@
     {/if}
     {#if path && generators.busy}
       <button disabled={generators.stopping} title="Pause or resume the load schedule. Active users continue working." onclick={()=>generators.send({type:generators.paused?"resume":"pause"})}>{generators.paused?"Resume":"Pause"}</button>
-      <button disabled={generators.stopping} onclick={stop}>{generators.stopping?"Stopping…":"Stop"} <kbd>{mod}.</kbd></button>
+      <button disabled={generators.stopping} onclick={stop}>{generators.finalizing?"Saving…":generators.stopping?"Stopping…":"Stop"} <kbd>{mod}.</kbd></button>
     {:else if path && running}
       {#if finalising}
         <span class="finalising" role="status">Finalising results…</span>
@@ -3833,16 +3841,17 @@
           {#if !generators.ticks.length}
             <RunStartup session={generators} step={generators.startup} name={runTitle.trim()||selectedRunTest} {stop} stopping={generators.stopping}/>
           {:else}
-            {#if generators.notice || generators.error}
+            {#if generators.notice || generators.error || (!generators.finalizing && (generators.stopping || delivery.highest >= 0.5))}
             <div class="distributed-summary">
+              <DeliveryStatus status={delivery} total={Object.keys(generators.live).length} stopping={generators.stopping} finalizing={generators.finalizing} />
               {#if generators.notice}<span role="status">{generators.notice}</span>{/if}
               {#if generators.error}<span role="alert">{generators.error}</span>{/if}
             </div>
             {/if}
             <Results {plan} generators={generators.live} liveRunId={generators.runId ?? null} runName={runTitle.trim()||selectedRunTest} onNavigate={navigateSample}
-              mode="run" pending={NONE} phase={generators.paused?"Schedule paused · Active users continue working":generators.stage} running samples={NONE}
+              mode="run" pending={NONE} phase={generators.finalizing?"Saving results and calculating the summary…":generators.paused?"Schedule paused · Active users continue working":generators.stage} running samples={NONE}
               runStartMs={generators.startMs} liveClockStart={generators.clockStart}
-              runPausedAt={generators.pausedAt} stopping={generators.stopping}
+              runPausedAt={generators.pausedAt} stopping={generators.stopping} finalizing={generators.finalizing}
               onScatter={generators.selectScatter} rawPoints={generators.rawPoints}
               scatterMessage={generators.scatterMessage || undefined}
               ticks={generators.ticks} runErrors={generators.recentErrors}
@@ -3883,7 +3892,7 @@
             {/if}
             {#if !checked.tests.length}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
-            <button type="submit" class="primary start-test" disabled={running || savingMonitoring || !selectedRunTest || generators.busy || (generators.enabled && !generators.ready)}>
+            <button type="submit" class="primary start-test" disabled={running || savingMonitoring || !selectedRunTest || generators.busy || generators.cloud.stopping || (generators.enabled && !generators.ready)}>
               <span class="play-icon" aria-hidden="true"></span>Start test
             </button>
             <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest} onclick={showSelectedCommand}>Command line</button>
@@ -3961,7 +3970,7 @@
   <BrowserSupport state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onDismiss={() => { changeSupport({ type: "dismiss" }); supportShown = false; }} onContinue={running ? undefined : () => continueAfterSupport()} onRunAnyway={running ? undefined : () => continueAfterSupport(true)} />
 {/if}
 {#if update.open && (update.check || update.report)}
-  <UpdateDialog state={update} blocked={updateBlocker(running)} unsaved={unsavedNote(dirty)} onInstall={() => void installUpdate()} onCancel={() => void api?.updateInstallCancel?.()} onClose={() => changeUpdate({ type: "close" })} onPage={openUpdatePage} />
+  <UpdateDialog state={update} blocked={updateBlocker(running || generators.busy, holdsMachines)} unsaved={unsavedNote(dirty)} onInstall={() => void installUpdate()} onCancel={() => void api?.updateInstallCancel?.()} onClose={() => changeUpdate({ type: "close" })} onPage={openUpdatePage} />
 {/if}
 {#if settingsOpen}
   <dialog class="preferences" aria-label="Studio settings" use:openDialog oncancel={()=>settingsOpen=false}>
@@ -4248,6 +4257,7 @@
 {#if saveConflict}
   {#key saveConflict}<SaveConflictDialog conflict={saveConflict.conflict} answer={saveConflict.answer} />{/key}
 {/if}
+{#if closingStudio}<CloseStudio session={generators} onCancel={() => closingStudio = false}/>{/if}
 <ConfirmDialog confirmation={appConfirmation} />
 {#if tracePrompts.length}
   {#key tracePrompts[0]}

@@ -294,6 +294,9 @@ fn addresses(stream: &TcpStream, proxy: bool) -> Addresses {
 }
 async fn dial(n: &Network) -> Result<(WebSocket<Box<dyn Io>>, Addresses)> {
     let url = Url::parse(&n.url)?;
+    if !n.trusted_cert.is_empty() && (url.scheme() != "wss" || n.insecure) {
+        return Err("Pinned connections require verified WSS".into());
+    }
     if !matches!(url.scheme(), "ws" | "wss")
         || !url.username().is_empty()
         || url.password().is_some()
@@ -353,6 +356,13 @@ async fn dial(n: &Network) -> Result<(WebSocket<Box<dyn Io>>, Addresses)> {
                 store.add(cert?)?
             }
             store
+        } else if !n.trusted_cert.is_empty() {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(rustls::pki_types::CertificateDer::from(
+                STANDARD.decode(&n.trusted_cert)?,
+            ))?;
+            roots
         } else {
             rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
         };
@@ -590,6 +600,70 @@ pub(super) async fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stalled_package_upload_does_not_delay_another_generator() {
+        async fn connect() -> (Link, WebSocket<tokio::io::DuplexStream>) {
+            // The pipe cannot buffer even one complete package fragment.
+            let (a, b) = tokio::io::duplex(8192);
+            let ws = WebSocket::from_stream(a, yawc::Role::Server, Options::default()).unwrap();
+            let peer = WebSocket::from_stream(b, yawc::Role::Client, Options::default()).unwrap();
+            let (bus, mut events) = mpsc::channel(1);
+            tokio::spawn(pump(ws, bus, String::new(), Addresses::default()));
+            let Some(Event::Online(_, link, _, _)) = events.recv().await else {
+                panic!("generator did not connect")
+            };
+            (link, peer)
+        }
+
+        async fn finish(
+            peer: &mut WebSocket<tokio::io::DuplexStream>,
+            mut reader: Assembly,
+        ) -> Packet {
+            loop {
+                let frame = peer.next_frame().await.unwrap();
+                if let Some(packet) = reader.accept(frame.payload()).unwrap() {
+                    return packet;
+                }
+            }
+        }
+
+        let (slow, mut first) = connect().await;
+        let (fast, mut second) = connect().await;
+        let package = Packet {
+            meta: json!({"type":"prepare"}),
+            data: vec![42; LEGACY_CHUNK * 2].into(),
+        };
+        timeout(Duration::from_secs(5), async {
+            slow.try_send(package.clone()).unwrap();
+            let mut partial = Assembly::default();
+            while partial.header.is_none() {
+                let frame = first.next_frame().await.unwrap();
+                assert!(partial.accept(frame.payload()).unwrap().is_none());
+            }
+            // Leave the first writer blocked until the second upload completes.
+            fast.try_send(package.clone()).unwrap();
+            let received = finish(&mut second, Assembly::default()).await;
+            assert_eq!(received.kind(), "prepare");
+            assert!(received.data == package.data);
+            assert!(finish(&mut first, partial).await.data == package.data);
+        })
+        .await
+        .expect("package uploads stalled");
+    }
+
+    #[tokio::test]
+    async fn a_pinned_connection_cannot_disable_peer_verification() {
+        for (url, insecure) in [("ws://127.0.0.1", false), ("wss://127.0.0.1", true)] {
+            let config: Network = serde_json::from_value(serde_json::json!({
+                "url":url, "insecure":insecure, "trustedCert":"test"
+            }))
+            .unwrap();
+            let error = dial(&config).await.err().unwrap();
+            assert!(error.to_string().contains("verified WSS"));
+        }
+    }
+
     #[tokio::test]
     async fn full_bus_does_not_block_outbound_frames() {
         let (bus, mut events) = mpsc::channel(1);

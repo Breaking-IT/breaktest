@@ -1,43 +1,41 @@
 {
   "Europe": [
-    {"id":"eu-west-1","name":"Dublin","lon":-6.26,"lat":53.35},
-    {"id":"eu-west-2","name":"London","lon":-0.13,"lat":51.51},
-    {"id":"eu-west-3","name":"Paris","lon":2.35,"lat":48.86},
-    {"id":"eu-central-1","name":"Frankfurt","lon":8.68,"lat":50.11},
-    {"id":"eu-central-2","name":"Zurich","lon":8.54,"lat":47.38},
-    {"id":"eu-north-1","name":"Stockholm","lon":18.07,"lat":59.33},
-    {"id":"eu-south-1","name":"Milan","lon":9.19,"lat":45.46},
-    {"id":"eu-south-2","name":"Madrid","lon":-3.7,"lat":40.42}
+    {"id":"eu-west-1","name":"Dublin","lon":-6.26,"lat":53.35,"c8g.medium":0.04264,"t4g.medium":0.0368},
+    {"id":"eu-west-2","name":"London","lon":-0.13,"lat":51.51,"c8g.medium":0.04722,"t4g.medium":0.0376},
+    {"id":"eu-west-3","name":"Paris","lon":2.35,"lat":48.86,"c8g.medium":0.04722,"t4g.medium":0.0376},
+    {"id":"eu-central-1","name":"Frankfurt","lon":8.68,"lat":50.11,"c8g.medium":0.04535,"t4g.medium":0.0384},
+    {"id":"eu-central-2","name":"Zurich","lon":8.54,"lat":47.38,"c8g.medium":0.04989,"t4g.medium":0.0422},
+    {"id":"eu-north-1","name":"Stockholm","lon":18.07,"lat":59.33,"c8g.medium":0.04255,"t4g.medium":0.0344},
+    {"id":"eu-south-1","name":"Milan","lon":9.19,"lat":45.46,"c8g.medium":0.04711,"t4g.medium":0.0384},
+    {"id":"eu-south-2","name":"Madrid","lon":-3.7,"lat":40.42,"c8g.medium":0.04263,"t4g.medium":0.0368}
   ],
   "North America": [
-    {"id":"us-east-1","name":"N. Virginia","lon":-77.49,"lat":39.04},
-    {"id":"us-east-2","name":"Columbus","lon":-82.99,"lat":39.96},
-    {"id":"us-west-1","name":"N. California","lon":-121.49,"lat":38.58},
-    {"id":"us-west-2","name":"Oregon","lon":-119.7,"lat":45.84},
-    {"id":"ca-central-1","name":"Montreal","lon":-73.57,"lat":45.5},
-    {"id":"ca-west-1","name":"Calgary","lon":-114.07,"lat":51.05}
+    {"id":"us-east-1","name":"N. Virginia","lon":-77.49,"lat":39.04,"c8g.medium":0.03988,"t4g.medium":0.0336},
+    {"id":"us-east-2","name":"Columbus","lon":-82.99,"lat":39.96,"c8g.medium":0.03974,"t4g.medium":0.0336},
+    {"id":"us-west-1","name":"N. California","lon":-121.49,"lat":38.58,"c8g.medium":0.04956,"t4g.medium":0.04},
+    {"id":"us-west-2","name":"Oregon","lon":-119.7,"lat":45.84,"c8g.medium":0.03988,"t4g.medium":0.0336},
+    {"id":"ca-central-1","name":"Montreal","lon":-73.57,"lat":45.5,"c8g.medium":0.04348,"t4g.medium":0.0368},
+    {"id":"ca-west-1","name":"Calgary","lon":-114.07,"lat":51.05,"c8g.medium":0.04348,"t4g.medium":0.0368}
   ],
   "Asia Pacific": [
-    {"id":"ap-east-1","name":"Hong Kong","lon":114.17,"lat":22.32},
-    {"id":"ap-south-1","name":"Mumbai","lon":72.88,"lat":19.08},
-    {"id":"ap-south-2","name":"Hyderabad","lon":78.49,"lat":17.39},
-    {"id":"ap-southeast-1","name":"Singapore","lon":103.82,"lat":1.35},
-    {"id":"ap-southeast-2","name":"Sydney","lon":151.21,"lat":-33.87},
-    {"id":"ap-southeast-3","name":"Jakarta","lon":106.85,"lat":-6.21},
-    {"id":"ap-southeast-4","name":"Melbourne","lon":144.96,"lat":-37.81},
-    {"id":"ap-northeast-1","name":"Tokyo","lon":139.69,"lat":35.68},
-    {"id":"ap-northeast-2","name":"Seoul","lon":126.98,"lat":37.57},
-    {"id":"ap-northeast-3","name":"Osaka","lon":135.5,"lat":34.69}
+    {"id":"ap-east-1","name":"Hong Kong","lon":114.17,"lat":22.32,"c8g.medium":0.05005,"t4g.medium":0.0464},
+    {"id":"ap-south-1","name":"Mumbai","lon":72.88,"lat":19.08,"c8g.medium":0.02699,"t4g.medium":0.0224},
+    {"id":"ap-south-2","name":"Hyderabad","lon":78.49,"lat":17.39,"c8g.medium":0.02699,"t4g.medium":0.0224},
+    {"id":"ap-southeast-1","name":"Singapore","lon":103.82,"lat":1.35,"c8g.medium":0.04582,"t4g.medium":0.0424},
+    {"id":"ap-southeast-2","name":"Sydney","lon":151.21,"lat":-33.87,"c8g.medium":0.0519,"t4g.medium":0.0424},
+    {"id":"ap-southeast-3","name":"Jakarta","lon":106.85,"lat":-6.21,"c8g.medium":0.04582,"t4g.medium":0.0424},
+    {"id":"ap-southeast-4","name":"Melbourne","lon":144.96,"lat":-37.81,"c8g.medium":0.05189,"t4g.medium":0.0424},
+    {"id":"ap-northeast-1","name":"Tokyo","lon":139.69,"lat":35.68,"c8g.medium":0.05003,"t4g.medium":0.0432},
+    {"id":"ap-northeast-2","name":"Seoul","lon":126.98,"lat":37.57,"c8g.medium":0.04488,"t4g.medium":0.0416},
+    {"id":"ap-northeast-3","name":"Osaka","lon":135.5,"lat":34.69,"c8g.medium":0.05002,"t4g.medium":0.0435}
   ],
   "South America": [
-    {"id":"sa-east-1","name":"São Paulo","lon":-46.63,"lat":-23.55}
+    {"id":"sa-east-1","name":"São Paulo","lon":-46.63,"lat":-23.55,"c8g.medium":0.06109,"t4g.medium":0.0536}
   ],
   "Middle East": [
-    {"id":"me-south-1","name":"Bahrain","lon":50.59,"lat":26.22},
-    {"id":"me-central-1","name":"UAE","lon":55.27,"lat":25.2},
-    {"id":"il-central-1","name":"Tel Aviv","lon":34.78,"lat":32.09}
+    {"id":"il-central-1","name":"Tel Aviv","lon":34.78,"lat":32.09,"c8g.medium":0.04477,"t4g.medium":0.0386}
   ],
   "Africa": [
-    {"id":"af-south-1","name":"Cape Town","lon":18.42,"lat":-33.93}
+    {"id":"af-south-1","name":"Cape Town","lon":18.42,"lat":-33.93,"c8g.medium":0.0533,"t4g.medium":0.0434}
   ]
 }

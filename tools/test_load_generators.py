@@ -742,6 +742,33 @@ class Distribution(Harness):
         )
         self.assertEqual(len(self.http.calls), 20)
 
+    def test_a_generator_can_connect_during_a_run_and_join_the_next(self):
+        self.listen("A")
+        self.send("inspect", path=str(self.root), test="control")
+        self.assertEqual(self.wait("plan")["durationSeconds"], 60)
+        self.start("control", ["A"])
+        self.wait("stage")
+        # Fails on any error event, so the running test is not disturbed.
+        self.listen("B")
+        # The connection of a worker still cannot be replaced or removed.
+        for kind in ("connect", "remove"):
+            self.send(kind, label="A", url="ws://127.0.0.1:1", token="swarm")
+            message = self.events_until("error")["message"]
+            self.assertIn("already running", message)
+        self.send("stop")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual([g["id"] for g in summary["generators"]], ["A"])
+        self.assertFalse(summary["degraded"])
+        self.start("smoke")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual({g["id"] for g in summary["generators"]}, {"A", "B"})
+
+    def events_until(self, kind):
+        while True:
+            event = self.events.get(timeout=15)
+            if event["type"] == kind:
+                return event
+
     def test_more_than_four_sources_including_local(self):
         for name in "ABCD":
             self.listen(name)
@@ -918,6 +945,7 @@ export default flow({name:"Browser"},async(vu)=>{const page=await vu.page();awai
         ))
         for worker in summary["generators"]:
             delivery = worker["delivery"]
+            self.assertGreaterEqual(delivery["peakQueuedBytes"], delivery["queuedBytes"])
             self.assertEqual(delivery["outstanding"], 0)
             self.assertEqual(delivery["retries"], 0)
             self.assertGreater(delivery["ackMs"], 0)
@@ -1116,7 +1144,13 @@ export default flow({name:"Step"},async(vu)=>{
         self.start("smoke", ["A"])
         message = self.wait("error")["message"]
         self.assertIn("A: BreakTest DB writer queue is full (1 MiB limit)", message)
-        self.assertEqual(self.wait("finished")["summary"]["status"], "incomplete")
+        item = self.wait("progress", lambda e: e["item"].get("settled"))["item"]
+        self.assertTrue(item["lost"])
+        self.wait("state", lambda e: e["action"] == "stop")
+        self.wait("state", lambda e: e["action"] == "finalize")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual(summary["status"], "incomplete")
+        self.assertIn("writer queue is full", summary["generators"][0]["failure"])
 
     def test_stop_allows_connected_worker_to_finish_slow_teardown(self):
         config = self.root / "breaktest.config.ts"

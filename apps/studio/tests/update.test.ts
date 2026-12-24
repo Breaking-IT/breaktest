@@ -102,6 +102,7 @@ test("the settings say what a check found, and why Install waits", () => {
   assert.equal(checkMessage(available), "BreakTest 0.2.0 is available (you have 0.1.0)");
   assert.match(blocker(true), /run is in progress/);
   assert.equal(blocker(false), "");
+  assert.match(blocker(false, true), /Terminate them first/);
   assert.match(unsavedNote(true), /saved first/);
   assert.equal(unsavedNote(false), "");
   assert.equal(downloaded(1_500_000, 0), "1.5 MB");

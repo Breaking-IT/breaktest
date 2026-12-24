@@ -31,6 +31,16 @@ struct WriteLane {
     writing: Option<Value>,
     last_ack: Option<Value>,
 }
+// These are sampled at the worker, so the recorded peak is a lower bound.
+fn record_delivery(info: &mut Value, delivery: &Value) {
+    let Some(bytes) = delivery["queuedBytes"].as_u64() else {
+        return;
+    };
+    let peak = info["delivery"]["peakQueuedBytes"].as_u64().unwrap_or(0);
+    info["delivery"] = delivery.clone();
+    info["delivery"]["peakQueuedBytes"] = json!(peak.max(bytes));
+}
+
 struct Source {
     claim: String,
     lanes: Vec<WriteLane>,
@@ -520,9 +530,7 @@ impl Run {
                 s.stats = serde_json::from_slice(&p.data).ok();
             }
             "tick" | "counters" | "delivery" => {
-                if p.meta["delivery"].is_object() {
-                    s.info["delivery"] = p.meta["delivery"].clone();
-                }
+                record_delivery(&mut s.info, &p.meta["delivery"]);
                 for key in [
                     "requests",
                     "errors",
@@ -589,6 +597,10 @@ impl Run {
                             .join("\n"),
                     );
                 }
+                let worker = &mut self.workers.get_mut(id).unwrap().info;
+                worker["settled"] = json!(true);
+                worker["lost"] = json!(failed);
+                emit(json!({"type":"progress","item":worker}));
                 self.send(reg, id, json!({"type":"release"}));
                 if failed {
                     self.control(reg, "stop")
@@ -697,7 +709,7 @@ impl Run {
             break;
         }
     }
-    fn finish(self) -> Result<()> {
+    fn finish(self) -> Result<Value> {
         drop(self.monitoring);
         let id = self.db.id().to_string();
         let root = self.db.root().to_owned();
@@ -715,6 +727,9 @@ impl Run {
                 missing = true;
             }
             s.info["lost"] = json!(s.removed);
+            if let Some(reason) = s.failure {
+                s.info["failure"] = json!(reason);
+            }
             let c = s.info["cpu"].as_f64().unwrap_or_default();
             let m = s.info["memory"].as_f64().unwrap_or_default() / 1073741824.;
             cpu += c;
@@ -777,10 +792,18 @@ impl Run {
             .into_iter()
             .find(|r| r.id() == id)
             .map(|r| r.into_json());
-        emit(json!({"type":"finished","run":id,"summary":summary}));
-        Ok(())
+        Ok(json!({"type":"finished","run":id,"summary":summary}))
     }
 }
+/// A generator that becomes available during a run may connect: it takes part in the next one.
+/// A label already in use could be a worker's, whose connection must stay as it is.
+fn adds_endpoint(v: &Value, reg: &Registry) -> bool {
+    v["type"] == "connect"
+        && v["label"].as_str().is_some_and(|label| {
+            !reg.tasks.contains_key(label) && !reg.links.values().any(|(_, used, _)| used == label)
+        })
+}
+
 async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -> Result<()> {
     match v["type"].as_str().unwrap_or_default() {
         "token" => emit(json!({"type":"token","value":secret()})),
@@ -828,7 +851,9 @@ async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -
             }
             run.as_mut().ok_or("No active test")?.control(reg, action)
         }
-        _ if run.is_some() => return Err("A distributed test is already running".into()),
+        _ if run.is_some() && !adds_endpoint(&v, reg) => {
+            return Err("A distributed test is already running".into());
+        }
         "preview" => {
             let plan = plan::build(&v, &reg.info, |_| {})?;
             emit(json!({"type":"preview","path":v["path"],"test":v["test"],"rows":plan.preview}));
@@ -933,6 +958,7 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
     let mut run: Option<Run> = None;
     let mut writes = Writes::new();
     let mut exiting = false;
+    let mut finalizer: Option<tokio::task::JoinHandle<Result<Value>>> = None;
     let mut timer = tokio::time::interval(Duration::from_millis(200));
     loop {
         let event = tokio::select! {
@@ -953,6 +979,20 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
                 }
                 None
             },
+            // Keep servicing sockets and heartbeats while the DB seals the
+            // run and calculates peaks. Do not admit a second run meanwhile.
+            result = async { finalizer.as_mut().unwrap().await }, if finalizer.is_some() => {
+                finalizer = None;
+                match result.map_err(Box::<dyn std::error::Error + Send + Sync>::from).and_then(|r| r) {
+                    Ok(event) => emit(event),
+                    Err(e) => {
+                        report(e);
+                        emit(json!({"type":"finished","error":"Could not finalize run"}))
+                    }
+                }
+                if exiting { break }
+                continue;
+            }
             ev = rx.recv() => ev,
             Some((id, lane_id, mut ack, failed)) = writes.next(), if !writes.is_empty() => {
                 if let Some(r) = run.as_mut() {
@@ -976,6 +1016,18 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
             }
         };
         match event {
+            Some(Event::Input(v)) if finalizer.is_some() && !adds_endpoint(&v, &reg) => {
+                match v["type"].as_str() {
+                    Some("status") => {
+                        reg.status();
+                        emit(json!({"type":"state","action":"finalize"}));
+                    }
+                    Some("pause" | "resume" | "stop" | "scatter") => {}
+                    _ => emit(
+                        json!({"type":"error","command":v["type"],"message":"Still saving test results"}),
+                    ),
+                }
+            }
             Some(Event::Input(v)) => {
                 let command = v["type"].clone();
                 let context = matches!(command.as_str(), Some("inspect" | "preview"))
@@ -990,6 +1042,7 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
                     }
                 }
             }
+            Some(Event::Exit) if finalizer.is_some() => exiting = true,
             Some(Event::Exit) => {
                 if let Some(r) = run.as_mut() {
                     r.control(&reg, "stop");
@@ -1043,13 +1096,8 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
             r.advance(&reg);
             if writes.is_empty() && r.workers.values().all(|s| s.finished) {
                 let r = run.take().unwrap();
-                if let Err(e) = r.finish() {
-                    report(e);
-                    emit(json!({"type":"finished","error":"Could not finalize run"}))
-                }
-                if exiting {
-                    break;
-                }
+                emit(json!({"type":"state","action":"finalize"}));
+                finalizer = Some(tokio::task::spawn_blocking(move || r.finish()));
             }
         }
     }
@@ -1072,6 +1120,38 @@ mod tests {
         let (_, _, ack, failed) = ingest_reply("b".into(), 0, json!(8), task).await;
         assert!(!failed);
         assert_eq!(ack["reply"], true);
+    }
+
+    #[tokio::test]
+    async fn only_a_new_endpoint_can_be_added_while_a_run_is_active() {
+        let mut reg = Registry::default();
+        let connect = json!({"type":"connect","label":"new"});
+        assert!(adds_endpoint(&connect, &reg));
+        assert!(!adds_endpoint(
+            &json!({"type":"remove","label":"new"}),
+            &reg
+        ));
+        assert!(!adds_endpoint(&json!({"type":"connect"}), &reg));
+        // Connected, and still connecting.
+        let (tx, _rx) = mpsc::channel(1);
+        reg.links.insert(1, (tx, "worker".into(), None));
+        assert!(!adds_endpoint(
+            &json!({"type":"connect","label":"worker"}),
+            &reg
+        ));
+        reg.tasks.insert("new".into(), tokio::spawn(async {}));
+        assert!(!adds_endpoint(&connect, &reg));
+    }
+
+    #[test]
+    fn delivery_peak_survives_drain_and_ticks_without_delivery() {
+        let mut info = json!({});
+        for bytes in [100, 300, 200, 0] {
+            record_delivery(&mut info, &json!({"queuedBytes":bytes}));
+        }
+        record_delivery(&mut info, &Value::Null);
+        assert_eq!(info["delivery"]["peakQueuedBytes"], 300);
+        assert_eq!(info["delivery"]["queuedBytes"], 0);
     }
 
     #[test]

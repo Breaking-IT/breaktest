@@ -31,7 +31,7 @@
     <table>
       <thead
         ><tr>
-          <th>Generator</th><th>Queue / limit (MiB)</th><th>Pending batches</th>
+          <th>Generator</th><th>Queue / limit (MiB)</th><th>Peak (MiB)</th><th>Pending batches</th>
           <th>Last ack (ms)</th><th>Retries</th><th>Reconnects</th>
           <th>WS in (KiB/s)</th><th>WS out (KiB/s)</th>
         </tr></thead
@@ -40,17 +40,18 @@
         {#each visible as item (item.id)}
           {@const d = item.delivery}
           <tr>
-            <th scope="row">{item.id}{item.lost ? " (lost)" : ""}</th>
+            <th scope="row">{item.id}{item.lost ? " (incomplete)" : item.settled ? " (done)" : ""}</th>
             <td class:high={d && d.limitBytes > 0 && d.queuedBytes >= d.limitBytes * 0.8}>
               {d ? mib(d.queuedBytes) + " / " + mib(d.limitBytes) : "—"}
             </td>
+            <td>{d?.peakQueuedBytes == null ? "—" : mib(d.peakQueuedBytes)}</td>
             <td>{d?.outstanding ?? "—"}</td><td>{d?.ackMs?.toFixed(1) ?? "—"}</td>
             <td>{d?.retries ?? "—"}</td><td>{item.reconnects ?? "—"}</td>
             <td>{rate(item.wsRxBps)}</td><td>{rate(item.wsTxBps)}</td>
           </tr>
         {:else}
           <tr
-            ><td class="empty" colspan="8">{search ? "No matching generators" : "Waiting for generators…"}</td
+            ><td class="empty" colspan="9">{search ? "No matching generators" : "Waiting for generators…"}</td
             ></tr
           >
         {/each}
