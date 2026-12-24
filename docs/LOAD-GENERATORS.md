@@ -214,7 +214,8 @@ on the Studio computer and verify with `aws --version`. Restart Studio after ins
    up to three minutes for a public IP,
    TLS pairing and authenticated WSS connection. Follow each connection in **Startup**.
    Choose **Finish** when connected, or **Continue in background** to see
-   pending machines on Run. They become selectable as each connects.
+   pending machines on Run. They become selectable as each connects. A machine that
+   comes online during a run connects right away and can take part in the next run.
    Select the AWS location to use all available generators there, or expand
    the group to select individual machines. **Refresh** retries disconnected endpoints without
    dropping healthy connections or launching replacements.
@@ -223,9 +224,12 @@ on the Studio computer and verify with `aws --version`. Restart Studio after ins
    instance launched in the current Studio session, including earlier batches
    and machines still starting. Confirm once. If a termination fails, that
    instance stays in the list for retry. Local and manually added generators
-   are unaffected. Closing Studio ends the local session and loses its temporary pairing
+   are unaffected. When you close Studio with machines left, it asks whether to
+   terminate them, leave them running or stay open. Quitting from the Dock, logging out
+   or a crash skips that question. Closing Studio ends the local session and loses its temporary pairing
    keys. It leaves EC2 running. The instance startup script schedules shutdown
-   after two hours, with EC2 configured to terminate on shutdown. Startup
+   after two hours, with EC2 configured to terminate on shutdown. The Run page warns when the
+   test lasts longer than a selected machine has left. Startup
    failure or a reboot can prevent that timer from firing. Check EC2 in
    each launch region for instances named `BreakTest Studio` after any interruption.
 

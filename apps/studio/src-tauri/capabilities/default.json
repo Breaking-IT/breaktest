@@ -6,7 +6,7 @@
   "permissions": [
     "core:default",
     "dialog:default",
-    "allow-cloud-documentation", "allow-cloud-setup", "allow-cloud-profiles", "allow-cloud-test-connection", "allow-cloud-groups", "allow-cloud-group", "allow-cloud-launch", "allow-cloud-connect", "allow-cloud-terminate",
+    "allow-cloud-close", "allow-cloud-documentation", "allow-cloud-setup", "allow-cloud-profiles", "allow-cloud-test-connection", "allow-cloud-groups", "allow-cloud-group", "allow-cloud-launch", "allow-cloud-connect", "allow-cloud-terminate",
     "allow-generator-settings", "allow-generator-command",
     "allow-bridge-publish", "allow-bridge-action-done",
     "allow-agent-list", "allow-agent-send", "allow-agent-follow-up", "allow-agent-chat-state", "allow-agent-chats", "allow-agent-chat-new", "allow-agent-chat-close", "allow-agent-chat-reopen", "allow-agent-chat-activate", "allow-agent-chat-rename", "allow-agent-chat-agent", "allow-agent-stop", "allow-agent-file-review", "allow-agent-undo", "allow-agent-permission", "allow-agent-permissions-load", "allow-agent-permissions-save", "allow-chat-models",

@@ -15,10 +15,13 @@ use std::{
     io::{Read, Write},
     net::{Ipv4Addr, TcpStream},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 type Result<T> = std::result::Result<T, String>;
 const PRIVATE_AMI: &str = "ami-0b8a3bf69f5e97367";
@@ -251,6 +254,7 @@ struct Batch {
     credentials: Credentials,
     identity: rcgen::CertifiedKey<rcgen::KeyPair>,
     request: String,
+    launched: Instant,
     addresses: Mutex<Addresses>,
 }
 
@@ -315,7 +319,32 @@ fn launched_ids(result: &Value) -> Vec<String> {
 }
 
 #[derive(Default, Clone)]
-pub struct Cloud(Arc<Mutex<HashMap<String, Arc<Mutex<Machine>>>>>);
+pub struct Cloud {
+    machines: Arc<Mutex<HashMap<String, Arc<Mutex<Machine>>>>>,
+    launching: Arc<AtomicUsize>,
+}
+
+/// Counts a launch until AWS has answered and its machines are listed.
+struct Launching<'a>(&'a AtomicUsize);
+impl<'a> Launching<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+impl Drop for Launching<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// How long AWS may still answer "not found" for an instance it has only just created.
+const NEW_INSTANCE: Duration = Duration::from_secs(600);
+
+/// AWS forgets an instance some time after it was terminated, for example by its own timer.
+fn already_gone(error: &str, age: Duration) -> bool {
+    age > NEW_INSTANCE && error.contains("InvalidInstanceID.NotFound")
+}
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -335,13 +364,18 @@ impl Identity {
 }
 
 impl Cloud {
+    /// Closing now would lose track of machines that AWS charges for.
+    pub fn holds_machines(&self) -> bool {
+        self.launching.load(Ordering::SeqCst) > 0 || !self.machines.lock().unwrap().is_empty()
+    }
+
     pub fn cleanup(&self) {
         // Explicit termination is separate. An app exit only releases local resources.
-        self.0.lock().unwrap().clear();
+        self.machines.lock().unwrap().clear();
     }
 
     fn machine(&self, instance: &str) -> Result<Arc<Mutex<Machine>>> {
-        self.0
+        self.machines
             .lock()
             .unwrap()
             .get(instance)
@@ -406,6 +440,8 @@ impl Cloud {
             "UserData":data,
             "TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Name","Value":"BreakTest Studio"},{"Key":"BreakTestLaunch","Value":request}]}]
         });
+        let _launching = Launching::new(&self.launching);
+        let launched = Instant::now();
         let result = credentials
             .ec2(&["run-instances", "--cli-input-json", &launch.to_string()])
             .map_err(|e| format!("{e} Check EC2 for launch {request} before retrying."))?;
@@ -419,9 +455,10 @@ impl Cloud {
             credentials,
             identity,
             request,
+            launched,
             addresses: Mutex::default(),
         });
-        let mut machines = self.0.lock().unwrap();
+        let mut machines = self.machines.lock().unwrap();
         for instance in &instances {
             machines.insert(
                 instance.clone(),
@@ -436,12 +473,17 @@ impl Cloud {
     fn terminate(&self, instance: &str) -> Result<()> {
         let entry = self.machine(instance)?;
         let mut machine = entry.lock().unwrap();
-        machine
-            .batch
-            .credentials
-            .ec2(&["terminate-instances", "--instance-ids", instance])?;
+        if let Err(error) =
+            machine
+                .batch
+                .credentials
+                .ec2(&["terminate-instances", "--instance-ids", instance])
+            && !already_gone(&error, machine.batch.launched.elapsed())
+        {
+            return Err(error);
+        }
         machine.connection = None;
-        self.0.lock().unwrap().remove(instance);
+        self.machines.lock().unwrap().remove(instance);
         Ok(())
     }
 }
@@ -702,6 +744,24 @@ pub async fn cloud_connect(app: AppHandle, instance: String) -> Result<Value> {
     .map_err(|e| e.to_string())?
 }
 
+/// Asks in the main window what to do with the machines, instead of closing. False when there
+/// are none, so Studio can close.
+pub fn ask_before_closing(app: &AppHandle) -> bool {
+    if !app.state::<Cloud>().holds_machines() {
+        return false;
+    }
+    crate::validation_window::focus_main(app.clone());
+    let _ = app.emit_to("main", "close-studio", ());
+    true
+}
+
+/// Closes Studio after the user has answered that question.
+#[tauri::command]
+pub fn cloud_close(app: AppHandle) {
+    app.state::<Cloud>().cleanup();
+    app.exit(0);
+}
+
 #[tauri::command]
 pub async fn cloud_terminate(app: AppHandle, instance: String) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || app.state::<Cloud>().terminate(&instance))
@@ -875,6 +935,28 @@ mod tests {
         assert!(check_ingress(&json!([rule("udp", 7357, 7357, ip)])).is_err());
         assert!(check_ingress(&json!([good, rule("-1", 0, 65535, "0.0.0.0/0")])).is_err());
         assert!(check_ingress(&json!([])).is_err());
+    }
+
+    #[test]
+    fn a_launch_in_progress_counts_as_a_machine_until_it_ends() {
+        let cloud = Cloud::default();
+        assert!(!cloud.holds_machines());
+        {
+            let _launching = Launching::new(&cloud.launching);
+            assert!(cloud.holds_machines());
+        }
+        assert!(!cloud.holds_machines());
+    }
+
+    #[test]
+    fn only_an_older_instance_that_aws_forgot_counts_as_gone() {
+        let missing = "An error occurred (InvalidInstanceID.NotFound) when calling the TerminateInstances operation";
+        assert!(already_gone(missing, Duration::from_secs(7200)));
+        assert!(!already_gone(missing, Duration::from_secs(5)));
+        assert!(!already_gone(
+            "An error occurred (UnauthorizedOperation)",
+            Duration::from_secs(7200)
+        ));
     }
 
     #[test]

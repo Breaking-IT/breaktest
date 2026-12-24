@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-close"
+description = "Enables the cloud_close command without any pre-configured scope."
+commands.allow = ["cloud_close"]
+
+[[permission]]
+identifier = "deny-cloud-close"
+description = "Denies the cloud_close command without any pre-configured scope."
+commands.deny = ["cloud_close"]

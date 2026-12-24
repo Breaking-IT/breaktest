@@ -155,7 +155,8 @@ const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 export const downloaded = (done: number, total: number) => total > 0 ? `${megabytes(done)} MB of ${megabytes(total)} MB` : `${megabytes(done)} MB`;
 
 /** Why Install waits: Studio restarts to install, which would stop a run. */
-export const blocker = (running: boolean) => running ? "A run is in progress: Studio restarts to install, so wait until it ends or stop it." : "";
+export const blocker = (running: boolean, machines = false) => running ? "A run is in progress: Studio restarts to install, so wait until it ends or stop it."
+  : machines ? "EC2 machines from this session are still running: Studio restarts to install and could no longer terminate them. Terminate them first." : "";
 
 /** What Install does with unsaved changes first. */
 export const unsavedNote = (dirty: boolean) => dirty ? "Your unsaved changes are saved first." : "";

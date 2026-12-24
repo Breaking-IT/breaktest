@@ -1,4 +1,21 @@
+import { formatDuration } from "./load-model.ts";
+
 export const awsLocation = (region: string) => "AWS · " + region;
+
+// cloud-init.sh schedules the shutdown this long after boot.
+export const machineLifetime = 2 * 60 * 60;
+
+/** Says so when selected machines shut down before a test of this length ends. The launch
+ * request is a little earlier than boot, so the estimate errs on the short side. */
+export function timeLimitWarning(launchedAt: number[], testSeconds: number, now: number): string {
+  if (!launchedAt.length || !(testSeconds > 0)) return "";
+  const left = Math.max(0, machineLifetime - (now - Math.min(...launchedAt)) / 1000);
+  if (testSeconds <= left) return "";
+  const minutes = Math.floor(left / 60);
+  return `This test runs for ${formatDuration(testSeconds)}, but ` +
+    (minutes ? `a selected AWS machine shuts down in about ${formatDuration(minutes * 60)}` : "a selected AWS machine is about to shut down") +
+    ". Its results stop at that point. Use a shorter test or launch new machines.";
+}
 
 export type LaunchBatch = { count: number; ids: string[] | null };
 

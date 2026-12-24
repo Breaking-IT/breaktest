@@ -85,6 +85,12 @@ pub fn install(app: &AppHandle) {
     };
     let handle = app.clone();
     main.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event
+            && crate::cloud::ask_before_closing(&handle)
+        {
+            api.prevent_close();
+            return;
+        }
         if matches!(
             event,
             WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed

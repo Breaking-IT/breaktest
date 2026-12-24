@@ -1349,6 +1349,7 @@ fn main() {
             )
         })
         .invoke_handler(tauri::generate_handler![
+            cloud::cloud_close,
             cloud::cloud_documentation,
             cloud::cloud_setup,
             cloud::cloud_profiles,

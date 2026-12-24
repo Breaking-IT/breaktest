@@ -1,4 +1,4 @@
-import { awsLocation } from "./cloud-startup.ts";
+import { awsLocation, timeLimitWarning } from "./cloud-startup.ts";
 import { CloudSession } from "./cloud.svelte";
 import { LiveScatter, mergeScatterSamples, scatterLimit } from "./live-chart.ts";
 import { rawSamples, type RawSamples } from "./raw-samples.ts";
@@ -93,6 +93,7 @@ type ControllerEvent = {
   rows: { id: string; label: string; load: string }[];
   flows: Entry[];
   files: string[];
+  durationSeconds?: number;
   path: string;
   test: string;
   generator: string;
@@ -158,6 +159,14 @@ export class GeneratorSession {
   connectionErrors = $state<Record<string, string>>({});
   flows = $state<Entry[]>([]);
   files = $state<string[]>([]);
+  private testSeconds = $state(0);
+  /** Selected AWS machines that shut down before the test would end. */
+  timeLimit(now: number) {
+    const launched = Object.keys(this.options.targets)
+      .map((id) => this.cloud.machines[this.peers[id]?.connection ?? ""]?.launchedAt)
+      .filter((at) => at !== undefined);
+    return timeLimitWarning(launched, this.testSeconds, now);
+  }
   stage = $state("");
   startup = $state("scripts");
   readyWorkers = $state<string[]>([]);
@@ -328,6 +337,7 @@ export class GeneratorSession {
             if (e.path !== this.path || e.test !== this.test) break;
             this.flows = e.flows;
             this.files = e.files;
+            this.testSeconds = e.durationSeconds ?? 0;
             this.inspected = true;
             for (const f of e.files)
               this.options.csv[f] ??= { split: true, shuffle: false };
@@ -460,6 +470,7 @@ export class GeneratorSession {
     this.preview = [];
     this.flows = [];
     this.files = [];
+    this.testSeconds = 0;
     this.inspected = false;
     this.error = "";
     this.options = readOptions(localStorage.getItem(this.key));

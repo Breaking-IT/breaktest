@@ -9,6 +9,7 @@ type Machine = {
   instance: string;
   region: string;
   size: string;
+  launchedAt: number;
   ip?: string;
   status: string;
   error?: string;
@@ -96,6 +97,7 @@ export class CloudSession {
         : `Requesting ${count} EC2 instances…`;
     this.error = "";
     const size = this.size;
+    const launchedAt = Date.now();
     try {
       const outcome = await invoke<{instances:string[]} | {updatedAmi:string}>("cloud_launch", {
         count,
@@ -118,6 +120,7 @@ export class CloudSession {
           instance,
           region: credentials.region,
           size,
+          launchedAt,
           status: "Starting",
           waiting: false,
           stopping: false,
@@ -157,7 +160,8 @@ export class CloudSession {
             m.status = forwarded
               ? "Authenticating…"
               : "Waiting for the generator on TCP 7357…";
-        } else {
+        } else if (!this.controller.busy) {
+          // A new connection is announced anyway; asking during a run would reset its clock.
           await this.controller.send({ type: "status" });
         }
         await pause();

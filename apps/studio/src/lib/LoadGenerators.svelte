@@ -13,6 +13,9 @@
  let dialog:HTMLDialogElement;
  let weightDraft=$state<{id:string; text:string}>();
  let reveal=$state(false);
+ let now=$state(Date.now());
+ $effect(()=>{const timer=setInterval(()=>now=Date.now(),30_000);return ()=>clearInterval(timer);});
+ const timeLimit=$derived(s.timeLimit(now));
  let editShared=$state(false);
  let page=$state<"test"|"connections"|"cloud">("test");
  let editor=$state<{id?:string; endpoint?:Endpoint; adding:boolean; direct:boolean; cloud?:boolean}>();
@@ -122,6 +125,7 @@
  </div>
  {#if !s.busy}
    {#if s.cloud.error}<small class="bad" role="alert">{s.cloud.error}</small>{/if}
+   {#if timeLimit}<small class="warn" role="status">{timeLimit}</small>{/if}
    {#if s.cloud.pending && !requesting}<small role="status">{s.cloud.pending}</small>{/if}
    {#if Object.keys(s.cloud.machines).length}
      {@const total=Object.keys(s.cloud.machines).length}

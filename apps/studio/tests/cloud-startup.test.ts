@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   startupProgress,
+  timeLimitWarning,
   unregisteredMachines,
 } from "../src/lib/cloud-startup.ts";
 
@@ -56,4 +57,17 @@ test("pending rows disappear when a live or previously registered generator repr
     unregisteredMachines(machines, () => true),
     [],
   );
+});
+
+test("a test that outlasts a selected machine is announced, one that fits is not", () => {
+  const now = 10_000_000, minutes = 60_000;
+  assert.equal(timeLimitWarning([], 9 * 3600, now), "");
+  assert.equal(timeLimitWarning([now], 0, now), "");
+  assert.equal(timeLimitWarning([now], 7200, now), "");
+  assert.match(timeLimitWarning([now], 7201, now), /shuts down in about 2h/);
+  // The oldest selected machine decides.
+  const older = now - 100 * minutes;
+  assert.equal(timeLimitWarning([now, older], 20 * 60, now), "");
+  assert.match(timeLimitWarning([now, older], 30 * 60, now), /runs for 30m.*about 20m/);
+  assert.match(timeLimitWarning([now - 130 * minutes], 60, now), /about to shut down/);
 });

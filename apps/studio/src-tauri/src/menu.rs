@@ -36,6 +36,8 @@ struct Handles {
 }
 
 const MAIN: &str = "main";
+/// Studio's own item: the system's would quit without asking about running EC2 machines.
+const QUIT: &str = "quit";
 
 /// Chosen while the detached validation window has the keys: whether the action leaves that
 /// window in front. Validate and Stop are what that window is for, and saving and the
@@ -166,7 +168,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     if !cfg!(target_os = "macos") {
         file = file
             .item(&separator()?)
-            .item(&PredefinedMenuItem::quit(app, Some("Exit"))?);
+            .item(&MenuItemBuilder::with_id(QUIT, "Exit").build(app)?);
     }
     let file = file.build()?;
 
@@ -231,7 +233,11 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             .item(&PredefinedMenuItem::hide_others(app, None)?)
             .item(&PredefinedMenuItem::show_all(app, None)?)
             .item(&separator()?)
-            .item(&PredefinedMenuItem::quit(app, None)?)
+            .item(
+                &MenuItemBuilder::with_id(QUIT, "Quit BreakTest Studio")
+                    .accelerator("CmdOrCtrl+Q")
+                    .build(app)?,
+            )
             .build()?;
         menu.append(&application)?;
     }
@@ -249,6 +255,12 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         let id = event.id().as_ref();
         if id == "new-window" {
             crate::new_studio_window();
+            return;
+        }
+        if id == QUIT {
+            if !crate::cloud::ask_before_closing(app) {
+                app.exit(0);
+            }
             return;
         }
         // The menu is the application's, whichever window has the keys. Its actions are the

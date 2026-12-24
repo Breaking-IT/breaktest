@@ -742,6 +742,33 @@ class Distribution(Harness):
         )
         self.assertEqual(len(self.http.calls), 20)
 
+    def test_a_generator_can_connect_during_a_run_and_join_the_next(self):
+        self.listen("A")
+        self.send("inspect", path=str(self.root), test="control")
+        self.assertEqual(self.wait("plan")["durationSeconds"], 60)
+        self.start("control", ["A"])
+        self.wait("stage")
+        # Fails on any error event, so the running test is not disturbed.
+        self.listen("B")
+        # The connection of a worker still cannot be replaced or removed.
+        for kind in ("connect", "remove"):
+            self.send(kind, label="A", url="ws://127.0.0.1:1", token="swarm")
+            message = self.events_until("error")["message"]
+            self.assertIn("already running", message)
+        self.send("stop")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual([g["id"] for g in summary["generators"]], ["A"])
+        self.assertFalse(summary["degraded"])
+        self.start("smoke")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual({g["id"] for g in summary["generators"]}, {"A", "B"})
+
+    def events_until(self, kind):
+        while True:
+            event = self.events.get(timeout=15)
+            if event["type"] == kind:
+                return event
+
     def test_more_than_four_sources_including_local(self):
         for name in "ABCD":
             self.listen(name)

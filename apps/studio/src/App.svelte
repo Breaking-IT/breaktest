@@ -32,6 +32,7 @@
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import BrowserSupport from "./lib/BrowserSupport.svelte";
+  import CloseStudio from "./lib/CloseStudio.svelte";
   import UpdateDialog from "./lib/UpdateDialog.svelte";
   import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
@@ -861,6 +862,7 @@
     void listen<string>("traceparent-detected", ({payload}) => tracePrompts.push(payload)).then(keep);
     void listen<string>("traceparent-expired", ({payload}) => dismissTrace(payload)).then(keep);
     void listen<AgentAction>("bt-agent-action", ({ payload }) => { void agentAction(payload); }).then(keep);
+    void listen("close-studio", () => { closingStudio = true; }).then(keep);
     void listen<string>("menu", ({ payload }) => menuAction(payload)).then(keep);
     void listen<ChatState>("bt-agent-chat", ({payload}) => {
       if (payload.path === plan && !payload.running && agentRun && running) {
@@ -993,7 +995,7 @@
   }
   async function installUpdate() {
     const version = update.check?.latest;
-    if (!api?.updateInstall || !version || running) return;
+    if (!api?.updateInstall || !version || running || generators.busy || holdsMachines) return;
     // Studio restarts to install: what is not saved would be lost.
     if (dirty && !(await save())) { changeUpdate({ type: "refused", error: `Your changes could not be saved${message ? ` (${message})` : ""}, so the update did not start.` }); return; }
     changeUpdate({ type: "install" });
@@ -1104,6 +1106,9 @@
     }
   }
   const generators = new GeneratorSession(currentBuffers);
+  /** Studio was asked to close while it has EC2 machines. */
+  let closingStudio = $state(false);
+  const holdsMachines = $derived(!!generators.cloud.pending || Object.keys(generators.cloud.machines).length > 0);
 
   async function refreshAssignments() {
     // A missing flow may have been restored outside Studio. Refresh the
@@ -3959,7 +3964,7 @@
   <BrowserSupport state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onDismiss={() => { changeSupport({ type: "dismiss" }); supportShown = false; }} onContinue={running ? undefined : () => continueAfterSupport()} onRunAnyway={running ? undefined : () => continueAfterSupport(true)} />
 {/if}
 {#if update.open && (update.check || update.report)}
-  <UpdateDialog state={update} blocked={updateBlocker(running)} unsaved={unsavedNote(dirty)} onInstall={() => void installUpdate()} onCancel={() => void api?.updateInstallCancel?.()} onClose={() => changeUpdate({ type: "close" })} onPage={openUpdatePage} />
+  <UpdateDialog state={update} blocked={updateBlocker(running || generators.busy, holdsMachines)} unsaved={unsavedNote(dirty)} onInstall={() => void installUpdate()} onCancel={() => void api?.updateInstallCancel?.()} onClose={() => changeUpdate({ type: "close" })} onPage={openUpdatePage} />
 {/if}
 {#if settingsOpen}
   <dialog class="preferences" aria-label="Studio settings" use:openDialog oncancel={()=>settingsOpen=false}>
@@ -4246,6 +4251,7 @@
 {#if saveConflict}
   {#key saveConflict}<SaveConflictDialog conflict={saveConflict.conflict} answer={saveConflict.answer} />{/key}
 {/if}
+{#if closingStudio}<CloseStudio session={generators} onCancel={() => closingStudio = false}/>{/if}
 <ConfirmDialog confirmation={appConfirmation} />
 {#if tracePrompts.length}
   {#key tracePrompts[0]}

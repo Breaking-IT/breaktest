@@ -784,6 +784,15 @@ impl Run {
         Ok(json!({"type":"finished","run":id,"summary":summary}))
     }
 }
+/// A generator that becomes available during a run may connect: it takes part in the next one.
+/// A label already in use could be a worker's, whose connection must stay as it is.
+fn adds_endpoint(v: &Value, reg: &Registry) -> bool {
+    v["type"] == "connect"
+        && v["label"].as_str().is_some_and(|label| {
+            !reg.tasks.contains_key(label) && !reg.links.values().any(|(_, used, _)| used == label)
+        })
+}
+
 async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -> Result<()> {
     match v["type"].as_str().unwrap_or_default() {
         "token" => emit(json!({"type":"token","value":secret()})),
@@ -831,7 +840,9 @@ async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -
             }
             run.as_mut().ok_or("No active test")?.control(reg, action)
         }
-        _ if run.is_some() => return Err("A distributed test is already running".into()),
+        _ if run.is_some() && !adds_endpoint(&v, reg) => {
+            return Err("A distributed test is already running".into());
+        }
         "preview" => {
             let plan = plan::build(&v, &reg.info, |_| {})?;
             emit(json!({"type":"preview","path":v["path"],"test":v["test"],"rows":plan.preview}));
@@ -994,16 +1005,18 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
             }
         };
         match event {
-            Some(Event::Input(v)) if finalizer.is_some() => match v["type"].as_str() {
-                Some("status") => {
-                    reg.status();
-                    emit(json!({"type":"state","action":"finalize"}));
+            Some(Event::Input(v)) if finalizer.is_some() && !adds_endpoint(&v, &reg) => {
+                match v["type"].as_str() {
+                    Some("status") => {
+                        reg.status();
+                        emit(json!({"type":"state","action":"finalize"}));
+                    }
+                    Some("pause" | "resume" | "stop" | "scatter") => {}
+                    _ => emit(
+                        json!({"type":"error","command":v["type"],"message":"Still saving test results"}),
+                    ),
                 }
-                Some("pause" | "resume" | "stop" | "scatter") => {}
-                _ => emit(
-                    json!({"type":"error","command":v["type"],"message":"Still saving test results"}),
-                ),
-            },
+            }
             Some(Event::Input(v)) => {
                 let command = v["type"].clone();
                 let context = matches!(command.as_str(), Some("inspect" | "preview"))
@@ -1096,6 +1109,27 @@ mod tests {
         let (_, _, ack, failed) = ingest_reply("b".into(), 0, json!(8), task).await;
         assert!(!failed);
         assert_eq!(ack["reply"], true);
+    }
+
+    #[tokio::test]
+    async fn only_a_new_endpoint_can_be_added_while_a_run_is_active() {
+        let mut reg = Registry::default();
+        let connect = json!({"type":"connect","label":"new"});
+        assert!(adds_endpoint(&connect, &reg));
+        assert!(!adds_endpoint(
+            &json!({"type":"remove","label":"new"}),
+            &reg
+        ));
+        assert!(!adds_endpoint(&json!({"type":"connect"}), &reg));
+        // Connected, and still connecting.
+        let (tx, _rx) = mpsc::channel(1);
+        reg.links.insert(1, (tx, "worker".into(), None));
+        assert!(!adds_endpoint(
+            &json!({"type":"connect","label":"worker"}),
+            &reg
+        ));
+        reg.tasks.insert("new".into(), tokio::spawn(async {}));
+        assert!(!adds_endpoint(&connect, &reg));
     }
 
     #[test]

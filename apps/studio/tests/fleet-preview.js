@@ -70,6 +70,7 @@ for (let n = 1; !subscription && n <= 100; n++) {
     region: "us-east-1",
     ip,
     size: "c8g.medium",
+    launchedAt: Date.now(),
     waiting,
     stopping: false,
     status: waiting ? "Authenticating…" : "Offline",
