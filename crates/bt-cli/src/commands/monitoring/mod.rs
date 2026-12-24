@@ -79,6 +79,14 @@ impl Target {
                     }
                 })
     }
+    /// The name Studio shows. The stored source names the format it reads.
+    fn label(&self) -> &str {
+        match self.source.as_str() {
+            "prometheus" => "Spring Boot",
+            "ssh" => "SSH",
+            other => other,
+        }
+    }
     fn local(&self) -> bool {
         self.via.is_empty() || self.via == "controller"
     }
@@ -411,7 +419,7 @@ pub fn start(
                     };
                     view.log.send(
                         "info",
-                        format_args!("{} · connecting via {} ({})", t.id, via, t.source),
+                        format_args!("{} · connecting via {} ({})", t.id, via, t.label()),
                     );
                     let (tx, stop, path, secrets) =
                         (tx.clone(), stop.clone(), project.clone(), secrets.clone());

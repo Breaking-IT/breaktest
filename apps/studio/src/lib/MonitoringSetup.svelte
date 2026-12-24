@@ -300,7 +300,7 @@
           <b>{m.target.id}</b></label
         >
         <small class="dim"
-          >{m.target.source === "ssh" ? "SSH" : "Prometheus"} · {m.target.address} · {m.target
+          >{m.target.source === "ssh" ? "SSH" : "Spring Boot"} · {m.target.address} · {m.target
             .intervalSeconds}s · {m.target.via || "Controller"}</small
         >
         <button type="button" disabled={saving || !test} onclick={() => open(m)}>Edit</button>
@@ -361,11 +361,11 @@
                   }
                 }}
               >
-                <strong>{source === "ssh" ? "Linux over SSH" : "Prometheus"}</strong>
+                <strong>{source === "ssh" ? "Linux over SSH" : "Spring Boot"}</strong>
                 <small
                   >{source === "ssh"
                     ? "CPU, memory, disks and network interfaces"
-                    : "Metrics from an exporter or application endpoint"}</small
+                    : "Actuator metrics, or any endpoint in Prometheus format"}</small
                 >
               </button>{/each}
           </div>

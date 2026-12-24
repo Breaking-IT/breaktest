@@ -332,7 +332,7 @@ request and response bodies and screenshots.
 
 ## Monitor systems during a run
 
-In Studio, use **Run → Set up monitoring → Add machine** to set up Prometheus endpoints or Linux hosts over SSH. Check the machines to include in a test. Import PerfMon logs from the Monitoring tab of a saved result.
+In Studio, use **Run → Set up monitoring → Add machine** to set up Spring Boot applications or Linux hosts over SSH. Check the machines to include in a test. Import PerfMon logs from the Monitoring tab of a saved result.
 Open **Monitoring** during the run, in a saved result or while comparing two runs.
 See [System monitoring](docs/MONITORING.md) for project settings, CI credentials, remote collection and portable results.
 

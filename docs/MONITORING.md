@@ -2,7 +2,7 @@
 
 Choose a test in **Run** and select **Set up monitoring → Add machine**.
 
-1. Give the machine a stable logical name such as `checkout-api`. Choose **Linux over SSH** or **Prometheus**.
+1. Give the machine a stable logical name such as `checkout-api`. Choose **Linux over SSH** or **Spring Boot**.
 2. Enter the destination and polling interval. Select **Controller (local)** or a load generator in **Collect via**. Supply credentials or reference an existing credential, then select **Discover metrics**.
 3. Choose a preset and adjust the selection. For a Linux machine with many virtual interfaces, select **None** beside **Network interfaces**, search for the device and check it. Use **All** to follow every device, including new ones. Select **Save machine**.
 
@@ -48,7 +48,7 @@ Studio stores the selections in `monitoring.json` beside `breaktest.config.ts`. 
 
 A test can select several configurations. BreakTest polls each matching target once per interval, irrespective of how many users or flows are running. Conflicting definitions with the same ID are skipped. The default interval is five seconds. Valid intervals range from one second to one hour.
 
-- **Prometheus** reads a direct HTTP or HTTPS text endpoint. Use HTTPS for bearer tokens. Avoid embedded credentials, query strings and redirects. A load balancer that switches between processes can invalidate counter rates. Use a stable endpoint per instance. The collector uses process start time for restart detection when available.
+- **Spring Boot** (`"source": "prometheus"` in `monitoring.json`) reads the application's `/actuator/prometheus` endpoint directly over HTTP or HTTPS. The application needs Spring Boot Actuator and `micrometer-registry-prometheus`, with the `prometheus` endpoint exposed. No Prometheus server is involved. Any other endpoint in the Prometheus text format, such as Node Exporter, works the same way. Use HTTPS for bearer tokens. Avoid embedded credentials, query strings and redirects. A load balancer that switches between processes can invalidate counter rates. Use a stable endpoint per instance. The collector uses process start time for restart detection when available.
 - **Linux over SSH** uses OpenSSH on the collecting machine. It reads boot identity, CPU, memory, interface and disk counters from `/proc` with a fixed command. Use a host or `host:port`. A regular account that can read these files needs no sudo privileges. SSH uses strict host verification and no forwarding. Key authentication uses batch mode. It ignores per-host SSH configuration.
 - **Selection** supports `default` for common Node Exporter CPU, memory, network and disk metrics alongside JVM, process and HTTP metrics, `custom` for the inclusion list alone and `all` for every supported metric within the limits. Discovery counts series for up to 8,192 distinct names. If a target exceeds the 1,024-series recording limit, use a custom selection and check the counts before running. Exclusions take precedence. SSH selection supports groups and exact device names. Omit a group from `devices` to include all its devices when the group is enabled. Each network interface and disk device has its own series. Avoid adding partitions, virtual devices and their backing devices together.
 
@@ -87,8 +87,8 @@ In **Connect**, choose an SSH authentication method. **Discover metrics** saves 
 
 - **Username and password** uses SSH password authentication with one noninteractive prompt. The controller checks its known_hosts file. For a remote collector supply a verified known_hosts entry. The CLI passes the password to OpenSSH through a one-time askpass helper. A failed password poll stops collection for that target for the run to avoid repeated login attempts.
 - **Machine defaults (SSH keys)** is the default for new machines using **Controller (local)**. Enter the remote SSH username. OpenSSH uses its default keys or the controller’s SSH agent and checks the server against known_hosts. The server must already trust the matching public key. Password prompts and per-host SSH configuration are disabled. The `controller-ssh:` reference points to an approval under `~/.bt/monitoring-identities/` containing the username and destination settings only. No private key is copied.
-- **Explicit private key** accepts the remote username, an unencrypted SSH private key and the verified server entry from known_hosts. Remote collectors support explicit keys or passwords. They cannot use their own default keys on a controller’s request. Keys and Prometheus bearer tokens use the system credential store. On Linux, availability of the kernel keyring can depend on the login session.
-- **Use saved SSH credential** reuses the named credential for the same project, host and collector. This is the default when editing a configured machine. To replace a missing credential, clear the checkbox, enter the new login and discover again. For Prometheus, leave the bearer token blank to reuse the named credential.
+- **Explicit private key** accepts the remote username, an unencrypted SSH private key and the verified server entry from known_hosts. Remote collectors support explicit keys or passwords. They cannot use their own default keys on a controller’s request. Keys and Spring Boot bearer tokens use the system credential store. On Linux, availability of the kernel keyring can depend on the login session.
+- **Use saved SSH credential** reuses the named credential for the same project, host and collector. This is the default when editing a configured machine. To replace a missing credential, clear the checkbox, enter the new login and discover again. For Spring Boot, leave the bearer token blank to reuse the named credential.
 
 For CI, mount a separate JSON file outside the project. Its entries use the same names as the project. Do not pass monitoring credentials to test flows. This example uses a controller identity already provisioned with the correct host key.
 
@@ -133,7 +133,7 @@ A gauge displays the current reading. For a counter, divide the change by the ac
 
 Open **Engine log** to see each connection attempt, the first successful poll and its stream count, and any subsequent failure or recovery. Identical failures are logged once until the state changes. A delayed credential lookup produces a warning after three seconds. Monitoring is best effort. A failed poll never changes the workload verdict. Collection errors produce warnings, gaps and retry delays. Expand **Partial coverage** to see events. Counter resets and gaps require another pair of readings. Compare pairs logical targets, labels, fields, kinds and units. A missing side shows no delta.
 
-Limit the selection for long tests. The collector allows up to 64 targets, 1,024 selected streams per poll and 4,096 catalog streams per run. It limits each Prometheus response to 8 MiB. The live preview retains a rolling window of 16,384 rows per data table. Saved results query the full stored history for the selected streams.
+Limit the selection for long tests. The collector allows up to 64 targets, 1,024 selected streams per poll and 4,096 catalog streams per run. It limits each metrics response to 8 MiB. The live preview retains a rolling window of 16,384 rows per data table. Saved results query the full stored history for the selected streams.
 
 ## Storage and compatibility
 
