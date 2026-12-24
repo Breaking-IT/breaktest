@@ -159,7 +159,10 @@ fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Fi
 }
 
 #[tauri::command]
-fn enable_editor_support(dir: String) -> Result<String, String> {
+fn enable_editor_support(dir: String, refresh_only: Option<bool>) -> Result<String, String> {
+    if refresh_only == Some(true) {
+        return bt_plan::editor_support::refresh(Path::new(&dir)).map_err(|e| e.to_string());
+    }
     bt_plan::editor_support::enable(Path::new(&dir)).map_err(|e| e.to_string())
 }
 
@@ -823,9 +826,11 @@ fn start(
     on_error: Option<String>,
     think_time: Option<bool>,
     flow: Option<String>,
+    profile: Option<String>,
     parallel: Option<bool>,
     proxy: Option<String>,
     run_name: Option<String>,
+    save_error_bodies: Option<bool>,
     description: Option<String>,
     headed: Option<bool>,
     viewport: Option<String>,
@@ -860,6 +865,9 @@ fn start(
             .env_remove("BT_DB_RUN_ID")
             .env_remove("BT_DB_TOKEN")
             .env_remove("BREAKTEST_DB_ADMIN_TOKEN");
+        if save_error_bodies == Some(true) {
+            command.arg("--db-response-bodies");
+        }
         if let Some(name) = run_name {
             command.arg(format!("--run-name={name}"));
         }
@@ -871,6 +879,9 @@ fn start(
         // The values of the secrets the flows read, for "Save as HTTP flow" to replace: Studio
         // reads them from this pipe and keeps them in memory only.
         command.arg("--secret-inputs");
+        if let Some(profile) = profile.filter(|id| !id.is_empty()) {
+            command.arg(format!("--profile={profile}"));
+        }
         if let Some(flow) = flow {
             command.args(["--flow", &flow]);
         }

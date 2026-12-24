@@ -65,3 +65,13 @@ test('an isolated change is an undo step of its own, even right after another ch
   e.undo();
   assert.equal(e.text, 'one!\ntwo\n', 'only the isolated change is undone');
 });
+
+test('a kept file whose text comes back with CRLF line endings gets no extra lines', () => {
+  const e = editor('a', 'one\ntwo\nthree\n');
+  e.show('b', 'other');
+  e.show('a', 'one\r\ntwo\r\nthree\r\n');
+  assert.equal(e.text, 'one\ntwo\nthree\n');
+  e.show('b', 'other');
+  e.show('a', 'one\r\nTWO\r\nthree\r\n');
+  assert.equal(e.text, 'one\nTWO\nthree\n');
+});

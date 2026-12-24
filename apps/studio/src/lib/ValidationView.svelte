@@ -124,6 +124,12 @@
 <div class="validation" data-local-find use:findHere>
   <div class="toolbar" data-drag-handle>
     <Dropdown aria-label="Validation target" value={run.target} disabled={run.running} onchange={value=>send({type:"target",value})} options={[...run.flows,{value:"all-sequential",label:"All one-by-one"},{value:"all-parallel",label:"All in parallel"}]} />
+    {#if run.profiles.length}
+      <span class="profile-label">Profile</span>
+      <Dropdown aria-label="Validation profile" title="Override the profile for this validation only. Choose Flow settings to use each flow’s configured profile."
+        value={run.profile} disabled={run.running} onchange={value => send({type:"profile",value})}
+        options={[{ value: "", label: "Flow settings" }, ...run.profiles]} />
+    {/if}
     {#if run.running}
       <button class="run" onclick={() => send({ type: "stop" })} disabled={run.stopping} title="Stop the validation">■ {run.stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
       {#if pausing}<button class="pause" class:on={run.paused} aria-pressed={run.paused} onclick={() => send(pausing.command)} disabled={pausing.disabled} title={run.paused ? "Go on from where the flow holds" : "Hold the flow at its next step (a transaction, a sleep or a browser call) so you can look or act in the browser window; what is under way completes. Paused time is not counted."}>{run.paused ? "▶ Resume" : "❚❚ Pause"} <kbd>F8</kbd></button>{/if}
@@ -177,6 +183,7 @@
 <style>
   .validation { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--panel); }
   .toolbar { flex-wrap: wrap; flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 5px 10px; background: var(--raised); border-bottom: 1px solid var(--line); font-size: 12px; min-width: 0; }
+  .profile-label { color: var(--dim); }
   .toolbar button, .toolbar :global(.dropdown) { font-size: 12px; }
   .run { min-width: 96px; justify-content: center; }
   .pause { justify-content: center; }

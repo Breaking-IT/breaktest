@@ -134,3 +134,33 @@ test("a wrapped step moves and is removed with its statement", () => {
   const removed = removeTypeScriptStep(text, text, reply).text;
   assert.equal(removed, flow(`  await vu.get("/first", { name: "First" });`));
 });
+
+test("the request form edits mergeOptions inputs and keeps the helper and overrides", () => {
+  for (const prefix of ['return vu.get(', 'const results = vu.get(', 'return vu.request("GET", ']) {
+    const text = flow(`  ${prefix}"/country/is-eu", mergeOptions({
+    name: "Country",
+    query: { countryCode: vu.vars.countryCode },
+    headers: magiJsonHeaders(vu),
+    check: { contains: "isEu" }, // preserve
+  }, extra));`);
+    const node = only(text);
+    assert.equal(node.label, "Country");
+    assert.ok(node.hasAssertions);
+    const model = formModel(text, node)!;
+    const plan = structuredClone(model.data) as any;
+    assert.deepEqual(plan.request.query, { countryCode: "${vu.vars.countryCode}" });
+    assert.deepEqual(plan.request.useHeaders, ["magiJsonHeaders(vu)"]);
+    plan.request.name = "Region";
+    assert.equal(applyForm(text, text, node, plan), text.replace('"Country"', '"Region"'));
+    const ruled = addTypeScriptResponseRule(text, text, node, { kind: "extract", name: "id", value: { jsonPath: "$.id" }, label: "id" } as never);
+    assert.match(ruled.text, /extract: .*id/);
+    assert.ok(ruled.text.includes("}, extra));"));
+  }
+});
+
+test("typed inline options expose bodies and opaque helper inputs stay code", () => {
+  const text = flow('  return vu.post("/", ({ json: { ...payload } } satisfies Options));');
+  assert.equal(formModel(text, only(text))?.computed?.body, "json: { ...payload }");
+  const opaque = flow('  return vu.get("/", mergeOptions(base, extra));');
+  assert.equal(formModel(opaque, only(opaque)), null);
+});

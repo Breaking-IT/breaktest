@@ -51,7 +51,10 @@ impl Validate {
             target,
             None,
             true,
-            true,
+            Progress {
+                quiet: true,
+                interval: None,
+            },
             None,
             Default::default(),
             think_time,
@@ -72,23 +75,132 @@ pub struct Run {
     /// Worker threads. Default: one per core.
     #[arg(long)]
     workers: Option<usize>,
-    /// No progress lines while running.
-    #[arg(long)]
-    quiet: bool,
+    #[command(flatten)]
+    progress: Progress,
     #[command(flatten)]
     store: Store,
     #[command(flatten)]
     load: Load,
+    #[command(flatten)]
+    fleet: super::generator::cli::Fleet,
+}
+
+#[derive(clap::Args)]
+struct Progress {
+    /// No progress lines while running.
+    #[arg(long)]
+    quiet: bool,
+    /// Time between console progress rows, e.g. 10s or 1m (minimum 1s).
+    /// Defaults to 5s locally and every generator tick for distributed runs.
+    #[arg(long = "progress-interval", value_parser = parse_progress_interval)]
+    interval: Option<std::time::Duration>,
+}
+
+fn parse_progress_interval(text: &str) -> Result<std::time::Duration, String> {
+    let interval = bt_plan::duration::parse(text)?;
+    if interval.as_secs() == 0 {
+        return Err("progress interval must be at least 1s".into());
+    }
+    if std::time::Instant::now().checked_add(interval).is_none() {
+        return Err("progress interval is too large".into());
+    }
+    Ok(interval)
 }
 
 impl Run {
+    fn distributed(self, format: Format) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let Self {
+            project,
+            target,
+            workers,
+            progress,
+            mut store,
+            load,
+            fleet,
+        } = self;
+        let test = target
+            .test
+            .as_deref()
+            .ok_or("Distributed runs require --test")?;
+        if store.no_db
+            || store.url.is_some()
+            || store.run_id.is_some()
+            || store.token.is_some()
+            || store.admin_token.is_some()
+        {
+            return Err("Distributed runs require the controller results database. Use --results-dir to change its location.".into());
+        }
+        if target.cloud_source.cloud
+            || target.cloud_source.cloud_required
+            || project.to_string_lossy().starts_with("cloud://")
+        {
+            return Err(
+                "Distributed runs require a local project or .btz without Cloud publishing".into(),
+            );
+        }
+        if target.csv.is_some()
+            || !target.data_files.is_empty()
+            || !target.secrets.is_empty()
+            || target.secret_file.is_some()
+            || !target.browser_endpoints.is_empty()
+            || target.viewport.is_some()
+            || target.network.is_some()
+            || target.browser.headed
+        {
+            return Err("Distributed runs do not support --csv, --data-file, --secret, --secret-file, --browser-endpoint, --viewport, --network or --headed".into());
+        }
+        let params = parameters::configuration(target.param_file.as_deref(), &target.parameters)?;
+        store.outputs.prepare(None)?;
+        let root = store
+            .results_dir
+            .unwrap_or_else(|| bt_results::directory(&project));
+        let mut request = serde_json::json!({
+            "type":"start","path":project,"test":test,"name":store.run_name,"description":store.description,"resultsDir":root,
+            "params":params,"profile":target.profile,
+            "monitoringSecretsFile":target.monitoring_secrets_file,
+            "load":{"duration":load.duration.map(bt_plan::duration::Dur),"users":load.users,"ramp":load.ramp_up.map(bt_plan::duration::Dur),"rate":load.rate,"workload":load.workload},
+            "workerOptions":{"workers":workers,"on-error":target.on_error,"verify-tls":target.verify_tls,"base-url":target.base_url,
+                "users-per-browser":target.users_per_browser,"browser-low-memory":target.browser.low_memory,
+                "db-error-details":store.error_details,"db-response-bodies":store.response_bodies,
+                "db-queue-mb":(store.queue_mb!=1024).then_some(store.queue_mb)}
+        });
+        // A run using just the defaults stays compatible with older generators.
+        if let Some(options) = request["workerOptions"].as_object_mut() {
+            options.retain(|key, v| match key.as_str() {
+                "users-per-browser" => v != 50,
+                "db-error-details" => v != true,
+                "db-response-bodies" | "verify-tls" => v == true,
+                _ => !v.is_null(),
+            });
+        }
+        let result = fleet.run(
+            request,
+            progress.quiet,
+            progress.interval,
+            target.events || matches!(format, Format::Json),
+            target.control,
+        )?;
+        store.outputs.write(
+            &root,
+            result["id"].as_str().ok_or("Missing distributed run ID")?,
+        )?;
+        Ok(result["status"] == "finished")
+    }
     pub fn run(self, format: Format) -> ExitCode {
+        if self.fleet.enabled() {
+            return match self.distributed(format) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(e) => super::failed(format!("error: {e}")),
+            };
+        }
         let Self {
             project,
             mut target,
             workers,
-            quiet,
+            progress,
             store,
+            fleet: _,
             load,
         } = self;
         target.events |= matches!(format, Format::Json);
@@ -104,7 +216,7 @@ impl Run {
             target,
             workers,
             false,
-            quiet,
+            progress,
             Some(store),
             overrides,
             false,
@@ -557,7 +669,7 @@ fn execute(
     mut target: Target,
     workers: Option<usize>,
     validate: bool,
-    quiet: bool,
+    progress: Progress,
     mut store: Option<Store>,
     overrides: bt_engine::Overrides,
     think_time: bool,
@@ -855,7 +967,7 @@ fn execute(
     };
     // `bt run` for people: the logo and what is about to run, where the location of the
     // results is said too.
-    let banner = (!validate && !quiet && !target.events && !csv_stdout)
+    let banner = (!validate && !progress.quiet && !target.events && !csv_stdout)
         .then_some(target.test.as_deref())
         .flatten();
     let (writer, local_run) = match store
@@ -1035,10 +1147,11 @@ fn execute(
     let mut options = bt_engine::Options::new()
         .verify_tls(target.verify_tls)
         .validate(validate)
-        .quiet(quiet)
+        .quiet(progress.quiet)
         .events(events)
         .stop(stop.clone())
         .run_details(studio_run_details);
+    options.progress_interval = progress.interval;
     if validate
         && !events
         && !csv_stdout

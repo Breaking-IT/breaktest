@@ -30,6 +30,19 @@ export type Entity =
   | "profiles"
   | "headers"
   | "transactions";
+/** The new item opens directly in its editor, where its name can be changed. */
+export function nextEntityName(outline: OutlineNode[], section: "tests" | "profiles", config?: string): string {
+  const kind = section === "tests" ? "test" : "profile";
+  const used = new Set(outline.filter(n => n.kind === kind).map(n => n.label));
+  // The outline has no label for a computed key, even one that is plain text: ["test"].
+  if (config !== undefined) try {
+    for (const name of entryNames(collection(parseSource(config, "breaktest.config.ts"), section)).names) used.add(name);
+  } catch { /* No collection to read: createEntity says why. */ }
+  let name = kind;
+  for (let i = 2; used.has(name); i++) name = kind + i;
+  return name;
+}
+
 type Sources = Record<string, string>;
 
 function identifier(label: string) {
@@ -91,11 +104,31 @@ function valid(
   return { file, before, after };
 }
 
+/** The entry names the source shows, and whether a spread or computed key hides others. */
+function entryNames(obj: ts.ObjectLiteralExpression): { names: Set<string>; unresolved: boolean } {
+  const names = new Set<string>();
+  let unresolved = false;
+  for (const { name } of obj.properties) {
+    const key = name && ts.isComputedPropertyName(name) ? name.expression : name;
+    if (key && (ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) || (key === name && ts.isIdentifier(key))))
+      names.add(key.text);
+    else unresolved = true;
+  }
+  return { names, unresolved };
+}
+
+export class UnresolvedCollectionName extends Error {
+  constructor(label: string) {
+    super(`Studio can’t check every generated name. If “${label}” already exists, this entry will override it.`);
+  }
+}
+
 export function createEntity(
   sources: Sources,
   outline: OutlineNode[],
   section: Entity,
   label: string,
+  confirmedConfig?: string,
 ): Patch[] {
   label = label.trim();
   if (!label) throw new Error("Enter a name.");
@@ -128,16 +161,10 @@ export function createEntity(
   }
   if (section === "profiles" || section === "tests") {
     const obj = collection(root, section);
-    if (
-      obj.properties.some((p) => !p.name || ts.isComputedPropertyName(p.name))
-    )
-      throw new Error("This collection contains computed entries.");
-    if (
-      obj.properties.some(
-        (p) => (p.name as ts.Identifier | ts.StringLiteral).text === label,
-      )
-    )
-      throw new Error("That name already exists.");
+    const { names, unresolved } = entryNames(obj);
+    if (names.has(label)) throw new Error("That name already exists.");
+    if (unresolved && confirmedConfig !== config)
+      throw new UnresolvedCollectionName(label);
     const base = config.slice(config.lastIndexOf("\n", obj.getStart(root)) + 1).match(/^[ \t]*/)![0];
     const unit = base.includes("\t") ? "\t" : " ".repeat(indentWidth(config));
     const indent = base + unit;
@@ -342,7 +369,63 @@ export function withoutBlankLine(text: string, at: number): string {
   return from > 0 && text.slice(from, to).trim() === "" ? text.slice(0, from) + text.slice(to) : text;
 }
 
+/** Follow profile values through the actual bindings, including imports and shorthand
+ * properties. Never evaluate project code or recurse indefinitely on cyclic aliases. */
+function referencesProfile(property: ts.PropertyAssignment | ts.ShorthandPropertyAssignment, name: string, checker: ts.TypeChecker): boolean {
+  const seen = new Set<ts.Node>();
+  function matches(value: ts.Expression): boolean {
+    if (seen.has(value)) return false;
+    seen.add(value);
+    if (ts.isStringLiteralLike(value)) return value.text === name;
+    if (ts.isConditionalExpression(value)) return matches(value.whenTrue) || matches(value.whenFalse);
+    if (ts.isBinaryExpression(value)) return matches(value.left) || matches(value.right);
+    if (ts.isCallExpression(value)) return value.arguments.some(matches);
+    if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isNonNullExpression(value))
+      return matches(value.expression);
+    if (ts.isElementAccessExpression(value)) {
+      // The key selects a property. Its own initializer is not the profile value.
+      const object = checker.getTypeAtLocation(value.expression).getNonNullableType();
+      const key = checker.getTypeAtLocation(value.argumentExpression);
+      return (key.isUnion() ? key.types : [key]).some(k =>
+        (k.isStringLiteral() || k.isNumberLiteral()) && declared(object.getProperty(String(k.value))));
+    }
+    return declared(ts.isShorthandPropertyAssignment(value.parent)
+      ? checker.getShorthandAssignmentValueSymbol(value.parent)
+      : checker.getSymbolAtLocation(value));
+  }
+  function declared(symbol: ts.Symbol | undefined): boolean {
+    if (!symbol) return false;
+    if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    const decl = symbol.valueDeclaration;
+    if (!decl) return false;
+    if (ts.isShorthandPropertyAssignment(decl)) return matches(decl.name);
+    // `const { env } = settings`: the property it takes, else its default.
+    if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) && !decl.dotDotDotToken) {
+      const key = decl.propertyName ?? decl.name;
+      if ((ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && !seen.has(decl)) {
+        seen.add(decl);
+        if (declared(checker.getTypeAtLocation(decl.parent).getProperty(key.text))) return true;
+      }
+    }
+    return (ts.isVariableDeclaration(decl) || ts.isPropertyAssignment(decl) || ts.isParameter(decl) || ts.isBindingElement(decl) || ts.isEnumMember(decl))
+      && !!decl.initializer && matches(decl.initializer);
+  }
+  return matches(ts.isPropertyAssignment(property) ? property.initializer : property.name);
+}
+
 export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
+  if (node.kind !== "profile") return checkedDeletion(sources, node);
+  const service = createTsService({ libs: {}, breaktest: "", native: "", playwright: "", expect: "" });
+  try {
+    for (const [path, text] of Object.entries(sources))
+      service.setFile(virtualName(path || "breaktest.config.ts"), text);
+    return checkedDeletion(sources, node, service.getProgram());
+  } finally {
+    service.dispose();
+  }
+}
+
+function checkedDeletion(sources: Sources, node: OutlineNode, program?: ts.Program): Patch[] {
   const file = node.file ?? "",
     source = sources[file],
     root = parseSource(source, file);
@@ -357,10 +440,23 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
   const uses: string[] = [];
   const moduleLinks: {path:string; statement:ts.ImportDeclaration|ts.ExportDeclaration}[] = [];
   const exported = node.kind === "flow" ? row.detail : node.label;
+  const checker = program?.getTypeChecker();
+  const byName = node.kind === "test" || node.kind === "profile";
+  function namesEntity(n: ts.Node): boolean {
+    const { parent } = n;
+    return ((ts.isPropertyAccessExpression(parent) && parent.name === n) || (ts.isElementAccessExpression(parent) && parent.argumentExpression === n))
+      && ts.isPropertyAccessExpression(parent.expression) && parent.expression.name.text === node.kind + "s";
+  }
   for (const [path, text] of Object.entries(sources)) {
-    const tree = parseSource(text, path);
+    // Declarations describe the API. Literal types such as vu.stop("test")
+    // do not refer to project entities.
+    if (path.endsWith(".d.ts")) continue;
+    const tree = program?.getSourceFile(virtualName(path || "breaktest.config.ts")) ?? parseSource(text, path);
     function visit(n: ts.Node) {
       if (path === file && n.getStart(tree) >= start && n.end <= end) return;
+      if (checker && (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) &&
+          (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) && n.name.text === "profile" &&
+          referencesProfile(n, exported, checker)) mark(n);
       if (
         (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) &&
         n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && n.moduleSpecifier.text.startsWith(".")
@@ -392,6 +488,7 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
       if (
         (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) &&
         n.text === exported &&
+        (!byName || namesEntity(n)) &&
         (node.kind !== "flow" || path === file) &&
         !["default"].includes(exported)
       ) {

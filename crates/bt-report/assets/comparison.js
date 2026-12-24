@@ -163,7 +163,7 @@ function comparisonView(pair) {
     const dictionaries = pair.map((r) => {
       const index = new Map();
       r.series.forEach(([kind, name, parent], i) => {
-        if ((kind === "transaction") === (id === "transactions")) index.set(key(name, parent), i);
+        if (kind !== "message" && (kind === "transaction") === (id === "transactions")) index.set(key(name, parent), i);
       });
       return index;
     });

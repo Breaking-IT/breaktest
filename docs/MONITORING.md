@@ -85,7 +85,7 @@ Point two logical targets at the same host, one via SSH and one at Node Exporter
 
 In **Connect**, choose an SSH authentication method. **Discover metrics** saves or replaces new credentials immediately, even if you cancel the wizard. **Save as** is the credential name. It defaults to the machine name followed by `-ssh`.
 
-- **Username and password** uses SSH password authentication with one noninteractive prompt. The controller checks its known_hosts file. For a remote collector supply a verified known_hosts entry. The CLI passes the password to OpenSSH through a one-time askpass helper. A failed password poll stops collection for that target for the run to avoid repeated login attempts.
+- **Username and password** uses SSH password authentication with one noninteractive prompt. The controller checks its known_hosts file. For a remote collector supply a verified known_hosts entry. The CLI passes the password to OpenSSH through a one-time askpass helper. To protect the account from lockouts, collection for that target ends for the rest of the run if the server rejects the password, or if two attempts end without an answer after the password was sent. Failures before sign-in, such as a refused connection, are retried.
 - **Machine defaults (SSH keys)** is the default for new machines using **Controller (local)**. Enter the remote SSH username. OpenSSH uses its default keys or the controller’s SSH agent and checks the server against known_hosts. The server must already trust the matching public key. Password prompts and per-host SSH configuration are disabled. The `controller-ssh:` reference points to an approval under `~/.bt/monitoring-identities/` containing the username and destination settings only. No private key is copied.
 - **Explicit private key** accepts the remote username, an unencrypted SSH private key and the verified server entry from known_hosts. Remote collectors support explicit keys or passwords. They cannot use their own default keys on a controller’s request. Keys and Spring Boot bearer tokens use the system credential store. On Linux, availability of the kernel keyring can depend on the login session.
 - **Use saved SSH credential** reuses the named credential for the same project, host and collector. This is the default when editing a configured machine. To replace a missing credential, clear the checkbox, enter the new login and discover again. For Spring Boot, leave the bearer token blank to reuse the named credential.
@@ -112,20 +112,20 @@ bt run ./performance --test load \
   --export-result checkout.btresult
 ```
 
-With a supplied secrets file, missing entries do not fall back to the OS store. For password authentication specify `user` and `password` in the separate secrets file. For SSH key authentication specify `keyFile`, `user` and `knownHosts` containing the verified host key line. A collector using an explicit key temporarily writes that key and known hosts to private files for OpenSSH. Those files are removed when the poll ends. An abrupt process kill can leave temporary files behind.
+The option also works for distributed runs with `--lg`. Only the controller reads the file. With a supplied secrets file, missing entries do not fall back to the OS store. For password authentication specify `user` and `password` in the separate secrets file. For SSH key authentication specify `keyFile`, `user` and `knownHosts` containing the verified host key line. A collector using an explicit key temporarily writes that key and known hosts to private files for OpenSSH. Those files are removed when the poll ends. A run that ends during a poll stops it first. An abrupt process kill can leave temporary files behind.
 
 ## Remote collectors
 
 By default the controller makes the connections. To delegate collection, set `via` to an agent ID on the target and in its credential. Use an individual token on each collector. Provision it as `BT_LOAD_GENERATOR_TOKEN` through the service manager. Use a TLS certificate valid for the collector's hostname. Restrict network access to trusted controllers.
 
 ```sh
-bt monitoring-agent --id private-01 --listen 10.1.0.5:7358 \
+bt monitoring-agent --id private-01 --listen 10.1.0.5:7357 \
   --cert /etc/bt/chain.pem --key /etc/bt/server.key
 ```
 
 To collect on a machine that also generates load, use `bt load-generator --monitoring` with the same listener arguments. The monitoring-only process rejects load commands. Controller-initiated WSS is required for monitoring. Reverse connections and unverified TLS are unsupported. Each poll uses a separate connection and checks the advertised ID and capability. Its timestamp is recorded at the controller on receipt.
 
-Studio lists known load generators in **Collect via**. It can reuse a verified direct outgoing WSS endpoint and token. For a separate agent select **Other monitoring agent…** and supply the agent ID, URL and token. Use **Override collector connection** to specify a private CA or alternate endpoint. In CI add a separate credential under `agent:private-01` with `url` (for example `wss://private-01.example:7358`) and `token`. For a private trust root supply the certificate as `caPem`. Remote SSH collection requires an explicit key or password and a verified host entry. Only the assigned target's credential goes to its collector.
+Studio lists known load generators in **Collect via**. It can reuse a verified direct outgoing WSS endpoint and token. For a separate agent select **Other monitoring agent…** and supply the agent ID, URL and token. Use **Override collector connection** to specify a private CA or alternate endpoint. In CI add a separate credential under `agent:private-01` with `url` (for example `wss://private-01.example:7357`) and `token`. For a private trust root supply the certificate as `caPem`. Remote SSH collection requires an explicit key or password and a verified host entry. Only the assigned target's credential goes to its collector.
 
 ## Interpretation and failure behavior
 

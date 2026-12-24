@@ -25,6 +25,9 @@
   let drafts=$state.raw<Record<string,TabDraft>>({});
   let renaming=$state(''), renameText=$state('');
   let generation=0, previewIds=0;
+  // The host replaces its context whenever editor focus changes. Only a different
+  // project should reload the tab strip and each conversation's draft.
+  const projectPath=$derived(path);
   const active=$derived(index.active);
   const entry=(id:string) => index.chats.find(c => c.id === id);
   const title=(id:string) => tabTitle(entry(id), reports[id]?.firstPrompt);
@@ -42,7 +45,7 @@
   const startAgent=() => agents.length && !agents.includes(defaultAgent) ? agents[0] : defaultAgent;
   // The project's tabs, as they were when it was last open; at least one.
   $effect(()=>{
-    const current=path, round=++generation;
+    const current=projectPath, round=++generation;
     untrack(()=>{
       index=emptyIndex();reports={};unread={};seeds={};renaming='';error='';loading=true;
       if(resume){
@@ -211,7 +214,7 @@
   </header>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#each index.open as id (id)}
-    <ChatTab bind:this={tabs[id]} {path} chatId={id} initialAgent={seeds[id]?.agent ?? entry(id)?.agent ?? startAgent()} resume={drafts[id]} initialChoice={drafts[id]?.choice ?? seeds[id]?.choice}
+    <ChatTab bind:this={tabs[id]} path={projectPath} chatId={id} initialAgent={seeds[id]?.agent ?? entry(id)?.agent ?? startAgent()} resume={drafts[id]} initialChoice={drafts[id]?.choice ?? seeds[id]?.choice}
       {agents} {discovering} {defaultAgent} {locked} visible={id===active} panelOpen={open} {section} {contextFocus} {openEvidence} {preview} {sync} {undoTurn}
       onReport={value=>report(id, value)} onAgent={agent=>onAgent(id, agent)}/>
   {/each}

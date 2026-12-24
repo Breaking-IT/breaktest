@@ -448,6 +448,58 @@ fn request_id_names_the_request_in_validation_samples() {
 }
 
 #[test]
+fn validation_shows_sse_arrival_data_without_consuming_the_event() {
+    let f = Fixture::new();
+    let server = HttpServer::start(|_| {
+        Response::ok("event: KeepAlive\ndata: ping\n\n")
+            .header("Content-Type", "text/event-stream")
+            .close()
+    });
+    let url = format!("{}/feed", server.base_url());
+    f.write(
+        "breaktest.config.ts",
+        &format!(
+            r#"import {{flow}} from 'breaktest';
+export default flow({{}}, async (vu) => {{
+    const socketId = "feed";
+    await vu.sseConnect({{socketId, url: "{url}", name: "Shipments",
+        method: "POST", headers: {{"x-topic": "shipping"}}, body: "subscribe"}});
+    await vu.sseReceive({{socketId, name: "Read", timeout: "2s"}});
+    await vu.sseClose({{socketId}});
+}});"#
+        ),
+    );
+    let output = f.bt(&["validate", ".", "--events"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    let samples: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(|e: &serde_json::Value| e["type"] == "sample")
+        .collect();
+    let opening = samples
+        .iter()
+        .find(|e| e["name"] == "Shipments")
+        .expect(&stdout);
+    assert_eq!(opening["url"], url);
+    let headers = opening["requestHeaders"].as_str().unwrap();
+    assert!(headers.starts_with("POST /feed HTTP/1.1"));
+    assert!(headers.contains("x-topic: shipping"));
+    assert!(headers.contains("accept: text/event-stream"));
+    assert_eq!(opening["requestBody"], "subscribe");
+    assert!(opening["sseOpening"].is_number());
+    for (name, kind) in [("Shipments / KeepAlive", "custom"), ("Read", "request")] {
+        let sample = samples.iter().find(|e| e["name"] == name).expect(&stdout);
+        assert_eq!(sample["kind"], kind);
+        assert_eq!(sample["sseSource"], opening["sseOpening"]);
+        assert!(sample["requestBody"].is_null());
+        assert_eq!(sample["protocol"], "SSE");
+        assert_eq!(sample["received"], 4);
+        assert_eq!(sample["responseBody"], "ping");
+    }
+}
+
+#[test]
 fn validation_shows_response_bodies_even_with_a_legacy_discard() {
     let f = Fixture::new();
     let base = &f.base;
@@ -1791,4 +1843,97 @@ export default function () {{
         flow
     );
     assert_eq!(summary(&result)["requests"], 2);
+}
+
+#[test]
+fn sse_messages_survive_reopening_without_entering_pooled_request_timings() {
+    let f = Fixture::new();
+    let server = HttpServer::start(|_| {
+        Response::ok("event: KeepAlive\ndata: ping\n\nevent: KeepAlive\ndata: pong\n\n")
+            .header("Content-Type", "text/event-stream")
+            .close()
+    });
+    f.write("breaktest.config.ts", &format!(r#"
+        import {{defineProject, flow}} from 'breaktest';
+        export const main = flow({{}}, async vu => {{
+            for (const name of ["Shipments", "Reconnect"]) {{
+                if (name === "Reconnect") await vu.sleep("2s");
+                const socketId = name;
+                await vu.sseConnect({{socketId, url: "{}/feed", name, incomingSampleName:"Shipments"}});
+                await vu.sseReceive({{socketId, name:"Read", timeout:"2s"}});
+                await vu.sseReceive({{socketId, name:"Read", timeout:"2s"}});
+                await vu.sseClose({{socketId}});
+            }}
+        }});
+        export default defineProject({{tests:{{smoke:{{duration:"5s",flows:[{{flow:main,loops:1}}]}}}}}});
+    "#, server.base_url()));
+    let output = f.bt(&["run", ".", "--test", "smoke", "--events", "--workers", "1"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|s| serde_json::from_str(s).ok())
+        .collect();
+    let id = events.iter().find(|e| e["type"] == "savedRun").unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let root = f.dir.join("results");
+    let dashboard: serde_json::Value =
+        serde_json::from_str(bt_results::dashboard(&root, id).unwrap().json()).unwrap();
+    let live = summary(&output);
+    for result in [&live, &dashboard["summary"]] {
+        assert_eq!(result["requests"], 8, "{result}");
+        let rows = result["rows"].as_array().unwrap();
+        let pushes = rows.iter().find(|r| r["kind"] == "message").unwrap();
+        assert_eq!(pushes["name"], "Shipments");
+        assert_eq!(pushes["count"], 4);
+        assert!(pushes["p95Ms"].is_null());
+        assert!(
+            rows.iter()
+                .any(|r| r["kind"] == "request" && r["name"] == "Shipments" && r["count"] == 1)
+        );
+    }
+    let totals = bt_results::record(&root, id).unwrap().totals().unwrap();
+    assert_eq!(totals.requests.count, 8);
+    // The chat's chart of "Shipments" is of the connect, not of the messages named like it.
+    let mut agent = bt_agent::Server::new(&f.dir, env!("CARGO_BIN_EXE_bt").into(), false).unwrap();
+    agent
+        .call("plan_open", &serde_json::json!({"path": "."}))
+        .unwrap();
+    let chart = agent
+        .call(
+            "result_chart",
+            &serde_json::json!({"id": id, "series": "Shipments"}),
+        )
+        .unwrap();
+    let column = chart["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|c| c == "seriesCount")
+        .unwrap();
+    let count: f64 = chart["intervals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[column].as_f64().unwrap())
+        .sum();
+    assert_eq!(count, 1., "{chart}");
+    // Only the reconnect and its messages land in this window. "Shipments" still
+    // names the original connect, even though its only rows here are messages.
+    let later = agent
+        .call(
+            "result_chart",
+            &serde_json::json!({"id":id, "series":"Shipments", "from":1.8}),
+        )
+        .unwrap();
+    let intervals = later["intervals"].as_array().unwrap();
+    assert!(!intervals.is_empty());
+    assert!(
+        intervals.iter().all(|r| r[column].as_f64() == Some(0.)),
+        "{later}"
+    );
 }

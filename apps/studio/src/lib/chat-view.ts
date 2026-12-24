@@ -86,6 +86,7 @@ export type DashboardShown = {
 export function liveRows(ticks: Tick[]): ShownRow[] {
   const totals = new Map<string, ShownRow & { time: number }>();
   for (const tick of ticks) for (const r of tick.rows) {
+    if (r.kind === "message") continue;
     const key = JSON.stringify([r.parent ?? null, r.kind, r.name]);
     const entry = totals.get(key) ?? { kind: r.kind, name: r.name, parent: r.parent ?? null, count: 0, errors: 0, avgMs: NaN, p50Ms: NaN, p95Ms: NaN, p99Ms: NaN, maxMs: 0, time: 0 };
     entry.count += r.count; entry.errors += r.errors; entry.time += r.avgMs * r.count;

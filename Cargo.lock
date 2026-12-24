@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "bt-agent"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "bt-check",
  "bt-import",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "bt-check"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "bt-engine",
  "bt-import",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "bt-cli"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "bt-agent",
@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "bt-codegen"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "bt-plan",
  "bt-test-support",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "bt-engine"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "brotli",
@@ -535,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "bt-import"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "bt-codegen",
@@ -575,14 +575,14 @@ dependencies = [
 
 [[package]]
 name = "bt-local-db"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "breaktest-db",
 ]
 
 [[package]]
 name = "bt-plan"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "bt-test-support",
  "csv",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "bt-recorder"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "brotli",
  "bt-codegen",
@@ -643,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "bt-report"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "bt-results",
@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "bt-results"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "bt-local-db",
  "bt-sink",
@@ -678,11 +678,11 @@ dependencies = [
 
 [[package]]
 name = "bt-sink"
-version = "0.1.8"
+version = "0.2.0"
 
 [[package]]
 name = "bt-studio"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "bt-check",
@@ -714,14 +714,14 @@ dependencies = [
 
 [[package]]
 name = "bt-test-support"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "bt-writer-csv"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "bt-sink",
  "bt-test-support",
@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "bt-writer-db"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "bt-ingest",
  "bt-sink",

@@ -110,6 +110,42 @@ fn events(stdout: Vec<u8>) -> Vec<serde_json::Value> {
 }
 
 #[test]
+fn local_progress_interval_controls_console_rows() {
+    let (_dir, plan, _) = fixture();
+    let run = |interval: &str| {
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("run")
+            .arg(&plan)
+            .args([
+                "--test",
+                "load",
+                "--duration",
+                "3s",
+                "--progress-interval",
+                interval,
+            ])
+            .env_remove("BT_DB_URL")
+            .output()
+            .unwrap()
+    };
+    let invalid = run("0s");
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("at least 1s"));
+    let output = run("1s");
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    let rows = log
+        .lines()
+        .skip_while(|line| !line.starts_with("Timestamp"))
+        .skip(1);
+    let elapsed: Vec<_> = rows
+        .take(2)
+        .filter_map(|row| row.split_whitespace().nth(2))
+        .collect();
+    assert_eq!(elapsed, ["00:01", "00:02"], "{log}");
+}
+
+#[test]
 fn text_validation_reports_individual_measurements_and_run_reports_intervals() {
     let (_dir, plan, _) = fixture_with_delay(Duration::from_millis(15));
     edit_config(

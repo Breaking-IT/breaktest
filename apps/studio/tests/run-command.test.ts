@@ -45,3 +45,43 @@ test("wildcard listeners suggest the controller hostname and allow IPv6", () => 
     assert.equal(generatorCommand(host, "7357", false, "test", false), "");
   }
 });
+
+test("distributed command preserves selections, weights and routing without credentials", {skip: process.platform === "win32"}, () => {
+  const fleet = {
+    options: {
+      targets: {local:{weight:1,location:""}, a:{weight:0.25,location:"O'Hare"}, b:{weight:2,location:"Dublin"}},
+      inactive: {ignored:{weight:4,location:""}},
+      assign: {"flows:0":["a","local"]},
+      csv: {"data/users.csv":{split:true,shuffle:true}},
+    },
+    peers: {local:{connection:"local"}, a:{connection:"first"}, b:{connection:"incoming"}},
+    settings: {shared:"shared-value", outgoing:[{label:"first",url:"wss://host:7357",token:"private-token",proxy:"private-proxy"}]},
+    listenAddress:"127.0.0.1:7360",
+  };
+  const make = () => runCommand(".", {test:"Smoke",name:"Smoke",description:""}, "plan", "private-proxy", false, fleet);
+  const command = make();
+  assert.doesNotMatch(command,/shared-value|private-token|private-proxy|ignored/);
+  const result = spawnSync("sh", ["-c", "bt() { printf '%s\\0' \"$@\"; }\n" + command], {encoding:"utf8"});
+  assert.equal(result.status,0);
+  const args=result.stdout.split("\0");
+  assert.ok(args.includes("--lg-studio"));
+  assert.ok(args.includes("--lg-listen=127.0.0.1:7360"));
+  assert.ok(args.includes("--lg-wait=1"));
+  const value=JSON.parse(args.find(a=>a.startsWith("--lg-config="))!.slice("--lg-config=".length));
+  assert.deepEqual(value,{
+    generators:[{id:"local",url:"local",weight:1},{id:"a",url:"wss://host:7357",weight:0.25,location:"O'Hare"},{id:"b",url:"incoming",weight:2,location:"Dublin"}],
+    assign:fleet.options.assign,csv:fleet.options.csv,
+  });
+  fleet.settings.outgoing[0].url="wss://host:7357/path?token=hidden";
+  assert.doesNotMatch(make(),/hidden/);
+  assert.match(make(),/studio:first/);
+  fleet.settings.outgoing=[];
+  assert.throws(make,/Reconnect a/);
+});
+
+test("saving failed response bodies is opt-in for a local run", () => {
+  const setup = { test: "load", name: "Load", description: "" };
+  const usual = runCommand(".", setup, "plan", "", false);
+  assert.doesNotMatch(usual, /--db-response-bodies/);
+  assert.equal(runCommand(".", setup, "plan", "", false, undefined, true), usual + " --db-response-bodies");
+});

@@ -77,6 +77,11 @@ fn sse_handlers_match_immediate_events_and_keep_receives_independent() {
         result.entries[&(Kind::Request, "SSE Receive".into())].count,
         4
     );
-    assert!(!result.entries.keys().any(|(kind, _)| *kind == Kind::Custom));
+    assert!(
+        !result
+            .entries
+            .keys()
+            .any(|(kind, _)| matches!(kind, Kind::Custom | Kind::Message))
+    );
     peer.join().unwrap();
 }

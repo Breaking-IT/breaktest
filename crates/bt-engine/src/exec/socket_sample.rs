@@ -16,6 +16,7 @@ struct SocketSample<'a, 'p> {
     url: Option<&'a str>,
     id: Option<&'a str>,
     ws_sent: Option<Rc<Cell<usize>>>,
+    sse: crate::sse::Trace,
     handshake: Option<crate::websocket::Handshake>,
     tx: Option<&'a Tx>,
     started: Instant,
@@ -69,8 +70,8 @@ impl SocketSample<'_, '_> {
             screenshot: None,
             message: error.unwrap_or(""),
             assertions: "",
-            request_headers: wire.map_or("", |w| w.request.as_str()),
-            response_headers: wire.map_or("", |w| w.response.as_str()),
+            request_headers: wire.map_or(self.sse.request.as_str(), |w| w.request.as_str()),
+            response_headers: wire.map_or(self.sse.response.as_str(), |w| w.response.as_str()),
             request_body: request.as_deref(),
             response_body: response.as_deref(),
         });
@@ -89,13 +90,45 @@ impl SocketSample<'_, '_> {
             received,
             flow: self.user.validation_flow,
             detail: detail.as_ref(),
+            sse_opening: self.sse.opening,
+            sse_source: self.sse.source,
             recording_id: self.id,
             ..Sample::new(Kind::Request, self.name).in_transaction(self.tx)
         });
     }
 }
 
-pub(crate) fn display_body(data: &[u8]) -> Cow<'_, str> {
+/// Incoming messages have counts but no response times. Only validation needs their contents.
+pub(crate) fn record_arrival(
+    recorder: &mut Recorder,
+    name: &str,
+    flow: Option<&(String, String)>,
+    protocol: &str,
+    url: &str,
+    data: &[u8],
+    sse_source: Option<u64>,
+) {
+    let body = (flow.is_some() && recorder.json).then(|| display_body(data));
+    let detail = body.as_ref().map(|body| bt_sink::ErrorDetail {
+        url,
+        protocol,
+        screenshot: None,
+        message: "",
+        assertions: "",
+        request_headers: "",
+        response_headers: "",
+        request_body: None,
+        response_body: Some(body),
+    });
+    recorder.record(&Sample {
+        detail: detail.as_ref(),
+        flow: flow.map(|(id, name)| (id.as_str(), name.as_str())),
+        sse_source,
+        ..Sample::arrival(name, data.len() as u64)
+    });
+}
+
+fn display_body(data: &[u8]) -> Cow<'_, str> {
     if let Ok(text) = std::str::from_utf8(data)
         && !data.contains(&0)
     {
@@ -205,6 +238,7 @@ impl User<'_> {
             url,
             id,
             ws_sent: None,
+            sse: Default::default(),
             handshake: matches!(op, SocketOperation::Ws(w) if w.action == Action::Connect)
                 .then(|| crate::websocket::Handshake::new(capture_handshake)),
             tx,
@@ -213,8 +247,6 @@ impl User<'_> {
             finished: false,
             attempted_ip: None,
         };
-        let mut status_code = 0;
-        let mut headers = ::http::HeaderMap::new();
         let mut extracted = std::collections::HashMap::new();
         let exchange = async {
             match op {
@@ -236,8 +268,7 @@ impl User<'_> {
                         &self.client,
                         self.recorder.clone(),
                         self.validation_flow,
-                        &mut status_code,
-                        &mut headers,
+                        &mut sample.sse,
                     )
                     .await
                     .map(|event| {
@@ -276,10 +307,11 @@ impl User<'_> {
             None => exchange.await,
         };
         sample.attempted_ip = destination;
-        if let Some(handshake) = sample.handshake.as_mut() {
-            status_code = handshake.status;
-            headers = std::mem::take(&mut handshake.headers);
-        }
+        let (status_code, headers) = if let Some(handshake) = sample.handshake.as_mut() {
+            (handshake.status, std::mem::take(&mut handshake.headers))
+        } else {
+            (sample.sse.status, std::mem::take(&mut sample.sse.headers))
+        };
         if status_code != 0 {
             // The stream opening request received HTTP response headers.
             sample.transfer.sent = payload.map_or(0, <[u8]>::len);

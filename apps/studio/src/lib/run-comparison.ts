@@ -14,7 +14,7 @@ const chartOrder: {key:string; unit?:Unit; title?:string}[] = [
   {key:"request-overview", unit:"RPS", title:"Requests per second"},
   {key:"request-overview", unit:"ms", title:"Average response time"},
   {key:"transaction-duration"}, {key:"transaction-rate"},
-  {key:"request-duration"}, {key:"request-rate"},
+  {key:"request-duration"}, {key:"request-rate"}, {key:"message-rate"},
   {key:"action-duration"},
   {key:"custom-score"}, {key:"score-rate"},
   {key:"network"},

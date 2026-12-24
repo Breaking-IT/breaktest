@@ -264,6 +264,15 @@ fn boolean_jsonrpc_request_id_is_rejected() {
 
 fn finished(server: &mut Server) -> Value {
     let deadline = Instant::now() + Duration::from_secs(20);
+    // Building each status report holds the capture lock. Let both pipe readers
+    // drain first so repeated reports cannot starve them on a busy runner.
+    while server.run.as_ref().unwrap().refresh().unwrap().readers > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out draining engine output"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     loop {
         let status = server.call("run_status", &json!({})).unwrap();
         if status["state"] == "finished" {
