@@ -6,14 +6,14 @@ import { generatorCommand, generatorTarget, runCommand } from "../src/lib/run-co
 test("the terminal command passes literal project and run values to bt", {skip: process.platform === "win32"}, () => {
   const project = "/project's directory/plan.ts";
   const setup = {test: "Stress test", name: "-a $name", description: "line one\n'quoted' $(echo unexpected)"};
-  const command = runCommand(project, setup, "stopTest", "", false);
+  const command = runCommand(project, setup, "", false);
   const result = spawnSync("sh", ["-c", "bt() { printf '%s\\0' \"$@\"; }\n" + command], {encoding:"utf8"});
   assert.equal(result.status, 0);
-  assert.deepEqual(result.stdout.split("\0").slice(0,-1), ["run", project, "--test=" + setup.test, "--run-name=" + setup.name, "--description=" + setup.description, "--on-error=stopTest"]);
+  assert.deepEqual(result.stdout.split("\0").slice(0,-1), ["run", project, "--test=" + setup.test, "--run-name=" + setup.name, "--description=" + setup.description]);
 });
 
 test("PowerShell doubles apostrophes and leaves plan defaults implicit", () => {
-  assert.equal(runCommand("C:\\my project's", {test:"Smoke",name:"Smoke",description:""}, "plan", "", true),
+  assert.equal(runCommand("C:\\my project's", {test:"Smoke",name:"Smoke",description:""}, "", true),
     "bt run 'C:\\my project''s' --test='Smoke' --run-name='Smoke'");
 });
 
@@ -58,7 +58,7 @@ test("distributed command preserves selections, weights and routing without cred
     settings: {shared:"shared-value", outgoing:[{label:"first",url:"wss://host:7357",token:"private-token",proxy:"private-proxy"}]},
     listenAddress:"127.0.0.1:7360",
   };
-  const make = () => runCommand(".", {test:"Smoke",name:"Smoke",description:""}, "plan", "private-proxy", false, fleet);
+  const make = () => runCommand(".", {test:"Smoke",name:"Smoke",description:""}, "private-proxy", false, fleet);
   const command = make();
   assert.doesNotMatch(command,/shared-value|private-token|private-proxy|ignored/);
   const result = spawnSync("sh", ["-c", "bt() { printf '%s\\0' \"$@\"; }\n" + command], {encoding:"utf8"});
@@ -85,6 +85,6 @@ test("AWS generators, whose keys only Studio has, are named instead of asking to
     peers: { "ip-1": { connection: "i-1" } },
     settings: { outgoing: [] }, listenAddress: "", cloud: { machines: { "i-1": {} } },
   };
-  assert.throws(() => runCommand(".", { test: "t", name: "t", description: "" }, "plan", "", false, fleet),
+  assert.throws(() => runCommand(".", { test: "t", name: "t", description: "" }, "", false, fleet),
     /only from Studio.*Deselect ip-1/);
 });

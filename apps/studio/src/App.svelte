@@ -178,7 +178,6 @@
   let checked = $state.raw<Checked>({ name: null, diagnostics: [], outline: [], tests: [] });
   let view = $state<"code" | "ui">(localStorage.getItem("bt-editor-view") === "ui" ? "ui" : "code");
   $effect(() => { localStorage.setItem("bt-editor-view", view); });
-  let onError = $state("plan");
   // The files beside the plan, for the explorer's file tree.
   let files = $state<FileEntry[]>([]);
   // Flags set by hand from the explorer's menu; they clear when the plan changes.
@@ -891,14 +890,13 @@
   });
   let shareChartCursor = $state(true);
   let settingsOpen = $state(false);
-  type SettingsTab = "general" | "display" | "recording" | "browser" | "run";
+  type SettingsTab = "general" | "display" | "recording" | "browser";
   let settingsTab = $state<SettingsTab>("general");
   const settingsTabs = $derived<{ id: SettingsTab; label: string }[]>([
     { id: "general", label: "General" },
     { id: "display", label: "Display" },
     { id: "recording", label: "Recording" },
     ...(api?.browserStatus ? [{ id: "browser" as const, label: "Browser" }] : []),
-    ...(path ? [{ id: "run" as const, label: "Current run" }] : []),
   ]);
   function settingsTabKey(event: KeyboardEvent) {
     const n = settingsTabs.length, at = settingsTabs.findIndex(tab => tab.id === settingsTab);
@@ -1111,7 +1109,7 @@
   function showSelectedCommand() {
     try {
       showRunCommand(runCommand(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description},
-        generators.enabled ? "plan" : onError, localStorage.getItem("bt-proxy") ?? "", windowsShell,
+        localStorage.getItem("bt-proxy") ?? "", windowsShell,
         generators.enabled ? generators : undefined));
     } catch (error) {
       generators.error = String(error);
@@ -2641,7 +2639,7 @@
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
     const previousSetups = runSetups;
     try {
-      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description,profile:profile || null}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
+      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : null, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description,profile:profile || null}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
       if (!validate) {
         const latest = rememberRunSetup(localStorage, runProject, previousSetups, setup);
         if (plan === runProject) {
@@ -4118,8 +4116,6 @@
       <div class="browser-settings">
         <BrowserSupport inline state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onRefresh={() => void refreshSupport(true)} />
       </div>
-    {:else if settingsTab === "run"}
-      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
     {/if}
     </div>
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
@@ -4575,7 +4571,6 @@
   .settings-panel .with-button { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
   .settings-panel .date-time { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
   .settings-panel .browser-settings { margin-top:12px; }
-  .run-error { display: flex; align-items: center; gap: 6px; color: var(--dim); }
   .validation-actions { display: inline-flex; align-items: stretch; gap: 4px; flex-shrink: 0; }
   .validation-actions button { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 
