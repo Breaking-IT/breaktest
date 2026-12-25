@@ -1,5 +1,5 @@
 //! Pass/fail limits on server metrics: `limits` in `monitoring.json`, checked when a run ends.
-use super::{METRICS, ServerSeries};
+use super::{METRICS, ServerSeries, Statistics};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -44,11 +44,10 @@ pub fn evaluate(
             continue;
         }
         let known = METRICS.iter().find(|m| m.name == metric);
-        let maximum = match rule.get("statistic").map(Value::as_str) {
-            None | Some(Some("avg")) => Some(false),
-            Some(Some("max")) => Some(true),
-            _ => None,
-        };
+        let statistic = rule
+            .get("statistic")
+            .map_or(Some("avg"), Value::as_str)
+            .and_then(|name| Some((name, Statistics::default().named(name)?.0)));
         let mut comparisons = COMPARISONS.iter().filter(|c| rule.get(c.0).is_some());
         let comparison = comparisons
             .next()
@@ -62,11 +61,7 @@ pub fn evaluate(
             let name = known.map_or_else(
                 || metric.to_owned(),
                 |m| {
-                    let statistic = if maximum == Some(true) {
-                        "Maximum"
-                    } else {
-                        "Average"
-                    };
+                    let statistic = statistic.map_or("Average", |s| s.1);
                     let unit = match m.unit {
                         "" => String::new(),
                         unit => format!(" ({unit})"),
@@ -93,7 +88,7 @@ pub fn evaluate(
             Some("unknown machine")
         } else if known.is_none() {
             Some("unknown metric")
-        } else if maximum.is_none() || comparison.is_none() || device == Some("") {
+        } else if statistic.is_none() || comparison.is_none() || device == Some("") {
             Some("invalid limit")
         } else {
             None
@@ -114,8 +109,8 @@ pub fn evaluate(
             results.push(verdict(device, None, Some("no monitoring data")));
         }
         for s in matches {
-            let observed = if maximum == Some(true) { s.max } else { s.avg };
-            results.push(verdict(s.device.as_deref(), Some(observed), None));
+            let observed = statistic.and_then(|(name, _)| Some(s.statistics.named(name)?.1));
+            results.push(verdict(s.device.as_deref(), observed, None));
         }
     }
     results
@@ -154,8 +149,12 @@ mod tests {
             label: "",
             device: device.map(str::to_owned),
             unit: "%",
-            avg,
-            max,
+            statistics: Statistics {
+                avg,
+                max,
+                p95: max - 1.,
+                ..Default::default()
+            },
             interval: 5,
             points: vec![],
         };
@@ -174,8 +173,9 @@ mod tests {
             {"machine":"wbe","metric":"cpu","lte":80},
             {"machine":"web","metric":"cpus","lte":80},
             {"machine":"web","metric":"cpu","lte":80,"gte":1},
-            {"machine":"web","metric":"cpu","statistic":"p95","lte":80},
+            {"machine":"web","metric":"cpu","statistic":"p42","lte":80},
             {"machine":"web","metric":"cpu"},
+            {"machine":"web","metric":"cpu","statistic":"p95","lte":98.5},
         ]);
         let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
         let results = evaluate(
@@ -208,8 +208,10 @@ mod tests {
                 ("web", false, "invalid limit"),
                 ("web", false, "invalid limit"),
                 ("web", false, "invalid limit"),
+                ("web", true, ""),
             ]
         );
+        assert_eq!(results.last().unwrap()["metric"], "P95 CPU (%)");
         let settings = br#"{"limits":{"load":[{"machine":"web","metric":"cpu","lte":80}]}}"#;
         assert!(of(settings, "smoke").is_empty());
         assert!(of(b"{", "load").is_empty());

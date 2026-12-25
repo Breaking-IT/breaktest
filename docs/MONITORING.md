@@ -66,7 +66,7 @@ A test can fail on the state of its servers. Add limits under **Limits for** the
 }
 ```
 
-Each limit takes one of `lt`, `lte`, `gt` and `gte`. `statistic` is `avg` (the default) or `max`, over the whole run including ramp-up. The average is the mean of all readings and the maximum is the highest one.
+Each limit takes one of `lt`, `lte`, `gt` and `gte`. `statistic` is `avg` (the default), `min`, `p50`, `p75`, `p90`, `p95`, `p99` or `max`, over the whole run including ramp-up. All of them are calculated from the readings, one per polling interval. A P95 of 80% means that 95% of the readings were 80% or lower.
 
 | `metric` | Meaning | Unit | `device` | Source |
 |---|---|---|---|---|
@@ -88,7 +88,7 @@ These same metrics appear in reports and `bt results show`. Node Exporter and Pe
 - Limits of a machine that is not selected for the test are skipped.
 - Studio shows the verdicts with the thresholds of the run. Trimming a run removes them, since they describe the whole run.
 
-To choose limits from an earlier run, select **Suggest from a run…** in **Set up monitoring**, or open the **Servers** tab of the [threshold grid](TYPESCRIPT.md#end-of-run-thresholds) in the test editor. Each metric shows the average and maximum that the run measured. Click a grey suggestion to use it. **Headroom** sets how far it is above the measurement. For a percentage that would pass 100%, the headroom is taken from the room that is left. Values without a suggestion can be typed.
+To choose limits from an earlier run, select **Suggest from a run…** in **Set up monitoring**, or open the **Servers** tab of the [threshold grid](TYPESCRIPT.md#end-of-run-thresholds) in the test editor. The grey suggestions come from what the run measured. Press Tab or Enter in a cell to accept one, or type your own limit. Visiting a cell changes nothing. **Headroom** sets how far it is above the measurement. For a percentage above 50%, the headroom is part of what is left until 100%. Select a server's name to collapse it.
 
 **Evaluate thresholds…** on a saved run also checks limits on its servers. This changes only that run.
 

@@ -39,13 +39,61 @@ pub struct ServerSeries {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     pub unit: &'static str,
-    pub avg: f64,
-    pub max: f64,
+    #[serde(flatten)]
+    pub statistics: Statistics,
     /// Seconds between readings.
     pub interval: u64,
     /// (seconds since the start of the run, value). Omitted where only the totals matter.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<(f64, f64)>,
+}
+
+/// Over all readings of a run or a part of it. A percentile is the reading that this share of
+/// them does not exceed.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Statistics {
+    pub min: f64,
+    pub avg: f64,
+    pub p50: f64,
+    pub p75: f64,
+    pub p90: f64,
+    pub p95: f64,
+    pub p99: f64,
+    pub max: f64,
+}
+impl Statistics {
+    fn of(points: &[(f64, f64)]) -> Self {
+        let mut values: Vec<_> = points.iter().map(|p| p.1).collect();
+        values.sort_by(f64::total_cmp);
+        let Some(last) = values.len().checked_sub(1) else {
+            return Self::default();
+        };
+        let at = |percent: usize| values[(percent * values.len()).div_ceil(100).max(1) - 1];
+        Self {
+            min: values[0],
+            avg: values.iter().sum::<f64>() / values.len() as f64,
+            p50: at(50),
+            p75: at(75),
+            p90: at(90),
+            p95: at(95),
+            p99: at(99),
+            max: values[last],
+        }
+    }
+    /// The label and value of a statistic by its name in `monitoring.json`.
+    pub fn named(&self, name: &str) -> Option<(&'static str, f64)> {
+        Some(match name {
+            "min" => ("Minimum", self.min),
+            "avg" => ("Average", self.avg),
+            "p50" => ("P50", self.p50),
+            "p75" => ("P75", self.p75),
+            "p90" => ("P90", self.p90),
+            "p95" => ("P95", self.p95),
+            "p99" => ("P99", self.p99),
+            "max" => ("Maximum", self.max),
+            _ => return None,
+        })
+    }
 }
 
 type Row = [Value];
@@ -211,8 +259,7 @@ pub fn servers(root: &Path, id: &str, range: Option<[f64; 2]>) -> Result<Vec<Ser
                 label: metric.label,
                 device: device.map(str::to_owned),
                 unit: metric.unit,
-                avg: points.iter().map(|p| p.1).sum::<f64>() / points.len() as f64,
-                max: points.iter().map(|p| p.1).fold(f64::MIN, f64::max),
+                statistics: Statistics::of(&points),
                 interval,
                 points,
             })
@@ -240,6 +287,26 @@ mod tests {
             })
             .collect();
         json!([0,id,{"target":"web","table":table,"source":"ssh","instance":"","interval":5,"labels":labels,"fields":fields}])
+    }
+
+    #[test]
+    fn percentiles_are_readings() {
+        let points = |n: u32| {
+            (1..=n)
+                .rev()
+                .map(|v| (0., f64::from(v)))
+                .collect::<Vec<_>>()
+        };
+        let s = Statistics::of(&points(200));
+        assert_eq!((s.min, s.avg, s.max), (1., 100.5, 200.));
+        assert_eq!(
+            (s.p50, s.p75, s.p90, s.p95, s.p99),
+            (100., 150., 180., 190., 198.)
+        );
+        let s = Statistics::of(&points(1));
+        assert_eq!((s.min, s.p50, s.p99), (1., 1., 1.));
+        assert_eq!(s.named("p95"), Some(("P95", 1.)));
+        assert_eq!(s.named("p42"), None);
     }
 
     #[test]
@@ -340,7 +407,13 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(of("memory")[0].points, [(0., 40.), (25., 80.)]);
-        assert_eq!((of("memory")[0].avg, of("memory")[0].max), (60., 80.));
+        assert_eq!(
+            (
+                of("memory")[0].statistics.avg,
+                of("memory")[0].statistics.max
+            ),
+            (60., 80.)
+        );
         let sent = of("networkSent")[0];
         assert_eq!(sent.device.as_deref(), Some("eth0"));
         assert_eq!(sent.points, [(5., 2.)]);
@@ -353,6 +426,6 @@ mod tests {
 
         let part = servers(tmp.path(), "run", Some([8., 12.])).unwrap();
         assert_eq!(part.len(), 1);
-        assert_eq!((part[0].metric, part[0].avg), ("cpu", 75.));
+        assert_eq!((part[0].metric, part[0].statistics.avg), ("cpu", 75.));
     }
 }

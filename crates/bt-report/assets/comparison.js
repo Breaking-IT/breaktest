@@ -319,12 +319,12 @@ function comparisonView(pair) {
     const section = matrix(
       "servers",
       "Servers",
-      ["Metric", ...["Avg", "Max"].flatMap((m) => [m + " A", m + " B", "Diff %"])],
+      ["Metric", ...["Avg", "P95", "Max"].flatMap((m) => [m + " A", m + " B", "Diff %"])],
       [...servers.values()].map(([x, y]) => {
         const { machine, label, device, unit } = x ?? y;
         return [
           [machine, label + (unit ? " (" + unit + ")" : ""), device].filter(Boolean).join(" › "),
-          ...["avg", "max"].flatMap((k) => [fmt(x?.[k], 2), fmt(y?.[k], 2), new Change(x?.[k], y?.[k])]),
+          ...["avg", "p95", "max"].flatMap((k) => [fmt(x?.[k], 2), fmt(y?.[k], 2), new Change(x?.[k], y?.[k])]),
         ];
       }),
     );

@@ -112,8 +112,8 @@ Allow space for the uncompressed result. For a multi-run archive, first use
 Runs with [system monitoring](MONITORING.md) have a **Servers** section with CPU,
 memory, load, disk space, network traffic, the chosen processes and the JVM heap.
 A comparison report shows both runs in one table and in the same charts. Limits on
-these metrics appear with the thresholds. `bt results show` prints their average
-and maximum, also for a `--from`/`--to` window. The full set of metrics is in
+these metrics appear with the thresholds. `bt results show` prints their average,
+percentiles and maximum, also for a `--from`/`--to` window. The full set of metrics is in
 Studio. Machine, process, interface and mount names are part of the report.
 
 ## Data and sharing
@@ -136,7 +136,7 @@ JSON schema version 1 includes:
 | `scenario` | Saved workload summaries, order, profile name and duration limit. Null on older runs without this snapshot |
 | `totals` | Final request/sample and transaction aggregates, including available percentiles in milliseconds |
 | `thresholds` | Recorded rules with condition, limit, observed value, verdict and optional reason |
-| `servers` | Server metrics with machine, metric, label, unit, optional device, average, maximum, reading interval in seconds and `points` as `[seconds, value]`. Absent without monitoring |
+| `servers` | Server metrics with machine, metric, label, unit, optional device, `min`, `avg`, `p50`, `p75`, `p90`, `p95`, `p99`, `max`, reading interval in seconds and `points` as `[seconds, value]`. Absent without monitoring |
 | `finalStatistics` | Requests and transactions by name, with optional parent transaction |
 | `intervalSeconds` | Nominal saved chart interval, adapted to run length and series count |
 | `series` | Array of `[kind, name, parent]` labels |

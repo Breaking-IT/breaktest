@@ -2,6 +2,8 @@
   // The rows that edit the pass/fail limits on server metrics.
   import {
     limitMetrics,
+    statisticLabels,
+    type Statistic,
     limitConditions,
     limitCondition,
     withCondition,
@@ -27,6 +29,7 @@
     machines.find((m) => m.id === id)?.metrics ?? Object.keys(limitMetrics);
 </script>
 
+<div class="limits">
 {#each limits as rule, i}
   {@const metric = limitMetrics[rule.metric]}
   {@const condition = limitCondition(rule)}
@@ -46,9 +49,9 @@
     <select
       aria-label="Statistic"
       value={rule.statistic ?? "avg"}
-      onchange={(e) => set(i, { ...rule, statistic: e.currentTarget.value as "avg" | "max" })}
+      onchange={(e) => set(i, { ...rule, statistic: e.currentTarget.value as Statistic })}
     >
-      <option value="avg">Average</option><option value="max">Maximum</option>
+      {#each Object.entries(statisticLabels) as [name, label]}<option value={name}>{label}</option>{/each}
     </select>
     <select
       aria-label="Metric"
@@ -101,13 +104,16 @@
     >
   </fieldset>
 {/each}
+</div>
 
 <style>
+  .limits {
+    container-type: inline-size;
+  }
   /* Beats the look that dialogs and forms give their own fieldsets. */
   fieldset.limit.limit {
     display: flex;
     flex-direction: row;
-    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     min-width: 0;
@@ -123,8 +129,27 @@
   fieldset.limit .number {
     flex: 0 0 5em;
   }
+  select {
+    flex: 0 1 auto;
+    min-width: 3.4em;
+    text-overflow: ellipsis;
+  }
+  /* The metric gives up its spare room before a name is cut off. */
+  select[aria-label="Metric"] {
+    flex-shrink: 20;
+    min-width: 6em;
+  }
+  .dim,
+  button {
+    flex: none;
+  }
   button {
     margin-left: auto;
+  }
+  @container (max-width: 26rem) {
+    fieldset.limit.limit {
+      flex-wrap: wrap;
+    }
   }
   .dim {
     color: var(--dim);

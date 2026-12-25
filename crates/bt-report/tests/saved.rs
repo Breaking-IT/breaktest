@@ -209,7 +209,7 @@ fn server_metrics_and_limits_are_part_of_every_format() {
     assert_eq!(data["thresholds"][0]["passed"], false);
     let summary = bt_report::markdown(&report).unwrap();
     assert!(summary.contains("### Servers"));
-    assert!(summary.contains("| memory | 40.00 % | 40.00 % |"));
+    assert!(summary.contains("| memory | 40.00 % | 40.00 % | 40.00 % |"));
     assert!(!summary.contains("<b>"));
     assert!(summary.contains("0 of 1 passed"));
     bt_report::comparison_html(&report, &report).unwrap();

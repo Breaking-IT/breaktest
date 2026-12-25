@@ -443,8 +443,7 @@ mod tests {
             label: "CPU",
             device: None,
             unit: "%",
-            avg: 1.,
-            max: 2.,
+            statistics: Default::default(),
             interval: 5,
             points: (0..4000)
                 .map(|i| (f64::from(i) * 5., f64::from(i % 2)))

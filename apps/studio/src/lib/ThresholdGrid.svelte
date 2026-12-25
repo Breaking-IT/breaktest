@@ -2,8 +2,8 @@
   import Dropdown from "./Dropdown.svelte";
   import { getContext, onMount, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { currentLimits, limitRows, monitoredProject, putLimit, suggestedServerLimit, type LimitMachine, type LimitRow, type MonitoredProject, type ServerMetric, type Statistic } from "./server-limits";
-  import type { Limit } from "./monitoring-setup";
+  import { currentLimits, limitRows, monitoredProject, putLimit, suggestedServerLimit, upperStatistics, type LimitMachine, type LimitRow, type MonitoredProject, type ServerMetric } from "./server-limits";
+  import { statisticLabels, type Limit, type Statistic } from "./monitoring-setup";
   import type { RunHistory } from "./recent-runs.svelte";
   import { scriptSampleNames, comparisonOf, metricLabels, suggestedLimit, suggestionSamples, writeRule, type Metric, type RecentRun, type Rule, type SourceRule } from "./thresholds";
 
@@ -44,7 +44,10 @@
   });
   const series = $derived(reference?.id ? measured[reference.id] ?? [] : []);
   const machineRows = $derived((servers?.machines ?? []).map(machine => ({ machine, rows: limitRows([machine], series) })));
-  const statistics: Statistic[] = ["avg", "max"];
+  // Servers are open unless there are many. What the user toggles stays.
+  let folded = $state<Record<string, boolean>>({});
+  const isFolded = (id: string) => folded[id] ?? machineRows.length > 3;
+  const chosenOn = (id: string) => Object.values(limitDrafts).filter(d => d.row.machine === id).length;
   let limitDrafts = $state<Record<string, { row: LimitRow; statistic: Statistic; value: string }>>({});
   function editLimit(key: string, row: LimitRow, statistic: Statistic, value: string) {
     if (value === "") delete limitDrafts[key];
@@ -99,6 +102,16 @@
       && (a.aggregation ?? "combined") === (b.aggregation ?? "combined") && a.metric === b.metric
       && (a.condition ?? "<=") === b.condition;
   }
+  // Visiting a cell changes nothing. Its suggestion is taken with Tab or Enter.
+  type Cell = { label: string; hint: string; value: string; measured: string; limit?: number; set: (value: string) => void };
+  let visited = $state<Cell>();
+  let cleared = false;
+  function keydown(e: KeyboardEvent, cell: Cell) {
+    const enter = e.key === "Enter";
+    if (enter) e.preventDefault();
+    // Tab after clearing a cell leaves it out.
+    if ((enter || e.key === "Tab" && !e.shiftKey && !cleared) && !cell.value && cell.hint) cell.set(cell.hint);
+  }
   const validDrafts = $derived(Object.values(drafts).every(({rule,value}) => value.trim() && Number.isFinite(Number(value)) && Number(value) >= 0 && (rule.metric !== "errorPct" || Number(value) <= 100))
     && Object.values(limitDrafts).every(({value}) => value.trim() && Number.isFinite(Number(value)) && Number(value) >= 0));
   function apply() {
@@ -118,10 +131,24 @@
   }
 </script>
 
+{#snippet cell(cell: Cell)}
+  <input aria-label={cell.label} title={cell.measured ? "Measured " + cell.measured : undefined}
+    type="text" inputmode="decimal" placeholder={cell.hint || "—"} value={cell.value} class:chosen={!!cell.value}
+    onfocus={() => { visited = cell; cleared = false; }} onblur={() => visited = undefined}
+    oninput={e => {
+      const input = e.currentTarget, n = Number(input.value);
+      input.setCustomValidity(input.value && (!input.value.trim() || !Number.isFinite(n) || n < 0 || n > (cell.limit ?? Infinity))
+        ? (cell.limit ? `Enter a percentage from 0 to ${cell.limit}.` : "Enter a nonnegative number.") : "");
+      cleared = !input.value;
+      cell.set(input.value);
+    }}
+    onkeydown={e => keydown(e, cell)} />
+{/snippet}
+
 <dialog bind:this={dialog} onclose={close} aria-labelledby="threshold-grid-title">
   <form onsubmit={e => { e.preventDefault(); if (count) apply(); }}>
     <header>
-      <div><h2 id="threshold-grid-title">{samples ? "Threshold grid" : "Suggest server limits"}</h2><p>Click a grey suggestion to use it, or type your own limit. Clear a cell to leave it out.</p></div>
+      <div><h2 id="threshold-grid-title">{samples ? "Threshold grid" : "Suggest server limits"}</h2><p>Press Tab or Enter in a cell to accept its grey suggestion, or type your own limit. Clear a cell to leave it out.</p></div>
       <button type="button" aria-label="Close threshold grid" onclick={close}>×</button>
     </header>
     <div class="controls">
@@ -148,38 +175,31 @@
         {#if loading || pendingRun}Reading server metrics…
         {:else if !runs.length}No saved run to suggest limits from. You can type your own.
         {:else if !series.length}{picked ? "This run has no server metrics. Choose another run or type your own limits." : "None of these runs has server metrics. Run the test with monitoring, or type your own limits."}
-        {:else if !machineRows.some(({rows}) => rows.some(row => row.avg !== undefined))}This run monitored other machines. Choose another run or type your own limits.
-        {:else}Averages and maximums cover the whole run, including ramp-up.{/if}
+        {:else if !machineRows.some(({rows}) => rows.some(row => row.values.avg !== undefined))}This run monitored other machines. Choose another run or type your own limits.
+        {:else}Measurements cover the whole run, including ramp-up.{/if}
       </p>
     {/if}
     <div class="scroll" id="threshold-panel" role={samples && servers ? "tabpanel" : undefined} aria-labelledby={samples && servers ? "threshold-tab-" + tab : undefined}>
       {#if tab === "servers"}
-      <table class="servers">
-        <colgroup><col class="target" />{#each statistics as _}<col class="observed" /><col class="limit" />{/each}</colgroup>
-        <thead><tr><th scope="col">Server metric</th>{#each ["Average", "Maximum"] as label}<th scope="col"><small>measured</small>{label}</th><th scope="col"><small>at most</small>Limit</th>{/each}</tr></thead>
+      <table class="servers" style:--metrics={upperStatistics.length}>
+        <colgroup><col class="target" />{#each upperStatistics as _}<col class="metric" />{/each}</colgroup>
+        <thead><tr><th scope="col">Server metric</th>{#each upperStatistics as statistic}<th scope="col" title={statisticLabels[statistic]}><small>at most</small>{statistic[0].toUpperCase() + statistic.slice(1)}</th>{/each}</tr></thead>
         {#each machineRows as { machine, rows } (machine.id)}
+          {@const chosen = chosenOn(machine.id)}
           <tbody>
-            <tr class="machine"><th scope="rowgroup" colspan="5">{machine.id}</th></tr>
-            {#each rows as row (JSON.stringify([row.metric, row.device]))}
+            <tr class="machine"><th scope="rowgroup" colspan={upperStatistics.length + 1}>
+              <button type="button" aria-expanded={!isFolded(machine.id)} onclick={() => folded[machine.id] = !isFolded(machine.id)}>{isFolded(machine.id) ? "▸" : "▾"} {machine.id}</button>{#if chosen}<span class="badge" aria-label={chosen + " selected"}>{chosen}</span>{/if}
+            </th></tr>
+            {#each isFolded(machine.id) ? [] : rows as row (JSON.stringify([row.metric, row.device]))}
               {@const current = currentLimits(servers?.limits ?? [], row)}
               <tr><th scope="row" class="child">{row.label}{#if row.unit}<span class="unit">{row.unit}</span>{/if}{#if current}<small>Now {current}</small>{/if}</th>
-                {#each statistics as statistic}
+                {#each upperStatistics as statistic}
                   {@const key = JSON.stringify([row.machine, row.metric, row.device, statistic])}
-                  {@const value = row[statistic]}
-                  {@const hint = value !== undefined && validMargin ? String(suggestedServerLimit(row.metric, value, margin!) ?? "") : ""}
-                  <td class="number">{value === undefined ? "—" : number(value)}</td>
-                  <td><input aria-label={[row.machine, row.label, statistic === "avg" ? "average" : "maximum", "limit"].join(" ")}
-                    title={hint ? "Click or press Enter to use suggestion" : value !== undefined && row.unit === "%" && value >= 90 ? "Already close to 100%. Enter a limit" : "Enter a limit"}
-                    type="text" inputmode="decimal" placeholder={hint || "—"} value={limitDrafts[key]?.value ?? ""}
-                    class:chosen={!!limitDrafts[key]}
-                    oninput={e => {
-                      const input = e.currentTarget, n = Number(input.value);
-                      input.setCustomValidity(input.value && (!input.value.trim() || !Number.isFinite(n) || n < 0) ? "Enter a nonnegative number." : "");
-                      editLimit(key, row, statistic, input.value);
-                    }}
-                    onclick={e => { if (!limitDrafts[key] && hint) { e.currentTarget.value = hint; editLimit(key, row, statistic, hint); e.currentTarget.select(); } }}
-                    onkeydown={e => { if (e.key === "Enter") { e.preventDefault(); if (!limitDrafts[key] && hint) editLimit(key, row, statistic, hint); } }}
-                  /></td>
+                  {@const value = row.values[statistic]}
+                  <td>{@render cell({label: [row.machine, row.label, statisticLabels[statistic]].join(" "),
+                    hint: value !== undefined && validMargin ? String(suggestedServerLimit(row.metric, value, margin!) ?? "") : "",
+                    value: limitDrafts[key]?.value ?? "", measured: value === undefined ? "" : [number(value), row.unit].filter(Boolean).join(" "),
+                    set: value => editLimit(key, row, statistic, value)})}</td>
                 {/each}
               </tr>
             {/each}
@@ -202,20 +222,9 @@
                   {@const rule = {scope: row.scope, name: row.name, transaction: row.transaction, aggregation: row.individual ? "individual" as const : undefined, metric, condition: metric === "peakRpm" ? ">=" as const : "<=" as const, limit: 0}}
                   {@const observed = observations.get(identity(row))?.[metric]}
                   {@const hint = observed !== undefined && validMargin ? String(suggestedLimit(metric, observed, margin!)) : ""}
-                  <td><input aria-label={[row.transaction, row.scope, row.label].filter(Boolean).join(" ") + " " + metricLabels[metric]}
-                    title={observed === undefined ? "Enter a limit" : "Observed " + Number(observed.toFixed(metric === "errorPct" ? 2 : 0)) + " · Click or press Enter to use suggestion"}
-                    type="text" inputmode="decimal" placeholder={hint || "—"} value={drafts[key]?.value ?? ""}
-                    class:chosen={!!drafts[key]}
-                    oninput={e => {
-                      const input = e.currentTarget;
-                      const n = Number(input.value);
-                      input.setCustomValidity(input.value && (!input.value.trim() || !Number.isFinite(n) || n < 0 || (metric === "errorPct" && n > 100))
-                        ? (metric === "errorPct" ? "Enter a percentage from 0 to 100." : "Enter a nonnegative number.") : "");
-                      edit(key, rule, input.value);
-                    }}
-                    onclick={e => { if (!drafts[key] && hint) { e.currentTarget.value = hint; edit(key, rule, hint); e.currentTarget.select(); } }}
-                    onkeydown={e => { if (e.key === "Enter") { e.preventDefault(); if (!drafts[key] && hint) edit(key, rule, hint); } }}
-                  /></td>
+                  <td>{@render cell({label: [row.transaction, row.scope, row.label].filter(Boolean).join(" ") + " " + metricLabels[metric], hint, value: drafts[key]?.value ?? "",
+                    measured: observed === undefined ? "" : Number(observed.toFixed(metric === "errorPct" ? 2 : 0)) + (unit(metric) === "#" ? "" : " " + unit(metric)),
+                    limit: metric === "errorPct" ? 100 : undefined, set: value => edit(key, rule, value)})}</td>
                 {/each}
               </tr>
             {/each}
@@ -223,7 +232,8 @@
       </table>
       {/if}
     </div>
-    <footer><span aria-live="polite">{count} selected</span><button type="button" onclick={close}>Cancel</button><button class="apply" disabled={!count || !validDrafts}>{samples ? "Apply thresholds" : "Apply limits"}</button></footer>
+    <footer><span aria-live="polite">{count} selected</span>
+      {#if visited}<span class="visited">{visited.label}{#if visited.measured}{" · measured " + visited.measured}{/if}{#if visited.hint}{" · suggested " + visited.hint}{:else if visited.measured}{" · no suggestion"}{/if}</span>{/if}<button type="button" onclick={close}>Cancel</button><button class="apply" disabled={!count || !validDrafts}>{samples ? "Apply thresholds" : "Apply limits"}</button></footer>
   </form>
 </dialog>
 
@@ -256,9 +266,8 @@
   .tabs button[aria-selected=true] {border-color:var(--accent);color:var(--text)}
   .badge {margin-left:.4rem;padding:0 .4rem;border-radius:1rem;background:var(--accent);color:var(--panel);font-size:.75rem}
   .note {margin:0;padding:.5rem 1rem} .note[role=alert] {color:var(--bad)}
-  table.servers {min-width:44rem}
-  col.observed,col.limit {width:8rem}
-  .servers .child {padding-left:1rem} .servers td.number {text-align:right;color:var(--dim);padding-right:.6rem}
+  .servers .child {padding-left:1rem}
   .servers .machine th {padding:.7rem .25rem .3rem .5rem;font-weight:600} .unit {margin-left:.35rem;color:var(--dim);font-weight:normal}
-  footer {justify-content:flex-end} footer span {margin-right:auto;color:var(--dim)}
+  footer {justify-content:flex-end} footer span {color:var(--dim);white-space:nowrap} footer > button:first-of-type {margin-left:auto}
+  .visited {overflow:hidden;text-overflow:ellipsis;min-width:0}
 </style>

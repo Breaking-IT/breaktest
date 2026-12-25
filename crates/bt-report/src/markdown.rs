@@ -71,7 +71,9 @@ fn servers(out: &mut String, report: &Report) {
     if report.servers.is_empty() {
         return;
     }
-    out.push_str("\n### Servers\n\n| Machine | Metric | Avg | Max |\n|---|---|---:|---:|\n");
+    out.push_str(
+        "\n### Servers\n\n| Machine | Metric | Avg | P95 | Max |\n|---|---|---:|---:|---:|\n",
+    );
     for s in report.servers.iter().take(ROWS) {
         let device = s
             .device
@@ -79,11 +81,12 @@ fn servers(out: &mut String, report: &Report) {
             .map_or_else(String::new, |d| format!(" › {}", label(d)));
         writeln!(
             out,
-            "| {} | {}{device} | {:.2} {unit} | {:.2} {unit} |",
+            "| {} | {}{device} | {:.2} {unit} | {:.2} {unit} | {:.2} {unit} |",
             label(&s.machine),
             s.label,
-            s.avg,
-            s.max,
+            s.statistics.avg,
+            s.statistics.p95,
+            s.statistics.max,
             unit = s.unit
         )
         .unwrap();

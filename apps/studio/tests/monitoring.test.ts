@@ -367,13 +367,15 @@ test("server limits are suggested per metric and device, and replace the one a t
     { machine: "other", metric: "cpu", unit: "%", avg: 1, max: 1 },
   ]);
   const of = (metric: string) => rows.filter((r) => r.metric === metric);
-  assert.deepEqual(of("cpu").map((r) => [r.device, r.avg, r.max]), [[undefined, 47.85, 99.13]]);
-  assert.deepEqual(of("diskSpace").map((r) => [r.device, r.avg]), [[undefined, 88], ["/", 50], ["/data", 88]]);
-  assert.equal(of("memory")[0].avg, undefined, "can be typed without a measurement");
+  assert.deepEqual(of("cpu").map((r) => [r.device, r.values.avg, r.values.max]), [[undefined, 47.85, 99.13]]);
+  assert.deepEqual(of("diskSpace").map((r) => [r.device, r.values.avg]), [[undefined, 88], ["/", 50], ["/data", 88]]);
+  assert.equal(of("memory")[0].values.avg, undefined, "can be typed without a measurement");
   assert.equal(of("processCpu").length, 0);
 
   assert.equal(suggestedServerLimit("cpu", 47.85, 25), 60);
   assert.equal(suggestedServerLimit("diskSpace", 88.5, 25), 92);
+  const rising = [40, 49, 51, 70, 79, 81, 95].map((v) => suggestedServerLimit("cpu", v, 25)!);
+  assert.deepEqual(rising, rising.toSorted((a, b) => a - b), "a higher percentile gets a higher limit");
   assert.equal(suggestedServerLimit("cpu", 99.13, 25), undefined, "100% never fails");
   assert.equal(suggestedServerLimit("processCpu", 1084.4, 25), 1356);
   assert.equal(suggestedServerLimit("load", 10, 10), 11);

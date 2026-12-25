@@ -10,12 +10,23 @@ export type Target = {
   exclude: string[];
   devices: Record<string, string[]>;
 };
+export const statisticLabels = {
+  min: "Minimum",
+  avg: "Average",
+  p50: "p50",
+  p75: "p75",
+  p90: "p90",
+  p95: "p95",
+  p99: "p99",
+  max: "Maximum",
+} as const;
+export type Statistic = keyof typeof statisticLabels;
 /** A pass/fail limit on a server metric. Without a device it applies to each of them. */
 export type Limit = {
   machine: string;
   metric: string;
   device?: string;
-  statistic?: "avg" | "max";
+  statistic?: Statistic;
   lt?: number;
   lte?: number;
   gt?: number;

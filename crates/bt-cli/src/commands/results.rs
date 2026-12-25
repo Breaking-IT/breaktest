@@ -406,15 +406,23 @@ fn print_servers(servers: &[bt_results::monitoring::ServerSeries]) {
         return;
     }
     println!("\nServers:");
-    let mut table = Table::new(["Machine", "Metric", "Device", "Unit", "Avg", "Max"]);
+    let mut table = Table::new([
+        "Machine", "Metric", "Device", "Unit", "Avg", "P50", "P90", "P95", "P99", "Max",
+    ]);
     for s in servers {
+        let text = |n: f64| format!("{n:.2}");
+        let of = &s.statistics;
         table.row([
             s.machine.clone(),
             s.metric.to_owned(),
             s.device.clone().unwrap_or_default(),
             s.unit.to_owned(),
-            format!("{:.2}", s.avg),
-            format!("{:.2}", s.max),
+            text(of.avg),
+            text(of.p50),
+            text(of.p90),
+            text(of.p95),
+            text(of.p99),
+            text(of.max),
         ]);
     }
     print!("{table}");
