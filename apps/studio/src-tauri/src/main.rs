@@ -1453,6 +1453,7 @@ fn main() {
         .manage(check::Checker::default())
         .manage(browser_support::Support::default())
         .manage(updater::Updater::default())
+        .manage(report::Saved::default())
         .setup(|app| {
             let _ = STUDIO.set(app.handle().clone());
             app.state::<bridge::Bridge>()
@@ -1550,6 +1551,7 @@ fn main() {
             result_library,
             transfer_result,
             report::export_report,
+            report::open_report,
             edit_result,
             result_annotations,
             scatter,

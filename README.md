@@ -234,8 +234,8 @@ you can act in that window, until **Resume**. Studio passes the `node` of your l
 
 Studio shows the engine's path and PID during a run. **Stop** cancels active validation requests and skips the remaining
 steps, flushing completed results; load runs finish active iterations and flush the database writer.
-The toolbar's **On error** selector overrides the flows' `onError` for one execution (CLI:
-`--on-error continue|stop|stopUser|stopTest`). Studio parses TypeScript without executing it;
+A load run follows each flow's `onError`; `bt run --on-error continue|stop|stopUser|stopTest`
+overrides it for one run. A validation has its own choice in the validation panel. Studio parses TypeScript without executing it;
 evaluating the configuration and execution use the same `bt` as the command line and CI. Source it cannot show as a form stays
 in the editor, untouched.
 

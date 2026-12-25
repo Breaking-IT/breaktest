@@ -661,6 +661,20 @@ export class LiveScatter {
   private history: RawPoint[] = [];
   private live: RawPoint[] = [];
   private shown: RawPoint[] = [];
+  private queued: RawPoint[] = [];
+
+  /** Holds points until the next `flush`. However long that takes, as while the window is
+   * hidden, only points beyond what the scatter keeps are let go. */
+  queue(points: RawPoint[]) {
+    for (const point of points) this.queued.push(point);
+    if (this.queued.length > scatterLimit * 2) this.queued = this.queued.slice(-scatterLimit);
+  }
+
+  flush() {
+    const points = this.queued;
+    this.queued = [];
+    return this.append(points);
+  }
 
   snapshot(points: RawPoint[]) {
     this.history = points;

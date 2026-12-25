@@ -84,3 +84,21 @@ test('the sample under the pointer is the nearest of the period shown, as a sear
   assert.equal(nearestSample(rawSamples([]), from, to, bottom, top, scaleX, scaleY, 10, 10), -1);
   assert.equal(nearestSample(rawSamples([[500, 10, true]]), from, to, bottom, top, scaleX, scaleY, 0, 0), -1);
 });
+
+test('a dot between two pixels is spread over both, so it moves smoothly as the time axis grows', () => {
+  const draw = (end: number) => {
+    const image = { width: 11, height: 3, data: new Uint8ClampedArray(11 * 3 * 4) } as ImageData;
+    drawSamples(image, rawSamples([[50, 1, true]]), 0, end, 0, 2, 0.5, [pixel('#41ae86'), pixel('#e35f61')]);
+    return Array.from({ length: 11 }, (_, x) => image.data[(11 + x) * 4 + 3]);
+  };
+  const centre = (alpha: number[]) => alpha.reduce((sum, a, x) => sum + a * x, 0) / alpha.reduce((sum, a) => sum + a, 0);
+  // At 100 ms wide the sample is at 5; at 111 ms at 4.5: half on 4, half on 5.
+  assert.deepEqual(draw(100).slice(4, 7), [0, 255, 0]);
+  assert.deepEqual(draw(111).slice(3, 7), [0, 128, 128, 0]);
+  let previous = Infinity;
+  for (let end = 100; end < 140; end++) {
+    const at = centre(draw(end));
+    assert.ok(at <= previous && Math.abs(at - 500 / end) <= 0.13, `${end}: ${at}`);
+    previous = at;
+  }
+});

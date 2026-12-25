@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatTime } from "./date-time";
   // One conversation of the chat (a tab): its own agent process and CLI session, transcript,
   // model choice, queue, turn timer and permission requests. Every tab of the panel stays
   // mounted, so a tab that is not shown keeps working, queueing and asking.
@@ -362,7 +363,7 @@
       {@const time=turnTime(turn,now)}
       <article class="user" aria-label="Your message"><span class="who">You</span><div class="bubble">{turn.prompt}{#if turn.screenshot}<small class="hint attached">Screenshot attached</small>{/if}</div></article>
       <article class="assistant" aria-label="{label(agent)} reply">
-        <div class="agent-head"><span class="who"><b>{label(agent)}</b>{#if turn.model} · {turn.model}{/if}{#if turn.effort} · {turn.effort} reasoning{/if}</span>{#if time}<span class="time" class:live={turn.status==='running'} role={turn.status==='running'?'timer':undefined} title={turn.startedAt?`Started ${new Date(turn.startedAt).toLocaleTimeString()}`:undefined}>{time}</span>{/if}</div>
+        <div class="agent-head"><span class="who"><b>{label(agent)}</b>{#if turn.model} · {turn.model}{/if}{#if turn.effort} · {turn.effort} reasoning{/if}</span>{#if time}<span class="time" class:live={turn.status==='running'} role={turn.status==='running'?'timer':undefined} title={turn.startedAt?`Started ${formatTime(new Date(turn.startedAt).getTime())}`:undefined}>{time}</span>{/if}</div>
         {#snippet progress()}
           {#if layout.steps.length}<ol class="steps" aria-label="Progress">
           {#each layout.steps as step, index (step.step + step.kind)}

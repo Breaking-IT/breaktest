@@ -18,9 +18,47 @@ const NOTICES: &str = concat!(
     include_str!("../assets/vendor/Inter-OFL.txt")
 );
 
+/// How a report writes dates and times. Without one it uses this machine's time zone, a written
+/// out date and a 24-hour clock.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct Clock {
+    /// Seconds ahead of UTC at the start of each run of the report, the baseline first.
+    offsets: Vec<i32>,
+    /// The order of the date, such as `yyyy-MM-dd`.
+    date: Option<String>,
+    hour12: bool,
+}
+
+impl Clock {
+    fn local(reports: &[&crate::Report]) -> Self {
+        Self {
+            offsets: reports.iter().map(|r| local_offset(r)).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Attributes of the page's body, which the viewer reads. The date is copied only when it
+    /// has nothing but the letters and separators of a date, so it cannot leave its attribute.
+    fn attributes(&self) -> String {
+        let mut text = format!(
+            r#"data-offset="{}""#,
+            self.offsets.first().copied().unwrap_or_default()
+        );
+        if let Some(date) = &self.date
+            && date.chars().all(|c| "yMd-/.".contains(c))
+        {
+            text += &format!(r#" data-date="{date}""#);
+        }
+        if self.hour12 {
+            text += r#" data-hour12="true""#;
+        }
+        text
+    }
+}
+
 /// Build a self-contained HTML report from the same aggregate data as the JSON export.
-pub fn html(report: &crate::Report) -> Result<String, String> {
-    render(report, local_offset(report))
+pub fn html(report: &crate::Report, clock: Option<Clock>) -> Result<String, String> {
+    render(report, &clock.unwrap_or_else(|| Clock::local(&[report])))
 }
 
 fn local_offset(report: &crate::Report) -> i32 {
@@ -33,9 +71,15 @@ fn local_offset(report: &crate::Report) -> i32 {
 }
 
 /// The first run is the baseline. Both full reports share one offline viewer.
-pub fn comparison_html(a: &crate::Report, b: &crate::Report) -> Result<String, String> {
-    let offsets = [local_offset(a), local_offset(b)];
-    render(&([a, b], offsets), offsets[0])
+pub fn comparison_html(
+    a: &crate::Report,
+    b: &crate::Report,
+    clock: Option<Clock>,
+) -> Result<String, String> {
+    let clock = clock
+        .filter(|clock| clock.offsets.len() == 2)
+        .unwrap_or_else(|| Clock::local(&[a, b]));
+    render(&([a, b], &clock.offsets), &clock)
 }
 
 // Reuse the compressed library across exports in the same Studio session.
@@ -51,7 +95,7 @@ fn pack(encoder: GzEncoder<Vec<u8>>) -> Result<String, String> {
     Ok(STANDARD.encode(encoder.finish().map_err(|e| e.to_string())?))
 }
 
-fn render(payload: &impl serde::Serialize, offset: i32) -> Result<String, String> {
+fn render(payload: &impl serde::Serialize, clock: &Clock) -> Result<String, String> {
     // Stream directly into gzip. Base64 cannot terminate the inert script element.
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     serde_json::to_writer(&mut encoder, payload).map_err(|e| e.to_string())?;
@@ -64,6 +108,7 @@ fn render(payload: &impl serde::Serialize, offset: i32) -> Result<String, String
     );
     let font = STANDARD.encode(include_bytes!("../assets/vendor/inter-latin.woff2"));
     let css = include_str!("../assets/report.css");
+    let clock = clock.attributes();
     Ok(format!(
         r#"<!doctype html>
 <html lang="en" data-theme="dark"><head>
@@ -73,7 +118,7 @@ fn render(payload: &impl serde::Serialize, offset: i32) -> Result<String, String
 <title>BreakTest performance report</title>
 <style>@font-face{{font-family:Inter;src:url(data:font/woff2;base64,{font}) format('woff2');font-weight:100 900;font-display:swap}}
 {css}</style></head>
-<body data-offset="{offset}">{body}
+<body {clock}>{body}
 <script id="report-data" type="application/octet-stream">{data}</script>
 <script id="report-viewer" type="application/octet-stream">{viewer}</script>
 <script>{loader}</script>
@@ -87,9 +132,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_clock_of_a_report_is_written_as_inert_attributes() {
+        let clock = |date: &str| Clock {
+            offsets: vec![3600, 7200],
+            date: Some(date.into()),
+            hour12: true,
+        };
+        assert_eq!(
+            clock("dd/MM/yyyy").attributes(),
+            r#"data-offset="3600" data-date="dd/MM/yyyy" data-hour12="true""#
+        );
+        assert_eq!(
+            clock("\"><script>").attributes(),
+            r#"data-offset="3600" data-hour12="true""#
+        );
+        assert_eq!(Clock::default().attributes(), r#"data-offset="0""#);
+    }
+
+    #[test]
     fn inline_data_is_inert_and_round_trips() {
         let input = serde_json::json!({"name":"</ScRiPt><script>window.pwned=1</script><!--<&>😀"});
-        let page = render(&input, 3600).unwrap();
+        let page = render(&input, &Clock::default()).unwrap();
         assert_eq!(page.to_ascii_lowercase().matches("</script").count(), 3);
         assert!(!NOTICES.contains("-->"));
         assert!(page.len() < VIEWER.len() * 3 / 4);

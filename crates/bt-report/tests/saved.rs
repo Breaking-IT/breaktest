@@ -93,15 +93,19 @@ fn aggregate_report_survives_clearing_raw_samples_and_errors() {
             .contains("private response")
     );
     let before = bt_report::load(root, &id).unwrap();
-    for format in [bt_report::json, bt_report::html, bt_report::markdown] {
-        let output = format(&before).unwrap();
+    for output in [
+        bt_report::json(&before),
+        bt_report::html(&before, None),
+        bt_report::markdown(&before),
+    ] {
+        let output = output.unwrap();
         assert!(!output.contains("private response"));
     }
     let summary = bt_report::markdown(&before).unwrap();
     assert!(summary.contains("| Description | private description |"));
     assert!(summary.contains("| HTTP 503 | 1 |"));
     assert!(
-        !bt_report::html(&before)
+        !bt_report::html(&before, None)
             .unwrap()
             .contains("private description")
     );
@@ -212,5 +216,5 @@ fn server_metrics_and_limits_are_part_of_every_format() {
     assert!(summary.contains("| memory | 40.00 % | 40.00 % | 40.00 % |"));
     assert!(!summary.contains("<b>"));
     assert!(summary.contains("0 of 1 passed"));
-    bt_report::comparison_html(&report, &report).unwrap();
+    bt_report::comparison_html(&report, &report, None).unwrap();
 }

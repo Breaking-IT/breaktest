@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatDate } from "./date-time";
   // The chat panel: a strip of tabs, each a conversation of its own (ChatTab.svelte) with its own
   // agent process. Every open tab stays mounted, so tabs work at the same time; the strip shows
   // which one works, waits for a permission answer or finished while it was not shown. The panel
@@ -197,7 +198,7 @@
     </div>
     <button class="ghost add" onclick={newTab} disabled={loading} aria-label="New chat" title="New chat with this agent and model (⌘T)">+</button>
     {#if !preview && closed.length}<Dropdown class="history" aria-label="Reopen a closed chat" title="Reopen a closed chat" value="" placeholder="Closed" onchange={id=>void reopen(id)}
-      options={closed.map(c=>({value:c.id, label:c.title || 'Chat without a message', hint:`${label(c.agent)} · ${new Date(c.updated).toLocaleDateString()}`}))}/>{/if}
+      options={closed.map(c=>({value:c.id, label:c.title || 'Chat without a message', hint:`${label(c.agent)} · ${formatDate(new Date(c.updated).getTime())}`}))}/>{/if}
     <button class="ghost settings-button" aria-label="Chat settings" aria-haspopup="dialog" title="Chat settings" disabled={!active} onclick={()=>active && tabs[active]?.openSettings()}><span aria-hidden="true">⚙</span></button>
     {#if onAttach}
       <button class="ghost" onclick={onAttach} title="Return chat to Studio" aria-label="Attach chat">Attach</button>

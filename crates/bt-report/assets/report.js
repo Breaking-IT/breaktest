@@ -118,7 +118,24 @@ const zoneLabel = (offset) =>
   ":" +
   pad(Math.floor(Math.abs(offset) / 60) % 60);
 const zone = zoneLabel(offset);
-const started = start && new Date(+start + offset * 1000).toUTCString().replace("GMT", zone);
+// Studio can export with its own date order and a 12-hour clock.
+const { date: dateFormat, hour12 } = document.body.dataset;
+// `at` has the zone's offset added, so its UTC fields are the local ones.
+function clockTime(at, precise) {
+  const text = at.toISOString().slice(11, precise ? 23 : 19);
+  if (!hour12) return text;
+  const hour = at.getUTCHours();
+  return (hour % 12 || 12) + text.slice(2) + (hour < 12 ? " AM" : " PM");
+}
+function startedText(ms, offset) {
+  const at = new Date(ms + offset * 1000);
+  const [year, month, day] = at.toISOString().slice(0, 10).split("-");
+  const date = dateFormat
+    ? dateFormat.replace("yyyy", year).replace("MM", month).replace("dd", day)
+    : at.toUTCString().slice(0, 16);
+  return date + " " + clockTime(at) + " " + zoneLabel(offset);
+}
+const started = start && startedText(+start, offset);
 $("#time").options[1].textContent = "Clock time (" + zone + ")";
 const failed = thresholds.filter((t) => !t.passed).length;
 const samples = totals.requests;
@@ -403,11 +420,17 @@ function stamp(t, precise = true) {
   const s = Number(t);
   if ($("#time").selectedIndex === 1 && start) {
     const date = new Date(+start + offset * 1000 + Math.round(s * 1000));
-    if (!isNaN(date)) return date.toISOString().slice(11, precise ? 23 : 19);
+    if (!isNaN(date)) return clockTime(date, precise);
   }
   if (precise) return duration(s);
   const sec = Math.round(s);
   return sec < 60 ? sec + "s" : Math.floor(sec / 60) + "m" + (sec % 60 ? " " + (sec % 60) + "s" : "");
+}
+// The end of an interval of whole seconds, to the second: every interval ends the same
+// fraction after the run's start, which says nothing.
+function moment(t) {
+  if (intervalSeconds < 1) return stamp(t);
+  return $("#time").selectedIndex === 1 && start ? stamp(t, false) : duration(Math.round(t));
 }
 // Studio's nice steps and minimum gap, snapped to the nearest saved bucket.
 function timeLabels(width) {
@@ -424,7 +447,7 @@ function timeLabels(width) {
       (n) =>
         n >= span / 6 &&
         n >= Math.min(span, intervalSeconds) &&
-        n * width >= span * ((n < 1 ? 12 : 8) * 7 + 12),
+        n * width >= span * (((n < 1 ? 12 : 8) + (clock && hour12 ? 3 : 0)) * 7 + 12),
     ) || Math.max(86400, Math.ceil(span / 3));
   const labels = new Map();
   let i = lo;
@@ -560,7 +583,7 @@ function draw(p) {
           const limit = c.getHeight() < 280 ? 3 : 4;
           return (
             "<b>" +
-            stamp(+items[0].axisValue) +
+            moment(+items[0].axisValue) +
             "</b>" +
             live
               .slice(0, limit)

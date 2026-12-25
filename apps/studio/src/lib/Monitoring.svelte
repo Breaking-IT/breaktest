@@ -204,16 +204,12 @@
 {/snippet}
 {#snippet paging()}
   {#if pages > 1}<nav aria-label="Chart pages">
-      <button disabled={!activePage} onclick={() => (page = activePage - 1)}>Previous</button>
-      Charts {activePage * pageSize + 1}–{activePage * pageSize + visible.length} of {groups.length}
-      <button disabled={activePage + 1 >= pages} onclick={() => (page = activePage + 1)}>Next</button>
+      <button aria-label="Previous charts" title="Previous charts" disabled={!activePage} onclick={() => (page = activePage - 1)}>‹</button>
+      <span>Charts {activePage * pageSize + 1}–{activePage * pageSize + visible.length} of {groups.length}</span>
+      <button aria-label="Next charts" title="Next charts" disabled={activePage + 1 >= pages} onclick={() => (page = activePage + 1)}>›</button>
     </nav>{/if}
 {/snippet}
 <div class="monitor">
-  <header>
-    <h2>System monitoring</h2>
-    <span class="dim">{live ? "Live · " : ""}{current ? 1 : choices.length} series</span>
-  </header>
   {#if error}<p role="alert">{error}</p>
   {:else if !sources.length}<p>Loading monitoring data…</p>
   {:else}
@@ -294,8 +290,9 @@
             onchange={(unit) => (units[current!.key] = unit)}
           />
         {/if}
+        <span class="dim count">{current ? 1 : choices.length} series</span>
+        {@render paging()}
       </div>
-      {@render paging()}
       {#if !choices.length}<p>No matching metrics.</p>{/if}
       <div
         class="charts"
@@ -320,26 +317,33 @@
 <style>
   .monitor {
     min-width: 0;
-    padding: 10px 0;
   }
-  header,
   .filters,
   nav {
     display: flex;
     align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 12px;
-  }
-  h2 {
-    font-size: 17px;
-    margin: 0;
-  }
-  nav {
-    justify-content: flex-end;
+    gap: 6px 8px;
   }
   .filters {
-    align-items: stretch;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+    font-size: 12px;
+  }
+  .count,
+  nav {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  nav {
+    margin-inline-start: auto;
+    font-size: 12px;
+  }
+  nav button {
+    padding: 3px 9px;
+  }
+  .monitor > nav {
+    justify-content: flex-end;
+    margin-top: 8px;
   }
   .filters input {
     background: var(--bg);
@@ -353,7 +357,7 @@
   }
   .filters input,
   .filters > :global(.metric) {
-    flex: 1 1 170px;
+    flex: 1 1 150px;
   }
   .charts {
     display: grid;

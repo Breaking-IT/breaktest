@@ -330,7 +330,7 @@ main,
   gap: 14px;
 }
 #overview {
-  padding: 20px 21px;
+  padding: 13px 18px;
 }
 h1,
 h2,
@@ -366,9 +366,9 @@ h2 {
   background: color-mix(in srgb, var(--red) 18%, transparent);
 }
 .meta {
-  gap: 9px 20px;
+  gap: 4px 18px;
   flex-wrap: wrap;
-  margin-top: 11px;
+  margin-left: auto;
   color: var(--text-muted);
   font-size: 12.5px;
 }
@@ -386,18 +386,21 @@ h2 {
 }
 .metrics {
   border-top: 1px solid var(--border);
-  padding-top: 18px;
-  margin-top: 18px;
+  padding-top: 11px;
+  margin-top: 11px;
   display: grid;
   grid-template-columns: repeat(6, 1fr);
 }
 .metric {
-  padding-left: clamp(12px, 1.6vw, 32px);
+  padding: 0 clamp(10px, 1.2vw, 22px);
   border-left: 1px solid var(--border);
 }
 .metric:first-child {
   padding-left: 0;
   border: 0;
+}
+.metric:last-child {
+  padding-right: 0;
 }
 .metric label {
   font-size: 12px;
@@ -409,7 +412,8 @@ h2 {
   display: block;
   font-size: clamp(21px, 1.75vw, 29px);
   letter-spacing: -0.6px;
-  margin-top: 5px;
+  margin-top: 2px;
+  text-align: right;
   line-height: 1.2;
   font-weight: 620;
 }
@@ -630,8 +634,11 @@ footer {
     grid-template-columns: repeat(3, 1fr);
     gap: 16px 0;
   }
+  .metric:nth-child(3) {
+    padding-right: 0;
+  }
   .metric:nth-child(4) {
-    padding: 0;
+    padding-left: 0;
     border: 0;
   }
   .layout {
@@ -695,8 +702,11 @@ footer {
     grid-template-columns: repeat(2, 1fr);
   }
   .metric:nth-child(odd) {
-    padding: 0;
+    padding: 0 12px 0 0;
     border: 0;
+  }
+  .metric:nth-child(even) {
+    padding-right: 0;
   }
   .metric:nth-child(4) {
     padding-left: 12px;

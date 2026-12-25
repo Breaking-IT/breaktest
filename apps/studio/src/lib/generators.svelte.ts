@@ -1,7 +1,8 @@
 import { timestampLog } from "./run-log";
 import { awsLocation, timeLimitWarning } from "./cloud-startup.ts";
 import { CloudSession } from "./cloud.svelte";
-import { LiveScatter, mergeScatterSamples, scatterLimit } from "./live-chart.ts";
+import { LiveScatter, mergeScatterSamples } from "./live-chart.ts";
+import { nextFrame } from "./next-frame.ts";
 import { rawSamples, type RawSamples } from "./raw-samples.ts";
 import type { RawRows, RawPoint, ScatterSeries, Tick, RunError } from "./backend";
 import { GeneratorTimeline } from "./generator-timeline";
@@ -184,34 +185,26 @@ export class GeneratorSession {
   private scatterKey: string | null = null;
   private scatterTail: RawPoint[] = [];
   private liveScatter = new LiveScatter();
-  private pendingPoints: RawPoint[] = [];
-  private scatterFrame = 0;
+  private scatterFrame: (() => void) | null = null;
   private collectScatter(rows: RawRows) {
     const key = this.scatterKey;
     if (!key) return;
     for (const row of rows) {
       if (row.points?.length && JSON.stringify([row.kind, row.name, row.parent ?? null]) === key) {
-        // Bound the background-tab buffer by samples, not generator count.
-        for (const point of row.points) this.pendingPoints.push(point);
-        if (this.pendingPoints.length > scatterLimit * 2)
-          this.pendingPoints = this.pendingPoints.slice(-scatterLimit);
+        this.liveScatter.queue(row.points);
+        this.scatterFrame ??= nextFrame(() => {
+          this.scatterFrame = null;
+          this.rawPoints = new Map([[key, rawSamples(this.liveScatter.flush())]]);
+        });
       }
     }
-    if (!this.pendingPoints.length || this.scatterFrame) return;
-    this.scatterFrame = requestAnimationFrame(() => {
-      this.scatterFrame = 0;
-      const points = this.pendingPoints;
-      this.pendingPoints = [];
-      this.rawPoints = new Map([[key, rawSamples(this.liveScatter.append(points))]]);
-    });
   }
   rawPoints = $state.raw(new Map<string, RawSamples>());
   scatterMessage = $state("");
   selectScatter = (key: string | null) => {
     this.scatterKey = key;
-    cancelAnimationFrame(this.scatterFrame);
-    this.scatterFrame = 0;
-    this.pendingPoints = [];
+    this.scatterFrame?.();
+    this.scatterFrame = null;
     this.liveScatter = new LiveScatter();
     this.scatterTail = [];
     this.rawPoints = new Map();
@@ -225,18 +218,17 @@ export class GeneratorSession {
       if (key === this.scatterKey) this.scatterMessage = String(error);
     });
   };
-  private frame = 0;
+  private frame: (() => void) | null = null;
   private addSample(item: Generator, tick: Tick) {
     this.timeline.add(item.id, item.cpu, tick);
     if (tick.recentErrors?.length)
       this.recentErrors = [...tick.recentErrors, ...this.recentErrors]
         .sort((a, b) => b.endMs - a.endMs)
         .slice(0, 20);
-    if (!this.frame)
-      this.frame = requestAnimationFrame(() => {
-        this.frame = 0;
-        this.ticks = this.timeline.snapshot();
-      });
+    this.frame ??= nextFrame(() => {
+      this.frame = null;
+      this.ticks = this.timeline.snapshot();
+    });
   }
   busy = $state(false);
   paused = $state(false);
@@ -247,7 +239,7 @@ export class GeneratorSession {
   error = $state("");
   loaded = $state(false);
   inspected = $state(false);
-  private path = "";
+  path = "";
   private test = "";
   get problem() {
     if (!this.enabled) return "";
@@ -629,8 +621,8 @@ export class GeneratorSession {
   async start(name: string, description: string, preview = false) {
     this.error = this.notice = "";
     if (!preview) {
-      cancelAnimationFrame(this.frame);
-      this.frame = 0;
+      this.frame?.();
+      this.frame = null;
       this.timeline = new GeneratorTimeline();
       this.ticks = [];
       this.recentErrors = [];

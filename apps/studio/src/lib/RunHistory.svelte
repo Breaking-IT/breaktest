@@ -9,7 +9,9 @@
   import { runPlace } from "./run-attach";
   import Results from "./Results.svelte";
   import {formatChartMetric,timingDigits} from "./live-chart";
+  import ReportSaved from "./ReportSaved.svelte";
   import RunComparison from "./RunComparison.svelte";
+  import { formatDateTime } from "./date-time";
   import { ScatterLoader, type ScatterState } from "./scatter-load";
   import type { Backend, RunDetail, RunRecord, ScatterSeries } from "./backend";
   import { briefOf, comparableRun as comparable, dashboardDigest, editableRun as editable, runLine, runLines, until, type ResultsBrief, type TimeRange } from "./chat-view";
@@ -32,13 +34,14 @@
   }
   /** Runs without saved totals (interrupted) have nothing to export. */
   const exportable = (run: RunRecord) => editable(run) && !!run.totals;
+  let reportFile = $state<string|null>(null);
   async function exportOpenRun(format: string) {
     const run = selected;
     if (!run || transferring || !exportable(run)) return;
     if (format === "btresult") return exportRuns([run]);
     if (format !== "html") return;
     transferring = exporting = true; transferError = ""; notice = "";
-    try { await api.exportReport(plan, run); }
+    try { reportFile = await api.exportReport(plan, run); }
     catch (e) { transferError = String(e); }
     finally { transferring = exporting = false; }
   }
@@ -256,7 +259,7 @@
     return () => { current = false; clearTimeout(timer); };
   });
   const number = (n:number|null|undefined) => n == null ? "—" : n.toLocaleString(undefined,{maximumFractionDigits:2});
-  const date = (ms:number) => Number.isFinite(ms) ? new Date(ms).toLocaleString() : "—";
+  const date = (ms:number) => formatDateTime(ms);
   function runSeconds(run: RunRecord) {
     const seconds = run.seconds ?? (run.endedMs == null ? undefined : (run.endedMs - run.startedMs) / 1000);
     return seconds != null && Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
@@ -414,6 +417,7 @@
     {:catch e}<p class="bad">{String(e)}</p>{/await}
   {/if}
 </main>
+{#if reportFile}<ReportSaved {api} file={reportFile} onClose={()=>reportFile=null}/>{/if}
 {#if editing.length}<EditRun {api} {plan} {config} runs={editing} {deleting} onClose={()=>editing=[]} onSaved={saved}/>{/if}
 <style>
   .actions {display:flex;gap:8px}
@@ -432,10 +436,10 @@
   .history.detail { display:flex; flex-direction:column; min-height:0; padding:0; }
   .detail > p { margin:4px 14px; }
   .detail > header { padding-inline-end:14px }
-  .run-heading { display:flex; flex:1 1 320px; align-items:baseline; flex-wrap:wrap; gap:2px 12px; min-width:0; padding:6px 0 6px 14px; overflow-wrap:anywhere }
+  .run-heading { display:flex; flex:1 1 260px; align-items:baseline; flex-wrap:wrap; gap:2px 12px; min-width:0; padding:6px 0 6px 14px; overflow-wrap:anywhere }
   .run-heading h1 { margin:0; font-size:1rem }
   .run-heading span, .run-heading p { font-size:12px }
-  .run-heading p { flex-basis:100%; margin:0 }
+  .run-heading p { margin:0 }
 
   .dashboard { flex:1; min-height:0; margin:0; }
   header { display:flex;align-items:center;justify-content:space-between;gap:1rem }

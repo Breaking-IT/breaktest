@@ -228,6 +228,8 @@ why). Undo is unavailable while any chat of the project is working.
     answered with the latest ids; a run still going is referred to `studio_view`.
   - `studio_open {run}` opens a saved run on the Results tab, `studio_open {compare: [a, b]}`
     the comparison of two (the first is Test A), `studio_open {section}` switches the tab.
+  - When a load run ends and is saved while the Run tab is shown, Studio opens its result on the
+    Results tab, with the chat still beside it.
   Cursor and Antigravity read saved runs with `bt results --format json` and
   `bt results show <id> [--from s --to s] --format json`. The MCP agents can start a load test
   in Studio with `studio_run`, follow it with `studio_view {wait}`, and stop it with

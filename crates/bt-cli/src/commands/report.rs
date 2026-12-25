@@ -131,7 +131,7 @@ impl Outputs {
             }
             bt_report::check_destination(root, &dest.path)?;
         }
-        let text = bt_report::comparison_html(&bt_report::load(root, id)?, b)?;
+        let text = bt_report::comparison_html(&bt_report::load(root, id)?, b, None)?;
         for path in self.paths() {
             bt_report::write_file(path, &text)?;
         }
@@ -184,7 +184,7 @@ impl Destination {
     ) -> Result<(), String> {
         bt_report::check_destination(root, &self.path)?;
         let text = match self.kind {
-            Kind::Html => bt_report::html(report),
+            Kind::Html => bt_report::html(report, None),
             Kind::Json => bt_report::json(report),
             Kind::Markdown => bt_report::markdown(report),
         }?;

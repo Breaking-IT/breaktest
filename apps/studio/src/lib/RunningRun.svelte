@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatDateTime } from "./date-time";
   // A run that is still being written, opened in Results.
   import { onMount } from "svelte";
   import { formatDuration } from "./load-model";
@@ -18,7 +19,7 @@
 
 <section>
   <h2><span class="dot" aria-hidden="true"></span>This test is running</h2>
-  <p class="dim">Started {new Date(startedMs).toLocaleString()} · {formatDuration(Math.max(0, Math.floor((now - startedMs) / 1000)))} ago</p>
+  <p class="dim">Started {formatDateTime(startedMs)} · {formatDuration(Math.max(0, Math.floor((now - startedMs) / 1000)))} ago</p>
   {#if onOpenLive}
     <button class="primary" onclick={onOpenLive}>Open live dashboard</button>
   {:else}
