@@ -1,4 +1,5 @@
 //! Run-owned bounded dataset. Portable archives carry logical rows, never DB paths.
+pub mod limits;
 mod perfmon;
 mod servers;
 use super::{atomic_json, read, run, valid_id};

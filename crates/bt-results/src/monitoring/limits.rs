@@ -1,5 +1,5 @@
 //! Pass/fail limits on server metrics: `limits` in `monitoring.json`, checked when a run ends.
-use bt_results::monitoring::{METRICS, ServerSeries};
+use super::{METRICS, ServerSeries};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -12,7 +12,7 @@ const COMPARISONS: [(&str, &str, fn(f64, f64) -> bool); 4] = [
 
 /// The limits of a test, read apart from the machines: a mistake in the settings must fail
 /// them, not leave them out.
-pub(super) fn of(settings: &[u8], test: &str) -> Vec<Value> {
+pub fn of(settings: &[u8], test: &str) -> Vec<Value> {
     match serde_json::from_slice::<Value>(settings) {
         Ok(settings) => match settings["limits"].get(test) {
             None => vec![],
@@ -28,7 +28,7 @@ pub(super) fn of(settings: &[u8], test: &str) -> Vec<Value> {
 
 /// Checks the limits of a test. A limit without a device applies to each device by itself.
 /// One that cannot be checked fails, as a threshold without samples does.
-pub(super) fn evaluate(
+pub fn evaluate(
     limits: &[Value],
     configured: Option<&BTreeSet<String>>,
     selected: &BTreeSet<String>,
@@ -122,7 +122,7 @@ pub(super) fn evaluate(
 }
 
 /// One line for the log and the terminal.
-pub(super) fn describe(result: &Value) -> String {
+pub fn describe(result: &Value) -> String {
     let text = |key: &str| result[key].as_str().unwrap_or_default();
     let observed = match result["observed"].as_f64() {
         Some(n) => format!("{}", (n * 1000.).round() / 1000.),

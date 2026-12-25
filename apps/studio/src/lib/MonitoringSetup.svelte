@@ -1,6 +1,8 @@
 <script lang="ts">
   import Dropdown from "./Dropdown.svelte";
-  import { onMount } from "svelte";
+  import { getContext, onMount } from "svelte";
+  import { RunHistory } from "./recent-runs.svelte";
+  import { recentThresholdRuns, type RecentRuns } from "./thresholds";
   import { invoke } from "@tauri-apps/api/core";
   import type { GeneratorSession } from "./generators.svelte";
   import {
@@ -15,16 +17,14 @@
     toggle,
     selectDevices,
     setLimits,
-    limitMetrics,
-    limitConditions,
-    limitCondition,
-    withCondition,
     type Limit,
-    type LimitCondition,
     type Machine,
     type Config,
     type Discovery,
   } from "./monitoring-setup";
+  import ServerLimits from "./ServerLimits.svelte";
+  import ThresholdGrid from "./ThresholdGrid.svelte";
+  import { settingsSaved, testMachines } from "./server-limits";
   let {
     path,
     test,
@@ -34,6 +34,10 @@
   let config = $state<Config>(settings("")),
     original = "",
     loaded = $state(false);
+  let gridOpen = $state(false);
+  const recent = getContext<RecentRuns>(recentThresholdRuns);
+  const history = new RunHistory();
+  const load = () => void history.load(recent, test);
   let manager: HTMLDialogElement;
   let dialog: HTMLDialogElement;
   let step = $state(0),
@@ -59,7 +63,7 @@
     remove = $state(false);
   const list = $derived(machines(config));
   const limits = $derived(config.limits?.[test] ?? []);
-  const limitable = $derived(list.filter((m) => enabled(config, test, m)));
+  const limitable = $derived(testMachines(config, test));
   const count = $derived(list.filter((m) => enabled(config, test, m)).length);
   const remote = $derived(!!t.via && t.via !== "controller");
   const generators = $derived(
@@ -115,6 +119,10 @@
   }
   onMount(() => {
     void read();
+    // The test editor changes the limits too.
+    const reread = () => void read();
+    window.addEventListener(settingsSaved, reread);
+    return () => window.removeEventListener(settingsSaved, reread);
   });
   async function read() {
     try {
@@ -134,6 +142,7 @@
       await invoke("monitoring_settings", { path, expected: original || null, text });
       original = text;
       config = next;
+      window.dispatchEvent(new Event(settingsSaved));
       return true;
     } catch (e) {
       error = String(e);
@@ -151,13 +160,6 @@
     const next = settings(original);
     setLimits(next, test, rules);
     await write(next);
-  }
-  function changeLimit(index: number, rule: Limit) {
-    void changeLimits(limits.map((l, i) => (i === index ? rule : l)));
-  }
-  function metricsOf(id: string) {
-    const source = list.find((m) => m.target.id === id)?.target.source;
-    return Object.entries(limitMetrics).filter(([, m]) => !source || m.sources.includes(source));
   }
   function clearSecrets() {
     user = password = key = hosts = token = agentUrl = agentToken = ca = "";
@@ -344,91 +346,22 @@
         <button
           type="button"
           disabled={saving || !limitable.length}
+          title="Choose limits from what an earlier run measured"
+          onclick={() => {
+            gridOpen = true;
+            load();
+          }}>Suggest from a run…</button
+        >
+        <button
+          type="button"
+          disabled={saving || !limitable.length}
           onclick={() =>
-            changeLimits([...limits, { machine: limitable[0].target.id, metric: "cpu", statistic: "avg", lte: 80 }])}
+            changeLimits([...limits, { machine: limitable[0].id, metric: "cpu", statistic: "avg", lte: 80 }])}
           >Add limit</button
         >
       </header>
       {#if !limits.length}<span class="dim">The test fails when a server exceeds a limit.</span>{/if}
-      {#each limits as rule, i}
-        {@const metric = limitMetrics[rule.metric]}
-        {@const condition = limitCondition(rule)}
-        <fieldset class="limit" disabled={saving}>
-          <select
-            aria-label="Machine"
-            value={rule.machine}
-            onchange={(e) => {
-              const machine = e.currentTarget.value;
-              const metrics = metricsOf(machine).map(([name]) => name);
-              const { device, ...rest } = rule;
-              changeLimit(
-                i,
-                metrics.includes(rule.metric) ? { ...rule, machine } : { ...rest, machine, metric: metrics[0] },
-              );
-            }}
-          >
-            {#each [...new Set([...limitable.map((m) => m.target.id), rule.machine])] as id}<option value={id}
-                >{id}</option
-              >{/each}
-          </select>
-          <select
-            aria-label="Statistic"
-            value={rule.statistic ?? "avg"}
-            onchange={(e) => changeLimit(i, { ...rule, statistic: e.currentTarget.value as "avg" | "max" })}
-          >
-            <option value="avg">Average</option><option value="max">Maximum</option>
-          </select>
-          <select
-            aria-label="Metric"
-            value={rule.metric}
-            onchange={(e) => {
-              const { device, ...rest } = rule;
-              changeLimit(i, { ...rest, metric: e.currentTarget.value });
-            }}
-          >
-            {#each metricsOf(rule.machine) as [name, m]}<option value={name}>{m.label}</option>{/each}
-            {#if !metric}<option value={rule.metric}>{rule.metric}</option>{/if}
-          </select>
-          {#if metric?.device}<input
-              aria-label="Device"
-              placeholder={"Every " + metric.device}
-              value={rule.device ?? ""}
-              onchange={(e) => {
-                const { device, ...rest } = rule;
-                const name = e.currentTarget.value.trim();
-                changeLimit(i, name ? { ...rest, device: name } : rest);
-              }}
-            />{/if}
-          <select
-            aria-label="Condition"
-            value={condition}
-            onchange={(e) =>
-              changeLimit(i, withCondition(rule, e.currentTarget.value as LimitCondition, rule[condition] ?? 80))}
-          >
-            {#each Object.entries(limitConditions) as [key, sign]}<option value={key}>{sign}</option>{/each}
-          </select>
-          <input
-            class="number"
-            type="number"
-            min="0"
-            step="any"
-            aria-label="Limit"
-            value={rule[condition]}
-            onchange={(e) => {
-              const value = e.currentTarget.valueAsNumber;
-              if (Number.isFinite(value) && value >= 0) changeLimit(i, withCondition(rule, condition, value));
-              else e.currentTarget.value = String(rule[condition] ?? "");
-            }}
-          />
-          <span class="dim">{metric?.unit}</span>
-          <button
-            type="button"
-            aria-label="Remove limit"
-            title="Remove limit"
-            onclick={() => changeLimits(limits.filter((_, n) => n !== i))}>×</button
-          >
-        </fieldset>
-      {/each}
+      <ServerLimits {limits} machines={limitable} disabled={saving} change={(rules) => void changeLimits(rules)} />
     </section>
   {/if}
   {#if error && !step}<div role="alert">
@@ -439,6 +372,15 @@
     <button type="button" class="primary" disabled={saving} onclick={() => manager.close()}>Done</button>
   </footer>
 </dialog>
+{#if gridOpen}
+  <ThresholdGrid
+    {history}
+    {test}
+    retry={load}
+    servers={{ machines: limitable, limits, change: (rules) => void changeLimits(rules) }}
+    close={() => (gridOpen = false)}
+  />
+{/if}
 <dialog
   bind:this={dialog}
   aria-label="Monitoring machine"
@@ -795,27 +737,8 @@
     margin: 0;
     font-size: 1em;
   }
-  fieldset.limit {
-    display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    margin: 8px 0 0;
-    padding: 0;
-    border: 0;
-  }
-  fieldset.limit input {
-    flex: 0 1 6.5em;
-    width: 6.5em;
-    min-width: 0;
-  }
-  fieldset.limit .number {
-    flex-basis: 5em;
-    width: 5em;
-  }
-  .limit button {
-    margin-left: auto;
+  .limits header button + button {
+    margin-left: 0;
   }
   dialog,
   .group {

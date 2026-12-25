@@ -2,9 +2,8 @@
 pub(crate) mod askpass;
 pub(crate) mod collect;
 mod identity;
-mod limits;
 use bt_live::eprintln;
-use bt_results::monitoring::{Store, fields};
+use bt_results::monitoring::{Store, fields, limits};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{

@@ -272,6 +272,7 @@
   }
   let ticks = $state.raw<Tick[]>([]);
   import { failedOnlyThresholds, failedRules, savedThresholdRuns, recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
+  import { monitoredProject, type MonitoredProject } from "./lib/server-limits";
   let baselineKey = "";
   let recentRuns = $state.raw<Record<string, RecentRun[]>>({});
   function runsFor(key: string): RecentRun[] {
@@ -294,6 +295,7 @@
       throw error;
     }
   });
+  setContext<MonitoredProject>(monitoredProject, () => plan ?? "");
   function rememberRun(result: Summary) {
     if (!baselineKey || result.scriptErrors || result.csv?.error || result.written?.error || !result.thresholdBaseline?.length) return;
     const recent = [{ at: Date.now(), observations: result.thresholdBaseline }, ...runsFor(baselineKey)].slice(0, 3);

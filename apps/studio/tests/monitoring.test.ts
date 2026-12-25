@@ -338,3 +338,54 @@ test("limits follow a renamed machine and go with a removed one", () => {
   assert.equal(limitCondition(changed), "gt");
   assert.deepEqual(changed, { machine: "db", metric: "cpu", gt: 5 });
 });
+
+import {
+  currentLimits,
+  limitRows,
+  putLimit,
+  suggestedServerLimit,
+  testMachines,
+} from "../src/lib/server-limits.ts";
+
+test("server limits are suggested per metric and device, and replace the one a target has", () => {
+  const c = settings(
+    JSON.stringify({
+      configurations: { g: [{ id: "db", source: "ssh" }, { id: "off", source: "ssh" }] },
+      tests: { load: ["g"] },
+      selectedMachines: { load: { g: ["db"] } },
+    }),
+  );
+  const list = testMachines(c, "load");
+  assert.deepEqual(list.map((m) => m.id), ["db"]);
+  const disk = (device: string, avg: number) => ({
+    machine: "db", metric: "diskSpace", device, unit: "%", avg, max: avg + 1,
+  });
+  const rows = limitRows(list, [
+    { machine: "db", metric: "cpu", unit: "%", avg: 47.85, max: 99.13 },
+    disk("/", 50),
+    disk("/data", 88),
+    { machine: "other", metric: "cpu", unit: "%", avg: 1, max: 1 },
+  ]);
+  const of = (metric: string) => rows.filter((r) => r.metric === metric);
+  assert.deepEqual(of("cpu").map((r) => [r.device, r.avg, r.max]), [[undefined, 47.85, 99.13]]);
+  assert.deepEqual(of("diskSpace").map((r) => [r.device, r.avg]), [[undefined, 88], ["/", 50], ["/data", 88]]);
+  assert.equal(of("memory")[0].avg, undefined, "can be typed without a measurement");
+  assert.equal(of("processCpu").length, 0);
+
+  assert.equal(suggestedServerLimit("cpu", 47.85, 25), 60);
+  assert.equal(suggestedServerLimit("diskSpace", 88.5, 25), 92);
+  assert.equal(suggestedServerLimit("cpu", 99.13, 25), undefined, "100% never fails");
+  assert.equal(suggestedServerLimit("processCpu", 1084.4, 25), 1356);
+  assert.equal(suggestedServerLimit("load", 10, 10), 11);
+  assert.equal(suggestedServerLimit("networkSent", 0.021, 25), 0.03);
+  assert.equal(suggestedServerLimit("load", 0, 25), undefined);
+
+  const lower = { machine: "db", metric: "cpu", gt: 5 };
+  let limits = putLimit([lower, { machine: "db", metric: "cpu", lt: 70 }], of("cpu")[0], "avg", 60);
+  assert.deepEqual(limits, [lower, { machine: "db", metric: "cpu", statistic: "avg", lte: 60 }]);
+  limits = putLimit(limits, of("diskSpace")[2], "max", 95);
+  assert.equal(limits.length, 3);
+  assert.equal(currentLimits(limits, of("cpu")[0]), "avg > 5, avg ≤ 60");
+  assert.equal(currentLimits(limits, of("diskSpace")[0]), "");
+  assert.equal(currentLimits(limits, of("diskSpace")[2]), "max ≤ 95");
+});

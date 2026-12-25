@@ -88,6 +88,10 @@ These same metrics appear in reports and `bt results show`. Node Exporter and Pe
 - Limits of a machine that is not selected for the test are skipped.
 - Studio shows the verdicts with the thresholds of the run. Trimming a run removes them, since they describe the whole run.
 
+To choose limits from an earlier run, select **Suggest from a run…** in **Set up monitoring**, or open the **Servers** tab of the [threshold grid](TYPESCRIPT.md#end-of-run-thresholds) in the test editor. Each metric shows the average and maximum that the run measured. Click a grey suggestion to use it. **Headroom** sets how far it is above the measurement. For a percentage that would pass 100%, the headroom is taken from the room that is left. Values without a suggestion can be typed.
+
+**Evaluate thresholds…** on a saved run also checks limits on its servers. This changes only that run.
+
 ### Linux metrics
 
 | Group | Name in `monitoring.json` | Contents |
