@@ -36,7 +36,7 @@ pub(super) fn describe(id: &str, location: &str) -> Value {
         "os":std::env::consts::OS, "browser":browser,
         "capabilities":{
             "workerOptions":true, "runtimeParameters":true,
-            "liveScatter":true, "browser":browser
+            "liveScatter":true, "thresholdWarmup":true, "browser":browser
         }
     })
 }

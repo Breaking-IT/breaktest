@@ -79,13 +79,7 @@ pub fn distributed_thresholds(
     }
     let reason = incomplete.then_some("incomplete distributed run");
     let scoped = crate::thresholds::scoped_requests(&data, rules, !incomplete, reason);
-    let mut entries = Entries::new();
-    for ((kind, name, _), s) in data {
-        entries
-            .entry((kind, name))
-            .or_insert_with(|| Stats::new(precision))
-            .merge_timings(&s);
-    }
+    let entries = pool_names(data, precision);
     let mut report = crate::thresholds::evaluate(&entries, precision, rules, !incomplete, reason);
     report.results.extend(scoped.results);
     report.baseline.extend(scoped.baseline);

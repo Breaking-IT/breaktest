@@ -295,6 +295,13 @@ pub(super) fn build(
     let p = package(path, request)?;
     let (mut value, mut t) = selected(&p, name)?;
     apply_run_options(&value, &mut t, request)?;
+    // A setting that a generator's older bt would refuse goes only where it does something.
+    for test in value["tests"].as_object_mut().into_iter().flatten() {
+        if let Some(fields) = test.1.as_object_mut() {
+            fields.remove("thresholdWarmup");
+        }
+    }
+    let warmup = t.threshold_warmup.filter(|_| !t.thresholds.is_empty());
     let targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
     let mut ids = HashSet::new();
     for target in &targets {
@@ -306,6 +313,9 @@ pub(super) fn build(
             .ok_or_else(|| format!("{} is offline", target.id))?;
         if peer["busy"] == true {
             return Err(format!("{} is busy", target.id).into());
+        }
+        if warmup.is_some() && peer["capabilities"]["thresholdWarmup"] != true {
+            return Err(format!("Generator {} lacks thresholdWarmup support. Upgrade its bt binary before running this test.", target.id).into());
         }
     }
     if targets.is_empty() || !targets.iter().map(|t| t.weight).sum::<f64>().is_finite() {
@@ -348,6 +358,7 @@ pub(super) fn build(
         part.teardown.clear();
         part.flows.clear();
         part.thresholds.clear();
+        part.threshold_warmup = warmup;
     }
     for (i, id) in t.setup.iter().enumerate() {
         let key = format!("setup:{i}");

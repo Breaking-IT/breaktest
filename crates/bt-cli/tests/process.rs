@@ -2558,6 +2558,90 @@ fn request_thresholds_distinguish_transactions_with_the_same_request_name() {
 }
 
 #[test]
+fn a_warmup_leaves_setup_and_the_start_of_the_load_out_of_the_thresholds_only() {
+    let first = std::sync::OnceLock::new();
+    let server = HttpServer::start(move |request| {
+        // Setup and the first part of the load are slow.
+        if request.target == "/prepare"
+            || first.get_or_init(Instant::now).elapsed() < Duration::from_millis(800)
+        {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        Response::ok("ok").close()
+    });
+    let dir = TestDir::new("process");
+    let plan = project(
+        &dir,
+        server.address(),
+        "await vu.get('/', { name: 'Home' });",
+        "{ flow: main, pacing: '20ms' }",
+    );
+    std::fs::write(
+        dir.join("flows/prepare.ts"),
+        "import { flow } from 'breaktest';\nexport default flow({ name: 'prepare' }, async (vu) => { await vu.get('/prepare', { name: 'Prepare' }); });\n",
+    )
+    .unwrap();
+    edit_config(
+        &plan,
+        "import main",
+        "import prepare from './flows/prepare';\nimport main",
+    );
+    edit_config(
+        &plan,
+        "duration: '30s'",
+        "duration: '3s', thresholdWarmup: '2s', setup: [prepare], thresholds: [{ scope: 'request', metric: 'maxMs', lt: 500 }, { scope: 'request', aggregation: 'individual', metric: 'errorPct', lte: 0 }]",
+    );
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("run")
+            .arg(&plan)
+            .args(["--test", "load"])
+            .args(args)
+            .env_remove("BT_DB_URL")
+            .output()
+            .unwrap()
+    };
+    let output = run(&["--events"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{stderr}");
+    let summary = events(output.stdout).pop().unwrap();
+    assert_eq!(summary["thresholdWarmupSeconds"], 2.0);
+    // Only the thresholds leave the warm-up out: not even the name of the setup request is judged.
+    assert_eq!(summary["thresholds"].as_array().unwrap().len(), 2);
+    assert_eq!(summary["thresholds"][1]["name"], "Home");
+    let row = |name: &str| {
+        let rows = summary["rows"].as_array().unwrap();
+        rows.iter().find(|r| r["name"] == name).unwrap().clone()
+    };
+    assert!(row("Prepare")["maxMs"].as_f64().unwrap() >= 600.0);
+    assert!(row("Home")["maxMs"].as_f64().unwrap() >= 600.0);
+    let judged = summary["thresholdBaseline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["scope"] == "request" && r["name"].is_null())
+        .unwrap()["count"]
+        .as_u64()
+        .unwrap();
+    assert!(judged > 0 && judged < row("Home")["count"].as_u64().unwrap());
+
+    // A run that ends in its warm-up proves nothing, and says so.
+    let output = run(&["--duration", "500ms"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("leave out the first 2s of the load, and this run lasts 500ms"),
+        "{stderr}"
+    );
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        report.contains("Thresholds leave out the warm-up: the first 2s of the load")
+            && report.contains("no matching samples"),
+        "{report}"
+    );
+}
+
+#[test]
 fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
     let (_dir, plan, _) = fixture_with_delay(Duration::from_millis(5));
     edit_config(&plan, "pacing: '10ms'", "loops: 1");

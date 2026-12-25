@@ -88,8 +88,16 @@ function legacyObservation(scope: Rule["scope"], name: string | null, rows: RunS
   return { scope, name, count, values };
 }
 
+/** Seconds of the load that the run's own measurements leave out. Final statistics, which
+ * stand in for them after a trim, cover everything. */
+export function leftOutSeconds(record: RunRecord, detail: RunDetail): number | undefined {
+  return !record.trimOriginUs && detail.summary.thresholdBaseline?.length ? record.thresholdWarmupSeconds : undefined;
+}
+
 export function storedObservations(record: RunRecord, detail: RunDetail): Observation[] {
   const baseline = record.trimOriginUs ? undefined : detail.summary.thresholdBaseline;
+  // A sample missing here completed during the warm-up: the final statistics still have it.
+  if (leftOutSeconds(record, detail)) return baseline!;
   if (baseline?.length && (!detail.finalStatistics || baseline.some(row => row.transaction))) return baseline;
   const result: Observation[] = [];
   for (const scope of ["request", "transaction"] as const) {

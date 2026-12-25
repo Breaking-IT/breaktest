@@ -7,7 +7,8 @@
   import ThresholdEditor from "./ThresholdEditor.svelte";
   import ThresholdResults from "./ThresholdResults.svelte";
   import { testThresholds } from "./test-thresholds";
-  import { canEvaluate, evaluateThresholds, savedRules, storedObservations, unavailableMetric, type RecentRun, type SourceRule } from "./thresholds";
+  import { formatDuration } from "./load-model";
+  import { canEvaluate, evaluateThresholds, leftOutSeconds, savedRules, storedObservations, unavailableMetric, type RecentRun, type SourceRule } from "./thresholds";
 
   let { api, plan, config, run, busy, apply }: {
     api: Backend; plan: string; config?: string; run: RunRecord; busy: boolean;
@@ -16,6 +17,7 @@
 
   let reference = $state.raw<RecentRun>();
   let error = $state("");
+  let warmup = $state<number>();
   let rules = $state.raw<SourceRule[]>([]);
   const projectRules = $derived(testThresholds(config, run.test));
   const previous = $derived(savedRules(run.thresholds ?? []));
@@ -30,6 +32,7 @@
     loadRules(!!projectRules?.length);
     api.runDetail(plan, run.id).then(detail => {
       const observations = storedObservations(run, detail);
+      warmup = leftOutSeconds(run, detail);
       reference = {id:run.id, name:run.name, at:run.startedMs, stopped:run.status === "stopped", observations};
     }).catch(e => error = String(e));
     void loadLimits();
@@ -91,6 +94,8 @@
     {:else if previous.length}Loaded this run’s saved thresholds.
     {:else}Add a threshold or use the grid to choose limits from this run.{/if}
     Saving updates only this run.
+    {#if warmup}The first {formatDuration(warmup)} of the load is left out, as when the test ran.
+    {:else if run.thresholdWarmupSeconds}The run’s warm-up can’t be left out here: this evaluates all saved samples.{/if}
     {#if projectRules?.length && previous.length}
       <button disabled={busy} onclick={() => loadRules(!fromProject)}>{fromProject ? "Use saved thresholds" : "Use current test thresholds"}</button>
     {/if}

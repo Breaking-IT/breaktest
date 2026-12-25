@@ -66,6 +66,11 @@
   function removeEntry(i: number) {
     act(() => editFormValue(data, entryPath(i), undefined, true));
   }
+  let warmupError = $state('');
+  function validWarmup(value: unknown) {
+    const seconds = parseDuration(value), duration = parseDuration(test.duration);
+    return seconds !== null && (duration === null || seconds < duration);
+  }
   // Scroll the entry picked in the explorer into view.
   let cards: HTMLElement[] = $state([]);
   $effect(() => { if (focus !== null && cards[focus]) cards[focus].scrollIntoView({ block: 'nearest' }); });
@@ -231,6 +236,12 @@
     <summary>Setup and teardown flows</summary>
     <SchemaForm {data} {path} {onEdit} only={['setup', 'teardown']} />
   </details>
+  <label><span>Threshold warm-up</span>
+    <input class="short" value={show(test.thresholdWarmup)} placeholder="None" aria-invalid={test.thresholdWarmup != null && !validWarmup(test.thresholdWarmup)}
+      onchange={e => { const v = e.currentTarget.value.trim(); if (v && !validWarmup(v)) { warmupError = 'Enter a time shorter than the test duration, for example 30s.'; return; } warmupError = ''; act(() => setValue(data, [...path, 'thresholdWarmup'], v)); }} />
+    <small class="dim">Setup and this first part of the load don’t count for the thresholds. Results still show the whole run.</small>
+  </label>
+  {#if warmupError}<p class="error" role="alert">{warmupError}</p>{/if}
   {#if test.thresholds === undefined || Array.isArray(test.thresholds) && test.thresholds.every((r: unknown) => r && typeof r === "object" && "metric" in r && "scope" in r && ["lt", "lte", "gt", "gte", "eq", "neq", "limit"].some(key => key in r))}
     <ThresholdEditor outline={testOutline} test={String(path[1])} rules={test.thresholds ?? []} change={rules => act(() => editFormValue(data, [...path, "thresholds"], rules, rules.length === 0))} />
   {:else}<p>Thresholds are configured in TypeScript.</p>{/if}

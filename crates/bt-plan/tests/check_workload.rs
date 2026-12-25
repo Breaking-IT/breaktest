@@ -451,3 +451,29 @@ fn several_profiles_need_a_default_for_flows_without_one() {
         "default given"
     );
 }
+
+#[test]
+fn a_threshold_warmup_leaves_part_of_the_test_to_judge() {
+    let plan = |warmup: &str| {
+        serde_json::json!({
+            "version": 3,
+            "name": "Warm-up",
+            "flows": {"main": {"script": {"inline": "\"use flow\";\nasync function main(vu) {\n}\n"}}},
+            "tests": {"load": {
+                "duration": "10m",
+                "thresholdWarmup": warmup,
+                "flows": [{"flow": "main", "loops": 1}]
+            }}
+        })
+        .to_string()
+    };
+    assert_eq!(problems(&plan("1m")), []);
+    for warmup in ["10m", "1h"] {
+        let found = problems(&plan(warmup));
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(
+            (found[0].0, found[0].1, found[0].2.as_str()),
+            (true, "out-of-range", "tests.load.thresholdWarmup")
+        );
+    }
+}

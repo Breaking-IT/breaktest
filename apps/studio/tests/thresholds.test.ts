@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { testThresholds } from "../src/lib/test-thresholds.ts";
-import { evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, failedRules, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
+import { evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, failedRules, savedThresholdRuns, leftOutSeconds, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
 import type { Backend, RunDetail, RunRecord, Summary } from "../src/lib/backend.ts";
 
 test("older results retain per-name observations without guessing pooled percentiles", () => {
@@ -106,4 +106,18 @@ test("named rules override individual limits only for the same bound, and can be
   ]);
   assert.deepEqual(results.map(r=>[r.name,r.passed]), [["B",false],["C",true],["A",true],["B",true]]);
   assert.deepEqual(savedRules(results),rules);
+});
+
+test("a run's own measurements without its warm-up are never mixed with whole-run statistics", () => {
+  const measured = { scope: "request", name: "Home", count: 5, values: { p95Ms: 20 } };
+  const detail = {
+    summary: { rows: [], thresholdBaseline: [measured] },
+    finalStatistics: { transactions: [], requests: [{ name: "Cold", parent: "Start", count: 1, errors: 0, p95: 900 }] },
+  } as unknown as RunDetail;
+  const run = { thresholdWarmupSeconds: 60 } as RunRecord;
+  assert.equal(leftOutSeconds(run, detail), 60);
+  assert.deepEqual(storedObservations(run, detail), [measured]);
+  // Only whole statistics are left after a trim, or when no sample came after the warm-up.
+  assert.equal(leftOutSeconds({ ...run, trimOriginUs: 1 }, detail), undefined);
+  assert.equal(leftOutSeconds(run, { ...detail, summary: { ...detail.summary, thresholdBaseline: [] } }), undefined);
 });

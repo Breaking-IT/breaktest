@@ -1413,6 +1413,9 @@ fn recorded_outcome(summary: &bt_engine::Summary) -> bt_results::Outcome {
     if !summary.thresholds.results.is_empty() {
         fields.push(("thresholds", json!(summary.thresholds.results)));
     }
+    if let Some(warmup) = summary.threshold_warmup {
+        fields.push(("thresholdWarmupSeconds", json!(warmup.as_secs_f64())));
+    }
     if let Some(custom) = summary.custom_series() {
         fields.push(("customSeries", json!(custom)));
     }

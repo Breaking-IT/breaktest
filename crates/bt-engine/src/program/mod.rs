@@ -374,6 +374,10 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
             LoadTest {
                 max_users: test.max_users,
                 thresholds: test.thresholds.clone(),
+                threshold_warmup: test
+                    .threshold_warmup
+                    .map(|warmup| warmup.0)
+                    .filter(|warmup| !warmup.is_zero()),
                 duration: test.duration.0,
                 profile: test.profile.clone(),
                 metrics_precision: test.metrics_precision,

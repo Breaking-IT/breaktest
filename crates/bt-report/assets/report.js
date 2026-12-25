@@ -108,6 +108,10 @@ function duration(seconds) {
     (ms % 1000 ? "." + String(ms % 1000).padStart(3, "0") : "")
   );
 }
+function warmupNote(run) {
+  const seconds = run.thresholdWarmupSeconds;
+  return seconds ? " · first " + duration(seconds) + " of the load left out" : "";
+}
 const start = run.startedMs != null && !isNaN(new Date(run.startedMs)) ? new Date(run.startedMs) : null;
 // Keep the exporter’s offset at the run date even when the file travels.
 const offset = pair ? payload[1][side] : Number(document.body.dataset.offset);
@@ -351,7 +355,7 @@ function thresholdTable() {
     return;
   }
   const passed = thresholds.length - failed;
-  $("#thresholds .sub").textContent = passed + " of " + thresholds.length + " passed";
+  $("#thresholds .sub").textContent = passed + " of " + thresholds.length + " passed" + (comparing ? "" : warmupNote(run));
   const filters = [
     ["All", [...thresholds].sort((a, b) => a.passed - b.passed)],
     ["Failed", thresholds.filter((t) => !t.passed)],

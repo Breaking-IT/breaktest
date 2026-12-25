@@ -227,7 +227,7 @@
             <span class="side" class:second={side === 1}>{comparisonSides[side]}</span>
             <strong class="run-name">{run.name}</strong>
             <span class="dim meta">{date(run.startedMs)}{run.test && run.test !== run.name ? " · " + run.test : ""}</span>
-            <ResultStatus precision={run.metricsPrecision} scriptErrors={run.scriptErrors} error={run.error} status={run.status} rules={run.thresholds} limits={run.serverLimits} name={run.name} />
+            <ResultStatus precision={run.metricsPrecision} scriptErrors={run.scriptErrors} error={run.error} status={run.status} rules={run.thresholds} warmup={run.thresholdWarmupSeconds} limits={run.serverLimits} name={run.name} />
             {#if run.description}<span class="description">{run.description}</span>{/if}
           </th>
         {/each}

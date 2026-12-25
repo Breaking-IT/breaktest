@@ -4,7 +4,9 @@
 use crate::error::EngineError;
 use crate::exec::{Abort, User};
 use crate::http::{Client, Dns, Tls, Versions};
-use crate::metrics::{Progress, Recorder, SeriesEntries, SeriesKey, Summary, Window, merge_series};
+use crate::metrics::{
+    Progress, Recorder, SeriesEntries, SeriesKey, Summary, Warmup, Window, merge_series,
+};
 use crate::program::{LoadTest, OnError, Program, Shape, Workload};
 use bt_live::{eprintln, println};
 use bt_plan::model::{HttpVersion, MetricsPrecision};
@@ -23,8 +25,9 @@ mod worker;
 use reporter::{Browsers, Reporter};
 use worker::Worker;
 
-/// Distributed workers wait for the controller between locally assigned steps.
-type StepBarrier = Arc<dyn Fn(&str, usize) + Send + Sync>;
+/// Distributed workers wait for the controller between locally assigned steps. Returns how
+/// long the load was already running on other generators when the step was released.
+type StepBarrier = Arc<dyn Fn(&str, usize) -> Duration + Send + Sync>;
 
 /// How to run a test. Start from [`Options::new`] (or `Default`) and set what differs;
 /// every field defaults to off or absent.
@@ -507,6 +510,7 @@ pub fn run_controlled(
         Arc::new(LoadTest {
             max_users: None,
             thresholds: Vec::new(),
+            threshold_warmup: None,
             duration: Duration::ZERO,
             profile: None,
             metrics_precision: MetricsPrecision::default(),
@@ -847,6 +851,24 @@ pub fn run_controlled(
         || !roles.contains(&Role::Database { local: false })
         || events
         || roles.iter().any(|role| matches!(role, Role::Csv { .. }));
+    let warmup = test.threshold_warmup.filter(|_| !options.validate);
+    let warmup_ended = Arc::new(OnceLock::new());
+    let warmup_record = || {
+        warmup.map(|_| Warmup {
+            ended: warmup_ended.clone(),
+            entries: SeriesEntries::new(),
+        })
+    };
+    if let Some(warmup) = warmup
+        && warmup >= test.duration
+        && !rules.is_empty()
+    {
+        eprintln!(
+            "warning: the thresholds leave out the first {} of the load, and this run lasts {}: no sample is left for them",
+            bt_plan::duration::format(warmup),
+            bt_plan::duration::format(test.duration)
+        );
+    }
     crate::startup::phase("results store ready");
 
     let (live_sender, live_receiver) = std::sync::mpsc::channel::<LiveWindow>();
@@ -925,12 +947,13 @@ pub fn run_controlled(
         let signal = report.clone();
         let started = std::sync::Once::new();
         Arc::new(move |group: &str, index| {
-            wait(group, index);
+            let load_elapsed = wait(group, index);
             started.call_once(|| {
                 let _ = signal.send(Report::GeneratorStarted {
                     instant: Instant::now(),
                 });
             });
+            load_elapsed
         }) as StepBarrier
     });
 
@@ -949,6 +972,7 @@ pub fn run_controlled(
             precision,
         )));
         recorder.borrow_mut().retain_summary = retain_summary;
+        recorder.borrow_mut().warmup = warmup_record();
         recorder.borrow_mut().track_rpm = track_rpm;
         recorder.borrow_mut().retry = program.has_flows();
         recorder.borrow_mut().json = options.events;
@@ -1007,11 +1031,10 @@ pub fn run_controlled(
         Some((runtime, local, worker, recorder, plans.len()))
     };
     // Workload durations start after setup, rather than consuming the setup time.
-    if let Some(wait) = &step_barrier
-        && !plans.is_empty()
-    {
-        wait("flows", 0);
-    }
+    let load_elapsed = match &step_barrier {
+        Some(wait) if !plans.is_empty() => wait("flows", 0),
+        _ => Duration::ZERO,
+    };
     let workload_start = if lifecycle.is_some() || options.step_barrier.is_some() {
         started = schedule_now();
         Instant::now()
@@ -1038,6 +1061,10 @@ pub fn run_controlled(
                 .map_err(|e| EngineError::Setup(format!("cannot start workload scheduler: {e}")))?,
         ))
     };
+    let warmup_end = schedule.as_ref().zip(warmup).map(|(schedule, warmup)| {
+        let left = warmup.saturating_sub(load_elapsed);
+        schedule.note_at((started + left).into(), warmup_ended.clone())
+    });
     let handles: Vec<_> = plans
         .into_iter()
         .enumerate()
@@ -1068,6 +1095,7 @@ pub fn run_controlled(
             let pause = options.pause.clone();
             let step_barrier = step_barrier.clone();
             let schedule = schedule.clone();
+            let warmup = warmup_record();
             std::thread::spawn(move || -> (Recorder, Option<String>) {
                 let _cancel_on_panic = CancelOnWorkerPanic(stop.clone());
                 let recorder = Rc::new(RefCell::new(Recorder::new(
@@ -1076,6 +1104,7 @@ pub fn run_controlled(
                     precision,
                 )));
                 recorder.borrow_mut().retain_summary = retain_summary;
+                recorder.borrow_mut().warmup = warmup;
                 if !validate {
                     recorder.borrow_mut().sampler_name_rewrites =
                         program.sampler_name_rewrites.clone();
@@ -1282,6 +1311,8 @@ pub fn run_controlled(
             )),
         }
     }
+    // A load that ended during its warm-up has nothing to judge, teardown included.
+    drop(warmup_end);
     if let Some((runtime, local, worker, recorder, _)) = lifecycle {
         if let Some(mut stream) = teardown_stream {
             stream.activate(&progress);
@@ -1351,18 +1382,24 @@ pub fn run_controlled(
     } else {
         None
     };
+    let measured = merged
+        .warmup
+        .take()
+        .map(|warmup| crate::metrics::without_warmup(&merged.entries, &warmup.entries, precision));
+    let series = measured.as_ref().unwrap_or(&merged.entries);
     if let Some(send) = options.send_statistics {
-        send(crate::metrics::distributed::snapshot(&merged.entries));
+        send(crate::metrics::distributed::snapshot(series));
     }
     let scoped = crate::thresholds::scoped_requests(
-        &merged.entries,
+        series,
         rules,
         capture_baseline && incomplete.is_none(),
         incomplete,
     );
     let (entries, event_rows) = merged.finish_entries(elapsed, final_tick);
+    let measured = measured.map(|series| crate::metrics::pool_names(series, precision));
     let mut thresholds = crate::thresholds::evaluate(
-        &entries,
+        measured.as_ref().unwrap_or(&entries),
         precision,
         rules,
         capture_baseline && incomplete.is_none(),
@@ -1373,6 +1410,7 @@ pub fn run_controlled(
     Ok(Summary {
         validation: options.validate,
         thresholds,
+        threshold_warmup: warmup,
         metrics_precision: precision,
         max_users: progress.max_users.load(Ordering::Relaxed),
         written,

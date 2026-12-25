@@ -65,7 +65,7 @@ impl Pause {
     }
 
     /// An instant on the workload timeline, which stands still throughout a pause.
-    pub(crate) fn schedule_now(&self) -> Instant {
+    pub fn schedule_now(&self) -> Instant {
         let clock = self.state.borrow();
         clock.since.unwrap_or_else(Instant::now) - clock.total
     }

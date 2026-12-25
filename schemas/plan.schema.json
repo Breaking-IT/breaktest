@@ -98,6 +98,17 @@
             "$ref": "#/$defs/Threshold"
           }
         },
+        "thresholdWarmup": {
+          "description": "Leave samples out of the thresholds when they complete in setup or in this first part\nof the load, for example `1m`. Charts and statistics still show the whole run.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "duration": {
           "description": "The hard stop of the run: users still busy then stop where they are. The run ends\nearlier when every user has finished.",
           "$ref": "#/$defs/Duration"

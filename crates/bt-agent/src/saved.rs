@@ -216,6 +216,10 @@ fn summary(run: &RunRecord) -> Value {
     if !failed.is_empty() {
         out.insert("failedThresholds".into(), json!(failed));
     }
+    if let Some(seconds) = run.get("thresholdWarmupSeconds") {
+        // Thresholds leave out this first part of the load. The statistics include it.
+        out.insert("thresholdWarmupSeconds".into(), seconds.clone());
+    }
     for key in ["scriptErrors", "droppedArrivals"] {
         if let Some(n) = run.get(key).and_then(Value::as_u64).filter(|n| *n > 0) {
             out.insert(key.into(), json!(n));
