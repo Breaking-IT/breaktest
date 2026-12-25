@@ -227,6 +227,33 @@ function summary() {
     )
     .join("");
 }
+const thresholdMetrics = new Map(
+  Object.entries({
+    minMs: "Minimum",
+    maxMs: "Maximum",
+    avgMs: "Average",
+    failedCount: "Failed count",
+    errorPct: "Error rate",
+    peakRpm: "Peak RPM",
+  }),
+);
+function thresholdText(t) {
+  const label =
+    t.scope === "server" ? t.metric : thresholdMetrics.get(t.metric) ?? t.metric.replace(/Ms$/, "").toUpperCase();
+  const unit = t.metric.endsWith("Ms") ? " ms" : t.metric === "errorPct" ? "%" : "";
+  const scope = t.transaction ? [t.transaction, t.name].join(" › ") : t.name || "All " + t.scope + "s";
+  return { label, unit, scope };
+}
+function verdict(t) {
+  return (
+    '<span class="verdict ' +
+    (t.passed ? "good" : "bad") +
+    '">' +
+    icon(t.passed ? "pass" : "fail") +
+    (t.passed ? "Passed" : "Failed") +
+    "</span>"
+  );
+}
 function thresholdTable() {
   if (!thresholds.length) {
     $("#thresholds .sub").textContent = "No thresholds";
@@ -241,24 +268,9 @@ function thresholdTable() {
     ["Failed", thresholds.filter((t) => !t.passed)],
     ["Passed", thresholds.filter((t) => t.passed)],
   ];
-  const metrics = new Map(
-    Object.entries({
-      minMs: "Minimum",
-      maxMs: "Maximum",
-      avgMs: "Average",
-      failedCount: "Failed count",
-      errorPct: "Error rate",
-      peakRpm: "Peak RPM",
-    }),
-  );
   function row(t) {
     const c = t.passed ? "good" : "bad";
-    const label =
-      t.scope === "server"
-        ? t.metric
-        : metrics.get(t.metric) ?? t.metric.replace(/Ms$/, "").toUpperCase();
-    const unit = t.metric.endsWith("Ms") ? " ms" : t.metric === "errorPct" ? "%" : "";
-    const scope = t.transaction ? [t.transaction, t.name].join(" › ") : t.name || "All " + t.scope + "s";
+    const { label, unit, scope } = thresholdText(t);
     const observed = t.observed == null ? "—" : esc(observedValue(t, report)) + unit;
     const relative = t.limit > 0 && t.observed != null ? Math.max(0, t.observed / t.limit) * 100 : null;
     const bar =
@@ -272,12 +284,9 @@ function thresholdTable() {
           Math.min(100, relative / 1.5) +
           '%"></i></div>';
     return (
-      '<tr><td><span class="verdict ' +
-      c +
-      '">' +
-      icon(t.passed ? "pass" : "fail") +
-      (t.passed ? "Passed" : "Failed") +
-      "</span></td><td>" +
+      "<tr><td>" +
+      verdict(t) +
+      "</td><td>" +
       esc(label) +
       "</td><td>" +
       esc(scope) +

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import type { Tick } from "./backend";
   import { series, charts, plotSeries, bucketPoints, type Snapshot, type Calculation } from "./monitoring";
@@ -233,10 +234,15 @@
     {/each}
     {#if targets.length}
       <div class="filters">
-        <select aria-label="Machine" bind:value={target} onchange={resetFilter}
-          ><option value="">All machines</option>{#each targets as id}<option value={id}>{id}</option
-            >{/each}</select
-        >
+        <Dropdown
+          aria-label="Machine"
+          value={target}
+          options={[{ value: "", label: "All machines" }, ...targets.map((id) => ({ value: id, label: id }))]}
+          onchange={(id) => {
+            target = id;
+            resetFilter();
+          }}
+        />
         <input
           type="search"
           aria-label="Filter metrics"
@@ -244,45 +250,49 @@
           bind:value={search}
           oninput={resetFilter}
         />
-        <select aria-label="Focus metric" bind:value={selected} onchange={() => (page = 0)}>
-          <option value="">All metrics</option>
-          {#each choices as l}<option value={l.key}>{l.target} · {l.title}</option>{/each}
-        </select>
+        <Dropdown
+          class="metric"
+          aria-label="Focus metric"
+          value={selected}
+          options={[{ value: "", label: "All metrics" }, ...choices.map((l) => ({ value: l.key, label: l.target + " · " + l.title }))]}
+          onchange={(key) => {
+            selected = key;
+            page = 0;
+          }}
+        />
         {#if current && current.kind !== "cpu"}
-          <select
+          <Dropdown
             aria-label="Calculation"
             value={modes[current.key] ?? ""}
-            onchange={(e) => {
+            options={[
+              { value: "", label: "Automatic · " + (current.paired ? "mean" : ["counter", "sum"].includes(current.kind) ? "rate" : "raw") },
+              { value: "raw", label: "Raw" },
+              { value: "rate", label: "Rate / second" },
+              { value: "change", label: "Change" },
+              ...(current.paired ? [{ value: "mean", label: "Interval mean" }] : []),
+            ]}
+            onchange={(mode) => {
               const key = current!.key;
-              if (e.currentTarget.value) modes[key] = e.currentTarget.value as Calculation;
+              if (mode) modes[key] = mode as Calculation;
               else delete modes[key];
               delete units[key];
             }}
-          >
-            <option value=""
-              >Automatic · {current.paired
-                ? "mean"
-                : current.kind === "counter" || current.kind === "sum"
-                  ? "rate"
-                  : "raw"}</option
-            >
-            <option value="raw">Raw</option><option value="rate">Rate / second</option><option value="change"
-              >Change</option
-            >
-            {#if current.paired}<option value="mean">Interval mean</option>{/if}
-          </select>
-          <select
+          />
+          <Dropdown
             aria-label="Display unit"
             value={display}
-            onchange={(e) => (units[current!.key] = e.currentTarget.value)}
-          >
-            <option value="">{["B", "B/s"].includes(current.unit) ? "Automatic" : current.unit || "Original units"}</option>
-            {#if current.unit === "B"}<option value="MiB">MiB</option>
-            {:else if ["s", "s/s"].includes(current.unit)}<option value="ms"
-                >ms{current.unit.endsWith("/s") ? "/s" : ""}</option
-              >
-            {:else if !current.unit}<option value="%">Ratio as %</option>{/if}
-          </select>
+            options={[
+              { value: "", label: ["B", "B/s"].includes(current.unit) ? "Automatic" : current.unit || "Original units" },
+              ...(current.unit === "B"
+                ? [{ value: "MiB", label: "MiB" }]
+                : ["s", "s/s"].includes(current.unit)
+                  ? [{ value: "ms", label: current.unit.endsWith("/s") ? "ms/s" : "ms" }]
+                  : !current.unit
+                    ? [{ value: "%", label: "Ratio as %" }]
+                    : []),
+            ]}
+            onchange={(unit) => (units[current!.key] = unit)}
+          />
         {/if}
       </div>
       {@render paging()}
@@ -328,8 +338,10 @@
   nav {
     justify-content: flex-end;
   }
-  .filters input,
-  .filters select {
+  .filters {
+    align-items: stretch;
+  }
+  .filters input {
     background: var(--bg);
     color: inherit;
     border: 1px solid var(--line);
@@ -340,7 +352,7 @@
     font: inherit;
   }
   .filters input,
-  .filters select[aria-label="Focus metric"] {
+  .filters > :global(.metric) {
     flex: 1 1 170px;
   }
   .charts {

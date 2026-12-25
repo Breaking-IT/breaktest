@@ -990,6 +990,12 @@ strong {
 .comparison-table :is(td, th):nth-child(3n + 2) {
   border-left: 1px solid var(--border);
 }
+.comparison-rules :is(td, th):nth-child(-n + 4) {
+  text-align: left;
+}
+.comparison-rules td:last-child {
+  font-weight: 600;
+}
 #errors .stats-legend {
   user-select: none;
 }

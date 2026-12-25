@@ -1,7 +1,9 @@
 // The logic of the Dropdown component, kept apart from the DOM so it can be tested: which
 // option a key moves to, what type-ahead finds, and where the list goes on screen.
 
-export type DropdownOption = { value: string; label: string; hint?: string; disabled?: boolean };
+export type DropdownOption = { value: string; label: string; hint?: string; disabled?: boolean; title?: string;
+  /** Options next to each other with the same group get it as a heading. */
+  group?: string };
 
 export function filterOptions(options: DropdownOption[], query: string): DropdownOption[] {
   const needle = query.trim().toLocaleLowerCase();

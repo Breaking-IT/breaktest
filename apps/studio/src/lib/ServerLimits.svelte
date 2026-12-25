@@ -10,6 +10,7 @@
     type Limit,
     type LimitCondition,
   } from "./monitoring-setup";
+  import Dropdown from "./Dropdown.svelte";
   import type { LimitMachine } from "./server-limits";
   let {
     limits,
@@ -25,6 +26,8 @@
   function set(index: number, rule: Limit) {
     change(limits.map((l, i) => (i === index ? rule : l)));
   }
+  const asOptions = (names: Iterable<string>, label = (name: string) => name) =>
+    [...new Set(names)].map((value) => ({ value, label: label(value) }));
   const metricsOf = (id: string) =>
     machines.find((m) => m.id === id)?.metrics ?? Object.keys(limitMetrics);
 </script>
@@ -34,37 +37,32 @@
   {@const metric = limitMetrics[rule.metric]}
   {@const condition = limitCondition(rule)}
   <fieldset class="limit" {disabled}>
-    <select
+    <Dropdown
       aria-label="Machine"
       value={rule.machine}
-      onchange={(e) => {
-        const machine = e.currentTarget.value;
+      options={asOptions([...machines.map((m) => m.id), rule.machine])}
+      onchange={(machine) => {
         const metrics = metricsOf(machine);
         const { device, ...rest } = rule;
         set(i, metrics.includes(rule.metric) ? { ...rule, machine } : { ...rest, machine, metric: metrics[0] });
       }}
-    >
-      {#each [...new Set([...machines.map((m) => m.id), rule.machine])] as id}<option value={id}>{id}</option>{/each}
-    </select>
-    <select
+    />
+    <Dropdown
       aria-label="Statistic"
       value={rule.statistic ?? "avg"}
-      onchange={(e) => set(i, { ...rule, statistic: e.currentTarget.value as Statistic })}
-    >
-      {#each Object.entries(statisticLabels) as [name, label]}<option value={name}>{label}</option>{/each}
-    </select>
-    <select
+      options={Object.entries(statisticLabels).map(([value, label]) => ({ value, label }))}
+      onchange={(value) => set(i, { ...rule, statistic: value as Statistic })}
+    />
+    <Dropdown
+      class="metric"
       aria-label="Metric"
       value={rule.metric}
-      onchange={(e) => {
+      options={asOptions([...metricsOf(rule.machine), rule.metric], (name) => limitMetrics[name]?.label ?? name)}
+      onchange={(metric) => {
         const { device, ...rest } = rule;
-        set(i, { ...rest, metric: e.currentTarget.value });
+        set(i, { ...rest, metric });
       }}
-    >
-      {#each [...new Set([...metricsOf(rule.machine), rule.metric])] as name}<option value={name}
-          >{limitMetrics[name]?.label ?? name}</option
-        >{/each}
-    </select>
+    />
     {#if metric?.device}<input
         aria-label="Device"
         placeholder={"Every " + metric.device}
@@ -75,13 +73,12 @@
           set(i, name ? { ...rest, device: name } : rest);
         }}
       />{/if}
-    <select
+    <Dropdown
       aria-label="Condition"
       value={condition}
-      onchange={(e) => set(i, withCondition(rule, e.currentTarget.value as LimitCondition, rule[condition] ?? 80))}
-    >
-      {#each Object.entries(limitConditions) as [key, sign]}<option value={key}>{sign}</option>{/each}
-    </select>
+      options={Object.entries(limitConditions).map(([value, label]) => ({ value, label }))}
+      onchange={(value) => set(i, withCondition(rule, value as LimitCondition, rule[condition] ?? 80))}
+    />
     <input
       class="number"
       type="number"
@@ -129,13 +126,12 @@
   fieldset.limit .number {
     flex: 0 0 5em;
   }
-  select {
+  .limit > :global(.dropdown) {
     flex: 0 1 auto;
     min-width: 3.4em;
-    text-overflow: ellipsis;
   }
   /* The metric gives up its spare room before a name is cut off. */
-  select[aria-label="Metric"] {
+  .limit > :global(.metric) {
     flex-shrink: 20;
     min-width: 6em;
   }

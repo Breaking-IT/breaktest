@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import type { GeneratorSession } from "./generators.svelte";
   import { assignmentMembers, loadShares } from "./generator-selection";
 
@@ -64,10 +65,8 @@
       <div class="picker">
         <div class="tools">
           <input type="search" aria-label="Search generators" placeholder="Search IP, name or location" bind:value={query} oninput={()=>page=0}/>
-          <select aria-label="Filter by location" bind:value={region} onchange={()=>page=0}>
-            <option value="">All locations</option>
-            {#each regions as name}<option value={name}>{name}</option>{/each}
-          </select>
+          <Dropdown class="location" aria-label="Filter by location" value={region} onchange={name=>{region=name;page=0}}
+            options={[{value:"",label:"All locations"}, ...regions.map(name=>({value:name,label:name}))]}/>
           <button type="button" disabled={row.automatic} onclick={()=>{delete s.options.assign[row.key];s.save()}}>Reset to default</button>
         </div>
         <div class="tools">
@@ -109,7 +108,7 @@
   strong,span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .picker{padding:4px 10px 10px;background:var(--bg);border-radius:6px}
   .tools{display:flex;align-items:center;gap:8px;margin:8px 0;flex-wrap:wrap}
-  input[type=search]{flex:1;min-width:140px}select{max-width:40%}
+  input[type=search]{flex:1;min-width:140px}.tools :global(.location){max-width:40%}
   .list{max-height:210px;overflow:auto}
   label{display:grid;grid-template-columns:auto 1fr 1fr 1fr 5em;gap:8px;align-items:center;padding:5px;cursor:pointer}
   label span:last-child{text-align:right}

@@ -274,7 +274,7 @@
       <div class="key">
         {#each runs as run, side}
           <div><span class="side" class:second={side === 1}>{comparisonSides[side]}</span>
-            <span>{run.name} <span class="dim">· {date(run.startedMs)}{run.description ? " · "+run.description : ""}</span></span></div>
+            <span class="about" title={run.name + " · " + date(run.startedMs) + (run.description ? " · "+run.description : "")}>{run.name} <span class="dim">· {date(run.startedMs)}{run.description ? " · "+run.description : ""}</span></span></div>
         {/each}
       </div>
       {@render chartSettings()}
@@ -373,8 +373,9 @@
   .views button:hover {background:var(--raised);color:var(--text)}
   .views button[aria-selected=true] {border-bottom-color:var(--accent);color:var(--accent)}
   .views button:focus-visible {outline-offset:-3px}
-  .key {display:grid;gap:6px;margin-right:auto;font-size:13px}
-  .key > div {display:flex;align-items:baseline;gap:10px}
+  .key {display:flex;gap:6px 28px;flex:1 1 0;min-width:min(100%,480px);font-size:13px}
+  .key > div {display:flex;align-items:baseline;gap:10px;min-width:0}
+  .key .about {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .key .side {margin:0;flex:none}
   h1 {font-size:1.45rem;margin:.4em 0}
   .actions {display:flex;gap:8px}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { startupProgress } from "./cloud-startup.ts";
   import RegionMap from "./RegionMap.svelte";
@@ -365,13 +366,10 @@
             <label for="ec2-profile">AWS profile</label>
             <button type="button" class="ghost" disabled={loading} onclick={refreshProfiles}>Refresh profiles</button>
           </div>
-          <div class="picker">
-            <span aria-hidden="true">{loading?"Loading profiles…":cloud.profile || (profiles.length?"Select an AWS profile":"No profiles available")}</span>
-            <select id="ec2-profile" disabled={loading || !profiles.length} value={cloud.profile} onchange={e=>{cloud.profile=e.currentTarget.value;localStorage.setItem(profileKey,cloud.profile)}}>
-              <option value="" disabled>{loading?"Loading profiles…":profiles.length?"Select an AWS profile":"No profiles available"}</option>
-              {#each profiles as profile (profile)}<option value={profile}>{profile}</option>{/each}
-            </select>
-          </div>
+          <Dropdown id="ec2-profile" class="picker" title={cloud.profile || undefined} disabled={loading || !profiles.length} value={loading ? "" : cloud.profile}
+            placeholder={loading?"Loading profiles…":profiles.length?"Select an AWS profile":"No profiles available"}
+            options={profiles.map(profile=>({value:profile,label:profile}))}
+            onchange={profile=>{cloud.profile=profile;localStorage.setItem(profileKey,profile)}}/>
           {#if profileError}
             <small role="alert">{profileError}</small>
           {:else if !loading && !profiles.length}
@@ -450,19 +448,12 @@
             <input id="ec2-security-group" placeholder="sg-…" spellcheck="false" bind:value={group}/>
             <small role="alert">Enter a group ID or refresh. {groupError}</small>
           {:else}
-            <div class="picker">
-              <span aria-hidden="true">{loadingGroups?"Loading groups…":selectedGroup?selectedGroup.name+" · "+selectedGroup.id:usable.length?"Select a security group":"No compatible groups"}</span>
-              <select id="ec2-security-group" disabled={!ready || loadingGroups || !groups.length}
-                value={group} onchange={e=>{group=e.currentTarget.value;localStorage.setItem(groupStorageKey,group)}}>
-                <option value="">{loadingGroups?"Loading groups…":ready && !usable.length?"No compatible groups":"Select a security group"}</option>
-                {#each usable as g (g.id)}<option value={g.id}>{g.name} · {g.id}</option>{/each}
-                {#if blocked.length}
-                  <optgroup label="Incompatible TCP 7357 rules">
-                    {#each blocked as g (g.id)}<option value={g.id} disabled title={g.problem ?? ""}>{g.name} · {g.id}</option>{/each}
-                  </optgroup>
-                {/if}
-              </select>
-            </div>
+            <Dropdown id="ec2-security-group" class="picker" title={selectedGroup ? selectedGroup.name+" · "+selectedGroup.id : undefined}
+              disabled={!ready || loadingGroups || !groups.length} value={loadingGroups ? "" : group}
+              placeholder={loadingGroups?"Loading groups…":usable.length?"Select a security group":"No compatible groups"}
+              options={[...usable, ...blocked].map(g=>({value:g.id, label:g.name+" · "+g.id, disabled:!!g.problem, title:g.problem ?? undefined,
+                group:g.problem ? "Incompatible TCP 7357 rules" : undefined}))}
+              onchange={id=>{group=id;localStorage.setItem(groupStorageKey,id)}}/>
             <div class="row network">
               <small>Allow TCP 7357 from your public IPv4 in the default VPC.</small>
               <button type="button" disabled={!ready || loadingGroups || !groupStorageKey} onclick={createGroup}>Create for my IP</button>
@@ -558,13 +549,7 @@
   fieldset {border:0;min-width:0;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
   label {font-weight:600}
   input {display:block;width:100%;height:36px;padding:6px 10px}
-  /* Keep the native menu and keyboard behavior. Its closed value cannot wrap in WebKit. */
-  .picker {position:relative;display:flex;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:6px;min-height:36px;padding:7px 34px 7px 10px}
-  .picker span {min-width:0;overflow-wrap:anywhere}
-  .picker::after {content:"";position:absolute;right:14px;top:calc(50% - 5px);height:6px;width:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);pointer-events:none}
-  .picker select {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
-  .picker:has(> select:disabled) {opacity:.55}
-  .picker:focus-within {outline:2px solid var(--accent);outline-offset:1px}
+  fieldset :global(.picker) {width:100%;min-height:36px;padding:7px 10px}
   .types {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .types button {white-space:normal;min-height:32px}
   .verify {margin-top:9px;border-top:1px solid var(--line);padding-top:16px;min-height:54px}
@@ -583,7 +568,7 @@
   .cost {display:grid;gap:4px;font-variant-numeric:tabular-nums;border-radius:8px;padding:9px 12px;line-height:1.55}
   footer {position:sticky;bottom:0;z-index:1;background:var(--panel);margin-top:6px;padding:10px 0 2px;box-shadow:0 12px 0 var(--panel)}
   footer.inFlow {position:static}
-  .body :is(button,input,select) {scroll-margin-bottom:70px}
+  .body :is(button,input) {scroll-margin-bottom:70px}
   footer button {min-height:34px;padding-inline:16px}
   code {overflow-wrap:anywhere;user-select:text}
   @container (max-width:520px) {

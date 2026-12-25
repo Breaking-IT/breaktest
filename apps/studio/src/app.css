@@ -307,20 +307,18 @@ button.ghost {
 }
 
 button:focus-visible,
-input:focus-visible,
-select:focus-visible {
+input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
 /* Keep the focus ring visible at the edges of scrolling dialog panels. */
-dialog :is(button, input:not([type="checkbox"], [type="radio"]), select, textarea):focus-visible {
+dialog :is(button, input:not([type="checkbox"], [type="radio"]), textarea):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
-input,
-select {
+input {
   font: inherit;
   /* Entered values are always full text colour; grey is only for a default shown while nothing is set. */
   color: var(--text);
@@ -345,14 +343,6 @@ input::placeholder,
 textarea::placeholder {
   color: var(--dim);
   opacity: 1;
-}
-
-select.unset {
-  color: var(--dim);
-}
-
-select.unset option {
-  color: var(--text);
 }
 
 kbd {
@@ -395,4 +385,4 @@ kbd {
 .variable-suggestions button[aria-selected="true"] { background:var(--select); color:var(--accent); }
 
 /* Text is selectable throughout content; controls remain drag/click targets. */
-button, select, [role="tab"], .divider { -webkit-user-select: none; user-select: none; }
+button, [role="tab"], .divider { -webkit-user-select: none; user-select: none; }

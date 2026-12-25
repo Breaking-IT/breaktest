@@ -231,6 +231,7 @@
     onclick={(event) => event.preventDefault()}
   >
     {#each visible as option, i}
+      {#if option.group && option.group !== visible[i - 1]?.group}<div class="group" role="presentation">{option.group}</div>{/if}
       <div
         id="{uid}-{i}"
         data-index={i}
@@ -241,6 +242,7 @@
         tabindex="-1"
         aria-selected={option.value === value}
         aria-disabled={option.disabled || undefined}
+        title={option.title}
         onmousemove={() => { if (!option.disabled) { if (searchable) highlighted = option.value; else active = i; } }}
         onclick={() => choose(i)}
         onkeydown={() => {}}
@@ -309,6 +311,7 @@
     user-select: none;
   }
   .dropdown-list::backdrop { display: none; }
+  .group { padding: 7px 12px 3px 6px; color: var(--dim); font-size: 11px; font-weight: 600; }
   .option {
     display: grid;
     grid-template-columns: 14px minmax(0, 1fr) auto;
