@@ -83,39 +83,64 @@ export function samplesCaption(samples: RawSamples, total: number): string {
   return samples.total === undefined ? `Latest ${shown}` : `${shown}, spread over the period with its errors and slowest kept`;
 }
 
+/** Places a dot can have across one pixel. A live chart squeezes its past as time goes on: on
+ * whole pixels alone each dot would jump at a moment of its own, and the dots seem to tremble.
+ * Many samples cost more to place finely; more than a live chart keeps do not move. */
+const phasesOf = (samples: number) => samples <= 60_000 ? 4 : samples <= 250_000 ? 2 : 1;
+
 /**
  * Draws the samples as dots of `radius` device pixels into `image`: those ending from `from`
  * to `to` (ms) with response times from `bottom` to `top` (µs), successes first so errors stay
- * on top. Each pixel is stamped once, however many samples fall on it, so a few million
- * samples draw in tens of milliseconds.
+ * on top. Dots move in parts of a pixel along the time axis (`phasesOf`), with their edges blended. Each
+ * place is stamped once, however many samples fall on it, so a few million samples draw in
+ * tens of milliseconds.
  */
 export function drawSamples(image: ImageData, samples: RawSamples, from: number, to: number, bottom: number, top: number, radius: number, colors: [ok: number, error: number]) {
   const { width, height } = image;
   if (!width || !height || to <= from || top <= bottom) return;
-  // 1 for a success, 2 for an error at each pixel.
-  const hits = new Uint8Array(width * height);
-  const scaleX = (width - 1) / (to - from), scaleY = (height - 1) / (top - bottom);
+  // 1 for a success, 2 for an error at each place.
+  const phases = phasesOf(samples.length);
+  const stride = (width - 1) * phases + 1;
+  const hits = new Uint8Array(stride * height);
+  const scaleX = (stride - 1) / (to - from), scaleY = (height - 1) / (top - bottom);
   const { at, us, ok, length } = samples;
+  let seen = 0;
   for (let i = firstAtOrAfter(samples, from); i < length && at[i] <= to; i++) {
     const v = us[i];
     if (v < bottom || v > top) continue;
-    const cell = Math.round((height - 1) - (v - bottom) * scaleY) * width + Math.round((at[i] - from) * scaleX);
-    hits[cell] |= ok[i] ? 1 : 2;
+    const bit = ok[i] ? 1 : 2;
+    hits[Math.round((height - 1) - (v - bottom) * scaleY) * stride + Math.round((at[i] - from) * scaleX)] |= bit;
+    seen |= bit;
   }
   const pixels = new Uint32Array(image.data.buffer);
-  const r = Math.max(0.5, radius), reach = Math.ceil(r - 0.5), r2 = r * r;
-  const disc: number[] = [];
-  for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) if (dx * dx + dy * dy <= r2) disc.push(dx, dy);
+  const r = Math.max(0.5, radius), reach = Math.ceil(r - 0.5);
+  // How far each row of a dot reaches either side of its middle pixel.
+  const rows: number[] = [];
+  for (let dy = -reach; dy <= reach; dy++) rows.push(Math.floor(Math.sqrt(Math.max(0, r * r - dy * dy))));
   for (const [bit, color] of [[1, colors[0]], [2, colors[1]]]) {
-    for (let cell = 0; cell < hits.length; cell++) {
+    if (!(seen & bit)) continue;
+    for (let y0 = 0, cell = 0; y0 < height; y0++) for (let place = 0; place < stride; place++, cell++) {
       if (!(hits[cell] & bit)) continue;
-      const cx = cell % width, cy = (cell - cx) / width;
-      for (let k = 0; k < disc.length; k += 2) {
-        const x = cx + disc[k], y = cy + disc[k + 1];
-        if (x >= 0 && x < width && y >= 0 && y < height) pixels[y * width + x] = color;
+      const phase = place % phases, cx = (place - phase) / phases;
+      for (let k = 0; k < rows.length; k++) {
+        const y = y0 + k - reach;
+        if (y < 0 || y >= height) continue;
+        const line = y * width, left = cx - rows[k], right = cx + rows[k];
+        if (phase && left >= 0) pixels[line + left] = blend(pixels[line + left], color, 1 - phase / phases);
+        for (let x = Math.max(0, phase ? left + 1 : left); x <= right && x < width; x++) pixels[line + x] = color;
+        if (phase && right + 1 < width) pixels[line + right + 1] = blend(pixels[line + right + 1], color, phase / phases);
       }
     }
   }
+}
+
+/** `color` covering a part of a pixel: over what is drawn there, or as its opacity where nothing is. */
+function blend(under: number, color: number, part: number): number {
+  const alpha = under >>> 24;
+  // The same color: only its cover can grow.
+  if (!alpha || ((under ^ color) & 0xffffff) === 0) return (Math.max(alpha, Math.round(255 * part)) << 24 | (color & 0xffffff)) >>> 0;
+  const mix = (shift: number) => Math.round((under >>> shift & 255) * (1 - part) + (color >>> shift & 255) * part) << shift;
+  return (Math.max(alpha, Math.round(255 * part)) << 24 | mix(16) | mix(8) | mix(0)) >>> 0;
 }
 
 /** An opaque `#rrggbb` color as a pixel of an `ImageData` on a little-endian machine. */

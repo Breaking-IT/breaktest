@@ -1,7 +1,5 @@
 import {timeStep,niceStep} from "./live-chart.ts";
-
-const clock=new Intl.DateTimeFormat(undefined,{hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit"});
-const preciseClock=new Intl.DateTimeFormat(undefined,{hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3});
+import {formatTime,zoneOffset} from "./date-time.ts";
 
 export type TimeRange = [number,number];
 /** Refresh live tick labels at most ten times a second during startup and once a second thereafter. */
@@ -26,7 +24,8 @@ export function timeAxis(range:TimeRange, startMs:number, absolute:boolean, widt
   }
 }
 function timeTicks([from,to]:TimeRange, step:number, startMs:number, absolute:boolean) {
-  const offset=absolute ? startMs/1000 : 0;
+  // Clock ticks fall on round times of the zone shown, also where it is half an hour off UTC.
+  const offset=absolute ? startMs/1000+zoneOffset(startMs) : 0;
   const first=Math.ceil((offset+from)/step-1e-8);
   const ticks=[];
   for(let n=first;n*step<=offset+to+1e-7;n++){
@@ -35,8 +34,17 @@ function timeTicks([from,to]:TimeRange, step:number, startMs:number, absolute:bo
   }
   return ticks;
 }
+/** Whether a chart of `range` names moments to the millisecond: it shows only a few seconds, or
+ *  the points it has (`times`) are closer together than a second. */
+export function showsMilliseconds([from,to]:TimeRange, times:number[]) {
+  if(to-from<4) return true;
+  let first=-1,last=-1;
+  for(let i=0;i<times.length && times[i]<=to;i++) if(times[i]>=from){if(first<0)first=i;last=i;}
+  // Readings polled once a second are a little closer than that at times.
+  return last>first && (times[last]-times[first])/(last-first)<.75;
+}
 export function timeLabel(seconds:number,startMs:number,absolute:boolean,fraction=false){
-  if(absolute) return (fraction ? preciseClock : clock).format(startMs+Math.round(seconds*1000));
+  if(absolute) return formatTime(startMs+Math.round(seconds*1000),fraction);
   const s=Math.max(0,fraction ? Math.round(seconds*1000)/1000 : Math.round(seconds));
   if(s<60) return s+"s";
   const minutes=Math.floor(s/60), rest=+(s-minutes*60).toFixed(3);

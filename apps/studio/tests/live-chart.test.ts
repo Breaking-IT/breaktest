@@ -580,3 +580,17 @@ test("a percentage axis ends at 100 unless its values exceed it", () => {
   assert.ok(axisStep(3, "%") < 5);
   assert.ok(4 * axisStep(2586, "%") >= 2586);
 });
+
+test("points that arrive while no frame is drawn are all there at the next one", async () => {
+  const {LiveScatter, scatterLimit} = await import("../src/lib/live-chart.ts");
+  const scatter = new LiveScatter();
+  scatter.queue([[0, 1000, true]]);
+  assert.equal(scatter.flush().length, 1);
+  for (let batch = 0; batch < 500; batch++) scatter.queue([[batch*10+1, 1000, true], [batch*10+2, 1000, true]]);
+  assert.equal(scatter.flush().length, 1001);
+  assert.equal(scatter.flush().length, 1001);
+  scatter.queue(Array.from({length: scatterLimit*2+1}, (_,i): [number, number, boolean] => [10_000+i, 1000, true]));
+  const full = scatter.flush();
+  assert.equal(full.length, scatterLimit);
+  assert.equal(full.at(-1)?.[0], 10_000+scatterLimit*2);
+});

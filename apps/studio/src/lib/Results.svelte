@@ -18,6 +18,7 @@
   import { tick, untrack } from "svelte";
   import { prefersReducedMotion } from "svelte/motion";
   import { formatDuration } from "./load-model";
+  import { formatDateTime } from "./date-time";
   import RunLog from "./RunLog.svelte";
   import ValidationList from "./ValidationList.svelte";
   import { clampSplit, restoredPick, sseOpening } from "./validation-state";
@@ -224,10 +225,7 @@
   // A row's value: a score (CLS, held times 1000) as the score, else milliseconds.
   const rowValue = (row:{kind:string;name:string}, value:number|null) => isScore(row.kind, row.name) ? scoreText(value ?? NaN) : metricValue(value);
   const failurePercent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
-  const timestamp = new Intl.DateTimeFormat(undefined, {
-    year: "numeric", month: "2-digit", day: "2-digit", hourCycle: "h23",
-    hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3, timeZoneName: "short",
-  });
+  const timestamp = (at: number) => formatDateTime(at, { precise: true, zone: true });
   const ms = (value: number) => !Number.isFinite(value) ? "…" : (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
 
   // Running totals per name while the run is going; the engine's own summary once it ends.
@@ -467,7 +465,9 @@
     let frame: number;
     function draw() { advance(); frame = requestAnimationFrame(draw); }
     frame = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(frame);
+    // The system may hold back frames of a window that is not in front.
+    const timer = setInterval(advance, 1000);
+    return () => { cancelAnimationFrame(frame); clearInterval(timer); };
   });
   const liveSeconds = $derived(clockStart === undefined ? undefined : elapsed);
   const displayedSeconds = $derived(liveSeconds !== undefined ? Math.floor(liveSeconds) :
@@ -688,7 +688,7 @@
       {#if onNewRun}<button onclick={onNewRun}>New run</button>{/if}
       {#if history && api && plan}<RunLog lines={[]} load={offset=>api!.runLog(plan!,history!.id,offset)}/>{:else}<RunLog lines={logs} />{/if}
       <GraphColumns />
-      <label class="granularity" title="Granularity"><span>Granularity</span> <Dropdown aria-label="Granularity" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedZoom ? sharedGraphs?.width ?? overviewWidth : autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} /></label>
+      <Dropdown aria-label="Granularity" title="Granularity: the time each point of the graphs covers" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedZoom ? sharedGraphs?.width ?? overviewWidth : autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} />
     <ChartClock {absolute} onChange={changeClock}/>{@render historyAction?.()}</div>
     {:else if !history}<RunLog lines={logs}/>{/if}
   </div>
@@ -749,7 +749,7 @@
             {#if !isBrowserAction(detail.name) && detail.latencyMs != null}<tr><th scope="row">Latency</th><td>{ms(detail.latencyMs)}</td></tr>{/if}
             {#if detail.connectMs != null}<tr><th scope="row">Connect time</th><td>{ms(detail.connectMs)}</td></tr>{/if}
             {#if detail.sent || detail.received}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent)} sent · {bytes(detail.received)} received</td></tr>{/if}
-            {#if detail.endMs != null}<tr><th scope="row">Completion time</th><td>{new Date(detail.endMs).toISOString()}</td></tr>{/if}
+            {#if detail.endMs != null}<tr><th scope="row">Completion time</th><td title={new Date(detail.endMs).toISOString()}>{timestamp(detail.endMs)}</td></tr>{/if}
           </tbody></table>
         {:else if detail}
           <h4>{detail.name} <span class="dim">{detail.url ?? ""}</span></h4>
@@ -783,7 +783,7 @@
                 <PageStatsView stats={txStats} frames={txFrames} start={detail.startMs ?? null} requests={txRequests} metrics={txMetrics} filtered={txFiltered} />
               {:else if tab === 'metadata'}
                 {#if detail.startEpochMs != null}
-                  <div class="sample-timestamp"><span class="dim">Start time</span> <time datetime={new Date(detail.startEpochMs).toISOString()} title={new Date(detail.startEpochMs).toISOString()}>{timestamp.format(detail.startEpochMs)}</time></div>
+                  <div class="sample-timestamp"><span class="dim">Start time</span> <time datetime={new Date(detail.startEpochMs).toISOString()} title={new Date(detail.startEpochMs).toISOString()}>{timestamp(detail.startEpochMs)}</time></div>
                 {/if}
                 <div class="response-heading"><h5>Response timing</h5><strong>{ms(detail.ms)}</strong></div>
                 <TimingBar segments={phases(detail)} total={detail.ms} />
@@ -835,7 +835,7 @@
         {#if generators}<GeneratorDelivery items={generators}/>{/if}
       {:else}
       <div class="tiles">
-        <div class="tile"><span class="dim">{history ? "Peak users" : "Users"}</span><b>{history ? history.peakVus ?? "—" : last?.users ?? 0}</b></div>
+        <div class="tile"><span class="dim">{history ? "Peak users" : "Users"}</span><b>{(history ? history.peakVus : last?.users ?? 0)?.toLocaleString() ?? "—"}</b></div>
         <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : requestCount.toLocaleString()}</b></div>
         <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(history?.loading ? null : history ? requestCount/(summary?.rateSeconds ?? Math.max(1,summary?.seconds ?? 0)) : latestValues.rate, "RPS", timingDecimals)}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{metricValue(history ? graphs.averageMs ?? NaN : latestValues.avgMs)} ms</b></div>
@@ -1110,7 +1110,7 @@
     flex-direction: column;
   }
 
-  .failed-link { text-align: left; cursor: pointer; }
+  .failed-link { align-items: stretch; justify-content: flex-start; gap: 0; text-align: left; cursor: pointer; }
   .failed-link:hover .dim, .failed-link:focus-visible .dim { text-decoration: underline; }
 
   .run-toolbar.tabbed {flex:none;gap:0 10px;padding-inline:14px}
@@ -1126,7 +1126,6 @@
   @container (max-width:1120px) {
     .run-toolbar.tabbed {padding-inline:8px;gap:0 6px}
     .tabbed .dashboard-tabs button {padding-inline:7px}
-    .tabbed .granularity span,.tabbed :global(.graph-columns-label) {display:none}
   }
   @container (max-width:899px) {
     .tabbed .chart-controls {flex:auto;min-width:0}
@@ -1139,7 +1138,6 @@
   .run-toolbar{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
   .run-toolbar h2{flex:1 1 12ch;min-width:0;margin:0;padding-inline-start:14px;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .chart-controls{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px 12px;margin-inline-start:auto;padding:4px 14px}
-  .granularity{display:inline-flex;align-items:center;gap:5px;font-size:12px}
   .time-tile{position:relative;isolation:isolate;overflow:hidden}
   .time-tile progress{position:absolute;inset:0;z-index:-1;width:100%;height:100%;border:0;appearance:none;background:transparent;pointer-events:none;--fill:color-mix(in srgb,var(--accent) 33%,var(--bg))}
   .time-tile progress::-webkit-progress-bar{background:transparent}

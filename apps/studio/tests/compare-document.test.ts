@@ -127,7 +127,7 @@ test('unified and side by side rows follow the diff; long unchanged stretches fo
   const folded = collapse(split);
   assert.deepEqual(folded.map((r) => r.kind), ['skip', 'same', 'same', 'same', 'changed', 'same']);
   assert.equal(compareTitle('response'), 'Response · recorded ↔ this run');
-  assert.match(compareTitle('request', '2026-09-23T10:21:00.000Z'), /^Request · recorded 2[34] Sep \d\d:\d\d ↔ this run$/);
+  assert.match(compareTitle('request', '2026-09-23T10:21:00.000Z'), /^Request · recorded \d.*2026.*\d:\d\d.* ↔ this run$/);
   assert.equal(compareTitle('request', 'junk'), 'Request · recorded ↔ this run');
 });
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatDateTime } from "./date-time";
   import Dropdown from "./Dropdown.svelte";
   import { getContext, onMount, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -154,7 +155,7 @@
     <div class="controls">
       <label>Reference run <Dropdown aria-label="Reference run" value={reference ? runKey(reference) : ""} onchange={value => selectedRun = value} disabled={!retry || !runs.length}
         placeholder={loading ? "Loading runs…" : "No saved run with samples"}
-        options={runs.map(run => ({value:runKey(run), label:(run.name ?? test) + " · " + new Date(run.at).toLocaleString() + (run.stopped ? " · Stopped" : "")}))} /></label>
+        options={runs.map(run => ({value:runKey(run), label:(run.name ?? test) + " · " + formatDateTime(run.at) + (run.stopped ? " · Stopped" : "")}))} /></label>
       <label>Headroom (%) <input type="number" min="0" max="100" step="any" required bind:value={margin} /></label>
       {#if retry}<button type="button" disabled={loading} onclick={() => { serverError = ""; measured = {}; retry(); }}>Refresh runs</button>{/if}
     </div>

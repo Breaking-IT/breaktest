@@ -1,5 +1,7 @@
 <script lang="ts">
+  import ReportSaved from "./ReportSaved.svelte";
   import Monitoring from "./Monitoring.svelte";
+  import { formatDateTime } from "./date-time";
   import { createChartCursor } from "./chart-crosshair";
   import GraphColumns, {graphColumns} from "./GraphColumns.svelte";
   import Dropdown from "./Dropdown.svelte";
@@ -31,10 +33,11 @@
 
   let exporting = $state(false);
   let exportError = $state("");
+  let reportFile = $state<string|null>(null);
   async function exportComparison() {
     exporting = true;
     exportError = "";
-    try { await api.exportReport(plan, runs[0], runs[1]); }
+    try { reportFile = await api.exportReport(plan, runs[0], runs[1]); }
     catch (error) { exportError = String(error); }
     finally { exporting = false; }
   }
@@ -94,7 +97,7 @@
   const format = new Intl.NumberFormat(undefined, { maximumFractionDigits:3 });
   const percentage = new Intl.NumberFormat(undefined, { style:"percent", maximumFractionDigits:2 });
   const value = (n: number | null | undefined) => n == null || !Number.isFinite(n) ? "—" : format.format(n);
-  const date = (ms:number) => Number.isFinite(ms) ? new Date(ms).toLocaleString() : "—";
+  const date = (ms:number) => formatDateTime(ms);
   const metrics: {label:string; read:(run:RunRecord)=>number|null|undefined; timing?:boolean; display?:(n:number)=>string}[] = [
     {label:"Duration", display:formatDuration, read:run => {
       const seconds = run.seconds ?? (run.endedMs == null ? undefined : (run.endedMs - run.startedMs) / 1000);
@@ -341,6 +344,7 @@
 {/await}
 </div>
 
+{#if reportFile}<ReportSaved {api} file={reportFile} onClose={()=>reportFile=null}/>{/if}
 <dialog bind:this={dialog} aria-labelledby="comparison-columns-title">
   <h2 id="comparison-columns-title">Comparison columns</h2>
   <fieldset><legend>Metrics and display order</legend>

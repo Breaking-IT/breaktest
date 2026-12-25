@@ -14,6 +14,9 @@ In the **Errors by Type** legend, click a row to filter both error charts. Shift
 to add or remove types. **Clear selection** restores the default charts.
 The legend shows totals and percentage shares for all categorized errors across the full run.
 
+Reports exported from Studio use the date format, time format and time zone chosen under
+**Studio settings… → Display**. Reports from the CLI use the machine's time zone.
+
 Every chart shows full-run averages and
 maxima with units. Gauges and rates use interval duration to weight averages,
 excluding missing readings. Timing averages use sample counts.

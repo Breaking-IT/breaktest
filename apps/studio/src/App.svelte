@@ -20,6 +20,7 @@
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { standaloneMetricClock, compactLiveTicks, dashboardRequests, LiveScatter } from "./lib/live-chart";
   import { rawSamples, type RawSamples } from "./lib/raw-samples";
+  import { nextFrame } from "./lib/next-frame";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type ImportUpdate, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
@@ -247,28 +248,24 @@
       return;
     }
     savedScatter.select(null,null);
-    scatterKey=key; rawPoints=new Map(); pendingPoints=[]; liveScatter=new LiveScatter();
+    cancelPoints(); scatterKey=key; rawPoints=new Map(); liveScatter=new LiveScatter();
     scatterCommands=scatterCommands.then(async()=>{
       if(activeRun) await api?.scatter(key ? JSON.parse(key) : null);
     }).catch(error=>appendRunLog(String(error)));
   }
-  let pendingPoints:import("./lib/backend").RawRows=[];
-  let pointFrame=0;
+  let pointFrame:(()=>void)|null=null;
+  function cancelPoints() { pointFrame?.(); pointFrame=null; }
   function collectPoints(rows:import("./lib/backend").RawRows) {
     if(!scatterKey) return;
     for(const row of rows) {
       if(row.points?.length && JSON.stringify([row.kind,row.name,row.parent ?? null])===scatterKey) {
-        pendingPoints.push(row);
-        // Background tabs can suspend animation frames while IPC continues.
-        if(pendingPoints.length>32) pendingPoints.shift();
+        liveScatter.queue(row.points);
+        pointFrame ??= nextFrame(()=>{
+          pointFrame=null;
+          if (scatterKey) rawPoints = new Map([[scatterKey, rawSamples(liveScatter.flush())]]);
+        });
       }
     }
-    if(!pendingPoints.length || pointFrame) return;
-    pointFrame=requestAnimationFrame(()=>{
-      const points = pendingPoints.flatMap(row=>row.points ?? []);
-      if (scatterKey && points.length) rawPoints = new Map([[scatterKey, rawSamples(liveScatter.append(points))]]);
-      pendingPoints=[]; pointFrame=0;
-    });
   }
   let ticks = $state.raw<Tick[]>([]);
   import { failedOnlyThresholds, failedRules, savedThresholdRuns, recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
@@ -886,6 +883,7 @@
 
   // Appearance: follow the system, or a choice kept between sessions.
   import { themes, savedTheme, applyTheme, type Theme } from "./lib/themes";
+  import { dateFormats, dateTimeSettings, formatDateTime, setDateTimeSettings, timeFormats, timeZones } from "./lib/date-time";
   let theme = $state<Theme>(savedTheme());
   $effect(() => {
     applyTheme(theme);
@@ -893,6 +891,26 @@
   });
   let shareChartCursor = $state(true);
   let settingsOpen = $state(false);
+  type SettingsTab = "general" | "display" | "recording" | "browser" | "run";
+  let settingsTab = $state<SettingsTab>("general");
+  const settingsTabs = $derived<{ id: SettingsTab; label: string }[]>([
+    { id: "general", label: "General" },
+    { id: "display", label: "Display" },
+    { id: "recording", label: "Recording" },
+    ...(api?.browserStatus ? [{ id: "browser" as const, label: "Browser" }] : []),
+    ...(path ? [{ id: "run" as const, label: "Current run" }] : []),
+  ]);
+  function settingsTabKey(event: KeyboardEvent) {
+    const n = settingsTabs.length, at = settingsTabs.findIndex(tab => tab.id === settingsTab);
+    const next = event.key === "ArrowRight" ? (at + 1) % n : event.key === "ArrowLeft" ? (at + n - 1) % n : event.key === "Home" ? 0 : event.key === "End" ? n - 1 : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    settingsTab = settingsTabs[next].id;
+    document.getElementById("settings-tab-" + settingsTab)?.focus();
+  }
+  let dateTime = $state(dateTimeSettings());
+  let settingsOpenedAt = $state(0);
+  const zones = timeZones();
   let directory = $state("");
   let proxy = $state("");
   let recorderSettingsReady = $state(false);
@@ -1014,6 +1032,8 @@
     updateAuto = autoUpdate(localStorage); updateResult = "";
     recorderSettingsReady = false; recorderSettingsError = "";
     shareChartCursor = $sharedCrosshair;
+    dateTime = dateTimeSettings(); settingsOpenedAt = Date.now();
+    if (!settingsTabs.some(tab => tab.id === settingsTab)) settingsTab = "general";
     appearance = theme; agentPreference = defaultAgent; settingsError = ""; settingsOpen = true;
     void refreshSupport(true);
     try {
@@ -1030,10 +1050,10 @@
       try {
         const url = new URL(proxy.trim());
         if (url.protocol !== "http:" || url.pathname !== "/" || url.search || url.hash || url.username || url.password) throw new Error();
-      } catch { settingsError = "Enter an HTTP proxy URL such as http://localhost:8080."; return; }
+      } catch { settingsTab = "recording"; settingsError = "Enter an HTTP proxy URL such as http://localhost:8080."; return; }
     }
     if (!Number.isInteger(caDays) || caDays < 1 || caDays > 365) {
-      settingsError = "Choose a certificate lifetime between 1 and 365 whole days."; return;
+      settingsTab = "recording"; settingsError = "Choose a certificate lifetime between 1 and 365 whole days."; return;
     }
     try { await saveRecorderSettings({ caDir: caFolder, caDays }); }
     catch (error) { settingsError = String(error); return; }
@@ -1043,6 +1063,7 @@
     localStorage.setItem("bt-default-agent", defaultAgent);
     setAutoUpdate(localStorage, updateAuto);
     setSharedCrosshair(shareChartCursor);
+    setDateTimeSettings($state.snapshot(dateTime));
     theme = appearance; settingsOpen = false;
   }
   let runHistory = $state<ReturnType<typeof RunHistory>>();
@@ -1133,7 +1154,11 @@
 
   onMount(()=>{
     if(!isDesktop)return;
-    const cleanup=generators.open(()=>{historyRevision++});
+    const cleanup=generators.open(()=>{
+      historyRevision++;
+      // With an error, the Run tab shows it beside a link to the result.
+      if(generators.path===plan && generators.result?.id && !generators.error) showEndedRun(generators.result.id);
+    });
     return ()=>{void cleanup.then(stop=>stop())};
   });
   $effect(()=>{
@@ -1506,9 +1531,17 @@
     folder.children = [...resultNodes, ...folder.children];
     return nodes;
   });
-  function openExplorerResult(node: OutlineNode) {
-    window.history.pushState({...window.history.state,studioResult:{plan,id:node.path[1]}}, "");
+  function openExplorerResult(node: OutlineNode) { showResult(node.path[1]); }
+  function showResult(id: string | undefined) {
+    window.history.pushState({...window.history.state,studioResult:{plan,id}}, "");
     section = "results";
+  }
+  /** A run watched on the Run tab has ended and is saved: what is left to look at is its result.
+   * The chat stays open beside it. */
+  function showEndedRun(id: string) {
+    if (section !== "run") return;
+    chatOpen.results ||= chatOpen.run;
+    showResult(id);
   }
   const tree = $derived([...checked.outline.filter((n) => n.kind !== "file"), ...fileTree]);
   /** Absolute path of a file of the open plan: relative to its folder, empty for the plan. */
@@ -2630,7 +2663,7 @@
 
   /** Empties the dashboard for another run. */
   function clearRun() {
-    cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; savedScatter.select(null,null); savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
+    cancelPoints(); savedScatter.select(null,null); savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
     summary = null;
     logs = [];
     exitCode = undefined;
@@ -3748,8 +3781,12 @@
         : `[error] Engine ended (exit ${code ?? "unknown"})`);
       running = false;
       if (runMode === "validate") { flushValidation(); dispatch({ type: "exit", code }); }
-      // The finished run stays on screen; "New run" returns to the form.
-      else { exitCode = forceStopping ? undefined : code; historyRevision++; reviewLast = true; }
+      else {
+        exitCode = forceStopping ? undefined : code; historyRevision++; reviewLast = true;
+        // A run whose engine failed, or that was not saved, stays on the Run tab with its log;
+        // "New run" returns to the form.
+        if (savedRun && (stopping || code === 0 || thresholdsFailed)) showEndedRun(savedRun.id);
+      }
     };
     stopRunListeners = Promise.all([
       api.onEvent((event, seq) => runFeed.receive(() => runEvent(event), seq)),
@@ -3798,8 +3835,7 @@
   <header class="bar">
     <div class="project-identity"><strong class="product">BreakTest Studio</strong>
     {#if path}
-      <span class="plan">{checked.name ?? fileName}</span>{#if root}<span class="dim project" title={root}>project</span>{/if}
-      <span class="dim file" title={fileName}>{checked.outline.find((n) => n.kind === "flow" && activeFile !== "" && (n.file ?? "") === activeFile)?.label ?? fileName}{dirty ? " •" : ""}</span>
+      <span class="plan" title={(root ? root + " · " : "") + fileName + (dirty ? " · Unsaved changes" : "")}>{checked.name ?? fileName}{dirty ? " •" : ""}</span>
     {/if}
     </div>
     {#if path}
@@ -3953,10 +3989,7 @@
             <label>Description<textarea disabled={generators.busy} rows="3" bind:value={description}></textarea></label>
             {#if isDesktop}
               {#if plan}{#key plan}<MonitoringSetup bind:saving={savingMonitoring} path={plan} test={selectedRunTest} session={generators} />{/key}{/if}
-              <LoadGenerators session={generators} refresh={refreshAssignments} showResults={()=>{
-                window.history.pushState({...window.history.state,studioResult:{plan,id:generators.result?.id}}, "");
-                section="results";
-              }}/>
+              <LoadGenerators session={generators} refresh={refreshAssignments} showResults={()=>showResult(generators.result?.id)}/>
             {/if}
             {#if !checked.tests.length}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
@@ -4041,35 +4074,55 @@
   <UpdateDialog state={update} blocked={updateBlocker(running || generators.busy, holdsMachines)} unsaved={unsavedNote(dirty)} onInstall={() => void installUpdate()} onCancel={() => void api?.updateInstallCancel?.()} onClose={() => changeUpdate({ type: "close" })} onPage={openUpdatePage} />
 {/if}
 {#if settingsOpen}
-  <dialog class="preferences" aria-label="Studio settings" use:openDialog oncancel={()=>settingsOpen=false}>
-    <h2>Studio settings</h2>
-    <label>Default project directory <input bind:value={directory} placeholder="System default" /></label>
-    <button onclick={async()=>{const folder=await api?.pickFolder(directory || undefined); if(folder)directory=folder;}}>Browse…</button>
-    <label>Appearance <Dropdown aria-label="Appearance" value={appearance} onchange={v=>appearance=v as Theme} options={[...themes]} /></label>
-    <label class="crosshair-option"><input type="checkbox" bind:checked={shareChartCursor} /> Shared crosshair across graphs</label>
-    <label>Default AI CLI <Dropdown aria-label="Default AI CLI" bind:value={agentPreference} options={catalog.map(a=>({value:a.id,label:a.label}))} /></label>
-    <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
-    <fieldset disabled={!recorderSettingsReady}><legend>Proxy recording certificates</legend>
-      <label>Lifetime for new certificates (days) <input type="number" min="1" max="365" step="1" bind:value={caDays} /></label>
-      <label>Certificate folder <input readonly value={caFolder} placeholder="~/.bt/recorder-ca" /></label>
-      <button onclick={async()=>{const folder=await api?.pickFolder(caFolder || undefined); if(folder)caFolder=folder;}}>Choose folder…</button>
-      {#if caFolder}<button onclick={()=>caFolder=""}>Use default folder</button>{/if}
-      {#if recorderSettingsError}<p role="alert">Could not read the saved recorder settings ({recorderSettingsError}). Saving replaces them with the values above.</p>{/if}
-    </fieldset>
-    {#if api?.browserStatus}<fieldset class="browser-settings"><legend>Browser support</legend>
-      <BrowserSupport inline state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onRefresh={() => void refreshSupport(true)} />
-    </fieldset>{/if}
-    {#if api?.updateCheck}<fieldset><legend>Updates</legend>
-      <label class="crosshair-option"><input type="checkbox" bind:checked={updateAuto} /> Check for updates automatically</label>
-      <div class="update-now">
-        <button onclick={() => void checkUpdatesNow()} disabled={updateChecking}>{updateChecking ? "Checking…" : "Check for updates now"}</button>
-        {#if update.check?.newer}<button class="primary" onclick={() => changeUpdate({ type: "open" })}>{update.check.installable ? "Install…" : "Download…"}</button>{/if}
+  <dialog class="preferences studio-settings" aria-labelledby="studio-settings-title" use:openDialog oncancel={()=>settingsOpen=false}>
+    <h2 id="studio-settings-title">Studio settings</h2>
+    <div class="settings-tabs" role="tablist" aria-label="Settings groups">
+      {#each settingsTabs as tab (tab.id)}
+        <button type="button" role="tab" id={"settings-tab-"+tab.id} aria-controls="settings-panel" aria-selected={settingsTab===tab.id} tabindex={settingsTab===tab.id ? 0 : -1} onclick={()=>settingsTab=tab.id} onkeydown={settingsTabKey}>{tab.label}</button>
+      {/each}
+    </div>
+    <div class="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={"settings-tab-"+settingsTab}>
+    {#if settingsTab === "general"}
+      <label>Default project directory <span class="with-button"><input bind:value={directory} placeholder="System default" />
+        <button onclick={async()=>{const folder=await api?.pickFolder(directory || undefined); if(folder)directory=folder;}}>Browse…</button></span></label>
+      <label>Default AI CLI <Dropdown aria-label="Default AI CLI" bind:value={agentPreference} options={catalog.map(a=>({value:a.id,label:a.label}))} /></label>
+      {#if api?.updateCheck}<fieldset><legend>Updates</legend>
+        <label class="crosshair-option"><input type="checkbox" bind:checked={updateAuto} /> Check for updates automatically</label>
+        <div class="update-now">
+          <button onclick={() => void checkUpdatesNow()} disabled={updateChecking}>{updateChecking ? "Checking…" : "Check for updates now"}</button>
+          {#if update.check?.newer}<button class="primary" onclick={() => changeUpdate({ type: "open" })}>{update.check.installable ? "Install…" : "Download…"}</button>{/if}
+        </div>
+        {#if updateResult}<p role="status">{updateResult}</p>{/if}
+      </fieldset>{/if}
+    {:else if settingsTab === "display"}
+      <label>Appearance <Dropdown aria-label="Appearance" value={appearance} onchange={v=>appearance=v as Theme} options={[...themes]} /></label>
+      <label class="crosshair-option"><input type="checkbox" bind:checked={shareChartCursor} /> Shared crosshair across graphs</label>
+      <fieldset><legend>Date and time</legend>
+        <div class="date-time">
+          <label>Date format <Dropdown aria-label="Date format" bind:value={dateTime.date} options={dateFormats} /></label>
+          <label>Time format <Dropdown aria-label="Time format" bind:value={dateTime.time} options={timeFormats} /></label>
+        </div>
+        <label>Time zone <Dropdown searchable aria-label="Time zone" bind:value={dateTime.zone} options={zones} /></label>
+        <p class="dim">Now: {formatDateTime(settingsOpenedAt, { zone: true }, $state.snapshot(dateTime))}</p>
+      </fieldset>
+    {:else if settingsTab === "recording"}
+      <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
+      <fieldset disabled={!recorderSettingsReady}><legend>Proxy recording certificates</legend>
+        <label>Lifetime for new certificates (days) <input type="number" min="1" max="365" step="1" bind:value={caDays} /></label>
+        <label>Certificate folder <input readonly value={caFolder} placeholder="~/.bt/recorder-ca" /></label>
+        <button onclick={async()=>{const folder=await api?.pickFolder(caFolder || undefined); if(folder)caFolder=folder;}}>Choose folder…</button>
+        {#if caFolder}<button onclick={()=>caFolder=""}>Use default folder</button>{/if}
+        {#if recorderSettingsError}<p role="alert">Could not read the saved recorder settings ({recorderSettingsError}). Saving replaces them with the values above.</p>{/if}
+      </fieldset>
+    {:else if settingsTab === "browser"}
+      <div class="browser-settings">
+        <BrowserSupport inline state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onRefresh={() => void refreshSupport(true)} />
       </div>
-      {#if updateResult}<p role="status">{updateResult}</p>{/if}
-    </fieldset>{/if}
+    {:else if settingsTab === "run"}
+      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
+    {/if}
+    </div>
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
-    {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
-</fieldset>{/if}
     <div class="actions"><button onclick={()=>settingsOpen=false}>Cancel</button><button class="primary" onclick={saveSettings} disabled={!recorderSettingsReady}>Save settings</button></div>
   </dialog>
 {/if}
@@ -4510,6 +4563,18 @@
   .neo-choice .neo-option .dim { grid-column: 2; }
   .neo-choice .dim { font-size: 13px; line-height: 1.5; }
   .preferences::backdrop { background:#0006 }
+  .studio-settings { width:min(560px,90vw); box-sizing:border-box; }
+  .studio-settings h2 { margin:0 0 10px; }
+  .settings-tabs { display:flex; gap:2px; overflow-x:auto; border-bottom:1px solid var(--line); }
+  .settings-tabs button { flex:none; padding:8px 12px; border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; color:var(--dim); font-weight:600; }
+  .settings-tabs button:hover { background:var(--raised); color:var(--text); }
+  .settings-tabs button[aria-selected=true] { border-bottom-color:var(--accent); color:var(--accent); }
+  .settings-tabs button:focus-visible { outline-offset:-3px; }
+  /* One height for every group, so the dialog does not jump between them. */
+  .settings-panel { height:min(360px,55vh); overflow:auto; padding:2px 2px 0; }
+  .settings-panel .with-button { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+  .settings-panel .date-time { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+  .settings-panel .browser-settings { margin-top:12px; }
   .run-error { display: flex; align-items: center; gap: 6px; color: var(--dim); }
   .validation-actions { display: inline-flex; align-items: stretch; gap: 4px; flex-shrink: 0; }
   .validation-actions button { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -4539,10 +4604,6 @@
   .plan {
     margin-left: 10px;
     font-weight: 600;
-  }
-
-  .file {
-    font-size: 12px;
   }
 
   .spacer {

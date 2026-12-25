@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatDateTime } from "./date-time";
   import { untrack } from "svelte";
   import EvaluateRun from "./EvaluateRun.svelte";
   import type { Backend, HistoryEdit, RunRecord } from "./backend";
@@ -60,11 +61,11 @@
   <header><h2 id="edit-run-title">{pending?.title ?? (tab === "thresholds" ? "Evaluate thresholds" : "Edit test")}</h2><button aria-label="Close" disabled={busy} onclick={close}>×</button></header>
   {#if pending}
     <p>{pending.description}</p>
-    {#if pending.edit.action === "delete"}<ul>{#each runs as item}<li>{item.name} <small>{new Date(item.startedMs).toLocaleString()}</small></li>{/each}</ul>{/if}
+    {#if pending.edit.action === "delete"}<ul>{#each runs as item}<li>{item.name} <small>{formatDateTime(item.startedMs)}</small></li>{/each}</ul>{/if}
     <footer><button disabled={busy} onclick={cancelConfirmation}>Cancel</button>
       <button class="danger" disabled={busy} onclick={()=>pending && apply(pending.edit,pending.success)}>{busy ? "Working…" : pending.title}</button></footer>
   {:else}
-    <p class="context">{run.test || run.name} · {new Date(run.startedMs).toLocaleString()}</p>
+    <p class="context">{run.test || run.name} · {formatDateTime(run.startedMs)}</p>
     <nav aria-label="Run settings">
       {#if tab === "details"}
         <button disabled={busy || !run.totals} onclick={()=>{tab="thresholds";error="";}}>{run.thresholds?.length ? "Re-evaluate thresholds…" : "Evaluate thresholds…"}</button>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatDateTime, formatTime } from "./date-time";
   import DiffView from "./DiffView.svelte";
   import {compareDocuments} from "./compare-document";
   import type {Recorded} from "./recorded";
@@ -53,7 +54,7 @@
   function modal(el:HTMLDialogElement){el.showModal();}
   const html=$derived(view==="html" && format==="html" && current?.responseBody ? htmlPreview(current.responseBody) : "");
 
-  const clock=(at:number)=>new Date(at).toLocaleTimeString(undefined,{hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3});
+  const clock=(at:number)=>formatTime(at,true);
 </script>
 <section aria-label="Latest errors">
   <h3>Latest errors{zoomed ? " in selected period" : ""}</h3>
@@ -82,7 +83,7 @@
         {:else}<p>No screenshot was taken of this page.</p>{/if}
       </article>
       <aside><h4>Error details</h4><dl><dt>Code</dt><dd>{current.errorType || "—"}</dd><dt>Reason</dt><dd>{reasonLine(current) || "—"}</dd><dt>Transaction</dt><dd>{current.name}</dd><dt>Page</dt><dd>{current.url || "—"}</dd>
-      <dt>Timestamp</dt><dd>{new Date(current.endMs).toLocaleDateString()} {clock(current.endMs)}</dd></dl></aside>
+      <dt>Timestamp</dt><dd>{formatDateTime(current.endMs,{precise:true})}</dd></dl></aside>
       {:else}
       {@const connectMs = connectTime(current, precision)}
       <article>
@@ -105,7 +106,7 @@
       </article>
       <aside><h4>Error details</h4><dl><dt>Code</dt><dd>{current.status || current.errorType || "—"}</dd><dt>Reason</dt><dd>{current.error || "—"}</dd><dt>Path / URL</dt><dd>{current.url || "—"}</dd><dt>Name</dt><dd>{current.name}</dd><dt>Response time</dt><dd>{millisText(current.ms)}</dd>
       {#if connectMs != null}<dt>Connect time</dt><dd>{millisText(connectMs)}</dd>{/if}
-      <dt>Transaction</dt><dd>{current.transaction || "—"}</dd><dt>Timestamp</dt><dd>{new Date(current.endMs).toLocaleDateString()} {clock(current.endMs)}</dd></dl></aside>
+      <dt>Transaction</dt><dd>{current.transaction || "—"}</dd><dt>Timestamp</dt><dd>{formatDateTime(current.endMs,{precise:true})}</dd></dl></aside>
       {/if}
     </div>
   </dialog>{/if}

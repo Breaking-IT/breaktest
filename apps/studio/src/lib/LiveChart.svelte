@@ -6,7 +6,7 @@
   import { ChartScale } from "./chart-scale";
   import ChartClock from "./ChartClock.svelte";
   import { liveSegment, liveViewport, stackStats, stackedLines, formatChartMetric, inThroughputUnit, axisStep, isolatedPoints, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
-  import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
+  import {dragTime,liveTickEnd,showsMilliseconds,timeAxis,timeLabel,type TimeRange} from "./chart-time";
   import { axisForClick, fromTimestamp, roundValue } from "./annotation-graphs";
   import type { Annotation } from "./backend";
   let {annotations=[],onAnnotate,onEditAnnotation,onDeleteAnnotation,chartCursor,title,note,legendLabel,stacked=false,bucketEnd,resolution,times,series:rawSeries,cpuCounts,legendSeries:rawLegendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,comparisonDigits,absolute,onTimeChange,loading=false,pending,zoom,anyZoom,onZoom,onZoomAll,onReset,picked,onPick}:{
@@ -105,6 +105,8 @@
   const measuredRange=$derived<TimeRange>(zoom ?? [0,measuredEnd]);
   // Only label positions move per frame. Choose labels on a coarser clock.
   const tickEnd = $derived(liveSeconds === undefined || zoom ? measuredEnd : liveTickEnd(range[1]));
+  // Only a zoom narrows what the points stand for; the whole run keeps whole seconds.
+  const precise = $derived(zoom !== null && showsMilliseconds(zoom, times));
   const units = $derived([...new Set(series.map(s => s.unit))]);
   const showMin = $derived(units.includes("ms"));
   const showMax = $derived(units.some(unit => unit !== "errors"));
@@ -510,14 +512,14 @@
             {@const half = (labelWidth(label)+8)/2}
             {@render axisValue(label,i ? right+half+1 : left-half-1,cy+4)}
           {/each}
-          {@render axisValue(timeLabel(cursor.time,startMs,absolute,range[1]-range[0]<4),cx,bottom+17)}
+          {@render axisValue(timeLabel(cursor.time,startMs,absolute,precise || range[1]-range[0]<4),cx,bottom+17)}
         </g>
       {/if}
     </svg>
     {#if hovered && pointer}<aside popover="manual" use:showTip bind:offsetWidth={tipWidth} bind:offsetHeight={tipHeight}
       style:left={Math.max(4,Math.min(pointer.cx+12,innerWidth-tipWidth-6))+"px"}
       style:top={(pointer.cy+tipHeight+18<innerHeight ? pointer.cy+14 : Math.max(4,pointer.cy-tipHeight-12))+"px"}>
-      <small>{timeLabel(hovered.at,startMs,absolute,!!hovered.closest.comparison && range[1]-range[0]<4)}</small>
+      <small>{timeLabel(hovered.at,startMs,absolute,precise || !!hovered.closest.comparison && range[1]-range[0]<4)}</small>
       {#each hovered.shown as item}<div class:closest={item===hovered.closest}><span>{item.name}</span><span>{formatChartMetric(item.value,item.unit,item.comparison ? comparisonDigits?.[item.comparison.side] ?? timingDecimals : timingDecimals)} {unitLabel(item.unit)}</span></div>{/each}
       {#each hovered.sums as sum,i}
         {#if sum != null}<div class="stack-total"><span>{comparing ? (i ? "B · Total" : "A · Total") : "Total"}</span><span>{metric(sum,units[0])} {unitLabel(units[0])}</span></div>{/if}
@@ -528,7 +530,7 @@
       style:left={Math.max(4,Math.min(pinTip.cx+6,innerWidth-pinTipWidth-6))+"px"}
       style:top={(pinTip.cy+pinTipHeight+10<innerHeight ? pinTip.cy+6 : Math.max(4,pinTip.cy-pinTipHeight-24))+"px"}>
       <p>{pin.a.text}</p>
-      <small>{metric(pin.a.value,pin.unit)} {unitLabel(pin.unit)} · {timeLabel(pin.t,startMs,absolute,range[1]-range[0]<4)}{pin.a.createdBy ? " · "+pin.a.createdBy : ""}</small>
+      <small>{metric(pin.a.value,pin.unit)} {unitLabel(pin.unit)} · {timeLabel(pin.t,startMs,absolute,precise || range[1]-range[0]<4)}{pin.a.createdBy ? " · "+pin.a.createdBy : ""}</small>
     </aside>{/if}
     {#if editing}<form class="annot-editor" popover="manual" use:noteEditor onsubmit={saveNote} bind:offsetWidth={editorWidth} bind:offsetHeight={editorHeight}
       style:left={Math.max(4,Math.min(editing.cx+10,innerWidth-editorWidth-6))+"px"}

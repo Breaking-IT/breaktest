@@ -91,9 +91,7 @@ function comparisonView(pair) {
         ...pair.map((r, i) =>
           r.run.startedMs == null
             ? "—"
-            : new Date(r.run.startedMs + payload[1][i] * 1000)
-                .toUTCString()
-                .replace("GMT", zoneLabel(payload[1][i])),
+            : startedText(r.run.startedMs, payload[1][i]),
         ),
         "",
       ],

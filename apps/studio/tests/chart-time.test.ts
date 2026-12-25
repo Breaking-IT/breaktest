@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tickLabelWidth, timeAxis, type TimeRange } from "../src/lib/chart-time.ts";
+import { showsMilliseconds, tickLabelWidth, timeAxis, type TimeRange } from "../src/lib/chart-time.ts";
 
 /** Whether neighbouring tick labels, centred on their positions in a plot `width` wide, keep a gap. */
 function fits(range:TimeRange, width:number, ticks:{seconds:number;label:string}[]) {
@@ -37,4 +37,14 @@ test("clock labels and sub-second ranges thin out too", () => {
 test("a plot too narrow for two labels still ends with one tick", () => {
   assert.equal(timeAxis([0,3600],0,false,5).length, 1);
   assert.equal(timeAxis([10,10],0,false,5).length, 1);
+});
+
+test("moments are named to the millisecond once the points are closer than a second", () => {
+  const every = (step:number, n:number) => Array.from({length:n},(_,i)=>i*step);
+  assert.equal(showsMilliseconds([10,11],[]), true);
+  assert.equal(showsMilliseconds([0,60],every(.1,1000)), true);
+  assert.equal(showsMilliseconds([0,60],every(1,100)), false);
+  // Servers polled once a second drift a little below it.
+  assert.equal(showsMilliseconds([0,60],every(.98,100)), false);
+  assert.equal(showsMilliseconds([0,60],[5]), false);
 });
