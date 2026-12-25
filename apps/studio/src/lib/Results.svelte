@@ -83,7 +83,7 @@
     trails = {},
     paused = false,
     held = "",
-  }: { generators?:Record<string,Generator>; savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void;
+  }: { generators?:Record<string,Generator>; savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];serverLimits?:import("./backend").ServerLimit[];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void;
     /** A load run's charts were zoomed to a time range, or back to the whole run (null): seconds from the run's start, as its saved run counts them. */
     onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./raw-samples").RawSamples>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onSamplerRewrite?: (sample: Sample, pattern: string, replacement: string) => void; onAllowBrowserError?:(sample:Sample | BrowserConsoleEvent, match:"url"|"status"|"domain"|"path")=>void; onBlockBrowserRequest?:(sample:Sample | BrowserConsoleEvent, scope:"domain"|"path")=>void; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
@@ -675,7 +675,7 @@
       </div>
     {/if}
     {#if mode==="run"}<div class="chart-controls">
-      {#if history || (!running && (summary || exitCode != null))}<ResultStatus {precision} status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds ?? history?.thresholds} scriptErrors={history?.scriptErrors ?? summary?.scriptErrors} error={history?.error ?? summary?.failure ?? summary?.written?.error ?? summary?.csv?.error} name={runName} showLabel />{/if}
+      {#if history || (!running && (summary || exitCode != null))}<ResultStatus {precision} status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds ?? history?.thresholds} limits={summary?.serverLimits ?? history?.serverLimits} scriptErrors={history?.scriptErrors ?? summary?.scriptErrors} error={history?.error ?? summary?.failure ?? summary?.written?.error ?? summary?.csv?.error} name={runName} showLabel />{/if}
       {#if !running && plan && notesRunId && (!hasMonitoring || showMonitoring)}
         <PerfMonImport path={plan} runId={notesRunId} onImported={stream=>{
           imported = {stream};

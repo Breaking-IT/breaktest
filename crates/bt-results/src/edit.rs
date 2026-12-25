@@ -376,6 +376,9 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                         && (r["reason"].is_null() || r["reason"] == "no matching samples")
                 })
             });
+            let limit_failure = row["serverLimits"]
+                .as_array()
+                .is_some_and(|rules| rules.iter().any(|r| r["passed"] == false));
             let stopped = row["status"] == "stopped";
             if !row["totals"].is_object()
                 || row["recovered"] == true
@@ -383,7 +386,7 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                 || row["scriptErrors"].as_u64().unwrap_or(0) > 0
                 || !(stopped
                     || row["status"] == "finished"
-                    || (row["status"] == "failed" && threshold_failure))
+                    || (row["status"] == "failed" && (threshold_failure || limit_failure)))
             {
                 return Err(
                     "Cannot evaluate an incomplete run or a run with execution errors".into(),
@@ -410,7 +413,7 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                 return Err("Invalid threshold results".into());
             }
             if !stopped {
-                row["status"] = if results.iter().any(|r| r["passed"] == false) {
+                row["status"] = if limit_failure || results.iter().any(|r| r["passed"] == false) {
                     json!("failed")
                 } else {
                     json!("finished")
@@ -557,7 +560,10 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
             "sealed":true,"gaps":marker["gaps"],"unknown_coverage":marker["unknown"],
             "run_complete":row["status"] != "incomplete"
         });
-        row.as_object_mut().unwrap().remove("thresholdBaseline");
+        // Both describe the whole run, not the part that is left.
+        for field in ["thresholdBaseline", "serverLimits"] {
+            row.as_object_mut().unwrap().remove(field);
+        }
         row["trimOriginUs"] = json!(from);
         row["id"] = json!(target);
         if copy {
@@ -995,7 +1001,15 @@ mod tests {
             assert_eq!(before["ticks"], after["ticks"]);
             assert_eq!(before["finalStatistics"], after["finalStatistics"]);
         }
+        // A failed limit on a server keeps the run failed, whatever the thresholds say.
         let mut row = stored_record(root, &id).unwrap();
+        row["status"] = json!("failed");
+        row["serverLimits"] = json!([{"scope":"server","name":"db","metric":"Average CPU (%)",
+            "condition":"<=","limit":80,"observed":91,"passed":false}]);
+        atomic_json(&root.join(&id).join("run.json"), &row).unwrap();
+        evaluate(3).unwrap();
+        assert_eq!(stored_record(root, &id).unwrap()["status"], "failed");
+        assert_eq!(dashboard()["summary"]["serverLimits"][0]["observed"], 91);
         row["status"] = json!("stopped");
         atomic_json(&root.join(&id).join("run.json"), &row).unwrap();
         evaluate(1).unwrap();

@@ -14,6 +14,13 @@
     named,
     toggle,
     selectDevices,
+    setLimits,
+    limitMetrics,
+    limitConditions,
+    limitCondition,
+    withCondition,
+    type Limit,
+    type LimitCondition,
     type Machine,
     type Config,
     type Discovery,
@@ -51,6 +58,8 @@
     manual = $state(false),
     remove = $state(false);
   const list = $derived(machines(config));
+  const limits = $derived(config.limits?.[test] ?? []);
+  const limitable = $derived(list.filter((m) => enabled(config, test, m)));
   const count = $derived(list.filter((m) => enabled(config, test, m)).length);
   const remote = $derived(!!t.via && t.via !== "controller");
   const generators = $derived(
@@ -137,6 +146,18 @@
     const next = settings(original);
     selectMachine(next, test, m, on);
     await write(next);
+  }
+  async function changeLimits(rules: Limit[]) {
+    const next = settings(original);
+    setLimits(next, test, rules);
+    await write(next);
+  }
+  function changeLimit(index: number, rule: Limit) {
+    void changeLimits(limits.map((l, i) => (i === index ? rule : l)));
+  }
+  function metricsOf(id: string) {
+    const source = list.find((m) => m.target.id === id)?.target.source;
+    return Object.entries(limitMetrics).filter(([, m]) => !source || m.sources.includes(source));
   }
   function clearSecrets() {
     user = password = key = hosts = token = agentUrl = agentToken = ca = "";
@@ -316,6 +337,100 @@
       </div>
     {/each}
   </div>
+  {#if limitable.length || limits.length}
+    <section class="limits" aria-label="Limits">
+      <header>
+        <h3>Limits for {test}</h3>
+        <button
+          type="button"
+          disabled={saving || !limitable.length}
+          onclick={() =>
+            changeLimits([...limits, { machine: limitable[0].target.id, metric: "cpu", statistic: "avg", lte: 80 }])}
+          >Add limit</button
+        >
+      </header>
+      {#if !limits.length}<span class="dim">The test fails when a server exceeds a limit.</span>{/if}
+      {#each limits as rule, i}
+        {@const metric = limitMetrics[rule.metric]}
+        {@const condition = limitCondition(rule)}
+        <fieldset class="limit" disabled={saving}>
+          <select
+            aria-label="Machine"
+            value={rule.machine}
+            onchange={(e) => {
+              const machine = e.currentTarget.value;
+              const metrics = metricsOf(machine).map(([name]) => name);
+              const { device, ...rest } = rule;
+              changeLimit(
+                i,
+                metrics.includes(rule.metric) ? { ...rule, machine } : { ...rest, machine, metric: metrics[0] },
+              );
+            }}
+          >
+            {#each [...new Set([...limitable.map((m) => m.target.id), rule.machine])] as id}<option value={id}
+                >{id}</option
+              >{/each}
+          </select>
+          <select
+            aria-label="Statistic"
+            value={rule.statistic ?? "avg"}
+            onchange={(e) => changeLimit(i, { ...rule, statistic: e.currentTarget.value as "avg" | "max" })}
+          >
+            <option value="avg">Average</option><option value="max">Maximum</option>
+          </select>
+          <select
+            aria-label="Metric"
+            value={rule.metric}
+            onchange={(e) => {
+              const { device, ...rest } = rule;
+              changeLimit(i, { ...rest, metric: e.currentTarget.value });
+            }}
+          >
+            {#each metricsOf(rule.machine) as [name, m]}<option value={name}>{m.label}</option>{/each}
+            {#if !metric}<option value={rule.metric}>{rule.metric}</option>{/if}
+          </select>
+          {#if metric?.device}<input
+              aria-label="Device"
+              placeholder={"Every " + metric.device}
+              value={rule.device ?? ""}
+              onchange={(e) => {
+                const { device, ...rest } = rule;
+                const name = e.currentTarget.value.trim();
+                changeLimit(i, name ? { ...rest, device: name } : rest);
+              }}
+            />{/if}
+          <select
+            aria-label="Condition"
+            value={condition}
+            onchange={(e) =>
+              changeLimit(i, withCondition(rule, e.currentTarget.value as LimitCondition, rule[condition] ?? 80))}
+          >
+            {#each Object.entries(limitConditions) as [key, sign]}<option value={key}>{sign}</option>{/each}
+          </select>
+          <input
+            class="number"
+            type="number"
+            min="0"
+            step="any"
+            aria-label="Limit"
+            value={rule[condition]}
+            onchange={(e) => {
+              const value = e.currentTarget.valueAsNumber;
+              if (Number.isFinite(value) && value >= 0) changeLimit(i, withCondition(rule, condition, value));
+              else e.currentTarget.value = String(rule[condition] ?? "");
+            }}
+          />
+          <span class="dim">{metric?.unit}</span>
+          <button
+            type="button"
+            aria-label="Remove limit"
+            title="Remove limit"
+            onclick={() => changeLimits(limits.filter((_, n) => n !== i))}>×</button
+          >
+        </fieldset>
+      {/each}
+    </section>
+  {/if}
   {#if error && !step}<div role="alert">
       {error} <button type="button" onclick={read}>Reload</button>
     </div>{/if}
@@ -669,6 +784,39 @@
 </dialog>
 
 <style>
+  .limits {
+    border-top: 1px solid var(--line);
+    margin-top: 10px;
+    padding-top: 10px;
+    max-height: 32vh;
+    overflow: auto;
+  }
+  h3 {
+    margin: 0;
+    font-size: 1em;
+  }
+  fieldset.limit {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 0 0;
+    padding: 0;
+    border: 0;
+  }
+  fieldset.limit input {
+    flex: 0 1 6.5em;
+    width: 6.5em;
+    min-width: 0;
+  }
+  fieldset.limit .number {
+    flex-basis: 5em;
+    width: 5em;
+  }
+  .limit button {
+    margin-left: auto;
+  }
   dialog,
   .group {
     background: var(--panel);
@@ -751,6 +899,9 @@
   .scroll {
     overflow: auto;
     min-height: 0;
+    /* Keep borders and focus rings clear of the clipping edge. */
+    padding: 4px;
+    margin: -4px;
   }
   fieldset {
     min-width: 0;

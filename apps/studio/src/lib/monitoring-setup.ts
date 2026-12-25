@@ -10,10 +10,22 @@ export type Target = {
   exclude: string[];
   devices: Record<string, string[]>;
 };
+/** A pass/fail limit on a server metric. Without a device it applies to each of them. */
+export type Limit = {
+  machine: string;
+  metric: string;
+  device?: string;
+  statistic?: "avg" | "max";
+  lt?: number;
+  lte?: number;
+  gt?: number;
+  gte?: number;
+};
 export type Config = {
   configurations: Record<string, Target[]>;
   tests: Record<string, string[]>;
   selectedMachines?: Record<string, Record<string, string[]>>;
+  limits?: Record<string, Limit[]>;
 };
 export type Machine = { group: string; index: number; target: Target };
 export type Discovery = Record<
@@ -91,6 +103,14 @@ export function editMachine(
   const { group, index } = original;
   const items = c.configurations[group];
   const old = items[index].id;
+  for (const [name, rules] of Object.entries(c.limits ?? {}))
+    setLimits(
+      c,
+      name,
+      rules.flatMap((l) =>
+        l.machine !== old ? [l] : target ? [{ ...l, machine: target.id }] : [],
+      ),
+    );
   if (target) items[index] = target;
   else items.splice(index, 1);
   for (const name of Object.keys(c.tests)) {
@@ -148,4 +168,38 @@ export function selectDevices(t: Target, m: string, ids: string[] | undefined) {
   if (ids?.length) t.devices[m] = ids;
   else delete t.devices[m];
   toggle(t, m, ids === undefined || ids.length > 0);
+}
+
+/** The metrics a limit can use. Names and units match `METRICS` in bt-results. */
+export const limitMetrics: Record<
+  string,
+  { label: string; unit: string; sources: string[]; device?: string }
+> = {
+  cpu: { label: "CPU", unit: "%", sources: ["ssh", "prometheus"] },
+  memory: { label: "Memory", unit: "%", sources: ["ssh"] },
+  load: { label: "Load (1 minute)", unit: "", sources: ["ssh"] },
+  diskSpace: { label: "Disk space used", unit: "%", sources: ["ssh"], device: "mount" },
+  networkReceived: { label: "Network received", unit: "MiB/s", sources: ["ssh"], device: "interface" },
+  networkSent: { label: "Network sent", unit: "MiB/s", sources: ["ssh"], device: "interface" },
+  processCpu: { label: "Process CPU", unit: "%", sources: ["ssh"], device: "process" },
+  processMemory: { label: "Process memory", unit: "MiB", sources: ["ssh"], device: "process" },
+  appCpu: { label: "Application CPU", unit: "%", sources: ["prometheus"] },
+  heap: { label: "JVM heap used", unit: "MiB", sources: ["prometheus"] },
+};
+export const limitConditions = { lte: "≤", lt: "<", gte: "≥", gt: ">" } as const;
+export type LimitCondition = keyof typeof limitConditions;
+export function limitCondition(l: Limit): LimitCondition {
+  const keys = Object.keys(limitConditions) as LimitCondition[];
+  return keys.find((k) => l[k] !== undefined) ?? "lte";
+}
+export function withCondition(l: Limit, key: LimitCondition, value: number): Limit {
+  const { lt, lte, gt, gte, ...rest } = l;
+  return { ...rest, [key]: value };
+}
+export function setLimits(c: Config, test: string, limits: Limit[]) {
+  if (limits.length) (c.limits ??= {})[test] = limits;
+  else if (c.limits) {
+    delete c.limits[test];
+    if (!Object.keys(c.limits).length) delete c.limits;
+  }
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { isGeneratorChart, applyObservedTimings, dashboardMessages, dashboardRequests, latestRequestValues, stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
+import { axisStep, isGeneratorChart, applyObservedTimings, dashboardMessages, dashboardRequests, latestRequestValues, stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs, refineComparisonRun } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -572,4 +572,11 @@ test("SSE and WebSocket deliveries have their own totals and rate even when name
   const quiet = tick(3, 0, 0);
   assert.deepEqual(dashboardMessages([first,quiet]), {total:900,rate:0});
   assert.ok(!runSeries([quiet]).charts.some(c=>c.key==="message-rate"));
+});
+
+test("a percentage axis ends at 100 unless its values exceed it", () => {
+  assert.equal(axisStep(99.1, "%"), 25);
+  assert.equal(axisStep(100, "%"), 25);
+  assert.ok(axisStep(3, "%") < 5);
+  assert.ok(4 * axisStep(2586, "%") >= 2586);
 });

@@ -710,7 +710,9 @@ impl Run {
         }
     }
     fn finish(self) -> Result<Value> {
-        drop(self.monitoring);
+        let limits = self
+            .monitoring
+            .map_or_else(Vec::new, crate::commands::monitoring::Session::finish);
         let id = self.db.id().to_string();
         let root = self.db.root().to_owned();
         let mut cpu = 0.;
@@ -784,6 +786,10 @@ impl Run {
                     report(e)
                 }
             }
+        }
+        if !limits.is_empty() {
+            outcome.thresholds_failed |= limits.iter().any(|r| r["passed"] == false);
+            outcome.fields.push(("serverLimits", json!(limits)));
         }
         drop(self.scatter);
         drop(self.endpoint);

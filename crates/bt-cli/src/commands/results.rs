@@ -200,12 +200,19 @@ impl Show {
         let run = bt_results::record(&root, &self.run_id)?;
         let window = (self.from.is_some() || self.to.is_some())
             .then(|| [self.from.unwrap_or(0.), self.to.unwrap_or(f64::MAX / 4.)]);
+        // What the table shows needs no readings.
+        let mut servers = bt_results::monitoring::servers(&root, &self.run_id, window)
+            .unwrap_or_else(|e| {
+                eprintln!("warning: no server metrics: {e}");
+                vec![]
+            });
+        servers.iter_mut().for_each(|s| s.points.clear());
         if let Some(range) = window {
             let rows = bt_results::window_statistics(&root, &self.run_id, range)?;
             match format {
                 Format::Json => println!(
                     "{}",
-                    json!({"run": run, "from": range[0], "to": self.to, "rows": rows})
+                    json!({"run": run, "from": range[0], "to": self.to, "rows": rows, "servers": servers})
                 ),
                 Format::Text => {
                     describe(&run);
@@ -216,6 +223,7 @@ impl Show {
                         table.row(window_row(row));
                     }
                     print!("{table}");
+                    print_servers(&servers);
                 }
             }
             return Ok(());
@@ -224,7 +232,7 @@ impl Show {
         match format {
             Format::Json => println!(
                 "{}",
-                json!({"run": run, "requests": statistics.requests, "transactions": statistics.transactions})
+                json!({"run": run, "requests": statistics.requests, "transactions": statistics.transactions, "servers": servers})
             ),
             Format::Text => {
                 describe(&run);
@@ -242,6 +250,7 @@ impl Show {
                     }
                     print!("{table}");
                 }
+                print_servers(&servers);
             }
         }
         Ok(())
@@ -390,6 +399,25 @@ fn statistics_row(row: &SeriesStatistics) -> Vec<String> {
                 .map(milliseconds),
         )
         .collect()
+}
+
+fn print_servers(servers: &[bt_results::monitoring::ServerSeries]) {
+    if servers.is_empty() {
+        return;
+    }
+    println!("\nServers:");
+    let mut table = Table::new(["Machine", "Metric", "Device", "Unit", "Avg", "Max"]);
+    for s in servers {
+        table.row([
+            s.machine.clone(),
+            s.metric.to_owned(),
+            s.device.clone().unwrap_or_default(),
+            s.unit.to_owned(),
+            format!("{:.2}", s.avg),
+            format!("{:.2}", s.max),
+        ]);
+    }
+    print!("{table}");
 }
 
 fn window_row(row: &Value) -> Vec<String> {

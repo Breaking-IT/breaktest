@@ -2,12 +2,13 @@
 pub(crate) mod askpass;
 pub(crate) mod collect;
 mod identity;
+mod limits;
 use bt_live::eprintln;
 use bt_results::monitoring::{Store, fields};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     sync::{
         Arc,
@@ -318,7 +319,7 @@ impl Setup {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Project {
     configurations: BTreeMap<String, Vec<Target>>,
     tests: BTreeMap<String, Vec<String>>,
@@ -356,7 +357,7 @@ fn targets(config: &Project, test: &str) -> Vec<Target> {
     }
     list.into_values().flatten().take(64).collect()
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MonitorLog {
     id: String,
     emit: Option<fn(Value)>,
@@ -378,14 +379,53 @@ pub struct Session {
     capture: Option<bt_engine::run_log::Capture>,
     cancel: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
+    log: MonitorLog,
+    root: std::path::PathBuf,
+    limits: Vec<Value>,
+    /// Every machine of the project. `None`: its settings cannot be read.
+    configured: Option<BTreeSet<String>>,
+    selected: BTreeSet<String>,
 }
-impl Drop for Session {
-    fn drop(&mut self) {
+impl Session {
+    /// Ends the collection and checks the test's limits on what it recorded.
+    pub fn finish(mut self) -> Vec<Value> {
+        self.stop();
+        if self.limits.is_empty() {
+            return vec![];
+        }
+        let servers = bt_results::monitoring::servers(&self.root, &self.log.id, None)
+            .unwrap_or_else(|e| {
+                self.log
+                    .send("warn", format_args!("Cannot check the limits: {e}"));
+                vec![]
+            });
+        let results = limits::evaluate(
+            &self.limits,
+            self.configured.as_ref(),
+            &self.selected,
+            &servers,
+        );
+        for result in &results {
+            let level = if result["passed"] == true {
+                "info"
+            } else {
+                "error"
+            };
+            self.log.send(level, limits::describe(result));
+        }
+        results
+    }
+    fn stop(&mut self) {
         self.cancel.store(true, Ordering::Release);
         if let Some(task) = self.worker.take() {
             task.thread().unpark();
             let _ = task.join();
         }
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop();
         if let Some(capture) = self.capture.take()
             && let Err(e) = capture.finish()
         {
@@ -415,12 +455,33 @@ pub fn start(
             .map_err(|e| log.send("warn", format_args!("Cannot save run log: {e}")))
             .ok()
     });
-    let config: Project = serde_json::from_slice(&std::fs::read(file).unwrap_or_default())
-        .map_err(|_| log.send("warn", "Invalid monitoring.json"))
-        .ok()?;
+    let text = std::fs::read(file).unwrap_or_default();
+    let config = serde_json::from_slice::<Project>(&text);
+    let limits = limits::of(&text, test);
+    let valid = config.is_ok();
+    let config = config.unwrap_or_else(|_| {
+        log.send("warn", "Invalid monitoring.json");
+        Project::default()
+    });
     let targets = targets(&config, test);
-    if targets.is_empty() {
+    if targets.is_empty() && limits.is_empty() {
         return None;
+    }
+    let mut session = Session {
+        capture,
+        cancel: Arc::new(AtomicBool::new(false)),
+        worker: None,
+        log: log.clone(),
+        root: run.root().to_owned(),
+        limits,
+        configured: valid.then(|| {
+            let machines = config.configurations.values().flatten();
+            machines.map(|t| t.id.clone()).collect()
+        }),
+        selected: targets.iter().map(|t| t.id.clone()).collect(),
+    };
+    if targets.is_empty() {
+        return Some(session);
     }
     let secrets = secrets.map(|s| {
         serde_json::from_slice(&std::fs::read(s).unwrap_or_default()).unwrap_or_else(|_| {
@@ -431,8 +492,7 @@ pub fn start(
     let dir = run.directory();
     let origin = run.started_ms();
     let project = path.to_owned();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let stop = cancel.clone();
+    let stop = session.cancel.clone();
     let worker = thread::Builder::new()
         .name("monitoring".into())
         .spawn(move || {
@@ -571,12 +631,9 @@ pub fn start(
             }
         })
         .map_err(|e| eprintln!("Monitoring warning: {e}"))
-        .ok()?;
-    Some(Session {
-        capture,
-        cancel,
-        worker: Some(worker),
-    })
+        .ok();
+    session.worker = worker;
+    Some(session)
 }
 /// The metric name, kind and unit of a Linux column.
 fn linux_field<'a>(table: &str, name: &'a str) -> (&'a str, &'static str, &'static str) {

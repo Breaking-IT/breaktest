@@ -143,3 +143,74 @@ fn aggregate_report_survives_clearing_raw_samples_and_errors() {
     assert_eq!(after.ticks.last().unwrap().requests, 3);
     assert!(after.ticks.iter().all(|t| t.error_types.is_empty()));
 }
+
+#[test]
+fn server_metrics_and_limits_are_part_of_every_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut config = Config {
+        url: String::new(),
+        local: None,
+        run_id: String::new(),
+        token: String::new(),
+        location: "test".into(),
+        node_name: "test".into(),
+        error_details: false,
+        response_bodies: false,
+        queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES,
+    };
+    let run = Run::start(root.into(), "load", "Checkout", "", &mut config).unwrap();
+    let id = run.id().to_owned();
+    let writer = Writer::start(config.clone(), 1, Default::default()).unwrap();
+    writer
+        .sender()
+        .send(Message::Rows {
+            worker: 0,
+            chunk: Rows::new(&config).take(),
+            last: true,
+        })
+        .unwrap();
+    writer.finish().unwrap();
+    let start = run.started_ms();
+    let store = bt_results::monitoring::Store::create(&run.directory(), start).unwrap();
+    let fields: Vec<_> = bt_results::monitoring::fields("linux_memory")
+        .unwrap()
+        .iter()
+        .map(|c| json!({"metric":c,"column":c,"kind":"gauge","unit":"B"}))
+        .collect();
+    store
+        .append(
+            "catalog",
+            &[json!([start,"0",{"target":"<b>web</b>","table":"linux_memory","instance":"","interval":5,"labels":{},"fields":fields}])],
+        )
+        .unwrap();
+    store
+        .append("linux_memory", &[json!([start, "0", 100, 60, 0, 0, 0, 0])])
+        .unwrap();
+    store.seal().unwrap();
+    let outcome = Outcome {
+        delivered: Ok(()),
+        failed: false,
+        thresholds_failed: true,
+        fields: vec![
+            ("seconds", json!(1.0)),
+            (
+                "serverLimits",
+                json!([{"scope":"server","name":"web","metric":"Average memory (%)",
+                "condition":"<=","limit":30,"observed":40.0,"passed":false}]),
+            ),
+        ],
+    };
+    run.finish(&Ok(outcome), false).unwrap();
+    drop(config);
+    let report = bt_report::load(root, &id).unwrap();
+    let data: Value = serde_json::from_str(&bt_report::json(&report).unwrap()).unwrap();
+    assert_eq!(data["servers"][0]["points"], json!([[0.0, 40.0]]));
+    assert_eq!(data["thresholds"][0]["passed"], false);
+    let summary = bt_report::markdown(&report).unwrap();
+    assert!(summary.contains("### Servers"));
+    assert!(summary.contains("| memory | 40.00 % | 40.00 % |"));
+    assert!(!summary.contains("<b>"));
+    assert!(summary.contains("0 of 1 passed"));
+    bt_report::comparison_html(&report, &report).unwrap();
+}

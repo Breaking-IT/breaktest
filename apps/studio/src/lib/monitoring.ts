@@ -1,3 +1,4 @@
+import { comparisonColors } from "./run-comparison.ts";
 type Field = { metric: string; column: string; kind: string; unit: string };
 type Descriptor = {
   target: string;
@@ -283,9 +284,47 @@ function category(l: Line) {
       return m;
   }
 }
+// The most useful host charts come first, so they are on the first page.
+const leading = [
+  "CPU utilization",
+  "Process CPU (100% = one core)",
+  "Memory",
+  "Process memory",
+  "Network traffic",
+  "Load average",
+  "Disk operations",
+  "Disk time",
+  "Disk space used",
+  "TCP connections",
+  "TCP retransmits & errors",
+  "Swap activity (pages)",
+];
+const trailing = [
+  "Process count",
+  "Process threads",
+  "Out-of-memory kills",
+  "TCP connections opened",
+  "Network errors & drops",
+  "Network packets",
+  "Disk space",
+  "Major page faults",
+  "Tasks",
+  "Disk sectors",
+  "TCP segments",
+  "CPU time",
+];
+// Other sources keep their own order between the two lists.
+function rank(l: Line) {
+  if (!l.table.startsWith("linux_")) return 0;
+  const name = category(l);
+  const first = leading.indexOf(name);
+  return first >= 0 ? first - leading.length : trailing.indexOf(name) + 1;
+}
 export function charts(lines: Line[], units: Record<string, string> = {}) {
   const groups = new Map<string, Chart[]>();
-  for (const l of lines) {
+  const order = new Map(lines.map((l) => [l, rank(l)]));
+  const ordered = [...lines].sort((a, b) => order.get(a)! - order.get(b)!);
+  for (const l of ordered) {
     const display = units[l.key];
     const unit = display
       ? display + (l.unit.endsWith("/s") ? "/s" : "")
@@ -346,6 +385,18 @@ export function bucketPoints(
   return result;
 }
 
+// One unit for the whole chart, so its lines share an axis. Like throughput, it
+// moves up at 1,000 to keep axis labels short.
+function byteUnit(peak: number) {
+  const steps = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let factor = 1,
+    step = 0;
+  while (step < steps.length - 1 && peak * factor >= 1000) {
+    factor /= 1024;
+    step++;
+  }
+  return { unit: steps[step], factor };
+}
 export function plotSeries(
   chart: Chart,
   sets: Map<string, Line>[],
@@ -353,7 +404,16 @@ export function plotSeries(
   width = 0,
 ): Series[] {
   const result: Series[] = [];
-  for (const l of chart.lines) {
+  let bytes: ReturnType<typeof byteUnit> | undefined;
+  if (chart.unit === "B") {
+    let peak = 0;
+    for (const l of chart.lines)
+      for (const set of sets)
+        for (const p of set.get(l.key)?.points ?? [])
+          peak = Math.max(peak, Math.abs(p.value ?? 0));
+    bytes = byteUnit(peak);
+  }
+  for (const [index, l] of chart.lines.entries()) {
     const name = l.title
       .replace(/^(cpu|memory|network|disk|load|paging|filesystem|tcp|process)\./, "")
       .replace(/ (interface|device|mount|process)=/, " · ");
@@ -365,8 +425,13 @@ export function plotSeries(
           ? 1000
           : display === "%"
             ? 100
-            : 1;
-    const unit = (chart.unit || "value") as Unit;
+            : chart.unit === "B/s"
+              ? 1 / 1024
+              : (bytes?.factor ?? 1);
+    // LiveChart scales KiB/s to a fitting unit and offers bytes or bits.
+    const unit = (chart.unit === "B/s"
+      ? "KiB/s"
+      : (bytes?.unit ?? (chart.unit || "value"))) as Unit;
     sets.forEach((set, i) => {
       const line = set.get(l.key);
       if (!line) return;
@@ -385,6 +450,8 @@ export function plotSeries(
       result.push({
         name: comparison ? (i ? "B · " : "A · ") + name : name,
         comparison,
+        // Both runs of a metric share a hue, as in the other comparison charts.
+        color: comparison && comparisonColors[index % comparisonColors.length][i],
         unit,
         times,
         values,

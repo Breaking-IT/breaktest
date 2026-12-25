@@ -1,3 +1,4 @@
+import { comparisonColors } from "../src/lib/run-comparison.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { series, closest, type Snapshot } from "../src/lib/monitoring.ts";
@@ -116,6 +117,9 @@ import {
   machine,
   picked,
   selectDevices,
+  setLimits,
+  limitCondition,
+  withCondition,
 } from "../src/lib/monitoring-setup.ts";
 
 test("machine selection is independent for tests sharing a legacy group", () => {
@@ -174,7 +178,12 @@ test("dashboard covers every interface and keeps quantity types separate", () =>
       unit: "%",
     },
   ]);
-  assert.equal(groups[1].title, "app · CPU utilization");
+  assert.equal(groups[0].title, "app · CPU utilization");
+  // LiveChart picks KiB/s to GiB/s, or bits, from KiB/s.
+  const set = new Map([[lines[0].key, { ...lines[0], points: [{ time: 5, value: 2048 }] }]]);
+  const [traffic] = plotSeries(groups[1], [set]);
+  assert.equal(traffic.unit, "KiB/s");
+  assert.deepEqual(traffic.values, [2]);
   assert.equal(
     new Set(groups.flatMap((g) => g.lines.map((l) => l.key))).size,
     100,
@@ -191,6 +200,8 @@ test("comparison aligns each side on its own sample times and preserves gaps", (
   ];
   const plotted = plotSeries(charts([line])[0], [first, second]);
   assert.equal(plotted[0].comparison?.group, plotted[1].comparison?.group);
+  assert.deepEqual(plotted.slice(0, 2).map((s) => s.color), comparisonColors[0]);
+  assert.equal(plotSeries(charts([line])[0], [first])[0].color, undefined);
   assert.deepEqual(plotted[1].times, [3, 4]);
   assert.deepEqual(plotted[1].values, [1, null]);
 });
@@ -264,4 +275,66 @@ test("processes are recorded only when chosen by name", () => {
   assert.equal(picked(t, "linux_process"), true);
   selectDevices(t, "linux_process", []);
   assert.equal(picked(t, "linux_process"), false);
+});
+test("chosen processes and memory are on the first page of a full host", () => {
+  const line = [...series(fixture()).values()][0];
+  const make = (table: string, metric: string, unit = "", kind = "gauge") => ({
+    ...line, key: table + metric, table: "linux_" + table, metric, unit, kind,
+  });
+  const lines = [
+    make("cpu", "utilization", "%", "cpu"), make("cpu", "user"),
+    make("network", "rx_bytes", "B/s"), make("network", "rx_packets"), make("network", "rx_errors"),
+    make("disk", "reads"), make("disk", "sectors_read"), make("disk", "read_ms", "ms/s"),
+    make("load", "load1"), make("load", "tasks"),
+    make("filesystem", "used_pct", "%"), make("filesystem", "used", "B"),
+    make("memory", "total", "B"),
+    make("paging", "swap_in"), make("paging", "major_faults"), make("paging", "oom_kills"),
+    make("tcp", "established"), make("tcp", "opened_in"), make("tcp", "segments_in"), make("tcp", "retransmits"),
+    make("process", "cpu", "%"), make("process", "memory", "B"),
+    make("process", "threads"), make("process", "processes"),
+  ];
+  const titles = charts(lines).map((c) => c.title.replace("app · ", ""));
+  assert.equal(titles.length, 24);
+  assert.deepEqual(titles.slice(0, 5), [
+    "CPU utilization", "Process CPU (100% = one core)", "Memory", "Process memory", "Network traffic",
+  ]);
+  assert.equal(titles.at(-1), "CPU time");
+});
+test("byte charts use one unit that fits their highest value", () => {
+  const line = [...series(fixture()).values()][0];
+  const plot = (...values: number[]) => {
+    const lines = values.map((value, i) => ({
+      ...line, key: "m" + i, table: "linux_memory", metric: "m" + i, unit: "B", kind: "gauge",
+      points: [{ time: 5, value }, { time: 10, value: null }],
+    }));
+    const set = new Map(lines.map((l) => [l.key, l]));
+    return plotSeries(charts(lines)[0], [set]).map((s) => [s.unit, ...s.values]);
+  };
+  assert.deepEqual(plot(16 * 1024 ** 3, 512 * 1024 ** 2, 0), [
+    ["GiB", 16, null], ["GiB", 0.5, null], ["GiB", 0, null],
+  ]);
+  assert.deepEqual(plot(300 * 1024 ** 2), [["MiB", 300, null]]);
+  assert.deepEqual(plot(0), [["B", 0, null]]);
+  assert.deepEqual(plot(3 * 1024 ** 4), [["TiB", 3, null]]);
+});
+
+test("limits follow a renamed machine and go with a removed one", () => {
+  const limit = { machine: "db", metric: "cpu", lte: 80 };
+  const c = settings(
+    JSON.stringify({
+      configurations: { servers: [{ id: "app" }, { id: "db" }] },
+      tests: { load: ["servers"] },
+      limits: { load: [limit, { ...limit, machine: "app" }], smoke: [limit] },
+    }),
+  );
+  const db = machines(c)[1];
+  editMachine(c, "load", db, { ...db.target, id: "postgres" });
+  assert.deepEqual(c.limits?.load.map((l) => l.machine), ["postgres", "app"]);
+  editMachine(c, "load", machines(c)[1]);
+  assert.deepEqual(c.limits, { load: [{ ...limit, machine: "app" }] });
+  setLimits(c, "load", []);
+  assert.equal(c.limits, undefined);
+  const changed = withCondition(limit, "gt", 5);
+  assert.equal(limitCondition(changed), "gt");
+  assert.deepEqual(changed, { machine: "db", metric: "cpu", gt: 5 });
 });

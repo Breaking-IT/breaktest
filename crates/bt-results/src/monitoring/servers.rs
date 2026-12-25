@@ -1,0 +1,358 @@
+//! The few server metrics that reports, the CLI and limits use, out of all recorded series.
+//! The values are those of Studio's charts: see `series` in `apps/studio/src/lib/monitoring.ts`.
+use super::{Result, selected};
+use serde::Serialize;
+use serde_json::Value;
+use std::{collections::BTreeMap, path::Path};
+
+pub struct Metric {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub unit: &'static str,
+}
+const fn metric(name: &'static str, label: &'static str, unit: &'static str) -> Metric {
+    Metric { name, label, unit }
+}
+/// Every metric, in the order they are shown.
+pub const METRICS: &[Metric] = &[
+    metric("cpu", "CPU", "%"),
+    metric("memory", "memory", "%"),
+    metric("load", "load (1 minute)", ""),
+    metric("diskSpace", "disk space used", "%"),
+    metric("networkReceived", "network received", "MiB/s"),
+    metric("networkSent", "network sent", "MiB/s"),
+    // 100% is one core.
+    metric("processCpu", "process CPU", "%"),
+    metric("processMemory", "process memory", "MiB"),
+    metric("appCpu", "application CPU", "%"),
+    metric("heap", "JVM heap used", "MiB"),
+];
+const MIB: f64 = 1_048_576.;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerSeries {
+    pub machine: String,
+    pub metric: &'static str,
+    pub label: &'static str,
+    /// The network interface, mount or process.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    pub unit: &'static str,
+    pub avg: f64,
+    pub max: f64,
+    /// Seconds between readings.
+    pub interval: u64,
+    /// (seconds since the start of the run, value). Omitted where only the totals matter.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<(f64, f64)>,
+}
+
+type Row = [Value];
+/// Counters arrive as text when they exceed what JSON numbers hold exactly.
+fn number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|n| n.is_finite())
+}
+fn cell(row: &Row, column: usize) -> Option<f64> {
+    number(row.get(column + 2)?)
+}
+/// How much a counter grew. One that restarted says nothing about the interval.
+fn growth(before: &Row, row: &Row, column: usize) -> Option<f64> {
+    let grown = cell(row, column)? - cell(before, column)?;
+    (grown >= 0.).then_some(grown)
+}
+
+/// The metrics of one stream: the name, and its value from a row, the one before it and the
+/// seconds between them.
+type Read = fn(&Row, Option<(&Row, f64)>) -> Option<f64>;
+fn metrics(table: &str, metric: &str, labels: &Value) -> &'static [(&'static str, Read)] {
+    match (table, metric) {
+        ("linux_cpu", _) => &[("cpu", |row, before| {
+            let (before, _) = before?;
+            let grown = (0..8)
+                .map(|i| growth(before, row, i))
+                .collect::<Option<Vec<_>>>()?;
+            let total: f64 = grown.iter().sum();
+            // Idle and I/O wait are not use.
+            (total > 0.).then(|| 100. * (total - grown[3] - grown[4]) / total)
+        })],
+        ("linux_memory", _) => &[("memory", |row, _| {
+            let total = cell(row, 0)?;
+            (total > 0.).then_some(100. * (total - cell(row, 1)?) / total)
+        })],
+        ("linux_load", _) => &[("load", |row, _| cell(row, 0))],
+        ("linux_filesystem", _) => &[("diskSpace", |row, _| cell(row, 0))],
+        ("linux_network", _) => &[
+            ("networkReceived", |row, before| {
+                let (before, seconds) = before?;
+                Some(growth(before, row, 0)? / seconds / MIB)
+            }),
+            ("networkSent", |row, before| {
+                let (before, seconds) = before?;
+                Some(growth(before, row, 4)? / seconds / MIB)
+            }),
+        ],
+        ("linux_process", _) => &[
+            // Milliseconds of CPU time per second, as a percentage of one core.
+            ("processCpu", |row, before| {
+                let (before, seconds) = before?;
+                Some(growth(before, row, 0)? / seconds / 10.)
+            }),
+            ("processMemory", |row, _| Some(cell(row, 1)? / MIB)),
+        ],
+        // Spring Boot reports a fraction, negative while it is unknown.
+        ("prometheus", "system_cpu_usage") => &[("cpu", |row, _| {
+            cell(row, 0).filter(|n| *n >= 0.).map(|n| n * 100.)
+        })],
+        ("prometheus", "process_cpu_usage") => &[("appCpu", |row, _| {
+            cell(row, 0).filter(|n| *n >= 0.).map(|n| n * 100.)
+        })],
+        ("prometheus", "jvm_memory_used_bytes") if labels["area"] == "heap" => {
+            &[("heap", |row, _| Some(cell(row, 0)? / MIB))]
+        }
+        _ => &[],
+    }
+}
+
+/// The server metrics of a run between two moments, in seconds since its start. Without
+/// monitoring data there are none.
+pub fn servers(root: &Path, id: &str, range: Option<[f64; 2]>) -> Result<Vec<ServerSeries>> {
+    let catalog = selected(root, id, Some(&[]))?;
+    let Some(entries) = catalog["data"]["catalog"].as_array() else {
+        return Ok(vec![]);
+    };
+    let entries: Vec<_> = entries
+        .iter()
+        .filter_map(|row| {
+            let d = &row[2];
+            let table = d["table"].as_str()?;
+            let read = metrics(table, d["fields"][0]["metric"].as_str()?, &d["labels"]);
+            (!read.is_empty()).then_some((table, row[1].as_str()?, d, read))
+        })
+        .collect();
+    if entries.is_empty() {
+        return Ok(vec![]);
+    }
+    let streams: Vec<_> = entries
+        .iter()
+        .map(|(table, id, ..)| format!("{table}/{id}"))
+        .collect();
+    let snapshot = selected(root, id, Some(&streams))?;
+    let origin = snapshot["origin"].as_f64().unwrap_or_default();
+    let mut rows = BTreeMap::<(&str, &str), Vec<&Row>>::new();
+    for (table, _) in super::TABLES {
+        for row in snapshot["data"][table].as_array().into_iter().flatten() {
+            if let Some(row) = row.as_array()
+                && let Some(stream) = row.get(1).and_then(Value::as_str)
+            {
+                rows.entry((table, stream)).or_default().push(row);
+            }
+        }
+    }
+    let mut outages = BTreeMap::<&str, Vec<f64>>::new();
+    for event in snapshot["data"]["events"].as_array().into_iter().flatten() {
+        if event[2]["available"] == false
+            && let (Some(time), Some(machine)) = (event[0].as_f64(), event[1].as_str())
+        {
+            outages.entry(machine).or_default().push(time);
+        }
+    }
+    type Key<'a> = (&'a str, usize, Option<&'a str>);
+    // By time: the heap is the sum of its memory pools, which share the time of their poll.
+    let mut found = BTreeMap::<Key, (u64, BTreeMap<i64, f64>)>::new();
+    for (table, stream, d, read) in &entries {
+        let machine = d["target"].as_str().unwrap_or_default();
+        let interval = d["interval"].as_u64().unwrap_or(5);
+        let device = (*table != "prometheus")
+            .then(|| d["labels"].as_object()?.values().next()?.as_str())
+            .flatten();
+        for (metric, value) in *read {
+            let order = METRICS.iter().position(|m| m.name == *metric);
+            let (_, points) = found
+                .entry((machine, order.unwrap_or_default(), device))
+                .or_insert_with(|| (interval, BTreeMap::new()));
+            let mut before: Option<(&Row, f64)> = None;
+            for row in rows.get(&(*table, *stream)).into_iter().flatten().copied() {
+                let Some(time) = row[0].as_f64() else {
+                    continue;
+                };
+                // No reading spans a gap in the collection.
+                let previous = before.and_then(|(last, at)| {
+                    let seconds = (time - at) / 1000.;
+                    let missed = seconds <= 0.
+                        || seconds > interval as f64 * 1.6
+                        || outages
+                            .get(machine)
+                            .is_some_and(|o| o.iter().any(|e| *e > at && *e <= time));
+                    (!missed).then_some((last, seconds))
+                });
+                before = Some((row, time));
+                if let Some(value) = value(row, previous) {
+                    *points.entry(time as i64).or_default() += value;
+                }
+            }
+        }
+    }
+    Ok(found
+        .into_iter()
+        .filter_map(|((machine, order, device), (interval, points))| {
+            let points: Vec<_> = points
+                .into_iter()
+                .map(|(time, value)| ((time as f64 - origin) / 1000., value))
+                .filter(|(time, _)| range.is_none_or(|[from, to]| *time >= from && *time <= to))
+                .collect();
+            let metric = &METRICS[order];
+            (!points.is_empty()).then(|| ServerSeries {
+                machine: machine.to_owned(),
+                metric: metric.name,
+                label: metric.label,
+                device: device.map(str::to_owned),
+                unit: metric.unit,
+                avg: points.iter().map(|p| p.1).sum::<f64>() / points.len() as f64,
+                max: points.iter().map(|p| p.1).fold(f64::MIN, f64::max),
+                interval,
+                points,
+            })
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monitoring::{Store, fields};
+    use serde_json::json;
+
+    fn catalog(id: &str, table: &str, metric: &str, labels: Value) -> Value {
+        let fields: Vec<_> = fields(table)
+            .unwrap()
+            .iter()
+            .map(|column| {
+                let metric = if table == "prometheus" {
+                    metric
+                } else {
+                    column
+                };
+                json!({"metric":metric,"column":column,"kind":"gauge","unit":""})
+            })
+            .collect();
+        json!([0,id,{"target":"web","table":table,"source":"ssh","instance":"","interval":5,"labels":labels,"fields":fields}])
+    }
+
+    #[test]
+    fn rates_skip_outages_and_restarts_and_gauges_do_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        std::fs::create_dir(&dir).unwrap();
+        assert!(servers(tmp.path(), "run", None).unwrap().is_empty());
+        let store = Store::create(&dir, 1000).unwrap();
+        store
+            .append(
+                "catalog",
+                &[
+                    catalog("c", "linux_cpu", "", json!({})),
+                    catalog("m", "linux_memory", "", json!({})),
+                    catalog("n", "linux_network", "", json!({"interface":"eth0"})),
+                    catalog(
+                        "a",
+                        "prometheus",
+                        "jvm_memory_used_bytes",
+                        json!({"area":"heap","id":"Eden"}),
+                    ),
+                    catalog(
+                        "b",
+                        "prometheus",
+                        "jvm_memory_used_bytes",
+                        json!({"area":"heap","id":"Old"}),
+                    ),
+                    catalog(
+                        "x",
+                        "prometheus",
+                        "jvm_memory_used_bytes",
+                        json!({"area":"nonheap","id":"Code"}),
+                    ),
+                    catalog("u", "prometheus", "system_cpu_usage", json!({})),
+                ],
+            )
+            .unwrap();
+        let mib = MIB as u64;
+        // 5 s apart. A failed poll at 13 s, and the counters restart before 21 s.
+        let cpu = |t: u64, user: u64, idle: u64| json!([t, "c", user, 0, 0, idle, 0, 0, 0, 0]);
+        store
+            .append(
+                "linux_cpu",
+                &[
+                    cpu(1000, 0, 0),
+                    cpu(6000, 25, 75),
+                    cpu(11000, 100, 100),
+                    cpu(16000, 200, 100),
+                    cpu(21000, 1, 1),
+                ],
+            )
+            .unwrap();
+        store
+            .append(
+                "events",
+                &[json!([13000,"web",{"message":"timeout","available":false}])],
+            )
+            .unwrap();
+        let network = |t: u64, sent: u64| json!([t, "n", 0, 0, 0, 0, sent, 0, 0, 0]);
+        store
+            .append(
+                "linux_network",
+                &[
+                    network(1000, 0),
+                    network(6000, 10 * mib),
+                    network(26000, 90 * mib),
+                ],
+            )
+            .unwrap();
+        store
+            .append(
+                "linux_memory",
+                &[
+                    json!([1000, "m", 100, 60, 0, 0, 0, 0]),
+                    json!([26000, "m", 100, 20, 0, 0, 0, 0]),
+                ],
+            )
+            .unwrap();
+        store
+            .append(
+                "prometheus",
+                &[
+                    json!([1000, "a", MIB]),
+                    json!([1000, "b", 2. * MIB]),
+                    json!([1000, "x", 9. * MIB]),
+                    json!([1000, "u", 0.5]),
+                    json!([6000, "u", -1.0]),
+                ],
+            )
+            .unwrap();
+        store.seal().unwrap();
+
+        let all = servers(tmp.path(), "run", None).unwrap();
+        let of = |metric: &str| {
+            all.iter()
+                .filter(|s| s.metric == metric)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("memory")[0].points, [(0., 40.), (25., 80.)]);
+        assert_eq!((of("memory")[0].avg, of("memory")[0].max), (60., 80.));
+        let sent = of("networkSent")[0];
+        assert_eq!(sent.device.as_deref(), Some("eth0"));
+        assert_eq!(sent.points, [(5., 2.)]);
+        assert_eq!(of("heap").len(), 1);
+        assert_eq!(of("heap")[0].points, [(0., 3.)]);
+        // SSH and Spring Boot agree on what this is, so one machine has one line.
+        let cpu = of("cpu");
+        assert_eq!(cpu.len(), 1);
+        assert_eq!(cpu[0].points, [(0., 50.), (5., 25.), (10., 75.)]);
+
+        let part = servers(tmp.path(), "run", Some([8., 12.])).unwrap();
+        assert_eq!(part.len(), 1);
+        assert_eq!((part[0].metric, part[0].avg), ("cpu", 75.));
+    }
+}

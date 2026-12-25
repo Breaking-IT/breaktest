@@ -337,6 +337,9 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
     let errors = latest_errors(&db, id, w.origin / 1000 * 1000, w.end, &[])?;
     let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
         "summary":{"type":"summary","metricsPrecision":metadata["metricsPrecision"],"thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
+    if metadata["serverLimits"].is_array() {
+        dashboard["summary"]["serverLimits"] = metadata["serverLimits"].clone();
+    }
     if let Some(seconds) = rate_seconds {
         dashboard["summary"]["rateSeconds"] = json!(seconds);
     }

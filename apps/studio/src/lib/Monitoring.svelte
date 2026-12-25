@@ -2,6 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import type { Tick } from "./backend";
   import { series, charts, plotSeries, bucketPoints, type Snapshot, type Calculation } from "./monitoring";
+  import { comparisonColors } from "./run-comparison";
   import LiveChart from "./LiveChart.svelte";
   import { graphColumns } from "./GraphColumns.svelte";
   import { createChartCursor } from "./chart-crosshair";
@@ -161,6 +162,7 @@
       name: ids.length > 1 ? (i ? "B" : "A") : "Requests",
       unit: "ms",
       comparison: ids.length > 1 ? { side: i as 0 | 1, group: "Requests", starts: [] } : undefined,
+      color: ids.length > 1 ? comparisonColors[0][i] : undefined,
       times: r.points.map((p) => p.time),
       values: r.points.map((p) => p.value),
       min: r.points.reduce<number | null>(
@@ -198,6 +200,13 @@
       onReset={() => zoomAll(null)}
     />
   {/if}
+{/snippet}
+{#snippet paging()}
+  {#if pages > 1}<nav aria-label="Chart pages">
+      <button disabled={!activePage} onclick={() => (page = activePage - 1)}>Previous</button>
+      Charts {activePage * pageSize + 1}–{activePage * pageSize + visible.length} of {groups.length}
+      <button disabled={activePage + 1 >= pages} onclick={() => (page = activePage + 1)}>Next</button>
+    </nav>{/if}
 {/snippet}
 <div class="monitor">
   <header>
@@ -267,10 +276,8 @@
             value={display}
             onchange={(e) => (units[current!.key] = e.currentTarget.value)}
           >
-            <option value="">{current.unit || "Original units"}</option>
-            {#if ["B", "B/s"].includes(current.unit)}<option value="MiB"
-                >MiB{current.unit.endsWith("/s") ? "/s" : ""}</option
-              >
+            <option value="">{["B", "B/s"].includes(current.unit) ? "Automatic" : current.unit || "Original units"}</option>
+            {#if current.unit === "B"}<option value="MiB">MiB</option>
             {:else if ["s", "s/s"].includes(current.unit)}<option value="ms"
                 >ms{current.unit.endsWith("/s") ? "/s" : ""}</option
               >
@@ -278,11 +285,7 @@
           </select>
         {/if}
       </div>
-      {#if pages > 1}<nav aria-label="Chart pages">
-          <button disabled={!activePage} onclick={() => (page = activePage - 1)}>Previous</button>
-          Charts {activePage * pageSize + 1}–{activePage * pageSize + visible.length} of {groups.length}
-          <button disabled={activePage + 1 >= pages} onclick={() => (page = activePage + 1)}>Next</button>
-        </nav>{/if}
+      {@render paging()}
       {#if !choices.length}<p>No matching metrics.</p>{/if}
       <div
         class="charts"
@@ -299,6 +302,7 @@
             latency,
           )}{/if}
       </div>
+      {@render paging()}
     {/if}
   {/if}
 </div>

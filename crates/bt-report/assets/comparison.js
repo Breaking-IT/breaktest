@@ -307,6 +307,30 @@ function comparisonView(pair) {
       },
     );
   overlay("errors", "Errors per second", " errors/s", (t, p, w) => (t.errors - (p?.errors ?? 0)) / w);
+  const servers = new Map();
+  pair.forEach((r, side) => {
+    for (const s of r.servers ?? []) {
+      const id = JSON.stringify([s.machine, s.metric, s.device]);
+      if (!servers.has(id)) servers.set(id, []);
+      servers.get(id)[side] = s;
+    }
+  });
+  if (servers.size) {
+    const section = matrix(
+      "servers",
+      "Servers",
+      ["Metric", ...["Avg", "Max"].flatMap((m) => [m + " A", m + " B", "Diff %"])],
+      [...servers.values()].map(([x, y]) => {
+        const { machine, label, device, unit } = x ?? y;
+        return [
+          [machine, label + (unit ? " (" + unit + ")" : ""), device].filter(Boolean).join(" › "),
+          ...["avg", "max"].flatMap((k) => [fmt(x?.[k], 2), fmt(y?.[k], 2), new Change(x?.[k], y?.[k])]),
+        ];
+      }),
+    );
+    section.classList.add("comparison-table");
+    serverGraphs(pair);
+  }
   function resourcePlot(title, unit, metrics) {
     const lines = metrics.flatMap(([label, read], index) =>
       pair.flatMap((r, side) => {

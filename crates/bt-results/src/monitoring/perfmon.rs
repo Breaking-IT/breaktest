@@ -303,7 +303,7 @@ pub fn import_perfmon(
     let db = Store::create_with_tables(stage.path(), start, tables)?;
     let mut existing = HashSet::new();
     if dir.is_dir() {
-        visit(&dir, None, |table, rows| {
+        visit(&dir, |table, rows| {
             for row in rows {
                 let stream = row[1].as_str().ok_or("Missing monitoring stream")?;
                 if !log.series.contains_key(stream) {

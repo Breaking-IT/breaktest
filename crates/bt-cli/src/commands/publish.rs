@@ -175,6 +175,7 @@ impl Run {
     pub fn finish(
         mut self,
         summary: Option<&bt_engine::Summary>,
+        limits_failed: bool,
         stopped: bool,
     ) -> Result<(), String> {
         let _ = self.stop.send(());
@@ -191,6 +192,7 @@ impl Run {
             "stopped"
         } else if summary.failure.is_some()
             || summary.script_errors > 0
+            || limits_failed
             || summary.thresholds.results.iter().any(|r| !r.passed)
         {
             "failed"

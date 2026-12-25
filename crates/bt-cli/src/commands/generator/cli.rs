@@ -460,7 +460,7 @@ fn display(event: &Value, quiet: bool, events: bool) {
             );
         }
         // A test can finish normally without monitoring, so always show its warnings.
-        "monitorLog" if !quiet || text("message").starts_with("[warn]") => {
+        "monitorLog" if !quiet || !text("message").starts_with("[info]") => {
             eprintln!("{}", text("message"))
         }
         _ if quiet => {}

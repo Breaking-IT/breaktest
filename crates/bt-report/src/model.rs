@@ -1,6 +1,6 @@
 //! Project only aggregate fields from the dashboard. Recent error payloads and
 //! new fields in the store stay private by default.
-use bt_results::{RunRecord, Series, Statistics, Totals};
+use bt_results::{RunRecord, Series, Statistics, Totals, monitoring::ServerSeries};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
@@ -22,6 +22,9 @@ pub struct Report {
     /// (kind, name, optional parent transaction), indexed by the interval rows.
     pub series: Vec<Series>,
     pub ticks: Vec<Tick>,
+    /// The main metrics of the monitored servers, on their own polling times.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<ServerSeries>,
 }
 
 /// Only the public counters from the run record belong in an export.
@@ -150,7 +153,40 @@ struct Summary {
 /// are required, so this also accepts runs imported from a portable archive.
 pub fn load(root: &Path, id: &str) -> Result<Report, String> {
     let (record, dashboard) = bt_results::snapshot(root, id)?;
-    project(&record, dashboard.json())
+    let mut report = project(&record, dashboard.json())?;
+    // The performance results are worth reporting without them.
+    report.servers = bt_results::monitoring::servers(root, id, None).unwrap_or_else(|e| {
+        eprintln!("The report has no server metrics: {e}");
+        vec![]
+    });
+    report.servers.iter_mut().for_each(thin);
+    Ok(report)
+}
+
+/// Averages the readings of a long run, which a chart cannot show one by one.
+fn thin(series: &mut ServerSeries) {
+    const POINTS: f64 = 1000.;
+    let end = series.points.last().map_or(0., |p| p.0);
+    let interval = series.interval.max(1) as f64;
+    let factor = (end / interval / POINTS).ceil().max(1.);
+    let width = interval * factor;
+    let mut buckets = BTreeMap::<u64, (f64, f64, u32)>::new();
+    for &(time, value) in &series.points {
+        let bucket = if factor > 1. {
+            (time / width).ceil() as u64
+        } else {
+            buckets.len() as u64
+        };
+        let (last, sum, count) = buckets.entry(bucket).or_default();
+        *last = time;
+        *sum += value;
+        *count += 1;
+    }
+    series.interval = width as u64;
+    series.points = buckets
+        .into_values()
+        .map(|(time, sum, count)| (time, (sum / f64::from(count) * 1000.).round() / 1000.))
+        .collect();
 }
 
 fn project(record: &RunRecord, dashboard: &str) -> Result<Report, String> {
@@ -172,6 +208,12 @@ fn project(record: &RunRecord, dashboard: &str) -> Result<Report, String> {
         }
         _ => vec![],
     };
+    if let Some(value) = record.get("serverLimits") {
+        thresholds.extend(
+            Vec::<Threshold>::deserialize(value)
+                .map_err(|e| format!("Cannot read saved server limits: {e}"))?,
+        );
+    }
     // Match Studio's savedVerdict for older results stopped before the end.
     for rule in &mut thresholds {
         if rule.reason.as_deref() == Some("run stopped early") {
@@ -229,6 +271,7 @@ fn project(record: &RunRecord, dashboard: &str) -> Result<Report, String> {
         interval_seconds: data.interval_seconds,
         series: data.series,
         ticks: data.ticks,
+        servers: vec![],
     };
     redact_labels(&mut report);
     Ok(report)
@@ -390,6 +433,31 @@ mod tests {
             report.thresholds[2].reason.as_deref(),
             Some("no matching samples")
         );
+    }
+
+    #[test]
+    fn long_runs_keep_a_bounded_number_of_server_readings() {
+        let mut series = ServerSeries {
+            machine: "web".into(),
+            metric: "cpu",
+            label: "CPU",
+            device: None,
+            unit: "%",
+            avg: 1.,
+            max: 2.,
+            interval: 5,
+            points: (0..4000)
+                .map(|i| (f64::from(i) * 5., f64::from(i % 2)))
+                .collect(),
+        };
+        let mut short = series.clone();
+        short.points.truncate(3);
+        thin(&mut short);
+        assert_eq!(short.points, [(0., 0.), (5., 1.), (10., 0.)]);
+        thin(&mut series);
+        assert_eq!(series.interval, 20);
+        assert_eq!(series.points.len(), 1001);
+        assert_eq!(series.points[1], (20., 0.5));
     }
 
     #[test]

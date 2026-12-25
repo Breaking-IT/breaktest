@@ -66,6 +66,38 @@ fn errors(out: &mut String, report: &Report) {
     }
 }
 
+fn servers(out: &mut String, report: &Report) {
+    const ROWS: usize = 30;
+    if report.servers.is_empty() {
+        return;
+    }
+    out.push_str("\n### Servers\n\n| Machine | Metric | Avg | Max |\n|---|---|---:|---:|\n");
+    for s in report.servers.iter().take(ROWS) {
+        let device = s
+            .device
+            .as_ref()
+            .map_or_else(String::new, |d| format!(" › {}", label(d)));
+        writeln!(
+            out,
+            "| {} | {}{device} | {:.2} {unit} | {:.2} {unit} |",
+            label(&s.machine),
+            s.label,
+            s.avg,
+            s.max,
+            unit = s.unit
+        )
+        .unwrap();
+    }
+    if report.servers.len() > ROWS {
+        writeln!(
+            out,
+            "\nShowing {ROWS} of {} server metrics.",
+            report.servers.len()
+        )
+        .unwrap();
+    }
+}
+
 fn scenario(out: &mut String, report: &Report) {
     out.push_str("\n### Scenario settings\n\n");
     let Some(s) = &report.scenario else {
@@ -298,6 +330,7 @@ pub fn markdown(report: &Report) -> Result<String, String> {
             .unwrap()
         }
     }
+    servers(&mut out, report);
     errors(&mut out, report);
     let rows = &report.final_statistics.transactions;
     if !rows.is_empty() {

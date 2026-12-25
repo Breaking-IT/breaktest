@@ -1,9 +1,11 @@
 //! Run-owned bounded dataset. Portable archives carry logical rows, never DB paths.
 mod perfmon;
+mod servers;
 use super::{atomic_json, read, run, valid_id};
 use bt_local_db::Embedded;
 pub use perfmon::import_perfmon;
 use serde_json::{Value, json};
+pub use servers::{METRICS, ServerSeries, servers};
 use std::{
     fs,
     io::{BufRead, Read, Write},
@@ -237,6 +239,47 @@ fn valid_descriptor(d: &Value) -> bool {
         })
 }
 
+/// The dataset a run collects into, and the one its rows are compacted into when it ends.
+const COLLECTED: &str = "monitoring";
+const COMPACTED: &str = "compact";
+/// Rows of one query.
+const PAGE: usize = 16_384;
+/// Tables read at once. The time goes to opening files, which more threads only slow down.
+const READERS: usize = 3;
+/// Flushes a finished dataset may keep. Each is a directory with three files per table,
+/// all of which a chart has to open.
+const MAX_FLUSHES: usize = 8;
+
+fn dataset(manifest: &Value) -> &'static str {
+    if manifest["dataset"] == COMPACTED {
+        COMPACTED
+    } else {
+        COLLECTED
+    }
+}
+
+fn create_dataset(db: &Embedded, name: &str, tables: &Value, settings: Value) -> Result<()> {
+    let profile = json!({"version":1,"lifecycle":"bounded","tables":tables,"settings":settings});
+    db.admin(&format!("/datasets/{name}/create"), &profile)
+        .map(|_| ())
+}
+
+fn append_rows(db: &Embedded, name: &str, table: &str, rows: &[Value]) -> Result<()> {
+    let path = format!("/datasets/{name}/append");
+    let body = json!({"table":table,"rows":rows});
+    // A busy flush rejects this batch before insertion. Never replay ambiguous errors.
+    let mut delay = 5;
+    loop {
+        match db.admin(&path, &body) {
+            Err(e) if e == "429 dataset flush backlog" && delay <= 640 => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                delay *= 2;
+            }
+            result => return result.map(|_| ()),
+        }
+    }
+}
+
 pub struct Store {
     db: Embedded,
     dir: std::path::PathBuf,
@@ -249,11 +292,13 @@ impl Store {
         let dir = run_dir.join("monitoring");
         fs::create_dir(&dir).map_err(|e| e.to_string())?;
         let db = Embedded::open(&dir, run::key()?, false)?;
-        let profile = json!({
-           "version":1,"lifecycle":"bounded","tables":tables,
-           "settings":{"flush_ms":2000,"flush_rows":4096,"flush_bytes":1048576}
-        });
-        db.admin("/datasets/monitoring/create", &profile)?;
+        // A crash loses at most the last flush interval. The live view does not wait for it.
+        create_dataset(
+            &db,
+            COLLECTED,
+            &tables,
+            json!({"flush_ms":10_000,"flush_rows":4096,"flush_bytes":1_048_576}),
+        )?;
         atomic_json(
             &dir.join("manifest.json"),
             &json!({"version":1,"origin":origin,"tables":tables}),
@@ -275,73 +320,153 @@ impl Store {
         }) {
             return Err("Invalid monitoring row".into());
         }
-        let body = json!({"table":table,"rows":rows});
-        // A busy flush rejects this batch before insertion. Never replay ambiguous errors.
-        let mut delay = 5;
-        loop {
-            match self.db.admin("/datasets/monitoring/append", &body) {
-                Err(e) if e == "429 dataset flush backlog" && delay <= 640 => {
-                    std::thread::sleep(std::time::Duration::from_millis(delay));
-                    delay *= 2;
-                }
-                result => return result.map(|_| ()),
-            }
-        }
+        append_rows(&self.db, COLLECTED, table, rows)
     }
     pub fn seal(self) -> Result<()> {
         self.db.admin("/datasets/monitoring/seal", &json!({}))?;
-        let _ = fs::remove_file(self.dir.join("live.json"));
+        let Self { db, dir } = self;
+        // The rows are safe by now: if this fails, reading them is only slower.
+        if let Err(e) = compact(db, &dir) {
+            eprintln!("Monitoring data was not compacted: {e}");
+        }
+        let _ = fs::remove_file(dir.join("live.json"));
         Ok(())
     }
     pub fn publish(&self, snapshot: &Value) -> Result<()> {
         atomic_json(&self.dir.join("live.json"), snapshot)
     }
 }
-fn visit(
-    dir: &Path,
+/// Copies a sealed dataset of many flushes into one of a few, which then replaces it.
+fn compact(db: Embedded, dir: &Path) -> Result<()> {
+    let collected = dir.join(".datasets").join(format!("dataset-{COLLECTED}"));
+    let flushes = fs::read_dir(&collected)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("generation-"))
+        .count();
+    if flushes <= MAX_FLUSHES {
+        return Ok(());
+    }
+    let path = dir.join("manifest.json");
+    let mut manifest = read(&path)?;
+    let copy = || {
+        create_dataset(
+            &db,
+            COMPACTED,
+            &manifest["tables"],
+            json!({"flush_ms":60_000,"flush_rows":65_536,"flush_bytes":8_388_608}),
+        )?;
+        each_table(&manifest, None, |table, streams| {
+            visit_table(&db, COLLECTED, table, streams, |rows| {
+                rows.chunks(1000)
+                    .try_for_each(|part| append_rows(&db, COMPACTED, table, part))
+            })
+        })?;
+        db.admin(&format!("/datasets/{COMPACTED}/seal"), &json!({}))
+    };
+    let copied = copy();
+    drop(db);
+    if let Err(e) = copied {
+        let _ = fs::remove_dir_all(collected.with_file_name(format!("dataset-{COMPACTED}")));
+        return Err(e);
+    }
+    // Readers go by the manifest, so they find either dataset complete.
+    manifest["dataset"] = json!(COMPACTED);
+    atomic_json(&path, &manifest)?;
+    fs::remove_dir_all(collected).map_err(|e| e.to_string())
+}
+
+/// The tables a selection needs, each with its streams (`None`: all of them).
+fn wanted<'a>(
+    manifest: &Value,
+    selection: Option<&'a [String]>,
+) -> Vec<(&'static str, Option<Vec<&'a str>>)> {
+    TABLES
+        .iter()
+        .filter(|(table, _)| manifest["tables"].get(table).is_some())
+        .filter_map(|&(table, _)| match selection {
+            Some(ids) if !matches!(table, "catalog" | "events") => {
+                let streams: Vec<_> = ids
+                    .iter()
+                    .filter_map(|s| s.split_once('/'))
+                    .filter_map(|(name, id)| (name == table).then_some(id))
+                    .collect();
+                (!streams.is_empty()).then_some((table, Some(streams)))
+            }
+            _ => Some((table, None)),
+        })
+        .collect()
+}
+
+/// Runs `read` for every selected table, several at a time, and returns the results in order.
+fn each_table<T: Send>(
+    manifest: &Value,
     selection: Option<&[String]>,
-    mut apply: impl FnMut(&str, &[Value]) -> Result<()>,
+    read: impl Fn(&'static str, Option<&[&str]>) -> Result<T> + Sync,
+) -> Result<Vec<(&'static str, T)>> {
+    let tables = wanted(manifest, selection);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..READERS.min(tables.len()) {
+            scope.spawn(|| {
+                while let Some((table, streams)) =
+                    tables.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let result = read(table, streams.as_deref());
+                    done.lock().unwrap().push((*table, result));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|(table, _)| TABLES.iter().position(|t| t.0 == *table));
+    done.into_iter()
+        .map(|(table, result)| result.map(|value| (table, value)))
+        .collect()
+}
+
+/// Passes on the rows of a table by time, in pages.
+fn visit_table(
+    db: &Embedded,
+    dataset: &str,
+    table: &str,
+    streams: Option<&[&str]>,
+    mut apply: impl FnMut(&[Value]) -> Result<()>,
 ) -> Result<()> {
+    let path = format!("/datasets/{dataset}/query");
+    let mut start = 0;
+    loop {
+        let mut query = json!({"table":table,"start":start,"end":i64::MAX,"limit":PAGE,"order_by":["time","asc"]});
+        // One scan for all streams: each has to open every flush of the table.
+        if let Some(ids) = streams {
+            query["filters"] = json!([["stream", "in", ids]])
+        }
+        let page = db.admin(&path, &query)?;
+        let rows = page["rows"].as_array().ok_or("Missing monitoring rows")?;
+        if rows.len() < PAGE {
+            return if rows.is_empty() { Ok(()) } else { apply(rows) };
+        }
+        // Keep equal timestamps together, even across a page boundary.
+        start = rows.last().unwrap()[0]
+            .as_i64()
+            .ok_or("Invalid sample time")?;
+        let split = rows.partition_point(|r| r[0].as_i64().unwrap_or_default() < start);
+        if split == 0 {
+            return Err("Too many monitoring rows at one timestamp".into());
+        }
+        apply(&rows[..split])?;
+    }
+}
+
+/// Every row, a table at a time and without holding a whole one in memory.
+fn visit(dir: &Path, mut apply: impl FnMut(&str, &[Value]) -> Result<()>) -> Result<()> {
     let manifest = read(&dir.join("manifest.json"))?;
     let db = Embedded::open(dir, run::key()?, true)?;
-    for &(table, _) in TABLES {
-        if manifest["tables"].get(table).is_none() {
-            continue;
-        }
-        let streams = match selection {
-            Some(ids) if !matches!(table, "catalog" | "events") => ids
-                .iter()
-                .filter_map(|s| s.split_once('/'))
-                .filter_map(|(name, id)| (name == table).then_some(Some(id)))
-                .collect::<Vec<_>>(),
-            _ => vec![None],
-        };
-        for stream in streams {
-            let mut start = 0;
-            loop {
-                let mut query = json!({"table":table,"start":start,"end":i64::MAX,"limit":8192,"order_by":["time","asc"]});
-                if let Some(id) = stream {
-                    query["filters"] = json!([["stream", "eq", id]])
-                }
-                let page = db.admin("/datasets/monitoring/query", &query)?;
-                let rows = page["rows"].as_array().ok_or("Missing monitoring rows")?;
-                if rows.len() < 8192 {
-                    if !rows.is_empty() {
-                        apply(table, rows)?
-                    }
-                    break;
-                }
-                // Keep equal timestamps together, even across a page boundary.
-                start = rows.last().unwrap()[0]
-                    .as_i64()
-                    .ok_or("Invalid sample time")?;
-                let split = rows.partition_point(|r| r[0].as_i64().unwrap_or_default() < start);
-                if split == 0 {
-                    return Err("Too many monitoring rows at one timestamp".into());
-                }
-                apply(table, &rows[..split])?;
-            }
-        }
+    for (table, _) in wanted(&manifest, None) {
+        visit_table(&db, dataset(&manifest), table, None, |rows| {
+            apply(table, rows)
+        })?;
     }
     Ok(())
 }
@@ -349,9 +474,13 @@ pub(crate) fn export(dir: &Path, mut out: impl Write) -> Result<()> {
     if dir.is_symlink() {
         return Err("Invalid monitoring directory".into());
     }
-    let m = read(&dir.join("manifest.json"))?;
+    let mut m = read(&dir.join("manifest.json"))?;
+    // How this copy is stored says nothing about the exported rows.
+    m.as_object_mut()
+        .ok_or("Invalid monitoring manifest")?
+        .remove("dataset");
     writeln!(out, "{m}").map_err(|e| e.to_string())?;
-    visit(dir, None, |table, rows| {
+    visit(dir, |table, rows| {
         for row in rows {
             writeln!(out, "[\"{table}\",{row}]").map_err(|e| e.to_string())?
         }
@@ -411,7 +540,7 @@ pub(crate) fn rewrite(original: &Path, published: &Path, record: &Value, trim: b
     let start = record["startedMs"].as_i64().ok_or("Missing start")?;
     let end = record["endedMs"].as_i64().unwrap_or(i64::MAX);
     let db = Store::create_with_tables(published, start, tables_for(&dir)?)?;
-    visit(&dir, None, |t, rows| {
+    visit(&dir, |t, rows| {
         let kept: Vec<_> = rows
             .iter()
             .filter(|r| {
@@ -446,19 +575,29 @@ pub fn selected(root: &Path, id: &str, streams: Option<&[String]>) -> Result<Val
     if view["version"] != 1 {
         return Err("Unsupported monitoring schema".into());
     }
+    if let Some(view) = view.as_object_mut() {
+        view.remove("dataset");
+    }
     if let Ok(data) = read(&dir.join("live.json")) {
         view["data"] = data;
         return Ok(view);
     }
-    let mut data = json!({});
-    visit(&dir, streams, |table, rows| {
-        if data[table].is_null() {
-            data[table] = json!([])
-        }
-        data[table].as_array_mut().unwrap().extend_from_slice(rows);
-        Ok(())
+    let manifest = read(&dir.join("manifest.json"))?;
+    let db = Embedded::open(&dir, run::key()?, true)?;
+    let tables = each_table(&manifest, streams, |table, streams| {
+        let mut all = Vec::new();
+        visit_table(&db, dataset(&manifest), table, streams, |rows| {
+            all.extend_from_slice(rows);
+            Ok(())
+        })?;
+        Ok(all)
     })?;
-    view["data"] = data;
+    view["data"] = tables
+        .into_iter()
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(table, rows)| (table.to_owned(), Value::Array(rows)))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
     Ok(view)
 }
 #[cfg(test)]
@@ -484,6 +623,78 @@ mod tests {
         let rows = data["data"]["prometheus"].as_array().unwrap();
         assert_eq!(rows.len(), 25000);
         assert!(rows.iter().enumerate().all(|(i, row)| row[0] == i));
+    }
+    #[test]
+    fn a_finished_run_is_compacted_without_changing_its_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let polls = 12;
+        let flushes = |dir: &Path, name: &str| {
+            fs::read_dir(dir.join(".datasets").join(format!("dataset-{name}")))
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| e.file_name().to_string_lossy().starts_with("generation-"))
+                        .count()
+                })
+                .ok()
+        };
+        // Every poll fills the buffer. Waiting for its flush keeps it from joining the next.
+        let record = |id: &str, seal: bool| {
+            let dir = root.join(id);
+            fs::create_dir(&dir).unwrap();
+            let store = Store::create(&dir, 0).unwrap();
+            for poll in 0..polls {
+                let rows = |table: &str| -> Vec<Value> {
+                    (0..2100)
+                        .map(|n| match table {
+                            "prometheus" => json!([poll, format!("p{n}"), n]),
+                            _ => json!([poll, format!("m{n}"), n, 2, 3, 4, 5, 6]),
+                        })
+                        .collect()
+                };
+                store.append("prometheus", &rows("prometheus")).unwrap();
+                store.append("linux_memory", &rows("linux_memory")).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while flushes(&dir.join("monitoring"), COLLECTED) <= Some(poll) {
+                    assert!(std::time::Instant::now() < deadline, "no flush");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            if seal {
+                store.seal().unwrap();
+            } else {
+                store
+                    .db
+                    .admin("/datasets/monitoring/seal", &json!({}))
+                    .unwrap();
+            }
+            dir.join("monitoring")
+        };
+        let plain = record("plain", false);
+        let compacted = record("compacted", true);
+        assert!(flushes(&plain, COLLECTED).unwrap() > MAX_FLUSHES);
+        assert_eq!(flushes(&compacted, COLLECTED), None, "replaced");
+        assert!(flushes(&compacted, COMPACTED).unwrap() <= MAX_FLUSHES);
+
+        let streams = ["prometheus/p7", "prometheus/p2099", "linux_memory/m3"].map(String::from);
+        for streams in [None, Some(&streams[..])] {
+            assert_eq!(
+                selected(root, "plain", streams).unwrap(),
+                selected(root, "compacted", streams).unwrap()
+            );
+        }
+        let some = selected(root, "compacted", Some(&streams)).unwrap();
+        assert_eq!(some["data"]["prometheus"].as_array().unwrap().len(), 24);
+        assert_eq!(some["data"]["linux_memory"].as_array().unwrap().len(), 12);
+
+        let mut bytes = vec![];
+        export(&compacted, &mut bytes).unwrap();
+        fs::create_dir(root.join("copy")).unwrap();
+        import(&root.join("copy"), bytes.as_slice()).unwrap();
+        assert_eq!(
+            snapshot(root, "copy").unwrap(),
+            snapshot(root, "plain").unwrap()
+        );
     }
     #[test]
     fn legacy_manifest_and_perfmon_round_trip() {

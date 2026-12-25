@@ -238,11 +238,11 @@ fn summary(run: &RunRecord) -> Value {
     Value::Object(out)
 }
 
-/// The run's threshold rules with what was observed and whether each held.
+/// The run's thresholds and server limits with what was observed and whether each held.
 fn thresholds(run: &RunRecord) -> Vec<Value> {
-    run.get("thresholds")
-        .and_then(Value::as_array)
+    ["thresholds", "serverLimits"]
         .into_iter()
+        .filter_map(|field| run.get(field)?.as_array())
         .flatten()
         .map(|rule| {
             let mut rule = rule.clone();
