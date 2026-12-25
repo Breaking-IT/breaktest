@@ -12,6 +12,16 @@ export function filterOptions(options: DropdownOption[], query: string): Dropdow
     || (option.value && option.hint?.toLocaleLowerCase().includes(needle)));
 }
 
+/** What to suggest for a text: the names that start with it, then those that contain it. None
+ * when the text already is the only one. */
+export function suggestions(names: readonly string[], query: string): string[] {
+  const needle = query.toLocaleLowerCase();
+  const at = (name: string) => name.toLocaleLowerCase().indexOf(needle);
+  const found = [...new Set(names)].filter((name) => at(name) >= 0);
+  if (needle && found.length === 1 && found[0].toLocaleLowerCase() === needle) return [];
+  return needle ? [...found.filter((name) => !at(name)), ...found.filter((name) => at(name))] : found;
+}
+
 const enabled = (options: DropdownOption[], i: number) => i >= 0 && i < options.length && !options[i].disabled;
 
 /** The option a navigation key moves to from `from`, skipping disabled options; `from` when

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { suggest } from "./suggest";
   // Browser settings as controls: a profile's `browser`, or a flow's `overrides.browser` over the
   // profile's (`mode`). Each control writes only its own key into the form model, which the
   // inspector writes into the source as typed (typescript-forms.ts); a control left alone
@@ -136,7 +137,6 @@
   const SECURITY: Path[] = [["context", "ignoreHTTPSErrors"], ["context", "httpCredentials"], ["context", "extraHTTPHeaders"], ["context", "bypassCSP"], ["context", "serviceWorkers"], ["context", "baseURL"]];
   const LOCALES = ["en-US", "en-GB", "nl-NL", "de-DE", "fr-FR", "es-ES", "it-IT", "pt-BR", "pl-PL", "sv-SE", "ja-JP", "zh-CN"];
   const zones: string[] = (() => { try { return (Intl as unknown as { supportedValuesOf(k: string): string[] }).supportedValuesOf("timeZone"); } catch { return ["UTC", "Europe/Amsterdam", "Europe/London", "America/New_York", "Asia/Tokyo"]; } })();
-  const listId = $props.id();
   let geo = $state({ latitude: "", longitude: "", accuracy: "" });
   $effect(() => { const g = mine(["context", "geolocation"]) as any; geo = isObject(g) ? { latitude: String(g.latitude ?? ""), longitude: String(g.longitude ?? ""), accuracy: g.accuracy === undefined ? "" : String(g.accuracy) } : { latitude: "", longitude: "", accuracy: "" }; });
   function typedGeo() {
@@ -193,8 +193,8 @@
     onchange={(v) => v === "" ? clear(path) : put(path, v)}
     options={[{ value: "", label: fallback(path) }, ...values.map((v) => ({ value: v, label: label(v) }))]} />
 {/snippet}
-{#snippet field(path: Path, name: string, opts: { check?: (text: string) => string; number?: boolean; list?: string; type?: string } = {})}
-  <input aria-label={name} type={opts.type ?? "text"} class:mono={!opts.number} list={opts.list} value={shown(path)} placeholder={fallback(path)}
+{#snippet field(path: Path, name: string, opts: { check?: (text: string) => string; number?: boolean; suggestions?: readonly string[]; type?: string } = {})}
+  <input use:suggest={opts.suggestions} aria-label={name} type={opts.type ?? "text"} class:mono={!opts.number} value={shown(path)} placeholder={fallback(path)}
     onchange={(e) => typed(path, e.currentTarget.value, opts)} />
 {/snippet}
 
@@ -297,8 +297,8 @@
       </BrowserRow>
       <BrowserRow label="User agent" {...rowProps(["context", "userAgent"])}>{@render field(["context", "userAgent"], "User agent")}</BrowserRow>
       <BrowserRow label="Headless identity" {...rowProps(["headlessIdentity"])} help="chrome: a headless browser reports the regular Chrome it is, as when headed, without the headless marker in its user agent and client hints. headless: its own HeadlessChrome identity. A user agent set above replaces either.">{@render choice(["headlessIdentity"], "Headless identity", HEADLESS_IDENTITIES)}</BrowserRow>
-      <BrowserRow label="Locale" {...rowProps(["context", "locale"])} help="Sets navigator.language and the Accept-Language header, for example nl-NL.">{@render field(["context", "locale"], "Locale", { list: `${listId}-locales` })}</BrowserRow>
-      <BrowserRow label="Time zone" {...rowProps(["context", "timezoneId"])}>{@render field(["context", "timezoneId"], "Time zone", { list: `${listId}-zones` })}</BrowserRow>
+      <BrowserRow label="Locale" {...rowProps(["context", "locale"])} help="Sets navigator.language and the Accept-Language header, for example nl-NL.">{@render field(["context", "locale"], "Locale", { suggestions: LOCALES })}</BrowserRow>
+      <BrowserRow label="Time zone" {...rowProps(["context", "timezoneId"])}>{@render field(["context", "timezoneId"], "Time zone", { suggestions: zones })}</BrowserRow>
       <BrowserRow label="Colour scheme" {...rowProps(["context", "colorScheme"])}>{@render choice(["context", "colorScheme"], "Colour scheme", COLOR_SCHEMES)}</BrowserRow>
       <BrowserRow label="Reduced motion" {...rowProps(["context", "reducedMotion"])}>{@render choice(["context", "reducedMotion"], "Reduced motion", REDUCED_MOTION)}</BrowserRow>
       <BrowserRow label="Location" {...rowProps(["context", "geolocation"])} hint="Read by the page only with the geolocation permission.">
@@ -317,8 +317,6 @@
       </BrowserRow>
       <BrowserRow label="Offline" {...rowProps(["context", "offline"])}>{@render tri(["context", "offline"], "Offline")}</BrowserRow>
       <BrowserRow label="JavaScript" {...rowProps(["context", "javaScriptEnabled"])}>{@render tri(["context", "javaScriptEnabled"], "JavaScript")}</BrowserRow>
-      <datalist id={`${listId}-locales`}>{#each LOCALES as l}<option value={l}></option>{/each}</datalist>
-      <datalist id={`${listId}-zones`}>{#each zones as z}<option value={z}></option>{/each}</datalist>
     </details>
 
     <details open={opened(REQUESTS)}>

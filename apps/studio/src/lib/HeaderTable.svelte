@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { suggest } from "./suggest";
   import SettingHelp from './SettingHelp.svelte';
   import { getIn, isObject, type Json } from './form-value';
   import { editHeader, type HeaderEdit, type InheritedHeader } from './header-edit';
@@ -8,7 +9,7 @@
     inherited?:InheritedHeader[]; groups?:string[];
   } = $props();
   const unresolved = $derived(groups?.filter(group => !inherited.some(row => row.source === group)) ?? []);
-  const headerNamesId = $props.id();
+  const headerNames = commonHeaders.map(([name]) => name);
   const rows = $derived.by(() => {
     const map = getIn(data, path);
     return isObject(map) ? Object.entries(map).map(([name, value]) => [name, String(value)]) : [];
@@ -32,9 +33,6 @@
 <section class="headers">
   {#if !groups}<div class="heading"><strong>{title}</strong>{#if help}<SettingHelp label={title} text={help} />{/if}</div>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
-  <datalist id={headerNamesId}>
-    {#each commonHeaders as [name]}<option value={name}></option>{/each}
-  </datalist>
   <table aria-label={title} class:with-source={!!groups}>
     <thead><tr><th scope="col">Name</th><th scope="col">Value</th>{#if groups}<th scope="col" class="source">Source</th>{/if}<th scope="col" aria-label="Actions"></th></tr></thead>
     <tbody>
@@ -50,7 +48,7 @@
         <tr class="shared"><td colspan="2" class="unknown">Couldn’t resolve headers in the editor</td><td class="origin">{group}</td><td></td></tr>
       {/each}
       {#each rows as [name,value], index (name)}<tr class:local={!!groups}>
-      <td><input use:focusAddedHeader list={headerNamesId} aria-label={`${title} ${name} name`} value={name} onchange={e=>change({type:'name',name,value:e.currentTarget.value})} /></td>
+      <td><input use:focusAddedHeader use:suggest={headerNames} aria-label={`${title} ${name} name`} value={name} onchange={e=>change({type:'name',name,value:e.currentTarget.value})} /></td>
       <td><input aria-label={`${title} ${name} value`} {value} placeholder="Header value" onchange={e=>change({type:'value',name,value:e.currentTarget.value})} /></td>
       {#if groups}<td class="origin">Request</td>{/if}
       <td><div class="actions">

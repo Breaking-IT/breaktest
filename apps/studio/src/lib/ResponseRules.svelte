@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { suggest } from "./suggest";
   // The Assertions or the Extractors tab of a request: the request's checks or extractors in
   // plain words, each tested against a response Studio has (the recording, or the request's
   // last validation response), and a guided builder beside that response. Picking a part of
@@ -283,8 +284,7 @@
           <Dropdown aria-label="What to check" value={adraft.target} options={ASSERT_TARGETS} onchange={(v) => { adraft = fixDraft({ ...adraft, target: v as AssertDraft["target"] }); }} />
         </div>
         {#if adraft.target === "header"}
-          <div class="step"><span class="label">Header</span><input data-first list="rule-header-names" class="mono" bind:value={adraft.header} placeholder="content-type" spellcheck="false" aria-label="Header name" /></div>
-          <datalist id="rule-header-names">{#each headerNames as h}<option value={h}></option>{/each}</datalist>
+          <div class="step"><span class="label">Header</span><input data-first use:suggest={headerNames} class="mono" bind:value={adraft.header} placeholder="content-type" spellcheck="false" aria-label="Header name" /></div>
         {:else if adraft.target === "variable"}
           <div class="step"><span class="label">Variable</span><input data-first class="mono" bind:value={adraft.variable} placeholder="token" spellcheck="false" aria-label="Variable name" /></div>
         {/if}
@@ -361,9 +361,8 @@
           </div>
         {:else if xdraft.kind === "jsonpath" || xdraft.kind === "header" || xdraft.kind === "css" || xdraft.kind === "xpath"}
           <div class="step"><span class="label">{xdraft.kind === "jsonpath" ? "JSONPath" : xdraft.kind === "header" ? "Header" : xdraft.kind === "css" ? "Selector" : "XPath"}</span>
-            <input class="mono grow" list={xdraft.kind === "header" ? "rule-header-names-x" : undefined} bind:value={xdraft.expression} spellcheck="false" aria-label="Expression" />
+            <input class="mono grow" use:suggest={xdraft.kind === "header" ? headerNames : undefined} bind:value={xdraft.expression} spellcheck="false" aria-label="Expression" />
           </div>
-          {#if xdraft.kind === "header"}<datalist id="rule-header-names-x">{#each headerNames as h}<option value={h}></option>{/each}</datalist>{/if}
           {#if xdraft.kind === "css"}<div class="step"><span class="label">Attribute</span><input class="mono" bind:value={xdraft.group} placeholder="the text when empty" aria-label="Attribute" /></div>{/if}
           {#if xdraft.kind === "xpath"}<div class="step"><span class="label"></span><label class="check"><input type="checkbox" bind:checked={xdraft.fragment} /> take the node as XML</label></div>{/if}
         {:else if xdraft.kind === "boundary"}

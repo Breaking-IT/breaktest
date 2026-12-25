@@ -254,6 +254,78 @@ function verdict(t) {
     "</span>"
   );
 }
+// Shows a select in the report's own style. The select stays in the page and keeps the choice.
+function pickList(select) {
+  const box = document.createElement("span");
+  const button = document.createElement("button");
+  const list = document.createElement("span");
+  const label = select.getAttribute("aria-label");
+  box.className = "pick";
+  button.className = "btn";
+  button.type = "button";
+  button.setAttribute("role", "combobox");
+  button.setAttribute("aria-haspopup", "listbox");
+  button.setAttribute("aria-label", label);
+  list.setAttribute("role", "listbox");
+  list.setAttribute("aria-label", label);
+  list.id = "pick-" + $$(".pick").length;
+  button.setAttribute("aria-controls", list.id);
+  const rows = [...select.options].map((option, i) => {
+    const row = document.createElement("span");
+    row.id = list.id + "-" + i;
+    row.setAttribute("role", "option");
+    row.textContent = option.textContent;
+    row.onclick = () => choose(i);
+    row.onmousemove = () => active !== i && mark(i);
+    return row;
+  });
+  let active = -1;
+  function mark(i) {
+    active = i;
+    rows.forEach((row, n) => row.classList.toggle("on", n === i));
+    rows[i]?.scrollIntoView({ block: "nearest" });
+    if (i < 0) button.removeAttribute("aria-activedescendant");
+    else button.setAttribute("aria-activedescendant", rows[i].id);
+  }
+  function open(on) {
+    list.hidden = !on;
+    button.setAttribute("aria-expanded", on);
+    mark(on ? select.selectedIndex : -1);
+  }
+  function show() {
+    button.textContent = rows[select.selectedIndex].textContent;
+    rows.forEach((row, i) => row.setAttribute("aria-selected", i === select.selectedIndex));
+  }
+  function choose(i) {
+    open(false);
+    if (i < 0 || i === select.selectedIndex) return;
+    select.selectedIndex = i;
+    show();
+    select.onchange();
+  }
+  list.onmousedown = (e) => e.preventDefault();
+  button.onclick = () => open(list.hidden);
+  button.onblur = () => open(false);
+  button.onkeydown = (e) => {
+    const last = rows.length - 1;
+    const to = { ArrowDown: Math.min(active + 1, last), ArrowUp: Math.max(active - 1, 0), Home: 0, End: last }[e.key];
+    if (to != null) {
+      e.preventDefault();
+      if (list.hidden) open(true);
+      else mark(to);
+    } else if (!list.hidden && ["Enter", " ", "Escape"].includes(e.key)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") open(false);
+      else choose(active);
+    }
+  };
+  list.append(...rows);
+  select.before(box);
+  box.append(select, button, list);
+  show();
+  open(false);
+}
 function thresholdTable() {
   if (!thresholds.length) {
     $("#thresholds .sub").textContent = "No thresholds";
@@ -564,6 +636,7 @@ $("#reset").onclick = () => {
   update();
 };
 $("#time").onchange = update;
+pickList($("#time"));
 function enlarge(p) {
   if (expanded) {
     expanded.el.classList.remove("zoomed");
@@ -1556,6 +1629,7 @@ else {
     };
     filter.onchange();
     panel.append(title,filter,data);
+    pickList(filter);
     $("#overview").append(panel);
   }
   thresholdTable();

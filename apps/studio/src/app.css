@@ -386,3 +386,46 @@ kbd {
 
 /* Text is selectable throughout content; controls remain drag/click targets. */
 button, [role="tab"], .divider { -webkit-user-select: none; user-select: none; }
+
+/* The list of Dropdown.svelte and of the suggestions under a text field (suggest.ts). */
+.dropdown-list {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 1000;
+  width: max-content;
+  max-width: calc(100vw - 12px);
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 10px 32px #0008, 0 1px 3px #0004;
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.dropdown-list::backdrop { display: none; }
+.dropdown-list .group { padding: 7px 12px 3px 6px; color: var(--dim); font-size: 11px; font-weight: 600; }
+.dropdown-list .option {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 4px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+  line-height: 18px;
+}
+.dropdown-list .option.active { background: var(--accent); color: var(--accent-text); }
+.dropdown-list .option.disabled { opacity: 0.4; }
+.dropdown-list .check svg { display: block; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.dropdown-list .label { overflow: hidden; text-overflow: ellipsis; }
+.dropdown-list .hint { margin-left: 16px; color: var(--dim); font-size: 11px; }
+.dropdown-list .option.active .hint { color: inherit; opacity: 0.8; }
+.dropdown-list .empty { padding: 4px 8px; color: var(--dim); }
+.dropdown-list.suggestions .option { grid-template-columns: minmax(0, 1fr); padding-left: 10px; }

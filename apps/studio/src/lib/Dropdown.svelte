@@ -261,8 +261,7 @@
   .search-picker { position: relative; min-width: 0; }
   .search-picker input { width: 100%; box-sizing: border-box; padding-right: 22px; text-overflow: ellipsis; }
   .search-picker .chevron { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); pointer-events: none; }
-  .search-picker .unset, .empty { color: var(--dim); }
-  .empty { padding: 4px 8px; }
+  .search-picker .unset { color: var(--dim); }
   .dropdown {
     display: inline-flex;
     align-items: center;
@@ -288,44 +287,4 @@
   .sizer { visibility: hidden; height: 0; }
   .chevron { flex: none; width: 8px; height: 12px; fill: none; stroke: var(--dim); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   .dropdown:hover:not(:disabled) .chevron, .dropdown.open .chevron { stroke: var(--text); }
-
-  .dropdown-list {
-    position: fixed;
-    inset: auto;
-    margin: 0;
-    z-index: 1000;
-    width: max-content;
-    max-width: calc(100vw - 12px);
-    padding: 4px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    color: var(--text);
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    box-shadow: 0 10px 32px #0008, 0 1px 3px #0004;
-    font: inherit;
-    font-size: 13px;
-    outline: none;
-    -webkit-user-select: none;
-    user-select: none;
-  }
-  .dropdown-list::backdrop { display: none; }
-  .group { padding: 7px 12px 3px 6px; color: var(--dim); font-size: 11px; font-weight: 600; }
-  .option {
-    display: grid;
-    grid-template-columns: 14px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 12px 4px 6px;
-    border-radius: 5px;
-    white-space: nowrap;
-    line-height: 18px;
-  }
-  .option.active { background: var(--accent); color: var(--accent-text); }
-  .option.disabled { opacity: 0.4; }
-  .check svg { display: block; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-  .label { overflow: hidden; text-overflow: ellipsis; }
-  .hint { margin-left: 16px; color: var(--dim); font-size: 11px; }
-  .option.active .hint { color: inherit; opacity: 0.8; }
 </style>
