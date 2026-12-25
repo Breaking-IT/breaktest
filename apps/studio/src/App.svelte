@@ -4483,12 +4483,13 @@
     border-radius:8px; font-size:15px; font-weight:700;
   }
   .start-test:not(:disabled) {
-    background:linear-gradient(170deg,color-mix(in srgb,var(--accent) 94%,white),var(--accent));
-    box-shadow:0 2px 6px color-mix(in srgb,var(--accent) 22%,transparent);
+    background:linear-gradient(170deg,color-mix(in srgb,var(--button, var(--accent)) 94%,white),var(--button, var(--accent)));
+    box-shadow:0 2px 6px color-mix(in srgb,var(--button, var(--accent)) 22%,transparent);
   }
-  .start-test:hover:not(:disabled) { box-shadow:0 3px 10px color-mix(in srgb,var(--accent) 36%,transparent); }
+  .start-test:hover:not(:disabled) { box-shadow:0 3px 10px color-mix(in srgb,var(--button, var(--accent)) 36%,transparent); }
   .start-test:active:not(:disabled) { box-shadow:inset 0 2px 3px #0002; }
   .play-icon { width:12px; height:14px; background:currentColor; clip-path:polygon(0 0,100% 50%,0 100%); }
+  .run-setup textarea { font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
   .run-setup h1 {font-size:1.45rem}
   .run-setup > label {display:grid;gap:5px;margin:14px 0}
   .run-setup input:not([type=checkbox]),.run-setup :global(.dropdown),.run-setup textarea {width:100%;padding:7px;box-sizing:border-box}

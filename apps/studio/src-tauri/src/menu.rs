@@ -83,14 +83,11 @@ const THEMES: &[(&str, &str, Option<&str>)] = &[
     ("theme-system", "Follow the System", None),
     ("theme-light", "Light", None),
     ("theme-dark", "Dark", None),
-    ("theme-evergreen", "Evergreen", None),
-    ("theme-amethyst", "Amethyst", None),
+    ("theme-midnight", "Midnight", None),
+    ("theme-graphite", "Graphite", None),
+    ("theme-lichen", "Lichen", None),
     ("theme-parchment", "Parchment", None),
     ("theme-glacier", "Glacier", None),
-    ("theme-blueprint", "Blueprint", None),
-    ("theme-ember", "Ember", None),
-    ("theme-sakura", "Sakura", None),
-    ("theme-citron", "Citron", None),
 ];
 const RUN: &[(&str, &str, Option<&str>)] = &[
     ("validate", "Validate", Some("CmdOrCtrl+Enter")),
