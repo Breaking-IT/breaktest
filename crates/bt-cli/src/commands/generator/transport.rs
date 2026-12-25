@@ -350,15 +350,21 @@ async fn dial(n: &Network) -> Result<(WebSocket<Box<dyn Io>>, Addresses)> {
     let addrs = addresses(&stream, !n.proxy.is_empty());
     let mut io: Box<dyn Io> = Box::new(stream);
     if url.scheme() == "wss" {
-        let roots = if n.trusted_cert.is_empty() {
-            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
-        } else {
+        let roots = if let Some(pem) = &n.monitoring_ca {
+            let mut store = rustls::RootCertStore::empty();
+            for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+                store.add(cert?)?
+            }
+            store
+        } else if !n.trusted_cert.is_empty() {
             use base64::{Engine, engine::general_purpose::STANDARD};
             let mut roots = rustls::RootCertStore::empty();
             roots.add(rustls::pki_types::CertificateDer::from(
                 STANDARD.decode(&n.trusted_cert)?,
             ))?;
             roots
+        } else {
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
         };
         let mut tls =
             ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))

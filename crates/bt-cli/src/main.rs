@@ -36,6 +36,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve monitoring polls over authenticated TLS without accepting load tests.
+    MonitoringAgent(commands::generator::Args),
+    #[command(hide = true)]
+    MonitoringSetup(commands::monitoring::Setup),
     /// Wait for a controller to send a distributed load test.
     LoadGenerator(commands::generator::Args),
     /// Studio's long-lived distributed run coordinator.
@@ -121,9 +125,14 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = commands::monitoring::askpass::helper() {
+        return code;
+    }
     bt_engine::startup::launched();
     let Cli { format, command } = Cli::parse();
     match command {
+        Command::MonitoringSetup(setup) => setup.run(),
+        Command::MonitoringAgent(args) => commands::generator::monitor_only(args),
         Command::LoadGenerator(args) => commands::generator::run(Some(args)),
         Command::Controller => commands::generator::run(None),
         Command::License => {

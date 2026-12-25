@@ -1,3 +1,4 @@
+import { timestampLog } from "./run-log";
 import { awsLocation, timeLimitWarning } from "./cloud-startup.ts";
 import { CloudSession } from "./cloud.svelte";
 import { LiveScatter, mergeScatterSamples, scatterLimit } from "./live-chart.ts";
@@ -72,7 +73,7 @@ export type ActiveListener = Settings["incoming"] & {
 type Entry = { key: string; name: string; flow: string; browser: boolean };
 type Event = { type: "rawPoints"; run: string; rows: RawRows } | ControllerEvent;
 type ControllerEvent = {
-  type: "token" | "generators" | "connectionError" | "configured" | "preview" |
+  type: "monitorLog" | "token" | "generators" | "connectionError" | "configured" | "preview" |
     "plan" | "startup" | "ready" | "scatter" | "running" | "progress" | "stage" |
     "state" | "reconnecting" | "recovered" | "degraded" | "finished" | "error" | "exit";
   items: Record<string, Generator>;
@@ -179,6 +180,7 @@ export class GeneratorSession {
   pausedAt = $state<number>();
   private timeline = new GeneratorTimeline();
   runId = $state<string>();
+  logs = $state<string[]>([]);
   private scatterKey: string | null = null;
   private scatterTail: RawPoint[] = [];
   private liveScatter = new LiveScatter();
@@ -386,7 +388,14 @@ export class GeneratorSession {
             }
             break;
           }
+          case "monitorLog":
+            if (e.run === this.runId) {
+              this.logs.push(timestampLog(e.message, new Date(at)));
+              if (this.logs.length > 2000) this.logs.shift();
+            }
+            break;
           case "running":
+            this.logs = [];
             this.runId = e.run;
             this.totalWorkers = e.workers.length;
             this.busy = true;

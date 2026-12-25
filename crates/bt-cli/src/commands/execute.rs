@@ -158,6 +158,7 @@ impl Run {
         let mut request = serde_json::json!({
             "type":"start","path":project,"test":test,"name":store.run_name,"description":store.description,"resultsDir":root,
             "params":params,"profile":target.profile,
+            "monitoringSecretsFile":target.monitoring_secrets_file,
             "load":{"duration":load.duration.map(bt_plan::duration::Dur),"users":load.users,"ramp":load.ramp_up.map(bt_plan::duration::Dur),"rate":load.rate,"workload":load.workload},
             "workerOptions":{"workers":workers,"on-error":target.on_error,"verify-tls":target.verify_tls,"base-url":target.base_url,
                 "users-per-browser":target.users_per_browser,"browser-low-memory":target.browser.low_memory,
@@ -327,6 +328,9 @@ struct Target {
     /// Runtime secret bindings from a JSON name/value mapping; never packed.
     #[arg(long, value_name = "FILE")]
     secret_file: Option<PathBuf>,
+    /// Separate JSON credentials for monitoring targets, never exposed to flows.
+    #[arg(long, value_name = "FILE")]
+    monitoring_secrets_file: Option<PathBuf>,
     /// Test name from `bt list tests`. Required for `bt run`. Validation defaults to all flows.
     #[arg(long)]
     test: Option<String>,
@@ -1221,7 +1225,16 @@ fn execute(
     if let Some(path) = target.csv {
         options = options.sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path)));
     }
-    let outcome = bt_engine::run_controlled(
+    let monitoring = local_run.as_ref().and_then(|run| {
+        super::monitoring::start(
+            plan,
+            options.test.as_deref()?,
+            target.monitoring_secrets_file.as_deref(),
+            run,
+            None,
+        )
+    });
+    let mut outcome = bt_engine::run_controlled(
         program,
         &options,
         flow.as_deref(),
@@ -1229,6 +1242,11 @@ fn execute(
         // `--events` alone prints every sample; otherwise only those of the series asked for.
         (target.control || (options.live && !events)).then_some(subscription),
     );
+    let limits = monitoring.map_or_else(Vec::new, super::monitoring::Session::finish);
+    let limits_failed = limits.iter().any(|r| r["passed"] == false);
+    if let Ok(summary) = &mut outcome {
+        summary.server_limits = !limits.is_empty();
+    }
     drop(registration);
     switch.flush();
     if let Some(log) = capture {
@@ -1274,6 +1292,7 @@ fn execute(
         outputs.cloud_link = Some(run.link.clone());
         if let Err(error) = run.finish(
             outcome.as_ref().ok(),
+            limits_failed,
             stop.load(std::sync::atomic::Ordering::Relaxed),
         ) {
             output_failed = target.cloud_source.cloud_required;
@@ -1292,7 +1311,16 @@ fn execute(
         let saved = serde_json::json!({"type":"savedRun","id":run.id(),"startMs":run.started_ms()});
         let recorded = outcome
             .as_ref()
-            .map(recorded_outcome)
+            .map(|summary| {
+                let mut recorded = recorded_outcome(summary);
+                if !limits.is_empty() {
+                    recorded
+                        .fields
+                        .push(("serverLimits", serde_json::json!(limits)));
+                    recorded.thresholds_failed |= limits_failed;
+                }
+                recorded
+            })
             .map_err(ToString::to_string);
         if let Err(message) = run.finish(&recorded, stop.load(std::sync::atomic::Ordering::Relaxed))
         {
@@ -1322,6 +1350,10 @@ fn execute(
             if let Some(failure) = &summary.failure {
                 bt_live::log(format_args!("error: {failure}"));
             }
+            let mut finished = summary.to_json();
+            if !limits.is_empty() {
+                finished["serverLimits"] = serde_json::json!(limits);
+            }
             if distributed {
                 // Pass the worker's failure through to Studio even in quiet mode.
                 let failure = summary
@@ -1334,18 +1366,19 @@ fn execute(
                     serde_json::json!({"type":"counters","delivery":delivery.as_ref().map(|d| d.snapshot()),"failure":failure,"requests":summary.requests(),"errors":summary.errors(),"peak":summary.max_users,"scriptErrors":summary.script_errors,"droppedArrivals":summary.dropped_arrivals,"interrupted":summary.interrupted})
                 );
             } else if events {
-                bt_live::event(&summary.to_json());
+                bt_live::event(&finished);
             } else if csv_stdout {
                 bt_live::eprint(format_args!("{summary}"));
             } else {
                 bt_live::print(format_args!("{summary}"));
             }
             if options.live && !events {
-                bt_live::publish(&summary.to_json());
+                bt_live::publish(&finished);
             }
             let unwritten = matches!(summary.written, Some(Err(_)))
                 || matches!(summary.csv_written, Some(Err(_)));
-            summary.thresholds.results.iter().any(|rule| !rule.passed)
+            limits_failed
+                || summary.thresholds.results.iter().any(|rule| !rule.passed)
                 // A validation fails on a failed sample, but not on a failed request of a
                 // browser: a browser flow fails only by what it throws (a script error).
                 || (validate && summary.errors() > summary.browser_errors)

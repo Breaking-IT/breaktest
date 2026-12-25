@@ -27,6 +27,7 @@ mod har_project;
 mod k6;
 mod log_limit;
 mod menu;
+mod monitoring;
 mod pack_open;
 mod playwright;
 mod project_files;
@@ -1539,6 +1540,12 @@ fn main() {
             validation_har::validation_har,
             validation_har::validation_har_discard,
             result_history,
+            monitoring::monitoring_read,
+            monitoring::monitoring_servers,
+            monitoring::monitoring_limits,
+            monitoring::monitoring_import_perfmon,
+            monitoring::monitoring_settings,
+            monitoring::monitoring_setup,
             error_range,
             result_library,
             transfer_result,

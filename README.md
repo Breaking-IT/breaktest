@@ -330,6 +330,13 @@ keeping local reports. [Cloud setup and CI examples](docs/CLOUD.md) cover
 permissions, published scenario versions and the default capture of failed
 request and response bodies and screenshots.
 
+## Monitor systems during a run
+
+In Studio, use **Run → Set up monitoring → Add machine** to set up Spring Boot applications or Linux hosts over SSH. Check the machines to include in a test. Import PerfMon logs from the Monitoring tab of a saved result.
+Open **Monitoring** during the run, in a saved result or while comparing two runs.
+See [System monitoring](docs/MONITORING.md) for project settings, pass/fail limits on server metrics, CI credentials, remote collection and portable results.
+Reports and `bt results show` include the main server metrics.
+
 ## Results
 
 ```bash

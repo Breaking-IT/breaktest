@@ -80,7 +80,7 @@ impl Entry {
         }
     }
     fn is_log(&self) -> bool {
-        matches!(self.kind(), "line" | "phase" | "diagnostic")
+        matches!(self.kind(), "line" | "phase" | "diagnostic" | "monitorLog")
     }
 }
 
@@ -310,7 +310,8 @@ impl Record {
                 });
             }
             "engine" | "phase" | "diagnostic" | "runCreated" | "workloadStarted" | "stopping"
-            | "paused" | "resumed" | "savedRun" | "summary" | "ready" | "running" | "degraded" => {}
+            | "paused" | "resumed" | "savedRun" | "summary" | "ready" | "running" | "degraded"
+            | "monitorLog" => {}
             _ => return,
         }
         self.push(at, What::Event(event.clone()));
@@ -632,6 +633,10 @@ mod tests {
         }
         send(
             &journal,
+            json!({"type":"monitorLog","run":"bt-1","message":"[info] Monitoring: web started"}),
+        );
+        send(
+            &journal,
             json!({"type":"progress","item":{"id":"a","cpu":4},"tick":tick(1)}),
         );
         send(
@@ -645,7 +650,15 @@ mod tests {
         let run = read(&journal);
         assert_eq!(
             kinds(&run),
-            ["plan", "startup", "running", "stage", "stage", "state"]
+            [
+                "plan",
+                "startup",
+                "running",
+                "stage",
+                "stage",
+                "state",
+                "monitorLog"
+            ]
         );
         assert_eq!(run["entries"][1]["event"]["step"], "transfer");
         assert_eq!(run["entries"][3]["event"]["stage"], "setup:0");

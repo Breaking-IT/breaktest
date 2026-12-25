@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MonitoringSetup from "./lib/MonitoringSetup.svelte";
   import RunStartup from "./lib/RunStartup.svelte";
   import LoadGenerators from "./lib/LoadGenerators.svelte";
   import { GeneratorSession } from "./lib/generators.svelte";
@@ -17,7 +18,6 @@
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
-  import GeneratorDelivery from "./lib/GeneratorDelivery.svelte";
   import { standaloneMetricClock, compactLiveTicks, dashboardRequests, LiveScatter } from "./lib/live-chart";
   import { rawSamples, type RawSamples } from "./lib/raw-samples";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
@@ -79,6 +79,8 @@
   import { rewriteSettingsKey, type ProjectRewriteSettings } from "./lib/sampler-rewrite";
   import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, insertSamplerRewrite, insertBrowserAllowance, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
+  import DeliveryStatus from "./lib/DeliveryStatus.svelte";
+  import { deliveryStatus } from "./lib/delivery.ts";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import { ValidationDiffs } from "./lib/validation-diffs";
   import ValidationView from "./lib/ValidationView.svelte";
@@ -269,7 +271,8 @@
     });
   }
   let ticks = $state.raw<Tick[]>([]);
-  import { failedOnlyThresholds, savedThresholdRuns, recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
+  import { failedOnlyThresholds, failedRules, savedThresholdRuns, recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
+  import { monitoredProject, type MonitoredProject } from "./lib/server-limits";
   let baselineKey = "";
   let recentRuns = $state.raw<Record<string, RecentRun[]>>({});
   function runsFor(key: string): RecentRun[] {
@@ -292,6 +295,7 @@
       throw error;
     }
   });
+  setContext<MonitoredProject>(monitoredProject, () => plan ?? "");
   function rememberRun(result: Summary) {
     if (!baselineKey || result.scriptErrors || result.csv?.error || result.written?.error || !result.thresholdBaseline?.length) return;
     const recent = [{ at: Date.now(), observations: result.thresholdBaseline }, ...runsFor(baselineKey)].slice(0, 3);
@@ -1071,6 +1075,7 @@
   let runSetups: RunSetup[] = [];
   let selectedTest = $state(""), runTitle = $state(""), description = $state("");
   let lastRun = $state(""), reviewLast = $state(false), historyRevision = $state(0);
+  let savingMonitoring=$state(false);
   const selectedRunTest = $derived(checked.tests.some(([id])=>id===selectedTest) ? selectedTest : "");
   $effect(() => {
     // Only adopt a fallback when nothing is selected yet. A selection that is
@@ -1106,6 +1111,7 @@
     }
   }
   const generators = new GeneratorSession(currentBuffers);
+  const delivery = $derived(deliveryStatus(Object.values(generators.live)));
   /** Studio was asked to close while it has EC2 machines. */
   let closingStudio = $state(false);
   const holdsMachines = $derived(!!generators.cloud.pending || Object.keys(generators.cloud.machines).length > 0);
@@ -3738,7 +3744,7 @@
       const thresholdsFailed = runMode !== "validate" && failedOnlyThresholds(summary, code, !!savedRun);
       const stoppedCleanly = stopping && code === 0;
       appendRunLog(forceStopping ? "[info] Test force stopped" : stoppedCleanly ? "[info] Test stopped" : code === 0 ? "[info] Engine finished"
-        : thresholdsFailed ? `[info] Engine finished; ${summary!.thresholds!.filter(rule => !rule.passed).length} threshold(s) failed`
+        : thresholdsFailed ? `[info] Engine finished; ${failedRules(summary!)} threshold(s) failed`
         : `[error] Engine ended (exit ${code ?? "unknown"})`);
       running = false;
       if (runMode === "validate") { flushValidation(); dispatch({ type: "exit", code }); }
@@ -3911,20 +3917,21 @@
           {#if !generators.ticks.length}
             <RunStartup session={generators} step={generators.startup} name={runTitle.trim()||selectedRunTest} {stop} stopping={generators.stopping}/>
           {:else}
+            {#if generators.notice || generators.error || (!generators.finalizing && (generators.stopping || delivery.highest >= 0.5))}
             <div class="distributed-summary">
-              <GeneratorDelivery items={generators.live} stopping={generators.stopping} finalizing={generators.finalizing} />
-              <strong>{generators.finalizing?"Saving results and calculating the summary…":generators.stopping?"Stopping test":generators.paused?"Schedule paused · Active users continue working":generators.stage}</strong>
+              <DeliveryStatus status={delivery} total={Object.keys(generators.live).length} stopping={generators.stopping} finalizing={generators.finalizing} />
               {#if generators.notice}<span role="status">{generators.notice}</span>{/if}
               {#if generators.error}<span role="alert">{generators.error}</span>{/if}
             </div>
-            <Results runName={runTitle.trim()||selectedRunTest} onNavigate={navigateSample}
-              mode="run" pending={NONE} phase="" running samples={NONE}
+            {/if}
+            <Results {plan} generators={generators.live} liveRunId={generators.runId ?? null} runName={runTitle.trim()||selectedRunTest} onNavigate={navigateSample}
+              mode="run" pending={NONE} phase={generators.finalizing?"Saving results and calculating the summary…":generators.paused?"Schedule paused · Active users continue working":generators.stage} running samples={NONE}
               runStartMs={generators.startMs} liveClockStart={generators.clockStart}
               runPausedAt={generators.pausedAt} stopping={generators.stopping} finalizing={generators.finalizing}
               onScatter={generators.selectScatter} rawPoints={generators.rawPoints}
               scatterMessage={generators.scatterMessage || undefined}
               ticks={generators.ticks} runErrors={generators.recentErrors}
-              summary={null} logs={NONE} exitCode={undefined}/>
+              summary={null} logs={generators.logs} exitCode={undefined}/>
           {/if}
         {:else if activeRun || reviewLast}
           {#if activeRun && !metricClock && !summary}
@@ -3945,6 +3952,7 @@
             <label>Run name<input disabled={generators.busy} placeholder={selectedRunTest} bind:value={runTitle} /></label>
             <label>Description<textarea disabled={generators.busy} rows="3" bind:value={description}></textarea></label>
             {#if isDesktop}
+              {#if plan}{#key plan}<MonitoringSetup bind:saving={savingMonitoring} path={plan} test={selectedRunTest} session={generators} />{/key}{/if}
               <LoadGenerators session={generators} refresh={refreshAssignments} showResults={()=>{
                 window.history.pushState({...window.history.state,studioResult:{plan,id:generators.result?.id}}, "");
                 section="results";
@@ -3952,7 +3960,7 @@
             {/if}
             {#if !checked.tests.length}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
-            <button type="submit" class="primary start-test" disabled={running || !selectedRunTest || generators.busy || generators.cloud.stopping || (generators.enabled && !generators.ready)}>
+            <button type="submit" class="primary start-test" disabled={running || savingMonitoring || !selectedRunTest || generators.busy || generators.cloud.stopping || (generators.enabled && !generators.ready)}>
               <span class="play-icon" aria-hidden="true"></span>Start test
             </button>
             <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest} onclick={showSelectedCommand}>Command line</button>

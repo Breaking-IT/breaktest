@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { applyObservedTimings, dashboardMessages, dashboardRequests, latestRequestValues, stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
+import { axisStep, isGeneratorChart, applyObservedTimings, dashboardMessages, dashboardRequests, latestRequestValues, stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs, refineComparisonRun } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -538,6 +538,19 @@ test("host CPU is whole-machine usage, independent of generator CPU capacity", (
     ?.series.map(s => [s.name, s.values[0], s.cpuCapacity]), [["a · Total",99,undefined], ["b · Total",99,undefined]]);
 });
 
+test("live generator resources stay separate from request, load and error charts", () => {
+  const sample = {...tick(1, 2, 20), resources: {
+    "worker:cpu_capacity": 4, "worker:host_cpu_percent": 42,
+    "worker:generator_cpu_percent": 25, "worker:generator_rss_bytes": 1000,
+    "worker:generator_received_bytes_per_second": 2048,
+  }};
+  const keys = runSeries([sample]).charts.map(c => c.key);
+  assert.deepEqual(keys.filter(isGeneratorChart), ["network", "cpu", "host-cpu", "memory"]);
+  const live = keys.filter(key => !isGeneratorChart(key));
+  for (const key of ["load-overview", "request-overview", "transaction-duration", "error-types"])
+    assert.ok(live.includes(key));
+});
+
 test("SSE and WebSocket deliveries have their own totals and rate even when named like a request", () => {
   const first = tick(2, 100, 500);
   first.rows.push(
@@ -559,4 +572,11 @@ test("SSE and WebSocket deliveries have their own totals and rate even when name
   const quiet = tick(3, 0, 0);
   assert.deepEqual(dashboardMessages([first,quiet]), {total:900,rate:0});
   assert.ok(!runSeries([quiet]).charts.some(c=>c.key==="message-rate"));
+});
+
+test("a percentage axis ends at 100 unless its values exceed it", () => {
+  assert.equal(axisStep(99.1, "%"), 25);
+  assert.equal(axisStep(100, "%"), 25);
+  assert.ok(axisStep(3, "%") < 5);
+  assert.ok(4 * axisStep(2586, "%") >= 2586);
 });

@@ -1285,6 +1285,8 @@ pub struct Summary {
     /// For a run with a browser flow: `measured` when bt started the browsers and measured
     /// their processes, `external` when they ran behind `--browser-endpoint`, unmeasured.
     pub browser_resources: Option<&'static str>,
+    /// Limits on server metrics judged the run too, so having no thresholds is fine.
+    pub server_limits: bool,
 }
 
 impl Summary {
@@ -1565,6 +1567,9 @@ impl fmt::Display for Summary {
         if !self.validation {
             let rules = &self.thresholds.results;
             if rules.is_empty() {
+                if self.server_limits {
+                    return Ok(());
+                }
                 writeln!(f, "No thresholds were configured to validate this run.")?;
             } else if rules.len() > 1 {
                 let passed = rules.iter().filter(|rule| rule.passed).count();
@@ -1747,6 +1752,7 @@ mod timing_tests {
             csv_written: None,
             failure: None,
             browser_resources: None,
+            server_limits: false,
         };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
         assert!(summary.to_json().get("browserResources").is_none());

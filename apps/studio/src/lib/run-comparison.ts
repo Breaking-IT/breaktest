@@ -2,7 +2,7 @@ import type { RunDetail, Tick } from "./backend.ts";
 import { autoChartInterval, browserNote, needsChartWindow, runSeries, type Series, type Unit } from "./live-chart.ts";
 
 // Keep a matching metric the same color across its timing and throughput charts.
-const colors = [
+export const comparisonColors = [
   ["#3378c4", "#61a5ed"], ["#b56817", "#e6a252"], ["#258665", "#54bd94"],
   ["#8853bc", "#bb88df"], ["#a84259", "#e37d90"], ["#207e91", "#58b9c6"],
 ];
@@ -61,7 +61,7 @@ export function comparisonGraphs(runs: readonly [RunDetail, RunDetail], interval
       const {starts, ends} = graphs[side];
       return [{
         ...source, name: unit ? label : `${name} (${label})`,
-        color: colors[index % colors.length][side],
+        color: comparisonColors[index % comparisonColors.length][side],
         times: ends,
         comparison: {group:name, side: side === 0 ? 0 : 1, starts},
       }];

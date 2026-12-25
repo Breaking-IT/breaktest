@@ -28,6 +28,8 @@ enum ResultsCommand {
     Report(Report),
     /// Add the run in a .btresult file to the saved runs.
     Import(Import),
+    /// Attach a PerfMon CSV, TSV or binary BLG log to a saved test.
+    ImportPerfmon(Perfmon),
     /// Print one saved run's dashboard as JSON: its reporting intervals per series, summary,
     /// final statistics and latest errors.
     Dashboard(Dashboard),
@@ -49,6 +51,44 @@ impl Location {
         self.results_dir
             .clone()
             .unwrap_or_else(|| bt_results::directory(&self.project))
+    }
+}
+
+#[derive(Args)]
+struct Perfmon {
+    run_id: String,
+    file: PathBuf,
+    /// Override the log's UTC offset, in minutes east of UTC (e.g. -480 for UTC-08).
+    #[arg(long, allow_hyphen_values = true)]
+    utc_offset_minutes: Option<i32>,
+    #[command(flatten)]
+    location: Location,
+}
+impl Perfmon {
+    fn run(self, format: Format) -> Result<(), bt_results::Error> {
+        let result = bt_results::monitoring::import_perfmon(
+            &self.location.root(),
+            &self.run_id,
+            &[self.file],
+            self.utc_offset_minutes,
+        )?;
+        match format {
+            Format::Json => println!("{result}"),
+            Format::Text => eprintln!(
+                "Added {} readings across {} series. {} rows in the test window, {} outside, {} missing values.{}",
+                result["values"],
+                result["series"],
+                result["matched"],
+                result["outside"],
+                result["missing"],
+                if result.get("recovered").is_some() {
+                    " Recovered BLG alignment in memory. Verify readings against the source."
+                } else {
+                    ""
+                }
+            ),
+        }
+        Ok(())
     }
 }
 
@@ -114,6 +154,7 @@ impl Results {
             Some(ResultsCommand::Show(show)) => show.run(format),
             Some(ResultsCommand::Export(export)) => export.run(format),
             Some(ResultsCommand::Report(report)) => report.run(format),
+            Some(ResultsCommand::ImportPerfmon(args)) => args.run(format),
             Some(ResultsCommand::Import(import)) => import.run(format),
             Some(ResultsCommand::Dashboard(dashboard)) => dashboard.run(),
         };
@@ -159,12 +200,19 @@ impl Show {
         let run = bt_results::record(&root, &self.run_id)?;
         let window = (self.from.is_some() || self.to.is_some())
             .then(|| [self.from.unwrap_or(0.), self.to.unwrap_or(f64::MAX / 4.)]);
+        // What the table shows needs no readings.
+        let mut servers = bt_results::monitoring::servers(&root, &self.run_id, window)
+            .unwrap_or_else(|e| {
+                eprintln!("warning: no server metrics: {e}");
+                vec![]
+            });
+        servers.iter_mut().for_each(|s| s.points.clear());
         if let Some(range) = window {
             let rows = bt_results::window_statistics(&root, &self.run_id, range)?;
             match format {
                 Format::Json => println!(
                     "{}",
-                    json!({"run": run, "from": range[0], "to": self.to, "rows": rows})
+                    json!({"run": run, "from": range[0], "to": self.to, "rows": rows, "servers": servers})
                 ),
                 Format::Text => {
                     describe(&run);
@@ -175,6 +223,7 @@ impl Show {
                         table.row(window_row(row));
                     }
                     print!("{table}");
+                    print_servers(&servers);
                 }
             }
             return Ok(());
@@ -183,7 +232,7 @@ impl Show {
         match format {
             Format::Json => println!(
                 "{}",
-                json!({"run": run, "requests": statistics.requests, "transactions": statistics.transactions})
+                json!({"run": run, "requests": statistics.requests, "transactions": statistics.transactions, "servers": servers})
             ),
             Format::Text => {
                 describe(&run);
@@ -201,6 +250,7 @@ impl Show {
                     }
                     print!("{table}");
                 }
+                print_servers(&servers);
             }
         }
         Ok(())
@@ -349,6 +399,33 @@ fn statistics_row(row: &SeriesStatistics) -> Vec<String> {
                 .map(milliseconds),
         )
         .collect()
+}
+
+fn print_servers(servers: &[bt_results::monitoring::ServerSeries]) {
+    if servers.is_empty() {
+        return;
+    }
+    println!("\nServers:");
+    let mut table = Table::new([
+        "Machine", "Metric", "Device", "Unit", "Avg", "P50", "P90", "P95", "P99", "Max",
+    ]);
+    for s in servers {
+        let text = |n: f64| format!("{n:.2}");
+        let of = &s.statistics;
+        table.row([
+            s.machine.clone(),
+            s.metric.to_owned(),
+            s.device.clone().unwrap_or_default(),
+            s.unit.to_owned(),
+            text(of.avg),
+            text(of.p50),
+            text(of.p90),
+            text(of.p95),
+            text(of.p99),
+            text(of.max),
+        ]);
+    }
+    print!("{table}");
 }
 
 fn window_row(row: &Value) -> Vec<String> {

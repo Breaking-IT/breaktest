@@ -9,6 +9,7 @@ mod archive;
 mod dashboard;
 mod dashboard_cache;
 mod edit;
+pub mod monitoring;
 mod record;
 mod run;
 mod stores;
@@ -100,10 +101,13 @@ fn catalog(root: &Path) -> Result<Vec<Value>> {
 fn atomic_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let dir = path.parent().ok_or("missing result directory")?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut tmp, value).map_err(|e| e.to_string())?;
-    tmp.flush()
-        .and_then(|_| tmp.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
+    // Serde writes each token separately. Buffer them, or a live preview costs
+    // hundreds of thousands of system calls per second.
+    let mut out = std::io::BufWriter::with_capacity(64 * 1024, &mut tmp);
+    serde_json::to_writer(&mut out, value).map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
     tmp.persist(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     #[cfg(unix)]

@@ -17,7 +17,7 @@
   import Dropdown from "./Dropdown.svelte";
 </script>
 
-<label>Graph columns <Dropdown aria-label="Graph columns" value={$graphColumns} {options} onchange={choose}/></label>
+<label title="Graph columns"><span class="graph-columns-label">Graph columns</span> <Dropdown aria-label="Graph columns" value={$graphColumns} {options} onchange={choose}/></label>
 
 <style>
   label {display:inline-flex;align-items:center;gap:5px;font-size:12px}

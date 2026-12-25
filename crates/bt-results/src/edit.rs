@@ -20,6 +20,9 @@ pub enum Edit {
         trim_origin_us: Option<i64>,
         seconds: Option<f64>,
         results: Vec<Value>,
+        /// Verdicts on server metrics. Absent: the run keeps those it has.
+        #[serde(default)]
+        server_limits: Option<Vec<Value>>,
     },
     /// Keeps only the samples between `start` and `end` (seconds from the run start), in a
     /// copy of the run when `copy`.
@@ -367,6 +370,7 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             trim_origin_us,
             seconds,
             results,
+            server_limits,
         } => {
             let _catalog = lock_catalog(root)?;
             let mut row = stored_record(root, &id)?;
@@ -376,6 +380,11 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                         && (r["reason"].is_null() || r["reason"] == "no matching samples")
                 })
             });
+            let limit_failed = |row: &Value| {
+                row["serverLimits"]
+                    .as_array()
+                    .is_some_and(|rules| rules.iter().any(|r| r["passed"] == false))
+            };
             let stopped = row["status"] == "stopped";
             if !row["totals"].is_object()
                 || row["recovered"] == true
@@ -383,7 +392,7 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                 || row["scriptErrors"].as_u64().unwrap_or(0) > 0
                 || !(stopped
                     || row["status"] == "finished"
-                    || (row["status"] == "failed" && threshold_failure))
+                    || (row["status"] == "failed" && (threshold_failure || limit_failed(&row))))
             {
                 return Err(
                     "Cannot evaluate an incomplete run or a run with execution errors".into(),
@@ -397,7 +406,16 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             {
                 return Err("Run duration changed. Reopen the run to evaluate it again.".into());
             }
-            if results.is_empty()
+            let limits = server_limits.as_deref().unwrap_or_default();
+            if (results.is_empty() && limits.is_empty())
+                || limits.iter().any(|r| {
+                    r["scope"] != "server"
+                        || !r["passed"].is_boolean()
+                        || !r["limit"].is_number()
+                        || !r["name"].is_string()
+                        || !r["metric"].is_string()
+                        || !(r["observed"].is_number() || r["passed"] == false)
+                })
                 || results.iter().any(|r| {
                     !r["passed"].is_boolean()
                         || !r["limit"].is_number()
@@ -409,12 +427,19 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             {
                 return Err("Invalid threshold results".into());
             }
+            if let Some(limits) = server_limits {
+                row["serverLimits"] = Value::Array(limits);
+                if row["serverLimits"] == json!([]) {
+                    row.as_object_mut().unwrap().remove("serverLimits");
+                }
+            }
             if !stopped {
-                row["status"] = if results.iter().any(|r| r["passed"] == false) {
-                    json!("failed")
-                } else {
-                    json!("finished")
-                };
+                row["status"] =
+                    if limit_failed(&row) || results.iter().any(|r| r["passed"] == false) {
+                        json!("failed")
+                    } else {
+                        json!("finished")
+                    };
             }
             row["thresholds"] = Value::Array(results);
             publish_record(root, &id, &row)?;
@@ -557,7 +582,10 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
             "sealed":true,"gaps":marker["gaps"],"unknown_coverage":marker["unknown"],
             "run_complete":row["status"] != "incomplete"
         });
-        row.as_object_mut().unwrap().remove("thresholdBaseline");
+        // Both describe the whole run, not the part that is left.
+        for field in ["thresholdBaseline", "serverLimits"] {
+            row.as_object_mut().unwrap().remove(field);
+        }
         row["trimOriginUs"] = json!(from);
         row["id"] = json!(target);
         if copy {
@@ -582,6 +610,7 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
     let published = stage.join("published.run");
     fs::create_dir(&published).map_err(|e| e.to_string())?;
     fs::rename(stage.join(&target), published.join("data")).map_err(|e| e.to_string())?;
+    super::monitoring::rewrite(&root.join(id), &published, &row, trim.is_some())?;
     let log_name = bt_sink::RUN_LOG_FILE;
     let original = root.join(id).join(log_name);
     if fs::symlink_metadata(&original).is_ok_and(|m| m.is_file()) {
@@ -603,7 +632,7 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
 }
 
 const REPLACING: &str = ".bt-replacement.json";
-const PUBLICATION_LOCK: &str = ".bt-publication.lock";
+pub(super) const PUBLICATION_LOCK: &str = ".bt-publication.lock";
 
 /// Share an existing editor's lock without creating files or replaying a journal.
 pub(super) fn existing_publication_lock(root: &Path) -> Result<Option<File>> {
@@ -994,7 +1023,37 @@ mod tests {
             assert_eq!(before["ticks"], after["ticks"]);
             assert_eq!(before["finalStatistics"], after["finalStatistics"]);
         }
+        // A failed limit on a server keeps the run failed, whatever the thresholds say.
         let mut row = stored_record(root, &id).unwrap();
+        row["status"] = json!("failed");
+        row["serverLimits"] = json!([{"scope":"server","name":"db","metric":"Average CPU (%)",
+            "condition":"<=","limit":80,"observed":91,"passed":false}]);
+        atomic_json(&root.join(&id).join("run.json"), &row).unwrap();
+        evaluate(3).unwrap();
+        assert_eq!(stored_record(root, &id).unwrap()["status"], "failed");
+        assert_eq!(dashboard()["summary"]["serverLimits"][0]["observed"], 91);
+        // Limits can be judged again, also without thresholds.
+        let judge = |limits: Value| {
+            act(
+                root,
+                json!({"action":"thresholds","id":id,"seconds":1.0,"results":[],"serverLimits":limits}),
+            )
+        };
+        assert!(judge(json!([])).is_err());
+        assert!(
+            judge(json!([{"scope":"request","metric":"cpu","limit":1,"passed":true}])).is_err()
+        );
+        judge(
+            json!([{"scope":"server","name":"db","metric":"Average CPU (%)","condition":"<=",
+            "limit":95,"observed":91,"passed":true}]),
+        )
+        .unwrap();
+        assert_eq!(stored_record(root, &id).unwrap()["status"], "finished");
+        evaluate(3).unwrap();
+        assert_eq!(
+            stored_record(root, &id).unwrap()["serverLimits"][0]["limit"],
+            95
+        );
         row["status"] = json!("stopped");
         atomic_json(&root.join(&id).join("run.json"), &row).unwrap();
         evaluate(1).unwrap();
@@ -1059,6 +1118,17 @@ mod tests {
         let live = start(root);
         let id = live.0.id().to_owned();
         finish(live);
+        let origin = record(root, &id).unwrap()["startedMs"].as_i64().unwrap();
+        let db = crate::monitoring::Store::create(&root.join(&id), origin).unwrap();
+        db.append(
+            "prometheus",
+            &[
+                json!([origin + 50, "a", 13.5]),
+                json!([origin + 1500, "a", 50]),
+            ],
+        )
+        .unwrap();
+        db.seal().unwrap();
         // The run records one second, but its data ends milliseconds in, so
         // the store's last whole second can fall before the selected end.
         act(
@@ -1073,6 +1143,11 @@ mod tests {
             .find(|other| *other != id)
             .unwrap();
         let row = record(root, &copy).unwrap();
+        let readings = crate::monitoring::snapshot(root, &copy).unwrap();
+        assert_eq!(
+            readings["data"]["prometheus"],
+            json!([[origin + 50, "a", 13.5]])
+        );
         assert_eq!(row["seconds"], 1.0);
         let started = row["startedMs"].as_i64().unwrap();
         assert_eq!(row["endedMs"].as_i64().unwrap() - started, 1000);
@@ -1130,10 +1205,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let ids = two_runs(root);
+        let db = crate::monitoring::Store::create(&root.join(&ids[0]), 1000).unwrap();
+        db.append("prometheus", &[json!([1000, "a", 13.5])])
+            .unwrap();
+        db.seal().unwrap();
         let file = root.join("one.btresult");
         super::super::export(root, &ids[0], &file).unwrap();
         let fresh = tempfile::tempdir().unwrap();
         let records = super::super::import_all(fresh.path(), &file).unwrap();
+        assert_eq!(
+            crate::monitoring::snapshot(fresh.path(), &ids[0]).unwrap()["data"]["prometheus"][0][2],
+            13.5
+        );
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].id(), ids[0]);
     }

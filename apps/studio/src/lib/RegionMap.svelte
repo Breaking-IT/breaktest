@@ -1,10 +1,13 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import world from "./generator-map/worldLand.json";
   import catalog from "./generator-map/regions.json";
   import { constrain, project, worldView, zoomAt } from "./generator-map/camera.ts";
 
   let { selected = $bindable("us-east-1") }: { selected?: string } = $props();
   const regions = Object.values(catalog).flat().map(r => ({ ...r, ...project(r) }));
+  const options = Object.entries(catalog).flatMap(([group, items]) =>
+    items.map(r => ({ value: r.id, label: r.name + " · " + r.id, group })));
   const current = $derived(regions.find(r => r.id === selected)!);
   let view = $state(worldView);
   let map: HTMLDivElement;
@@ -41,18 +44,10 @@
 
 <div class="region">
   <label for="ec2-region">AWS region</label>
-  <select id="ec2-region" value={selected} onchange={e=>{
-    selected=e.currentTarget.value;
+  <Dropdown id="ec2-region" value={selected} {options} onchange={region=>{
+    selected=region;
     center(current);
-  }}>
-    {#each Object.entries(catalog) as [group, items]}
-      <optgroup label={group}>
-        {#each items as item}
-          <option value={item.id}>{item.name} · {item.id}</option>
-        {/each}
-      </optgroup>
-    {/each}
-  </select>
+  }}/>
 </div>
 <div class="map" role="group" aria-label="AWS regions" bind:this={map}
   class:zoomed={view.zoom>1} onwheel={wheel} onpointerdown={start} onpointermove={pan}
@@ -86,7 +81,7 @@
   .region,.tools { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
   .region { justify-content:space-between; margin-top:8px }
   label { font-weight:600 }
-  select { min-width:0; max-width:100%; width:min(73%,320px); height:34px }
+  .region > :global(.dropdown) { width:min(73%,320px); height:34px }
   .tools small { color:var(--dim); margin-right:auto }
   .tools button { min-width:30px; height:29px; padding:0 8px }
   output { min-width:3em; text-align:center; font-variant-numeric:tabular-nums }

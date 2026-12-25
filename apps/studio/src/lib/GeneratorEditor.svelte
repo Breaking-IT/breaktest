@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import { tick, onMount, untrack } from "svelte";
   import type { Endpoint, GeneratorSession } from "./generators.svelte";
   import { endpointProblem, generatorAddress, generatorAddresses } from "./generator-selection";
@@ -98,11 +99,11 @@
     {/if}
     <label>Use TLS <input type="checkbox" bind:checked={tls}/></label>
     <label>Authentication
-      <select bind:value={auth}>
-        <option value="shared" disabled={!s.settings.shared.trim()}>Shared token{s.settings.shared.trim() ? "" : " (not set)"}</option>
-        <option value="custom">Generator token</option>
-        <option value="none">No authentication</option>
-      </select>
+      <Dropdown bind:value={auth} aria-label="Authentication" options={[
+        {value:"shared", label:"Shared token" + (s.settings.shared.trim() ? "" : " (not set)"), disabled:!s.settings.shared.trim()},
+        {value:"custom", label:"Generator token"},
+        {value:"none", label:"No authentication"},
+      ]}/>
     </label>
     {#if auth === "custom"}
       <label>Generator token <input type="password" placeholder="Paste the token from the generator" autocomplete="off" bind:value={draft.token}/></label>

@@ -1,13 +1,25 @@
 // The logic of the Dropdown component, kept apart from the DOM so it can be tested: which
 // option a key moves to, what type-ahead finds, and where the list goes on screen.
 
-export type DropdownOption = { value: string; label: string; hint?: string; disabled?: boolean };
+export type DropdownOption = { value: string; label: string; hint?: string; disabled?: boolean; title?: string;
+  /** Options next to each other with the same group get it as a heading. */
+  group?: string };
 
 export function filterOptions(options: DropdownOption[], query: string): DropdownOption[] {
   const needle = query.trim().toLocaleLowerCase();
   if (!needle) return options;
   return options.filter(option => option.label.toLocaleLowerCase().includes(needle)
     || (option.value && option.hint?.toLocaleLowerCase().includes(needle)));
+}
+
+/** What to suggest for a text: the names that start with it, then those that contain it. None
+ * when the text already is the only one. */
+export function suggestions(names: readonly string[], query: string): string[] {
+  const needle = query.toLocaleLowerCase();
+  const at = (name: string) => name.toLocaleLowerCase().indexOf(needle);
+  const found = [...new Set(names)].filter((name) => at(name) >= 0);
+  if (needle && found.length === 1 && found[0].toLocaleLowerCase() === needle) return [];
+  return needle ? [...found.filter((name) => !at(name)), ...found.filter((name) => at(name))] : found;
 }
 
 const enabled = (options: DropdownOption[], i: number) => i >= 0 && i < options.length && !options[i].disabled;

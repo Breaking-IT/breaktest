@@ -181,6 +181,56 @@ input {
 select:hover {
   background: var(--button-hover-bg);
 }
+.pick {
+  position: relative;
+  display: inline-flex;
+}
+.pick select,
+.pick:has(select[hidden]),
+.pick [hidden] {
+  display: none;
+}
+.pick button::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin: -3px 0 0 8px;
+  border: solid var(--text-muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.pick [role="listbox"] {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  min-width: 100%;
+  max-height: 320px;
+  overflow: auto;
+  padding: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
+  box-shadow: 0 8px 24px #0006;
+}
+.controls .pick [role="listbox"] {
+  left: auto;
+  right: 0;
+}
+.pick [role="option"] {
+  display: block;
+  padding: 6px 10px;
+  border-radius: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pick [aria-selected="true"] {
+  font-weight: 650;
+}
+.pick .on {
+  background: var(--selection);
+  color: var(--selection-text);
+}
 .icon {
   width: 30px;
   height: 30px;
@@ -738,6 +788,7 @@ footer {
   .icon,
   input,
   select,
+  .pick,
   .status svg {
     display: none !important;
   }
@@ -989,6 +1040,12 @@ strong {
 }
 .comparison-table :is(td, th):nth-child(3n + 2) {
   border-left: 1px solid var(--border);
+}
+.comparison-rules :is(td, th):nth-child(-n + 4) {
+  text-align: left;
+}
+.comparison-rules td:last-child {
+  font-weight: 600;
 }
 #errors .stats-legend {
   user-select: none;

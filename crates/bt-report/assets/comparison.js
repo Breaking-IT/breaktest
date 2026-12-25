@@ -24,13 +24,15 @@ function comparisonView(pair) {
       }
       const pct = ((y - x) * 100) / x;
       this.text = (pct > 0 ? "+" : "−") + (Math.abs(pct) < 0.01 ? "<0.01" : fmt(Math.abs(pct), 2)) + "%";
-      if (higherBetter != null) {
+      // A difference that rounds to nothing is neither better nor worse.
+      if (higherBetter != null && Math.abs(pct) >= 0.01) {
         this.tone = pct > 0 === higherBetter ? "green" : "red";
         this.strength = Math.min(Math.abs(pct) / 25, 1);
       }
     }
   }
   function cell(v) {
+    if (v?.html) return '<td class="' + (v.tone ?? "") + '">' + v.html + "</td>";
     if (!(v instanceof Change)) return "<td>" + esc(v) + "</td>";
     const style = v.tone ? ' style="--tone:var(--' + v.tone + ");--shade:" + v.strength * 24 + '%"' : "";
     return (
@@ -113,21 +115,27 @@ function comparisonView(pair) {
     ],
   );
   const rules = pair.flatMap((r, i) =>
-    r.thresholds.map((t) => [
-      tags[i],
-      t.passed ? "Passed" : "Failed",
-      [t.scope, t.transaction, t.name].filter(Boolean).join(" › "),
-      t.metric,
-      t.condition + " " + t.limit,
-      observedValue(t, r),
-    ]),
+    r.thresholds.map((t) => {
+      const { label, unit, scope } = thresholdText(t);
+      return [
+        tags[i],
+        { html: verdict(t) },
+        { html: esc(scope) + (t.name ? "<small>" + esc(t.scope) + "</small>" : "") },
+        label,
+        (t.condition ?? "<=") + " " + t.limit + unit,
+        {
+          html: esc(observedValue(t, r)) + (t.observed == null ? "" : unit),
+          tone: t.passed ? "good" : "bad",
+        },
+      ];
+    }),
   );
   matrix(
     "thresholds",
     "Thresholds",
     ["Run", "Result", "Scope", "Metric", "Expected", "Observed"],
     rules.length ? rules : [["No thresholds"]],
-  );
+  ).classList.add("comparison-rules");
   for (const id of ["requests", "transactions"]) {
     const rows = new Map();
     pair.forEach((r, i) =>
@@ -307,6 +315,32 @@ function comparisonView(pair) {
       },
     );
   overlay("errors", "Errors per second", " errors/s", (t, p, w) => (t.errors - (p?.errors ?? 0)) / w);
+  const servers = new Map();
+  pair.forEach((r, side) => {
+    for (const s of r.servers ?? []) {
+      const id = JSON.stringify([s.machine, s.metric, s.device]);
+      if (!servers.has(id)) servers.set(id, []);
+      servers.get(id)[side] = s;
+    }
+  });
+  if (servers.size) {
+    const section = matrix(
+      "servers",
+      "Servers",
+      ["Metric", ...["Avg", "P95", "Max"].flatMap((m) => [m + " A", m + " B", "Diff %"])],
+      [...servers.values()].map(([x, y]) => {
+        const { machine, metric, label, device, unit } = x ?? y;
+        // Less use is better. More or less traffic can be either.
+        const higherBetter = metric.startsWith("network") ? null : false;
+        return [
+          [machine, label + (unit ? " (" + unit + ")" : ""), device].filter(Boolean).join(" › "),
+          ...["avg", "p95", "max"].flatMap((k) => [fmt(x?.[k], 2), fmt(y?.[k], 2), new Change(x?.[k], y?.[k], higherBetter)]),
+        ];
+      }),
+    );
+    section.classList.add("comparison-table");
+    serverGraphs(pair);
+  }
   function resourcePlot(title, unit, metrics) {
     const lines = metrics.flatMap(([label, read], index) =>
       pair.flatMap((r, side) => {

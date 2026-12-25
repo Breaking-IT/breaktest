@@ -9,6 +9,7 @@ pub mod execute;
 pub mod generator;
 pub mod import;
 pub mod list;
+pub mod monitoring;
 pub mod pack;
 mod publish;
 pub mod record;

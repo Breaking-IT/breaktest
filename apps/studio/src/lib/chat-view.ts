@@ -4,6 +4,7 @@
 // dashboard as the user sees them (the table of the zoomed range, the errors listed), cut to
 // what an agent's answer holds. A saved run is read further from disk by the agent's own tools
 // (result_show and the like), by the run's id and the range given here.
+import { failedRules } from "./thresholds.ts";
 import type { RunError, RunRecord, Summary, Tick } from "./backend.ts";
 import { isRequestTiming, selectTicks } from "./live-chart.ts";
 import { errorSeries, reasonLine } from "./run-errors.ts";
@@ -38,7 +39,7 @@ const range2 = (range: TimeRange, offset = 0): TimeRange => [num(range[0] + offs
 /** A saved run as a line of a list: what the Results list shows of it, and its id. */
 export function runLine(run: RunRecord): Record<string, unknown> {
   const seconds = run.seconds ?? (run.endedMs == null ? null : (run.endedMs - run.startedMs) / 1000);
-  const failed = (run.thresholds ?? []).filter((rule) => !rule.passed).length;
+  const failed = failedRules(run);
   return {
     id: run.id, name: run.name, test: run.test, status: run.status,
     ...(run.description ? { description: cut(run.description, 200) } : {}),
@@ -166,7 +167,7 @@ export function errorGroups(errors: RunError[], max = MAX_ERRORS): { groups: Rec
 export function dashboardDigest(shown: DashboardShown): Record<string, unknown> {
   const { summary } = shown;
   const listed = errorGroups(shown.errorList);
-  const thresholds = [...(summary?.thresholds ?? [])].sort((a, b) => Number(a.passed) - Number(b.passed));
+  const thresholds = [...(summary?.thresholds ?? []), ...(summary?.serverLimits ?? [])].sort((a, b) => Number(a.passed) - Number(b.passed));
   const series = timeline(shown.ticks, shown.range, shown.offset);
   return {
     seconds: num(shown.seconds, 1), ...(shown.users == null ? {} : { users: shown.users }), ...(shown.peakUsers == null ? {} : { peakUsers: shown.peakUsers }),

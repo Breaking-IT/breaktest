@@ -1,6 +1,13 @@
 //! The same supervisor handles a listening generator, a dialling generator and
 //! the controller's optional local participant. Only the controller owns the DB.
 mod agent;
+mod monitor;
+pub(crate) use monitor::monitor_poll;
+pub fn monitor_only(mut args: Args) -> ExitCode {
+    args.monitor_only = true;
+    args.monitoring = true;
+    run(Some(args))
+}
 #[cfg(any(target_os = "linux", test))]
 mod capacity;
 pub(super) mod cli;
@@ -46,6 +53,11 @@ fn valid_id(id: &str) -> bool {
 
 #[derive(clap::Args)]
 pub struct Args {
+    /// Also accept monitoring polls on this authenticated TLS listener.
+    #[arg(long)]
+    monitoring: bool,
+    #[arg(skip)]
+    monitor_only: bool,
     /// Listen address (default 127.0.0.1:7357). If 7357 is busy, try successive ports.
     /// Use 0.0.0.0:7357 to expose on all IPv4 interfaces.
     #[arg(long, conflicts_with = "connect")]
@@ -90,6 +102,8 @@ pub struct Args {
 #[derive(Clone, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Network {
+    #[serde(skip)]
+    monitoring_ca: Option<String>,
     trusted_cert: String,
     fixed_port: bool,
     url: String,

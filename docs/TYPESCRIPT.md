@@ -2262,10 +2262,11 @@ matching samples. Stopping early evaluates the completed samples. Existing engin
 still fail the command. `bt validate` skips load thresholds. The final text
 summary and the `--events` JSON summary report the limit, observation and verdict.
 
-In Studio, select the test and open **Thresholds → Open threshold grid**.
+In Studio, select the test and open **Thresholds → Open threshold grid**. For a test with
+[monitored servers](MONITORING.md#limits), the **Servers** tab suggests limits on their metrics.
 Choose a saved CLI or Studio run and adjust the headroom (default 25%).
 Expand a transaction to set limits on its individual requests. The transaction row sets limits on the transaction itself. The combined and individual rows apply across all transactions or all requests.
-Click a grey limit to accept it, or enter a custom limit. **Apply thresholds**
+Press Tab or Enter in a cell to accept its grey limit, or enter a custom limit. **Apply thresholds**
 adds the selected cells together, updating an existing rule with the same target,
 metric and comparison. A zero-error baseline suggests zero errors.
 The helper lists the latest three eligible runs of the selected test first,

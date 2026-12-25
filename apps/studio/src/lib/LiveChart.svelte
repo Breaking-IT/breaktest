@@ -5,7 +5,7 @@
   import { sharedCrosshair, type createChartCursor } from "./chart-crosshair";
   import { ChartScale } from "./chart-scale";
   import ChartClock from "./ChartClock.svelte";
-  import { liveSegment, liveViewport, stackStats, stackedLines, formatChartMetric, inThroughputUnit, isolatedPoints, niceStep, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
+  import { liveSegment, liveViewport, stackStats, stackedLines, formatChartMetric, inThroughputUnit, axisStep, isolatedPoints, throughputPeak, throughputUnit, type Series, type Unit } from "./live-chart";
   import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
   import { axisForClick, fromTimestamp, roundValue } from "./annotation-graphs";
   import type { Annotation } from "./backend";
@@ -38,7 +38,7 @@
   let bitsPerSecond = $state(false);
   const isThroughput = $derived(rawSeries.some(s => s.unit === "KiB/s"));
   let stackLines = $state(false);
-  const stackable = $derived((isThroughput || !!cpuCounts || rawSeries[0]?.unit==="MiB") && rawSeries.some((s,i) =>
+  const stackable = $derived((isThroughput || !!cpuCounts || /^[KMGT]iB$/.test(rawSeries[0]?.unit ?? "")) && rawSeries.some((s,i) =>
     rawSeries.slice(0,i).some(other => other.comparison?.side === s.comparison?.side)));
   const lineStack = $derived(stackable && stackLines);
   const normalized = $derived(totalCpu && canNormalize ? rawSeries.map(s => {
@@ -188,7 +188,7 @@
     const measured = plotRows.filter(r => r.unit === unit && r.peak !== null);
     const max = stacked ? stack.max : measured.reduce((m,r) => visible(group(r)) ? Math.max(m,r.peak ?? 0) : m, 0);
     const minStep = unit === "ms" ? 10 ** -timingDecimals : unit === "RPS" ? 0.1 : unit === "VU" || unit === "errors" ? 1 : 0;
-    const step = Math.max(minStep, niceStep(max/4));
+    const step = Math.max(minStep, axisStep(max,unit));
     const labels = [0,1,2,3,4].map(i => labelWidth(metric(i*step,unit)));
     const gutter = 2*labelInset + 2*tickGap + Math.max(...labels);
     return {unit,scale,step,gutter,measured:measured.length > 0};
@@ -366,14 +366,16 @@
       el.hidePopover();
     }};
   }
-  function path(s:Series) {
+  // Keep SVG coordinates near the plot scale. Raw byte counts can need
+  // near-singular transforms that WebKit drops with non-scaling strokes.
+  function path(s:Series, divisor:number) {
     let start = true, d = "";
     s.values.forEach((v,i) => {
       if (!s.times && i === s.values.length-1) return;
       if (v === null) { if (!s.connectSamples) start = true; return; }
       const x = measuredX(s.times?.[i] ?? times[i]).toFixed(2);
-      if (!start && s.comparison && s.unit === "VU") d += "H" + x + "V" + v;
-      else d += (start ? "M" : "L") + x + " " + v;
+      if (!start && s.comparison && s.unit === "VU") d += "H" + x + "V" + v/divisor;
+      else d += (start ? "M" : "L") + x + " " + v/divisor;
       start = false;
     });
     return d;
@@ -437,7 +439,8 @@
       <g transform={`translate(${left} 0) scale(${historyScale} 1)`}>
       {#each plotRows as row (row.name)}
         {#if visible(group(row))}
-          <g transform={`translate(0 ${bottom}) scale(1 ${-pixelsPerUnit(row.unit)})`}>
+          {@const divisor = row.unit==="errors" ? 1 : axes.find(a=>a.unit===row.unit)!.step}
+          <g transform={`translate(0 ${bottom}) scale(1 ${-pixelsPerUnit(row.unit)*divisor})`}>
           {#if row.unit==="errors" && row.comparison && row.times}
             {#each row.values as value,i}
               {#if value != null && value > 0}
@@ -453,7 +456,7 @@
               {#if value!=null && value>0 && (stacked || i < times.length-1)}<rect x={from+0.5} y={stack.offsets.get(row.name)?.[i] ?? 0} width={Math.max(.6,to-from-1)} height={value} fill={row.color}/>{/if}
             {/each}
           {:else}
-          <path d={path(row)} fill="none" stroke={row.color} stroke-width="1.6" stroke-dasharray={row.comparison?.side === 1 ? "5 4" : undefined} vector-effect="non-scaling-stroke" stroke-linecap="round"/>
+          <path d={path(row,divisor)} fill="none" stroke={row.color} stroke-width="1.6" stroke-dasharray={row.comparison?.side === 1 ? "5 4" : undefined} vector-effect="non-scaling-stroke" stroke-linecap="round"/>
           {/if}
           </g>
         {/if}

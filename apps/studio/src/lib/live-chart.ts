@@ -3,7 +3,7 @@ import type { TimeRange } from "./chart-time.ts";
 import { isScore, PAGE_METRIC_ORDER, pageMetricOf } from "./page-metrics.ts";
 
 /** `score`: a unitless page metric (CLS). */
-export type Unit = "RPS" | "TPS" | "samples/s" | "msg/s" | "ms" | "score" | "VU" | "errors" | ThroughputUnit | "%" | "MiB";
+export type Unit = "RPS" | "TPS" | "samples/s" | "msg/s" | "ms" | "score" | "VU" | "errors" | ThroughputUnit | "%" | "B" | "KiB" | "MiB" | "GiB" | "TiB";
 export type ThroughputUnit = "KiB/s" | "MiB/s" | "GiB/s" | "Kibit/s" | "Mibit/s" | "Gibit/s";
 export const THROUGHPUT_UNITS: readonly ThroughputUnit[] = ["KiB/s", "MiB/s", "GiB/s", "Kibit/s", "Mibit/s", "Gibit/s"];
 export const isThroughputUnit = (unit: Unit): unit is ThroughputUnit => (THROUGHPUT_UNITS as readonly Unit[]).includes(unit);
@@ -158,6 +158,12 @@ export function niceStep(value: number) {
   return ([1, 2, 5, 10].find(n => n * magnitude >= value) ?? 10) * magnitude;
 }
 
+/** The distance between an axis's four steps. A percentage that stays within 100% ends there. */
+export function axisStep(max: number, unit: Unit) {
+  const step = niceStep(max / 4);
+  return unit === "%" && max <= 100 ? Math.min(step, 25) : step;
+}
+
 export function timeStep(end: number) {
   return [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600, 43200, 86400].find(s => end <= 6 * s) ?? niceStep(end / 6);
 }
@@ -308,6 +314,11 @@ export function metricLabel(kind: string, name: string): string {
 
 /** The key of a chart of page-metric times: this, then the transaction (or page). */
 export const PAGE_TIMES = "page-times:";
+
+/** Resource charts move to Load Generators only while the test is live. */
+export function isGeneratorChart(key: string) {
+  return key === "network" || key === "cpu" || key === "host-cpu" || key === "memory";
+}
 
 type ChartView = { charts: { key: string; series: Series[] }[] };
 

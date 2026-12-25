@@ -105,6 +105,13 @@ fn export(root: &Path, id: &str, output: &mut File) -> Result<()> {
         archive.start_file(name, options(0)).map_err(err)?;
         serde_json::to_writer(&mut archive, &data).map_err(err)?;
     }
+    let monitoring_dir = root.join(id).join("monitoring");
+    if monitoring_dir.join("manifest.json").is_file() {
+        archive
+            .start_file(monitoring::ENTRY, options(0).large_file(true))
+            .map_err(err)?;
+        monitoring::export(&monitoring_dir, &mut archive)?;
+    }
     let log = root.join(id).join(bt_sink::RUN_LOG_FILE);
     if let Ok(meta) = fs::symlink_metadata(&log)
         && meta.is_file()
@@ -264,7 +271,8 @@ pub(super) fn import(root: &Path, file: File, expected_id: Option<&str>) -> Resu
     let marker = metadata(&mut zip, "data/bundle.json")?;
     let entries = inventory(&marker, id)?;
     let has_log = zip.index_for_name(bt_sink::RUN_LOG_FILE).is_some();
-    if zip.len() != entries.len() + 3 + usize::from(has_log) {
+    let monitored = zip.index_for_name(monitoring::ENTRY).is_some();
+    if zip.len() != entries.len() + 3 + usize::from(has_log) + usize::from(monitored) {
         return Err("Unexpected files in result archive".into());
     }
     fs::create_dir_all(root).map_err(err)?;
@@ -280,6 +288,17 @@ pub(super) fn import(root: &Path, file: File, expected_id: Option<&str>) -> Resu
     let staged = tmp.path().join(id);
     let data = staged.join("data");
     fs::create_dir_all(&data).map_err(err)?;
+    if monitored {
+        let input = zip.by_name(monitoring::ENTRY).map_err(err)?;
+        let size = input.size();
+        if size.saturating_add(expanded) >= bt_local_db::Embedded::available_bytes(root)? {
+            return Err("Insufficient space for monitoring".into());
+        }
+        monitoring::import(
+            &staged,
+            io::BufReader::new(input.take(size.saturating_add(1))),
+        )?;
+    }
     if has_log {
         let input = zip.by_name(bt_sink::RUN_LOG_FILE).map_err(err)?;
         let size = input.size();
@@ -337,6 +356,9 @@ pub(super) fn import(root: &Path, file: File, expected_id: Option<&str>) -> Resu
         if edit::record(root, id)? == *record
             && read(&bundle_dir(root, id).join("bundle.json"))? == marker
         {
+            if monitored && !dest.join("monitoring").exists() {
+                fs::rename(staged.join("monitoring"), dest.join("monitoring")).map_err(err)?;
+            }
             let log = bt_sink::RUN_LOG_FILE;
             if has_log
                 && fs::symlink_metadata(dest.join(log))

@@ -90,8 +90,8 @@ Allow space for the uncompressed result. For a multi-run archive, first use
 - The summary includes the run name, test, optional run description, and start
   and end times with the exporting machine's UTC offset. Overall and transaction
   timings show Avg, P50, P95 and Max. Configured P99 thresholds remain visible.
-- Markdown includes up to 50 threshold outcomes (failures first), 20 transactions,
-  and 50 workloads. Error counts are grouped by type across saved intervals.
+- Markdown includes up to 50 threshold outcomes (failures first), 30 server metrics,
+  20 transactions and 50 workloads. Error counts are grouped by type across saved intervals.
   The 20 most common types are listed individually and the rest are grouped
   under Other. Older runs without a scenario snapshot indicate that it is unavailable.
 - See the [GitHub Actions example](../README.md#reports-and-github-actions).
@@ -106,6 +106,15 @@ Allow space for the uncompressed result. For a multi-run archive, first use
   error or a hard stop can leave no sealed result to report.
 - `bt results report` reports whether generation succeeded. It does not rerun
   the test or fail just because the saved run failed.
+
+## Servers
+
+Runs with [system monitoring](MONITORING.md) have a **Servers** section with CPU,
+memory, load, disk space, network traffic, the chosen processes and the JVM heap.
+A comparison report shows both runs in one table and in the same charts. Limits on
+these metrics appear with the thresholds. `bt results show` prints their average,
+percentiles and maximum, also for a `--from`/`--to` window. The full set of metrics is in
+Studio. Machine, process, interface and mount names are part of the report.
 
 ## Data and sharing
 
@@ -127,6 +136,7 @@ JSON schema version 1 includes:
 | `scenario` | Saved workload summaries, order, profile name and duration limit. Null on older runs without this snapshot |
 | `totals` | Final request/sample and transaction aggregates, including available percentiles in milliseconds |
 | `thresholds` | Recorded rules with condition, limit, observed value, verdict and optional reason |
+| `servers` | Server metrics with machine, metric, label, unit, optional device, `min`, `avg`, `p50`, `p75`, `p90`, `p95`, `p99`, `max`, reading interval in seconds and `points` as `[seconds, value]`. Absent without monitoring |
 | `finalStatistics` | Requests and transactions by name, with optional parent transaction |
 | `intervalSeconds` | Nominal saved chart interval, adapted to run length and series count |
 | `series` | Array of `[kind, name, parent]` labels |

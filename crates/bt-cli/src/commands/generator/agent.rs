@@ -48,7 +48,21 @@ pub(super) async fn serve(a: Args, bus: Bus, rx: mpsc::Receiver<Event>) -> Resul
                 .into(),
         );
     }
-    let mut info = describe(id, &a.location.unwrap_or_default());
+    let mut info = if a.monitor_only {
+        json!({"type":"hello","id":id,"version":bt_plan::VERSION})
+    } else {
+        describe(id, &a.location.unwrap_or_default())
+    };
+    if a.monitoring {
+        if a.no_auth || a.cert.is_none() || a.key.is_none() || a.id.is_none() || a.connect.is_some()
+        {
+            return Err("Monitoring requires --id and a TLS listener with --cert and --key".into());
+        }
+        info["monitoring"] = json!(1);
+        if a.monitor_only {
+            info["protocol"] = json!("monitoring-v1");
+        }
+    }
     let token = match a.token {
         Some(v) if !v.trim().is_empty() => v,
         Some(_) => {
@@ -323,6 +337,7 @@ pub(super) async fn supervise(
     bus: Bus,
     mut rx: mpsc::Receiver<Event>,
 ) -> Result<()> {
+    let limit = Arc::new(tokio::sync::Semaphore::new(16));
     let mut links = HashMap::<u64, Link>::new();
     let mut active: Option<Job> = None;
     let notify_busy = |links: &HashMap<u64, Link>, busy: bool| {
@@ -375,6 +390,13 @@ pub(super) async fn supervise(
             }
             Event::Message(n, p) => {
                 let Some(tx) = links.get(&n) else { continue };
+                if p.kind() == "monitorPoll" && info["monitoring"] == 1 {
+                    monitor::handle(tx.clone(), p, limit.clone());
+                    continue;
+                }
+                if info["protocol"] == "monitoring-v1" {
+                    continue;
+                }
                 let run = p.meta["run"].as_str().unwrap_or_default().to_owned();
                 let claim = p.meta["claim"].as_str().unwrap_or_default().to_owned();
                 if p.kind() == "prepare" {
