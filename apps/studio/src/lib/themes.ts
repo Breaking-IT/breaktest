@@ -2,21 +2,19 @@ export const themes = [
   {value:"system", label:"System"},
   {value:"light", label:"Light"},
   {value:"dark", label:"Dark"},
-  {value:"evergreen", label:"Evergreen"},
-  {value:"amethyst", label:"Amethyst"},
+  {value:"midnight", label:"Midnight"},
+  {value:"graphite", label:"Graphite"},
+  {value:"lichen", label:"Lichen"},
   {value:"parchment", label:"Parchment"},
   {value:"glacier", label:"Glacier"},
-  {value:"blueprint", label:"Blueprint"},
-  {value:"ember", label:"Ember"},
-  {value:"sakura", label:"Sakura"},
-  {value:"citron", label:"Citron"},
 ] as const;
 
 export type Theme = typeof themes[number]["value"];
 
+/** The chosen theme; Dark when none was chosen or the chosen one no longer exists. */
 export function savedTheme(): Theme {
   const stored = localStorage.getItem("bt-theme");
-  return themes.find(theme => theme.value === stored)?.value ?? "system";
+  return themes.find(theme => theme.value === stored)?.value ?? "dark";
 }
 
 export function applyTheme(theme: Theme) {

@@ -1,28 +1,30 @@
+/* Dark, the default: the surfaces, blue actions and selection of the BreakTest platform's dark mode (and of the HTML
+   report, crates/bt-report/assets/report.css). System shows it too when the system is dark. */
 :root {
   color-scheme: dark;
-  --bg: #0f1218;
-  --panel: #151a22;
-  --raised: #1c222d;
-  --line: #262d3a;
-  --text: #e6e9ef;
-  --dim: #8b94a7;
-  --accent: #6aa9ff;
-  --accent-text: #0b1220;
-  --ok: #4fd08a;
-  --variable: #d6a0ff;
-  --warn: #f0b547;
-  --bad: #ff6b6b;
-  --select: #22324d;
-  --flag-amber: #f0b547;
-  --flag-green: #4fd08a;
-  --flag-violet: #c792ff;
-  --flag-rose: #ff7a9a;
-  --flag-cyan: #5fd3e6;
+  --bg: #19191f;
+  --panel: #1e1e27;
+  --raised: #292932;
+  --line: #3c3c48;
+  --text: #f2eee5;
+  --dim: #b6b5c3;
+  --accent: #83b4ff;
+  --accent-text: #101a30;
+  --ok: #81d79f;
+  --variable: #c8a6f8;
+  --warn: #ffb74d;
+  --bad: #ff9696;
+  --select: #253f77;
+  --flag-amber: #ffb74d;
+  --flag-green: #81d79f;
+  --flag-violet: #bf98f5;
+  --flag-rose: #f38ba8;
+  --flag-cyan: #4dd0e1;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, sans-serif;
 }
 
-/* Light: when the system asks for it and no choice was made, or when chosen in the app. */
+/* Light: when System is chosen and the system is light, or when chosen in the app. */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) {
     color-scheme: light;
@@ -69,52 +71,87 @@
   --flag-cyan: #0e7490;
 }
 
+/* Dark's filled buttons are a deeper blue than text can be on its surfaces. Not in :root, where every theme would inherit it. */
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --button: #2563eb;
+  --button-text: #ffffff;
 }
 
-:root[data-theme="evergreen"] {
-  color-scheme: dark;
-  --bg: #101c19;
-  --panel: #162520;
-  --raised: #1e3029;
-  --line: #374a40;
-  --text: #e1ede5;
-  --dim: #a3b9aa;
-  --accent: #83d9b0;
-  --accent-text: #10251b;
-  --ok: #93db80;
-  --variable: #d6b0f5;
-  --warn: #f2c874;
-  --bad: #ff978e;
-  --select: #294d3d;
-  --flag-amber: #eac778;
-  --flag-green: #8cdb91;
-  --flag-violet: #c5a8f1;
-  --flag-rose: #f19caa;
-  --flag-cyan: #7dd9cd;
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --button: #2563eb;
+    --button-text: #ffffff;
+  }
 }
 
-:root[data-theme="amethyst"] {
+/* Blue-black surfaces with a sky blue accent. */
+:root[data-theme="midnight"] {
   color-scheme: dark;
-  --bg: #1a1623;
-  --panel: #241d2d;
-  --raised: #30263b;
-  --line: #50415e;
-  --text: #f1e8f3;
-  --dim: #c5b1c9;
-  --accent: #e1acff;
-  --accent-text: #2d1539;
-  --ok: #8cdeb2;
-  --variable: #aac9ff;
-  --warn: #f5ca87;
-  --bad: #ff969c;
-  --select: #50365f;
-  --flag-amber: #edc27f;
-  --flag-green: #88d7aa;
-  --flag-violet: #d8b0ff;
-  --flag-rose: #ff9bbb;
-  --flag-cyan: #96d8ec;
+  --bg: #0f1218;
+  --panel: #151a22;
+  --raised: #1c222d;
+  --line: #262d3a;
+  --text: #e6e9ef;
+  --dim: #8b94a7;
+  --accent: #6aa9ff;
+  --accent-text: #0b1220;
+  --ok: #4fd08a;
+  --variable: #d6a0ff;
+  --warn: #f0b547;
+  --bad: #ff6b6b;
+  --select: #22324d;
+  --flag-amber: #f0b547;
+  --flag-green: #4fd08a;
+  --flag-violet: #c792ff;
+  --flag-rose: #ff7a9a;
+  --flag-cyan: #5fd3e6;
+}
+
+/* Neutral grey without a tint; the accent is the brass of the app icon, so warnings are orange. */
+:root[data-theme="graphite"] {
+  color-scheme: dark;
+  --bg: #171717;
+  --panel: #1e1e1e;
+  --raised: #292929;
+  --line: #3a3a3a;
+  --text: #e8e8e6;
+  --dim: #a0a09d;
+  --accent: #d9ad4d;
+  --accent-text: #1f1705;
+  --ok: #7cc47f;
+  --variable: #c9a6e8;
+  --warn: #f2935c;
+  --bad: #f67c7a;
+  --select: #3a3326;
+  --flag-amber: #d9ad4d;
+  --flag-green: #7cc47f;
+  --flag-violet: #bd9ae0;
+  --flag-rose: #ec86a0;
+  --flag-cyan: #74c5c4;
+}
+
+/* Grey with a trace of green and an apricot accent, so warnings are yellow. */
+:root[data-theme="lichen"] {
+  color-scheme: dark;
+  --bg: #161916;
+  --panel: #1d211d;
+  --raised: #272c27;
+  --line: #394039;
+  --text: #e4e8e1;
+  --dim: #9ca69a;
+  --accent: #efa67c;
+  --accent-text: #2a1408;
+  --ok: #86c98a;
+  --variable: #c8abe6;
+  --warn: #e3cb68;
+  --bad: #f5828b;
+  --select: #403227;
+  --flag-amber: #e3b65c;
+  --flag-green: #86c98a;
+  --flag-violet: #bfa3e4;
+  --flag-rose: #ee8ba6;
+  --flag-cyan: #78c9c6;
 }
 
 :root[data-theme="parchment"] {
@@ -161,96 +198,13 @@
   --flag-cyan: #006879;
 }
 
-:root[data-theme="blueprint"] {
-  color-scheme: dark;
-  --bg: #0b2146;
-  --panel: #102b53;
-  --raised: #193963;
-  --line: #446894;
-  --text: #f0f7ff;
-  --dim: #b4c9e7;
-  --accent: #6de4ff;
-  --accent-text: #062443;
-  --ok: #90e9bc;
-  --variable: #c4b9ff;
-  --warn: #ffda80;
-  --bad: #ffa19a;
-  --select: #214f76;
-  --flag-amber: #ffd172;
-  --flag-green: #8ce5ae;
-  --flag-violet: #cfbaff;
-  --flag-rose: #ffa5c5;
-  --flag-cyan: #73eaff;
-}
-
-:root[data-theme="ember"] {
-  color-scheme: dark;
-  --bg: #201515;
-  --panel: #2d1b19;
-  --raised: #392622;
-  --line: #68423a;
-  --text: #fcece0;
-  --dim: #cfafa5;
-  --accent: #ff985c;
-  --accent-text: #2c150d;
-  --ok: #a9d78a;
-  --variable: #f3abdf;
-  --warn: #ffda7d;
-  --bad: #ff9b9f;
-  --select: #593426;
-  --flag-amber: #ffd279;
-  --flag-green: #a0d48c;
-  --flag-violet: #d7afff;
-  --flag-rose: #ff9ebc;
-  --flag-cyan: #8fd9d6;
-}
-
-:root[data-theme="sakura"] {
-  color-scheme: light;
-  --bg: #f8e9ef;
-  --panel: #fff8fa;
-  --raised: #f1dfe7;
-  --line: #d7b8c6;
-  --text: #392331;
-  --dim: #6e4c60;
-  --accent: #94244f;
-  --accent-text: #ffffff;
-  --ok: #246546;
-  --variable: #714294;
-  --warn: #80500e;
-  --bad: #a12630;
-  --select: #f4c9da;
-  --flag-amber: #815012;
-  --flag-green: #236847;
-  --flag-violet: #6c4399;
-  --flag-rose: #90284c;
-  --flag-cyan: #146477;
-}
-
-:root[data-theme="citron"] {
-  color-scheme: light;
-  --bg: #eeefce;
-  --panel: #fafbe8;
-  --raised: #e3e7b8;
-  --line: #aab17c;
-  --text: #292d18;
-  --dim: #545b38;
-  --accent: #394600;
-  --accent-text: #f9ffc4;
-  --ok: #235f34;
-  --variable: #63428c;
-  --warn: #754710;
-  --bad: #9b3037;
-  --select: #d3df8b;
-  --flag-amber: #71500a;
-  --flag-green: #286538;
-  --flag-violet: #654590;
-  --flag-rose: #933650;
-  --flag-cyan: #1d6263;
-}
-
 * {
   box-sizing: border-box;
+}
+
+/* Native checkboxes and radio buttons follow the theme instead of the browser's blue. */
+:root {
+  accent-color: var(--accent);
 }
 
 html,
@@ -295,9 +249,9 @@ button:disabled {
 }
 
 button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
+  background: var(--button, var(--accent));
+  border-color: var(--button, var(--accent));
+  color: var(--button-text, var(--accent-text));
   font-weight: 600;
 }
 
