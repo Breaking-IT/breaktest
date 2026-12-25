@@ -35,6 +35,8 @@ declare module "breaktest/native" {
     export type LoadTest = {
         /** End-of-run criteria for completed requests or transactions. */
         "thresholds"?: ReadonlyArray<Threshold>;
+        /** Leave samples out of the thresholds when they complete in setup or in this first part of the load, for example `1m`. Charts and statistics still show the whole run. */
+        "thresholdWarmup"?: (Duration) | (null);
         /** The hard stop of the run: users still busy then stop where they are. The run ends earlier when every user has finished. */
         "duration": Duration;
         /** Maximum concurrent users across all flow entries during the load run. */

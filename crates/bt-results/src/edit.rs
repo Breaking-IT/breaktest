@@ -442,6 +442,12 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                     };
             }
             row["thresholds"] = Value::Array(results);
+            // Without the measurements of the run itself, the whole saved run was evaluated.
+            if !row["thresholdBaseline"].is_array() {
+                row.as_object_mut()
+                    .unwrap()
+                    .remove("thresholdWarmupSeconds");
+            }
             publish_record(root, &id, &row)?;
         }
         Edit::Delete { ids } => {
@@ -1032,6 +1038,19 @@ mod tests {
         evaluate(3).unwrap();
         assert_eq!(stored_record(root, &id).unwrap()["status"], "failed");
         assert_eq!(dashboard()["summary"]["serverLimits"][0]["observed"], 91);
+        // The warm-up describes the verdicts while the measurements without it are there.
+        for baseline in [true, false] {
+            let mut row = stored_record(root, &id).unwrap();
+            row["thresholdWarmupSeconds"] = json!(60.0);
+            row["thresholdBaseline"] = if baseline { json!([{}]) } else { Value::Null };
+            atomic_json(&root.join(&id).join("run.json"), &row).unwrap();
+            evaluate(3).unwrap();
+            let after = dashboard();
+            assert_eq!(
+                after["summary"]["thresholdWarmupSeconds"].is_number(),
+                baseline
+            );
+        }
         // Limits can be judged again, also without thresholds.
         let judge = |limits: Value| {
             act(

@@ -58,6 +58,9 @@ pub struct Run {
     pub raw_cleared: bool,
     pub errors_cleared: bool,
     pub metrics_precision: Option<String>,
+    /// The first part of the load that the request and transaction thresholds leave out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold_warmup_seconds: Option<f64>,
     pub script_errors: Option<u64>,
     pub dropped_arrivals: Option<u64>,
     pub interrupted: Option<u64>,
@@ -260,6 +263,10 @@ fn project(record: &RunRecord, dashboard: &str) -> Result<Report, String> {
             raw_cleared: flag("rawCleared"),
             errors_cleared: flag("errorsCleared"),
             metrics_precision: text("metricsPrecision"),
+            threshold_warmup_seconds: record
+                .get("thresholdWarmupSeconds")
+                .and_then(|v| v.as_f64())
+                .filter(|_| thresholds.iter().any(|rule| rule.scope != "server")),
             script_errors: count("scriptErrors"),
             dropped_arrivals: count("droppedArrivals"),
             interrupted: count("interrupted"),

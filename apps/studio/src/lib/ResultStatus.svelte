@@ -3,9 +3,10 @@
   import type { MetricsPrecision, ServerLimit, Summary } from "./backend";
   import ThresholdResults from "./ThresholdResults.svelte";
   import { savedVerdict } from "./thresholds";
+  import { formatDuration } from "./load-model";
 
-  let { precision, status, rules, limits, scriptErrors = 0, error, name = "", showLabel = false }: {
-    precision?: MetricsPrecision; status?: string; scriptErrors?:number; error?:string; rules?: Summary["thresholds"]; limits?: ServerLimit[]; name?: string; showLabel?: boolean;
+  let { precision, status, rules, limits, scriptErrors = 0, warmup, error, name = "", showLabel = false }: {
+    precision?: MetricsPrecision; status?: string; scriptErrors?:number; warmup?:number; error?:string; rules?: Summary["thresholds"]; limits?: ServerLimit[]; name?: string; showLabel?: boolean;
   } = $props();
   const verdicts = $derived([...(rules ?? []).map(savedVerdict), ...(limits ?? [])]);
   const failed = $derived(verdicts.filter(rule => !rule.passed).length);
@@ -38,7 +39,8 @@
 {#if execution}<small class="execution" title={error ?? execution}>{execution}</small>{/if}
 {#if opened && verdicts.length}
   <dialog bind:this={dialog} onclose={() => opened = false} aria-label="Threshold results">
-    <header><div><strong>Thresholds</strong><small>{name ? name + " · " : ""}{verdicts.length - failed} passed · {failed} failed</small></div>
+    <header><div><strong>Thresholds</strong><small>{name ? name + " · " : ""}{verdicts.length - failed} passed · {failed} failed</small>
+      {#if warmup && rules?.length}<small>The first {formatDuration(warmup)} of the load is left out as warm-up.</small>{/if}</div>
       <form method="dialog"><button aria-label="Close threshold results">Close</button></form>
     </header>
     <ThresholdResults {precision} {verdicts} />

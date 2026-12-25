@@ -10,6 +10,8 @@ pub struct LoadTest {
     /// The profile the test names.
     pub profile: Option<String>,
     pub thresholds: Vec<bt_plan::model::Threshold>,
+    /// The first part of the load that the thresholds leave out, when there is one.
+    pub threshold_warmup: Option<Duration>,
     pub metrics_precision: bt_plan::model::MetricsPrecision,
     /// Keep the response body of failed requests in the results, unless the run says otherwise.
     pub save_failed_response_bodies: bool,

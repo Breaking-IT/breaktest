@@ -68,7 +68,9 @@ struct Run {
     current: usize,
     started: Instant,
     chart_start: Option<Instant>,
-    paused: bool,
+    /// When the load began, after setup, on the clock that stands still during a pause.
+    load_start: Option<Instant>,
+    pause: bt_engine::Pause,
     stopped: bool,
     failed: bool,
     original: Value,
@@ -349,7 +351,8 @@ impl Run {
             current: 0,
             started: Instant::now(),
             chart_start: None,
-            paused: false,
+            load_start: None,
+            pause: Default::default(),
             stopped: false,
             failed: false,
             original: plan.original,
@@ -364,7 +367,7 @@ impl Run {
         if self.stopped {
             return;
         }
-        self.paused = action == "pause";
+        self.pause.set(action == "pause");
         if action == "stop" {
             self.stopped = true;
             for source in self.workers.values_mut() {
@@ -394,7 +397,7 @@ impl Run {
             self.send(
                 reg,
                 id,
-                json!({"type":if self.stopped{"stop"}else if self.paused{"pause"}else{"resume"}}),
+                json!({"type":if self.stopped{"stop"}else if self.pause.is_paused(){"pause"}else{"resume"}}),
             );
         }
     }
@@ -659,7 +662,7 @@ impl Run {
                 self.stages[self.current]
             ));
         }
-        if self.paused
+        if self.pause.is_paused()
             || self
                 .workers
                 .values()
@@ -697,13 +700,25 @@ impl Run {
                 .get_or_insert_with(Instant::now)
                 .elapsed()
                 .as_secs_f64();
+            // A generator whose first flow starts later still leaves out the same warm-up.
+            let now = self.pause.schedule_now();
+            let load_elapsed = if stage.starts_with("flows") {
+                now.duration_since(*self.load_start.get_or_insert(now))
+                    .as_secs_f64()
+            } else {
+                0.
+            };
             emit(json!({"type":"stage","stage":stage,"generators":active}));
             for id in active {
                 let s = self.workers.get_mut(&id).unwrap();
                 let step = s.waiting.take().unwrap();
                 s.released = Some(step.clone());
                 s.first_release.get_or_insert(elapsed);
-                self.send(reg, &id, json!({"type":"start","step":step}));
+                self.send(
+                    reg,
+                    &id,
+                    json!({"type":"start","step":step,"loadElapsed":load_elapsed}),
+                );
             }
             self.current += 1;
             break;
@@ -780,6 +795,11 @@ impl Run {
                     outcome
                         .fields
                         .push(("thresholdBaseline", json!(t.baseline)));
+                    if let Some(warmup) = test.threshold_warmup.filter(|w| !w.0.is_zero()) {
+                        outcome
+                            .fields
+                            .push(("thresholdWarmupSeconds", json!(warmup.0.as_secs_f64())));
+                    }
                 }
                 Err(e) => {
                     outcome.failed = true;
@@ -816,7 +836,7 @@ async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -
         "status" => {
             reg.status();
             emit(
-                json!({"type":"state","action":match run{None=>"idle",Some(r) if r.paused=>"pause",Some(r) if r.stopped=>"stop",_=>"resume"}}),
+                json!({"type":"state","action":match run{None=>"idle",Some(r) if r.pause.is_paused()=>"pause",Some(r) if r.stopped=>"stop",_=>"resume"}}),
             )
         }
         "inspect" => emit(plan::inspect(&v)?),

@@ -100,7 +100,7 @@ function comparisonView(pair) {
         "Thresholds",
         ...pair.map((r) =>
           r.thresholds.length
-            ? r.thresholds.filter((t) => t.passed).length + " of " + r.thresholds.length + " passed"
+            ? r.thresholds.filter((t) => t.passed).length + " of " + r.thresholds.length + " passed" + warmupNote(r.run)
             : "No thresholds",
         ),
         "",

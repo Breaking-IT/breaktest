@@ -66,6 +66,17 @@ impl Checker<'_> {
                     "`duration` must be more than 0s: it is when the test stops",
                 );
             }
+            if test
+                .threshold_warmup
+                .is_some_and(|warmup| warmup >= test.duration && !test.duration.0.is_zero())
+            {
+                self.error(
+                    0,
+                    &at(&here, &["thresholdWarmup"]),
+                    "out-of-range",
+                    "`thresholdWarmup` must be shorter than `duration`: no sample would be left for the thresholds",
+                );
+            }
             match &test.profile {
                 Some(profile) if !plan.profiles.contains_key(profile) => {
                     let known = plan

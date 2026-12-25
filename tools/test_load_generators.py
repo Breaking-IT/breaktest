@@ -742,6 +742,41 @@ class Distribution(Harness):
         )
         self.assertEqual(len(self.http.calls), 20)
 
+    def test_threshold_warmup_counts_from_the_start_of_the_whole_load(self):
+        # B's only flow starts after the warm-up, so all its samples count.
+        (self.root / "later.ts").write_text(
+            (self.root / "step.ts").read_text().replace('vu.get("/")', 'vu.get("/later",{name:"Later"})')
+            .replace('name:"Step"', 'name:"Later"')
+        )
+        cfg = self.root / "breaktest.config.ts"
+        cfg.write_text(
+            cfg.read_text()
+            .replace('import step', 'import later from "./later";\nimport step')
+            .replace(
+                "  control:",
+                """  warm:{duration:"20s",order:"sequence",setup:[step],thresholdWarmup:"2s",
+    thresholds:[{scope:"request",metric:"failedCount",limit:0}],
+    flows:[{flow:step,loops:30,stages:[{users:1}]},{flow:later,loops:5,stages:[{users:1}]}]},
+  control:""",
+            )
+        )
+        self.listen("A")
+        self.listen("B")
+        self.start("warm", assign={"setup:0": ["A"], "flows:0": ["A"], "flows:1": ["B"]})
+        summary = self.wait("finished")["summary"]
+        self.assertEqual(summary["totals"]["requests"]["count"], 36)
+        self.assertTrue(summary["thresholds"][0]["passed"])
+        self.assertEqual(summary["thresholdWarmupSeconds"], 2)
+        record = json.loads((self.root / "results" / summary["id"] / "run.json").read_text())
+        counts = {
+            row["name"]: row["count"]
+            for row in record["thresholdBaseline"]
+            if row["scope"] == "request" and "transaction" not in row
+        }
+        self.assertEqual(counts["Later"], 5)
+        self.assertGreater(counts[None], 5)
+        self.assertLess(counts[None], 20)
+
     def test_a_generator_can_connect_during_a_run_and_join_the_next(self):
         self.listen("A")
         self.send("inspect", path=str(self.root), test="control")

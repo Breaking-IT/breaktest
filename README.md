@@ -293,7 +293,7 @@ Set per-test `thresholds` in TypeScript or in Studio’s test editor. For exampl
 `{ scope: "request", metric: "errorPct", lt: 1 }` requires
 fewer than 1% failed requests. Studio can suggest a limit from a recent run of
 the same test. At the end of `bt run`, the summary shows each threshold and the
-command exits with code 1 if any failed. See [End-of-run thresholds](docs/TYPESCRIPT.md#end-of-run-thresholds).
+command exits with code 1 if any failed. `thresholdWarmup: "1m"` leaves the first minute out. See [End-of-run thresholds](docs/TYPESCRIPT.md#end-of-run-thresholds).
 
 ### Reports and GitHub Actions
 

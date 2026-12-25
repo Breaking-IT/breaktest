@@ -212,6 +212,8 @@ A **test** has a `duration` and a list of workloads, each a flow with a load mod
   arrivals are dropped and counted when either limit is full. Omit either limit for no cap at that scope;
 - optional `saveFailedResponseBodies: false` on the test keeps the response bodies of failed
   requests out of the results (default: up to 64 KiB of text each);
+- optional `thresholdWarmup: "1m"` on the test leaves the start of the load out of its
+  [thresholds](#warm-up);
 - also `name`; a test can run its flows `order: "sequence"` and has
   `setup` and `teardown` flows.
 
@@ -2232,7 +2234,7 @@ tests: {
 ```
 
 Use `request` or `transaction`. Omitting `name` pools all completed samples
-of that kind (**All Combined**), including samples from setup and teardown. An exact name pools
+of that kind (**All Combined**), including samples from setup and teardown unless the test has a [warm-up](#warm-up). An exact name pools
 that name across flows and parents. For **All Individual**, omit the name and
 set `aggregation: "individual"`. Each observed name gets its own measurement
 and verdict, and any failed member fails the test. For example,
@@ -2261,6 +2263,32 @@ suggests a minimum with downward headroom (1,600 observed at 25% suggests
 matching samples. Stopping early evaluates the completed samples. Existing engine, script and output failures
 still fail the command. `bt validate` skips load thresholds. The final text
 summary and the `--events` JSON summary report the limit, observation and verdict.
+
+### Warm-up
+
+Caches, connection pools and JIT compilation make the start of a test slower than
+the rest. Set `thresholdWarmup` on the test to judge only what comes after it:
+
+```ts
+load: {
+  duration: "10m",
+  thresholdWarmup: "1m",
+  thresholds: [{ scope: "transaction", name: "Checkout", metric: "p95Ms", lte: 500 }],
+  flows: [{ flow: checkout }],
+}
+```
+
+- It leaves out every sample that completed in the first minute of the load, and all
+  samples of `setup` flows. `teardown` samples still count.
+- The time runs from the start of the load, after setup. It stands still while the run is
+  paused, and starts once for all flows and generators, also with `order: "sequence"`.
+- It covers every metric of the thresholds, `failedCount` and `peakRpm` too. Charts, summaries
+  and the saved results keep the whole run, so their numbers can differ from a threshold's.
+- It must be shorter than `duration`. A run that ends during the warm-up, for example with
+  `--duration 30s`, has no samples to judge, so its thresholds fail with `no matching samples`.
+- [Limits on servers](MONITORING.md#limits) still cover the whole run.
+- **Evaluate thresholds…** on a saved run uses the warm-up the run had. After a trim, it uses
+  all that is left. To leave a warm-up out of an older run, trim its start.
 
 In Studio, select the test and open **Thresholds → Open threshold grid**. For a test with
 [monitored servers](MONITORING.md#limits), the **Servers** tab suggests limits on their metrics.

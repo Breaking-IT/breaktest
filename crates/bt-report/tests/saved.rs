@@ -77,6 +77,7 @@ fn aggregate_report_survives_clearing_raw_samples_and_errors() {
         fields: vec![
             ("seconds", json!(1.0)),
             ("browserResources", json!("external")),
+            ("thresholdWarmupSeconds", json!(60.0)),
             (
                 "thresholds",
                 json!([{"scope":"request","transaction":"Checkout","name":name,
@@ -104,6 +105,7 @@ fn aggregate_report_survives_clearing_raw_samples_and_errors() {
     let summary = bt_report::markdown(&before).unwrap();
     assert!(summary.contains("| Description | private description |"));
     assert!(summary.contains("| HTTP 503 | 1 |"));
+    assert!(summary.contains("Without the warm-up: the first 60 s of the load."));
     assert!(
         !bt_report::html(&before, None)
             .unwrap()
@@ -115,6 +117,7 @@ fn aggregate_report_survives_clearing_raw_samples_and_errors() {
     assert_eq!(data["schemaVersion"], 1);
     assert_eq!(data["run"]["browserResources"], "external");
     assert_eq!(data["run"]["status"], "failed");
+    assert_eq!(data["run"]["thresholdWarmupSeconds"], 60.0);
     assert_eq!(data["totals"]["requests"]["count"], 3);
     assert_eq!(data["totals"]["requests"]["errors"], 1);
     assert_eq!(data["totals"]["transactions"]["count"], 1);

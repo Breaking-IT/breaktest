@@ -9,6 +9,10 @@ pub struct LoadTest {
     /// End-of-run criteria for completed requests or transactions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thresholds: Vec<Threshold>,
+    /// Leave samples out of the thresholds when they complete in setup or in this first part
+    /// of the load, for example `1m`. Charts and statistics still show the whole run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_warmup: Option<Dur>,
     /// The hard stop of the run: users still busy then stop where they are. The run ends
     /// earlier when every user has finished.
     pub duration: Dur,
