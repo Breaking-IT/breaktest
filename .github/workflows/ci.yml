@@ -61,6 +61,18 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # rust-cache drops target/debug/gn_out, where the v8 crate's build script downloads its
+      # static library, but keeps that script's result: compiling v8 again then fails to link.
+      # This has to follow rust-cache, so that it saves the folder before rust-cache cleans up.
+      - name: Find the V8 version
+        id: v8
+        run: echo "version=$(grep -A1 '^name = "v8"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: target/debug/gn_out
+          key: v8-debug-${{ runner.os }}-${{ runner.arch }}-${{ steps.v8.outputs.version }}
+      - name: Download the V8 library again if no cache has it
+        run: test -f target/debug/gn_out/obj/librusty_v8.a || cargo clean -p v8
       # tauri::generate_context!() embeds frontendDist (apps/studio/dist) at compile
       # time, so the frontend must be built before clippy, build or test of bt-studio.
       - uses: pnpm/action-setup@v4
