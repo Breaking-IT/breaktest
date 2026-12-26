@@ -1154,6 +1154,7 @@ fn split(parts: Vec<Part>) -> Vec<Part> {
 }
 
 struct State {
+    warned_tag_count: AtomicBool,
     feedback: feedback::Control,
     /// Byte budget of the queue; the only bound on it, so a send never blocks a worker.
     limit: usize,
@@ -1167,6 +1168,7 @@ struct State {
 impl State {
     fn new(stop: Arc<AtomicBool>, limit: usize, report_shutdown: bool) -> Self {
         Self {
+            warned_tag_count: AtomicBool::new(false),
             feedback: feedback::Control::default(),
             report_shutdown,
             limit,

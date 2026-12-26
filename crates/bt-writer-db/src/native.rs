@@ -455,6 +455,22 @@ impl Cell for Fields<'_> {
     }
 }
 
+// Merged worker dictionaries can repeat entries. Check actual distinct
+// sets only on unusually dense batches and stop once the warning is certain.
+fn high_cardinality(batch: &Typed) -> bool {
+    if batch.tag_sets.len() < 128 || batch.tag_sets.len() * 2 < batch.requests.len() {
+        return false;
+    }
+    let mut distinct = std::collections::HashSet::with_capacity(128);
+    for set in &batch.tag_sets {
+        distinct.insert(set);
+        if distinct.len() >= 128 {
+            return true;
+        }
+    }
+    false
+}
+
 impl Lane {
     fn send_native(
         &mut self,
@@ -482,6 +498,15 @@ impl Lane {
         for (i, batch) in groups.into_iter().enumerate() {
             if batch.content_type() == bt_ingest::CONTENT_TYPE_V2 && !self.native_v2 {
                 return Err("The database did not negotiate native_v2 for request tags".into());
+            }
+            if batch.tag_sets.len() >= 128
+                && !self.state.warned_tag_count.load(Ordering::Relaxed)
+                && high_cardinality(&batch)
+                && !self.state.warned_tag_count.swap(true, Ordering::Relaxed)
+            {
+                super::eprintln!(
+                    "BREAKTEST_DB_WARNING High tag cardinality in a request batch. Move unique identifiers into metadata."
+                );
             }
             let seq = self.sequence + 1;
             let barrier = if i + 1 == count { watermark } else { None };
@@ -638,6 +663,20 @@ mod tests {
             metadata: vec![],
         })
     }
+    #[test]
+    fn warning_deduplicates_worker_sets_and_skips_recurring_dimensions() {
+        let mut batch = Typed::default();
+        batch.requests.resize(256, Request::default());
+        batch.tag_sets = vec![labels("phone").tags.clone(); 128];
+        assert!(!high_cardinality(&batch));
+        batch.tag_sets = (0..128)
+            .map(|i| labels(&i.to_string()).tags.clone())
+            .collect();
+        assert!(high_cardinality(&batch));
+        batch.requests.resize(1000, Request::default());
+        assert!(!high_cardinality(&batch));
+    }
+
     #[test]
     fn tags_survive_rotation_and_worker_merge() {
         let row = fixture();

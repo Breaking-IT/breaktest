@@ -111,9 +111,10 @@ fn round_trip(tagged: bool) {
         main["tags"] = serde_json::json!({"service":"shop"});
         let src = main["script"]["inline"].as_str().unwrap();
         main["script"]["inline"] = src
+            .replace("await vu.transaction", "vu.vars.device = vu.vars.device === 'desktop' ? 'mobile' : 'desktop'; await vu.transaction")
             .replace(
                 "name: 'Home'",
-                "name: 'Home',tags:{page:'home'},metadata:{trace:'123'}",
+                "name: 'Home',tags:{page:'home',device:vu.vars.device},metadata:{trace:'123'}",
             )
             .replace(
                 "status:422",
@@ -251,6 +252,15 @@ fn round_trip(tagged: bool) {
                 .iter()
                 .filter(|r| r[4] == "Home")
                 .count()
+        );
+        let devices = q(
+            serde_json::json!({"table":"requests_by_tag","start_us":0,"end_us":i64::MAX/2,"group_by":["device"],"tag_filters":{"page":"home"}}),
+        );
+        assert_eq!(devices["rows"][0][1], "desktop");
+        assert_eq!(devices["rows"][1][1], "mobile");
+        assert_eq!(
+            devices["rows"][0][2].as_u64().unwrap() + devices["rows"][1][2].as_u64().unwrap(),
+            report["rows"][0][2]
         );
         let tx = q(
             serde_json::json!({"table":"transactions_by_tag","start_us":0,"end_us":i64::MAX/2,"group_by":["service"],"tag_filters":{"service":"shop"}}),
