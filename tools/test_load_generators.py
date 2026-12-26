@@ -66,6 +66,10 @@ class Tunnel(socketserver.StreamRequestHandler):
                 for source in select.select([self.connection, peer], [], [], 0.05)[0]:
                     throttle = getattr(self.server, "rate", 0) if source is self.connection else 0
                     data = source.recv(2048 if throttle else 65536)
+                    muted = getattr(self.server, "mute", None)
+                    if data and source is self.connection and muted and muted.is_set():
+                        self.server.swallowed += len(data)
+                        continue
                     if throttle:
                         self.server.transferred += len(data)
                         time.sleep(len(data) / throttle)
@@ -158,6 +162,27 @@ class DistributedCli(Harness):
         summary = next(e["summary"] for e in events if e["type"] == "finished")
         self.assertEqual(summary["status"], status)
         return summary
+
+    def test_short_duration_override_excludes_all_threshold_samples(self):
+        cfg = self.root / "breaktest.config.ts"
+        cfg.write_text(cfg.read_text().replace(
+            'smoke:{duration:"10s"', 'smoke:{duration:"20s",thresholdWarmup:"3s"'
+        ).replace("flow:step,loops:3,stages:", "flow:step,stages:"))
+        warning = "the thresholds leave out the first 3s of the load, and this run lasts 1s: no sample is left for them"
+        for args in [(), ("--lg", "local")]:
+            with self.subTest(args=args):
+                report = self.root / ("distributed.json" if args else "local.json")
+                result = self.cli(*args, "--duration", "1s", "--report", report)
+                self.assertEqual(result.returncode, 1, result.stderr + result.stdout[-800:])
+                self.assertEqual(result.stderr.count(warning), 1, result.stderr)
+                data = json.loads(report.read_text())
+                self.assertGreater(data["totals"]["requests"]["count"], 0)
+                self.assertLess(data["run"]["seconds"], 5)
+                self.assertEqual(data["thresholds"][0]["reason"], "no matching samples")
+        cfg.write_text(cfg.read_text().replace('smoke:{duration:"20s"', 'smoke:{duration:"1s"'))
+        invalid = self.cli("--lg", "local")
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("must be shorter", invalid.stderr + invalid.stdout)
 
     def test_cli_mixed_endpoints_and_artifacts(self):
         a, b = address(), address()
@@ -764,6 +789,102 @@ class Distribution(Harness):
         summary = self.wait("finished")["summary"]
         self.assertEqual(summary["totals"]["requests"]["count"], 13)
         self.assertTrue(summary["thresholds"][0]["passed"])
+
+    def test_threshold_warmup_freezes_at_global_load_end_for_teardown(self):
+        (self.root / "later.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Later"},async(vu)=>{
+    await vu.get("/later",{name:"Later",check:{status:201}});
+});
+""")
+        (self.root / "delay.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Delay"},async(vu)=>{await vu.sleep("1500ms")});
+""")
+        cfg = self.root / "breaktest.config.ts"
+        original = cfg.read_text().replace(
+            "import step", 'import later from "./later";\nimport delay from "./delay";\nimport step'
+        )
+        self.listen("A")
+        self.listen("B")
+        for case in ["teardown only", "early flow", "short load"]:
+            with self.subTest(case=case):
+                short = case == "short load"
+                entries = ["{flow:step,loops:%d}" % (1 if short else 18)]
+                assign = {"flows:0": ["A"], "teardown:0": ["B"]}
+                if case == "early flow":
+                    entries.append('{flow:step,name:"short",loops:1}')
+                    assign["flows:1"] = ["B"]
+                if short:
+                    assign.update({"teardown:0": ["A"], "teardown:1": ["B"]})
+                cfg.write_text(original.replace("  control:", """
+  warm:{duration:"10s",thresholdWarmup:"1s",teardown:[%s],
+    thresholds:[{scope:"request",name:"Later",metric:"failedCount",limit:0}],
+    flows:[%s]},
+  control:""" % ("delay,later" if short else "later", ",".join(entries))))
+                self.start("warm", assign=assign)
+                summary = self.wait("finished")["summary"]
+                record = json.loads((self.root / "results" / summary["id"] / "run.json").read_text())
+                later = [row["count"] for row in record["thresholdBaseline"] if row["name"] == "Later"]
+                self.assertEqual(later, [] if short else [1])
+                rule = summary["thresholds"][0]
+                self.assertFalse(rule["passed"])
+                if short:
+                    self.assertEqual(rule["reason"], "no matching samples")
+                else:
+                    self.assertEqual(rule["observed"], 1)
+
+    def test_threshold_warmup_survives_a_release_lost_with_the_connection(self):
+        cfg = self.root / "breaktest.config.ts"
+        cfg.write_text(
+            cfg.read_text().replace("import step", 'import cleanup from "./cleanup";\nimport step').replace(
+                "  control:",
+                """  warm:{duration:"10s",thresholdWarmup:"500ms",teardown:[cleanup],
+    thresholds:[{scope:"request",name:"Cleanup",metric:"failedCount",limit:0}],
+    flows:[{flow:step,loops:12,stages:[{users:1}]}]},
+  control:""",
+            )
+        )
+        (self.root / "cleanup.ts").write_text(
+            (self.root / "step.ts").read_text()
+            .replace('name:"Step"', 'name:"Cleanup"')
+            .replace('vu.get("/")', 'vu.get("/cleanup",{name:"Cleanup"})')
+        )
+        proxy = self.server(socketserver.ThreadingTCPServer, Tunnel)
+        proxy.drop, proxy.mute = threading.Event(), threading.Event()
+        proxy.target, proxy.tunnels, proxy.swallowed = address(), 0, 0
+        self.listen("A")
+        self.process(
+            "load-generator", "--id", "B", "--listen", proxy.target, BT_LOAD_GENERATOR_TOKEN="swarm"
+        )
+        self.send(
+            "connect",
+            label="B",
+            url="ws://" + proxy.target,
+            proxy=f"http://u:p@127.0.0.1:{proxy.server_address[1]}",
+            token="swarm",
+        )
+        self.wait("generators", lambda v: "B" in v["items"])
+        self.start("warm", assign={"flows:0": ["A"], "teardown:0": ["B"]})
+        self.wait("stage", lambda e: e["stage"] == "flows")
+        # B hears nothing from here on, so the release of its teardown is lost.
+        proxy.mute.set()
+        self.wait("stage", lambda e: e["stage"] == "teardown:0")
+        until = time.monotonic() + 5
+        while not proxy.swallowed and time.monotonic() < until:
+            time.sleep(0.01)
+        time.sleep(0.2)
+        self.assertNotIn("/cleanup", self.http.calls)
+        proxy.drop.set()
+        self.wait("reconnecting")
+        proxy.mute.clear()
+        proxy.drop.clear()
+        self.wait("recovered")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual(self.http.calls.count("/cleanup"), 1)
+        rule = summary["thresholds"][0]
+        self.assertEqual(rule["observed"], 0, rule)
+        self.assertTrue(rule["passed"])
 
     def test_threshold_warmup_counts_from_the_start_of_the_whole_load(self):
         # B's only flow starts after the warm-up, so all its samples count.

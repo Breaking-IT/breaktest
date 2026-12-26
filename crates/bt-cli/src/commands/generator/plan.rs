@@ -294,6 +294,7 @@ pub(super) fn build(
     phase("scripts");
     let p = package(path, request)?;
     let (mut value, mut t) = selected(&p, name)?;
+    let configured_duration = t.duration;
     apply_run_options(&value, &mut t, request)?;
     // A setting that a generator's older bt would refuse goes only where it does something.
     for test in value["tests"].as_object_mut().into_iter().flatten() {
@@ -302,6 +303,9 @@ pub(super) fn build(
         }
     }
     let warmup = t.threshold_warmup.filter(|_| !t.thresholds.is_empty());
+    // A runtime override can shorten the load below the warm-up. Like a local
+    // run, validate the original duration and apply --duration after compilation.
+    let covered = warmup.filter(|w| *w >= t.duration && configured_duration > *w);
     let targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
     let mut ids = HashSet::new();
     for target in &targets {
@@ -313,6 +317,9 @@ pub(super) fn build(
             .ok_or_else(|| format!("{} is offline", target.id))?;
         if peer["busy"] == true {
             return Err(format!("{} is busy", target.id).into());
+        }
+        if covered.is_some() && peer["capabilities"]["durationOverride"] != true {
+            return Err(format!("Generator {} cannot apply --duration after validation. Upgrade its bt binary before running this test.", target.id).into());
         }
         if warmup.is_some() && peer["capabilities"]["thresholdWarmup"] != true {
             return Err(format!("Generator {} lacks thresholdWarmup support. Upgrade its bt binary before running this test.", target.id).into());
@@ -359,6 +366,9 @@ pub(super) fn build(
         part.flows.clear();
         part.thresholds.clear();
         part.threshold_warmup = warmup;
+        if covered.is_some() {
+            part.duration = configured_duration;
+        }
     }
     for (i, id) in t.setup.iter().enumerate() {
         let key = format!("setup:{i}");
@@ -575,6 +585,7 @@ pub(super) fn build(
         let packet = Packet {
             meta: json!({
                 "type":"prepare", "test":name, "workerOptions":request["workerOptions"],
+                "durationOverride":covered.map(|_| t.duration),
                 "paramBytes":bytes.len()-archive_len, "lifecycleOnly":lifecycle,
                 "statistics":!t.thresholds.is_empty(), "sha":archive::sha256(&bytes)
             }),
@@ -595,6 +606,15 @@ pub(super) fn build(
         "profile":test_profile,"durationSeconds":t.duration.0.as_secs_f64(),"maxUsers":t.max_users,
         "sequence":sequence,"setup":t.setup,"teardown":t.teardown,"workloads":workloads
     });
+    if request["type"] == "start"
+        && let Some(w) = covered
+    {
+        eprintln!(
+            "warning: the thresholds leave out the first {} of the load, and this run lasts {}: no sample is left for them",
+            bt_plan::duration::format(w.0),
+            bt_plan::duration::format(t.duration.0)
+        );
+    }
     Ok(Plan {
         preview,
         assignments,

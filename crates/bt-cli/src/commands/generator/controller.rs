@@ -477,7 +477,13 @@ impl Run {
                     emit(json!({"type":"ready","generator":id}));
                 }
                 if s.released.as_ref() == Some(&key) {
-                    self.send(reg, id, json!({"type":"start","step":key}));
+                    // The release was lost with the connection. The load went on meanwhile.
+                    let load_elapsed = self.load_elapsed();
+                    self.send(
+                        reg,
+                        id,
+                        json!({"type":"start","step":key,"loadElapsed":load_elapsed}),
+                    );
                 } else {
                     s.waiting = Some(key);
                 }
@@ -712,12 +718,7 @@ impl Run {
                 // All teardown steps see the same load duration, including after a stop.
                 self.load_end.get_or_insert(now);
             }
-            let load_elapsed = self.load_start.map_or(0., |start| {
-                self.load_end
-                    .unwrap_or(now)
-                    .duration_since(start)
-                    .as_secs_f64()
-            });
+            let load_elapsed = self.load_elapsed();
             emit(json!({"type":"stage","stage":stage,"generators":active}));
             for id in active {
                 let s = self.workers.get_mut(&id).unwrap();
@@ -733,6 +734,15 @@ impl Run {
             self.current += 1;
             break;
         }
+    }
+    /// Seconds of load so far, without pauses. It stops counting when teardown begins.
+    fn load_elapsed(&self) -> f64 {
+        self.load_start.map_or(0., |start| {
+            self.load_end
+                .unwrap_or_else(|| self.pause.schedule_now())
+                .duration_since(start)
+                .as_secs_f64()
+        })
     }
     fn finish(self) -> Result<Value> {
         let limits = self
