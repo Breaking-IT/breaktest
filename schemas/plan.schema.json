@@ -4,6 +4,13 @@
   "description": "A test plan: how many users do what (tests), against what (profiles), and what they do\n(flows).",
   "type": "object",
   "properties": {
+    "tags": {
+      "description": "Request tag defaults. Inner scopes override outer scopes by key.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "version": {
       "description": "Format version. This is version 3.",
       "type": "integer",
@@ -91,6 +98,13 @@
       "description": "A load test: flows run by users for `duration`.",
       "type": "object",
       "properties": {
+        "tags": {
+          "description": "Request tag defaults. Inner scopes override outer scopes by key.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "thresholds": {
           "description": "End-of-run criteria for completed requests or transactions.",
           "type": "array",
@@ -179,6 +193,13 @@
     "Threshold": {
       "type": "object",
       "properties": {
+        "tags": {
+          "description": "Match all of these request tags.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "scope": {
           "$ref": "#/$defs/ThresholdScope"
         },
@@ -1604,6 +1625,13 @@
       "description": "A virtual-user flow as it runs: a TypeScript flow compiled to one `\"use flow\"` script. The\nscript's `main(vu)` is an iteration; the flow's `setup` and `teardown` options, when it has\nthem, are functions of the same script.",
       "type": "object",
       "properties": {
+        "tags": {
+          "description": "Request tag defaults. Inner scopes override outer scopes by key.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "name": {
           "description": "Display name; the id is used when absent.",
           "type": [

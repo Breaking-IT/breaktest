@@ -266,6 +266,17 @@ impl<'p> User<'p> {
         if kept.keys.iter().any(|key| key == "name") || !same_path {
             set_literal(&mut shape.request.name, name);
         }
+        if kept
+            .keys
+            .iter()
+            .any(|key| key == "tags" || key == "metadata")
+        {
+            shape.request.labels = crate::labels::resolve(
+                flow.template.labels.as_ref(),
+                get("tags"),
+                get("metadata"),
+            )?;
+        }
         if kept.keys.iter().any(|key| key == "id") {
             shape.request.id = match get("id") {
                 Some(Value::String(id)) => Some(id.as_str().into()),

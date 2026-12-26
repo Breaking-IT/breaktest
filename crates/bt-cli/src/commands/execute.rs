@@ -574,6 +574,7 @@ fn writer(
         // Storage the user asked for, or that Studio reads back (--events), must work. The
         // implicit default must not stop a run, for example from a read-only CI checkout.
         let required = require_local
+            || std::env::var_os("BT_DB_COMPACT_REQUEST_COLUMNS").is_some()
             || store.results_dir.is_some()
             || store.run_name.is_some()
             || !store.description.is_empty();

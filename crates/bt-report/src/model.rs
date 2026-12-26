@@ -17,6 +17,8 @@ pub struct Report {
     pub scenario: Option<Scenario>,
     pub totals: Totals,
     pub thresholds: Vec<Threshold>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag_breakdown: Option<bt_results::TagBreakdown>,
     pub final_statistics: Statistics,
     pub interval_seconds: f64,
     /// (kind, name, optional parent transaction), indexed by the interval rows.
@@ -96,6 +98,8 @@ pub struct Workload {
 /// The recorded verdict, including individual results of an unpooled rule.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Threshold {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tags: BTreeMap<String, String>,
     pub scope: String,
     pub name: Option<String>,
     pub transaction: Option<String>,
@@ -147,6 +151,8 @@ struct Dashboard {
 
 #[derive(Deserialize)]
 struct Summary {
+    #[serde(rename = "tagBreakdown")]
+    tag_breakdown: Option<bt_results::TagBreakdown>,
     #[serde(rename = "logicalCpus")]
     logical_cpus: Option<f64>,
     seconds: f64,
@@ -274,6 +280,7 @@ fn project(record: &RunRecord, dashboard: &str) -> Result<Report, String> {
         },
         totals,
         thresholds,
+        tag_breakdown: data.summary.tag_breakdown,
         final_statistics: data.final_statistics,
         interval_seconds: data.interval_seconds,
         series: data.series,
@@ -347,7 +354,15 @@ fn redact_labels(report: &mut Report) {
             redact(parent);
         }
     }
+    if let Some(tags) = &mut report.tag_breakdown {
+        for value in tags.sets.iter_mut().flatten().flatten() {
+            redact(value);
+        }
+    }
     for rule in &mut report.thresholds {
+        for value in rule.tags.values_mut() {
+            redact(value);
+        }
         if let Some(name) = &mut rule.name {
             redact(name);
         }

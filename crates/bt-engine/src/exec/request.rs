@@ -112,6 +112,7 @@ impl Drop for CanceledFlowRequest<'_, '_> {
         }
         if self.request.report != bt_plan::model::ReportPolicy::Never {
             self.user.recorder.borrow_mut().record(&Sample {
+                labels: self.request.labels.as_ref(),
                 recording_id: self.request.id.as_deref(),
                 flow: self.user.validation_flow,
                 source_path: Some(&self.request.source_path),
@@ -699,6 +700,7 @@ impl<'p> User<'p> {
         );
         if report {
             self.recorder.borrow_mut().record(&Sample {
+                labels: request.labels.as_ref(),
                 recording_id: request.id.as_deref(),
                 flow: self.validation_flow,
                 attempted_ip: exchange.attempted_ip,

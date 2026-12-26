@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 pub struct SeriesSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tag_rule: Option<usize>,
     name: String,
     transaction: bool,
     parent: Option<String>,
@@ -15,14 +17,24 @@ pub struct SeriesSnapshot {
     ticks: u128,
 }
 
-pub(crate) fn snapshot(entries: &SeriesEntries) -> Vec<SeriesSnapshot> {
+pub(crate) fn snapshot(
+    entries: &SeriesEntries,
+    tag_stats: &BTreeMap<usize, Stats>,
+) -> Vec<SeriesSnapshot> {
     entries
         .iter()
         .filter(|((k, _, _), _)| matches!(k, Kind::Request | Kind::Transaction))
-        .map(|((kind, name, parent), s)| SeriesSnapshot {
-            name: name.clone(),
-            transaction: *kind == Kind::Transaction,
-            parent: parent.clone(),
+        .map(|((kind, name, parent), s)| (*kind, name.clone(), parent.clone(), s, None))
+        .chain(
+            tag_stats
+                .iter()
+                .map(|(i, s)| (Kind::Request, String::new(), None, s, Some(*i))),
+        )
+        .map(|(kind, name, parent, s, tag_rule)| SeriesSnapshot {
+            tag_rule,
+            name,
+            transaction: kind == Kind::Transaction,
+            parent,
             seconds: s.successful_by_second.clone(),
             buckets: s
                 .times
@@ -41,6 +53,7 @@ pub fn distributed_thresholds(
     rules: &[Threshold],
     incomplete: bool,
 ) -> Result<crate::thresholds::ThresholdReport, String> {
+    let mut tag_stats = BTreeMap::new();
     let mut data = SeriesEntries::new();
     for row in snapshots {
         let kind = if row.transaction {
@@ -73,6 +86,16 @@ pub fn distributed_thresholds(
         s.errors = row.errors;
         s.total_ticks = row.ticks;
         s.successful_by_second = row.seconds;
+        if let Some(index) = row.tag_rule {
+            if rules.get(index).is_none_or(|r| r.tags.is_empty()) {
+                return Err("unknown tag threshold".into());
+            }
+            tag_stats
+                .entry(index)
+                .or_insert_with(|| Stats::new(precision))
+                .merge_timings(&s);
+            continue;
+        }
         data.entry((kind, row.name, row.parent))
             .or_insert_with(|| Stats::new(precision))
             .merge_timings(&s);
@@ -82,6 +105,32 @@ pub fn distributed_thresholds(
     let entries = pool_names(data, precision);
     let mut report = crate::thresholds::evaluate(&entries, precision, rules, !incomplete, reason);
     report.results.extend(scoped.results);
+    report
+        .results
+        .extend(crate::thresholds::tagged(rules, &tag_stats, reason));
     report.baseline.extend(scoped.baseline);
     Ok(report)
+}
+
+#[test]
+fn pooled_tag_rules_do_not_change_baselines() {
+    let precision = MetricsPrecision::Milliseconds;
+    let rule:Threshold=serde_json::from_value(serde_json::json!({"scope":"request","metric":"avgMs","condition":"==","limit":25,"tags":{"service":"shop"}})).unwrap();
+    let mut all = vec![];
+    for (n, x) in [(1, 10), (3, 30)] {
+        let mut stats = Stats::new(precision);
+        stats.count = n;
+        stats.total_ticks = u128::from(n * x);
+        stats.times.record_n(x, n).unwrap();
+        let data = snapshot(&SeriesEntries::new(), &BTreeMap::from([(0, stats)]));
+        all.extend(
+            serde_json::from_value::<Vec<SeriesSnapshot>>(serde_json::to_value(data).unwrap())
+                .unwrap(),
+        );
+    }
+    let report = distributed_thresholds(all, precision, &[rule], false).unwrap();
+    assert!(report.baseline.is_empty());
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].observed, Some(25.));
+    assert!(report.results[0].passed);
 }

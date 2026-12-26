@@ -20,6 +20,7 @@ const MAX_BATCH_ROWS: usize = 16 * 1024;
 
 #[derive(Clone, Copy)]
 pub struct Sample<'a> {
+    pub labels: Option<&'a std::sync::Arc<bt_sink::Labels>>,
     pub sse_opening: Option<u64>,
     pub sse_source: Option<u64>,
     pub recording_id: Option<&'a str>,
@@ -68,6 +69,7 @@ impl<'a> Sample<'a> {
     /// what differs with struct update syntax.
     pub(crate) fn new(kind: Kind, name: &'a str) -> Self {
         Sample {
+            labels: None,
             sse_opening: None,
             sse_source: None,
             recording_id: None,
@@ -119,6 +121,7 @@ impl<'a> Sample<'a> {
 
 /// A result held until its attempt is known to count (`retry` with `report: last`).
 pub struct Kept {
+    labels: Option<std::sync::Arc<bt_sink::Labels>>,
     recording_id: Option<String>,
     transaction_id: Option<String>,
     transaction_started: Option<std::time::Instant>,
@@ -541,6 +544,8 @@ pub struct Recorder {
     precision: MetricsPrecision,
     pub(crate) retain_summary: bool,
     pub(crate) track_rpm: bool,
+    pub(crate) tag_rules: Vec<(usize, bt_plan::model::Threshold)>,
+    pub(crate) tag_stats: BTreeMap<usize, Stats>,
     pub(crate) entries: SeriesEntries,
     pub(crate) warmup: Option<Warmup>,
     pub(crate) request_bytes: (u64, u64),
@@ -658,6 +663,8 @@ impl Recorder {
             precision,
             retain_summary: true,
             track_rpm: false,
+            tag_rules: Vec::new(),
+            tag_stats: BTreeMap::new(),
             entries: IndexMap::new(),
             warmup: None,
             request_bytes: (0, 0),
@@ -866,6 +873,7 @@ impl Recorder {
     /// An owned copy of a result whose attempt may still be dropped (`report: last`).
     fn keep(&self, sample: &Sample, attempt: u32, end: std::time::SystemTime) -> Kept {
         Kept {
+            labels: sample.labels.cloned(),
             recording_id: sample.recording_id.map(str::to_owned),
             transaction_id: sample.transaction_id.map(str::to_owned),
             transaction_started: sample.transaction_started,
@@ -920,6 +928,7 @@ impl Recorder {
         });
         // The retained event already carries the flow identity.
         let sample = Sample {
+            labels: kept.labels.as_ref(),
             recording_id: kept.recording_id.as_deref(),
             transaction_id: kept.transaction_id.as_deref(),
             transaction_started: kept.transaction_started,
@@ -993,6 +1002,15 @@ impl Recorder {
             "attemptedIp": sample.attempted_ip,
             "responseStats": sample.response_stats,
         });
+        if let Some(labels) = sample.labels {
+            event["tags"] = serde_json::json!(
+                labels
+                    .tags
+                    .iter()
+                    .map(|(k, v)| (k, v))
+                    .collect::<BTreeMap<_, _>>()
+            );
+        }
         if let Some(id) = sample.sse_opening {
             event["sseOpening"] = id.into();
         }
@@ -1075,6 +1093,7 @@ impl Recorder {
                 _ => None,
             };
             batch.push(&bt_sink::Row {
+                labels: sample.labels,
                 kind: sample.kind,
                 end,
                 name: sample.name,
@@ -1090,7 +1109,7 @@ impl Recorder {
                 attempt,
                 detail,
             });
-            if batch.len() >= MAX_BATCH_ROWS {
+            if batch.len() >= MAX_BATCH_ROWS || batch.label_bytes() >= 4 << 20 {
                 self.hand_over(Handover::Capacity);
             }
         }
@@ -1141,6 +1160,47 @@ impl Recorder {
                 self.recent_errors.pop_front();
             }
             self.recent_errors.push_back(error);
+        }
+        let in_warmup = self
+            .warmup
+            .as_ref()
+            .is_some_and(|w| w.ended.get().is_none_or(|ended| end < *ended));
+        // Keep a histogram per configured rule, never per tag combination. Only thresholds
+        // use these, so they never see the warm-up.
+        if !in_warmup
+            && !self.tag_rules.is_empty()
+            && matches!(sample.kind, Kind::Request | Kind::Transaction)
+            && let Some(labels) = sample.labels
+        {
+            for (index, rule) in &self.tag_rules {
+                if (rule.scope == bt_plan::model::ThresholdScope::Request)
+                    != (sample.kind == Kind::Request)
+                    || rule.name.as_deref().is_some_and(|n| n != sample.name)
+                    || rule
+                        .transaction
+                        .as_deref()
+                        .is_some_and(|n| Some(n) != sample.parent)
+                    || !rule.tags.iter().all(|(k, v)| {
+                        labels
+                            .tags
+                            .iter()
+                            .any(|(key, value)| k == key && v == value)
+                    })
+                {
+                    continue;
+                }
+                let s = self
+                    .tag_stats
+                    .entry(*index)
+                    .or_insert_with(|| Stats::new(self.precision));
+                s.count += 1;
+                s.total_ticks += u128::from(ticks);
+                s.errors += u64::from(!sample.ok);
+                let _ = s.times.record(ticks);
+                if sample.ok && rule.metric == bt_plan::model::ThresholdMetric::PeakRpm {
+                    *s.successful_by_second.entry(end_ms() / 1000).or_default() += 1;
+                }
+            }
         }
         let series = SeriesRef(sample.kind, sample.name, sample.parent);
         if let Some(window) = &mut self.window {
@@ -1228,9 +1288,7 @@ impl Recorder {
             stats.add_timing(ticks, sample.ok, second);
             stats.sent += sample.sent;
             stats.received += sample.received;
-            if let Some(warmup) = &mut self.warmup
-                && warmup.ended.get().is_none_or(|ended| end < *ended)
-            {
+            if in_warmup && let Some(warmup) = &mut self.warmup {
                 series
                     .get_or_insert(&mut warmup.entries, || Stats::new(self.precision))
                     .add_timing(ticks, sample.ok, second);
@@ -1301,6 +1359,12 @@ impl Recorder {
         self.interrupted += other.interrupted;
         self.request_bytes.0 += other.request_bytes.0;
         self.request_bytes.1 += other.request_bytes.1;
+        for (i, stats) in other.tag_stats {
+            self.tag_stats
+                .entry(i)
+                .or_insert_with(|| Stats::new(self.precision))
+                .merge_timings(&stats);
+        }
         merge_series(&mut self.entries, other.entries);
         if let Some(warmup) = other.warmup {
             match &mut self.warmup {
@@ -1650,9 +1714,16 @@ impl fmt::Display for Summary {
                 .map(str::to_owned)
                 .or_else(|| result.observed.map(|v| v.to_string()))
                 .unwrap_or_default();
+            // Quote values and escape control characters so filters remain unambiguous
+            // and cannot create extra verdict lines in the terminal.
+            let tags = if rule.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" tags={:?}", rule.tags)
+            };
             writeln!(
                 f,
-                "Threshold {}: {:?} {} {:?} (observed {}, required {} {})",
+                "Threshold {}: {:?} {}{tags} {:?} (observed {}, required {} {})",
                 if result.passed { "PASS" } else { "FAIL" },
                 rule.scope,
                 rule.transaction.as_ref().map_or_else(
@@ -1949,6 +2020,48 @@ mod attempt_tests {
             // The run's own statistics keep every sample.
             assert_eq!(recorder.entries[&key].count, 7);
         }
+    }
+
+    #[test]
+    fn tagged_thresholds_leave_out_the_warmup() {
+        let ended = std::sync::Arc::new(std::sync::OnceLock::new());
+        let at = |s| std::time::UNIX_EPOCH + Duration::from_secs(s);
+        let mut recorder = Recorder::new(Default::default(), false, MetricsPrecision::Milliseconds);
+        recorder.tag_rules = vec![(
+            0,
+            serde_json::from_value(serde_json::json!({
+                "scope": "request", "metric": "peakRpm", "condition": ">=", "limit": 1,
+                "tags": {"service": "shop"}
+            }))
+            .unwrap(),
+        )];
+        recorder.warmup = Some(Warmup {
+            ended: ended.clone(),
+            entries: Default::default(),
+        });
+        let labels = std::sync::Arc::new(bt_sink::Labels {
+            tags: vec![("service".into(), "shop".into())],
+            metadata: vec![],
+        });
+        let sample = |ok, ms| Sample {
+            ok,
+            elapsed: Duration::from_millis(ms),
+            labels: Some(&labels),
+            ..Sample::new(Kind::Request, "pay")
+        };
+        recorder.write(&sample(false, 9_000), at(10), None, None);
+        assert!(recorder.tag_stats.is_empty());
+        ended.set(at(60)).unwrap();
+        // Written late, but completed during the warm-up.
+        recorder.write(&sample(true, 8_000), at(59), None, None);
+        recorder.write(&sample(true, 30), at(60), None, None);
+        let stats = &recorder.tag_stats[&0];
+        assert_eq!((stats.count, stats.errors, stats.peak_rpm()), (1, 0, 1));
+        assert_eq!(stats.max_ms(), 30.0);
+        assert_eq!(
+            recorder.entries[&(Kind::Request, "pay".into(), None)].count,
+            3
+        );
     }
 
     #[test]

@@ -170,7 +170,13 @@ impl Project {
                 }
                 flow["onError"] = json!(policy);
             }
-            for key in ["profile", "overrides", "newUserEachIteration", "browser"] {
+            for key in [
+                "tags",
+                "profile",
+                "overrides",
+                "newUserEachIteration",
+                "browser",
+            ] {
                 if let Some(value) = options.get(key) {
                     flow[key] = value.clone();
                 }

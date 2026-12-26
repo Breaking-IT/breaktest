@@ -90,7 +90,7 @@
     JSON.stringify([r.scope, r.name, !!r.individual, r.transaction]);
   const observations = $derived.by(() => {
     const source = reference?.observations ?? [];
-    return new Map([...scopes.flatMap(scope => suggestionSamples(source, scope)), ...source.filter(r => r.transaction)].map(r => [identity(r), r.values]));
+    return new Map([...scopes.flatMap(scope => suggestionSamples(source, scope)), ...source.filter(r => r.transaction && !r.tags)].map(r => [identity(r), r.values]));
   });
   const shortLabels: Record<Metric,string> = {minMs:"Min",avgMs:"Avg",p50Ms:"P50",p75Ms:"P75",p90Ms:"P90",p95Ms:"P95",p99Ms:"P99",maxMs:"Max",peakRpm:"Peak",errorPct:"Errors",failedCount:"Failed"};
   const unit = (metric: Metric) => metric.endsWith("Ms") ? "ms" : metric === "errorPct" ? "%" : metric === "peakRpm" ? "RPM" : "#";
@@ -99,7 +99,7 @@
     else drafts[key] = {rule, value};
   }
   function sameThreshold(a: Rule, b: Rule) {
-    return (a.transaction ?? null) === (b.transaction ?? null) && a.scope === b.scope && (a.name ?? null) === (b.name ?? null)
+    return !Object.keys(a.tags ?? {}).length && !Object.keys(b.tags ?? {}).length && (a.transaction ?? null) === (b.transaction ?? null) && a.scope === b.scope && (a.name ?? null) === (b.name ?? null)
       && (a.aggregation ?? "combined") === (b.aggregation ?? "combined") && a.metric === b.metric
       && (a.condition ?? "<=") === b.condition;
   }

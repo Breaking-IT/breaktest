@@ -356,6 +356,7 @@ pub(in crate::script) fn tx_begin_callback(
         ops.tx_pending.borrow_mut().resize(index as usize + 1, 0);
     }
     ops.ops.borrow_mut().push(Op::TxBegin {
+        tags: host::optional_arg(scope, &args, 4),
         timing: host::arg(scope, &args, 3),
         index,
         name,

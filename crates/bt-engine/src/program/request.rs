@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Clone)]
 pub struct Request {
+    pub labels: Option<Arc<bt_sink::Labels>>,
     pub auth: Option<Vec<AuthRule>>,
     pub report: m::ReportPolicy,
     pub route: Option<Arc<crate::settings::HttpSettings>>,
@@ -242,6 +243,7 @@ impl Compiler<'_> {
             .then(|| settings.http.version.unwrap_or(m::HttpVersion::Auto));
         let auth = flow_auth.map(|rules| self.auth(&rules));
         Some(Request {
+            labels: None,
             auth,
             report: m::ReportPolicy::Always,
             route,

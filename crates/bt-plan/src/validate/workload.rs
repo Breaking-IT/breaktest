@@ -10,6 +10,33 @@ impl Checker<'_> {
             let base = at(&here, &["flows"]);
             for (i, rule) in test.thresholds.iter().enumerate() {
                 let path = at(&here, &["thresholds", &i.to_string()]);
+                if !rule.tags.is_empty()
+                    && (rule.aggregation == Some(ThresholdAggregation::Individual))
+                {
+                    self.error(
+                        0,
+                        &path,
+                        "invalid-threshold",
+                        "tags require combined aggregation",
+                    );
+                }
+                let mut invalid_tag = |message: String| {
+                    self.error(0, &at(&path, &["tags"]), "invalid-threshold", message);
+                };
+                if rule.tags.len() > bt_ingest::MAX_SET_WIDTH {
+                    invalid_tag(format!("select at most {} tags", bt_ingest::MAX_SET_WIDTH));
+                } else {
+                    for (key, value) in &rule.tags {
+                        if !bt_ingest::valid_tag_key(key) {
+                            invalid_tag(format!("invalid or reserved tag key {key:?}"));
+                        } else if value.len() > bt_ingest::MAX_VALUE_BYTES {
+                            invalid_tag(format!(
+                                "tag {key:?} exceeds {} UTF-8 bytes",
+                                bt_ingest::MAX_VALUE_BYTES
+                            ));
+                        }
+                    }
+                }
                 if !rule.limit.is_finite()
                     || rule.limit < 0.0
                     || (rule.metric == ThresholdMetric::ErrorPct && rule.limit > 100.0)

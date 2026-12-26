@@ -5,7 +5,15 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::{Compression, write::GzEncoder};
 use std::{io::Write, sync::LazyLock};
 
-const VIEWER: &str = concat!(
+// Offline reports use a classic script. Studio imports the same module directly.
+static VIEWER: LazyLock<String> = LazyLock::new(|| {
+    let tags = include_str!("../assets/tag-explorer.mjs");
+    let (source, _) = tags
+        .rsplit_once("\nexport {")
+        .expect("tag viewer module exports");
+    [source, "\n;\n", BUNDLE].concat()
+});
+const BUNDLE: &str = concat!(
     include_str!("../assets/vendor/echarts.common.min.js"),
     "\n;\n",
     include_str!("../assets/comparison.js"),
@@ -107,7 +115,10 @@ fn render(payload: &impl serde::Serialize, clock: &Clock) -> Result<String, Stri
         logo = STANDARD.encode(include_bytes!("../assets/breaktest.ico"))
     );
     let font = STANDARD.encode(include_bytes!("../assets/vendor/inter-latin.woff2"));
-    let css = include_str!("../assets/report.css");
+    let css = concat!(
+        include_str!("../assets/report.css"),
+        include_str!("../assets/tag-explorer.css")
+    );
     let clock = clock.attributes();
     Ok(format!(
         r#"<!doctype html>
@@ -159,7 +170,7 @@ mod tests {
         let packed = STANDARD.decode(PACKED_VIEWER.as_ref().unwrap()).unwrap();
         let viewer =
             std::io::read_to_string(flate2::read::GzDecoder::new(packed.as_slice())).unwrap();
-        assert!(viewer == VIEWER);
+        assert!(viewer == *VIEWER);
         let embedded = page
             .split_once("type=\"application/octet-stream\">")
             .unwrap()

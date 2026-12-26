@@ -3478,6 +3478,23 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
 }
 
 #[test]
+fn invalid_local_archive_mode_stops_before_load() {
+    let (_dir, plan, _) = fixture();
+    edit_config(&plan, "pacing: '10ms'", "loops: 1");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load"])
+        .env("BT_DB_COMPACT_REQUEST_COLUMNS", "invalid")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("BT_DB_COMPACT_REQUEST_COLUMNS must be 0 or 1"));
+    assert!(!stderr.contains("running without local results"));
+}
+
+#[test]
 fn default_local_results_never_block_a_run_but_requested_storage_does() {
     let (_dir, plan, _) = fixture();
     edit_config(&plan, "pacing: '10ms'", "loops: 1");
@@ -3493,6 +3510,7 @@ fn default_local_results_never_block_a_run_but_requested_storage_does() {
             .arg("run")
             .arg(&plan)
             .args(["--test", "load"])
+            .env_remove("BT_DB_COMPACT_REQUEST_COLUMNS")
             .args(extra)
             .output()
             .unwrap()

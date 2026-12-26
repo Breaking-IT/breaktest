@@ -1,4 +1,5 @@
 <script lang="ts">
+  import TagExplorer from "./TagExplorer.svelte";
   import ReportSaved from "./ReportSaved.svelte";
   import Monitoring from "./Monitoring.svelte";
   import { formatDateTime } from "./date-time";
@@ -285,6 +286,9 @@
     <Monitoring {width} path={plan} ids={runs.map(r=>r.id)} ticks={(refined ?? details).map(d=>d.ticks)}/>
   {:else}
   {@render summary(sidesDigits)}
+  {#if details.some(d=>d.summary.tagBreakdown)}
+    <TagExplorer runs={details.map(d=>d.summary.tagBreakdown)} />
+  {/if}
   {#if notesError}<p class="bad" role="alert">Notes: {notesError}</p>{/if}
   {#if graphs.charts.length}
     <div class="chart-controls">

@@ -117,7 +117,26 @@ test("a run's own measurements without its warm-up are never mixed with whole-ru
   const run = { thresholdWarmupSeconds: 60 } as RunRecord;
   assert.equal(leftOutSeconds(run, detail), 60);
   assert.deepEqual(storedObservations(run, detail), [measured]);
+  const tagged = { ...run, thresholds: [{ scope: "request", metric: "p95Ms", lte: 30, tags: { service: "shop" }, observed: 10, passed: true }] } as unknown as RunRecord;
+  assert.deepEqual(storedObservations(tagged, detail).map(row => [row.tags?.service, row.values.p95Ms]), [[undefined, 20], ["shop", 10]]);
   // Only whole statistics are left after a trim, or when no sample came after the warm-up.
   assert.equal(leftOutSeconds({ ...run, trimOriginUs: 1 }, detail), undefined);
   assert.equal(leftOutSeconds(run, { ...detail, summary: { ...detail.summary, thresholdBaseline: [] } }), undefined);
+});
+
+test("tag-specific verdicts survive edits without replacing pooled measurements", () => {
+  const rule = {scope:"request" as const, metric:"p95Ms" as const, passed:true,limit:30,observed:20,
+    tags:{service:"shop",device:"phone"}};
+  const record={thresholds:[rule]} as RunRecord;
+  const detail = {summary:{thresholdBaseline:[{scope:"request",name:null,count:10,values:{p95Ms:80}}]}} as unknown as RunDetail;
+  const observed=storedObservations(record,detail);
+  const saved=savedRules([rule]);
+  assert.deepEqual(saved[0].tags,rule.tags);
+  const results=evaluateThresholds([...saved,
+    {scope:"request",metric:"p95Ms",lte:20,tags:{device:"phone",service:"shop"}},
+    {scope:"request",metric:"p95Ms",lte:20,tags:{device:"unknown"}},
+    {scope:"request",metric:"p95Ms",lte:20}],observed);
+  assert.deepEqual(results.map(r=>r.observed),[20,20,null,80]);
+  assert.equal(results[2].reason,unavailableMetric);
+  assert.equal(suggestionSamples(observed,"request").length,1);
 });

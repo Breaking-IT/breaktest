@@ -2282,7 +2282,8 @@ load: {
   samples of `setup` flows. `teardown` samples still count.
 - The time runs from the start of the load, after setup. It stands still while the run is
   paused, and starts once for all flows and generators, also with `order: "sequence"`.
-- It covers every metric of the thresholds, `failedCount` and `peakRpm` too. Charts, summaries
+- It covers every metric of the thresholds, `failedCount` and `peakRpm` too, and thresholds
+  with [tag filters](metric-tags.md). Charts, summaries
   and the saved results keep the whole run, so their numbers can differ from a threshold's.
 - It must be shorter than `duration`. A run that ends during the warm-up, for example with
   `--duration 30s`, has no samples to judge, so its thresholds fail with `no matching samples`.
@@ -2302,3 +2303,5 @@ then up to three from other tests. For All Individual it uses the worst member
 (maximum for upper limits, minimum for peak RPM). Older result bundles offer
 only measurements recoverable from their stored statistics. Save the edited project to use the same
 thresholds in CI.
+
+See [Metric tags](metric-tags.md) for inherited dimensions, request metadata and filtered thresholds.

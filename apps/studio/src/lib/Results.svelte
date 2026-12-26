@@ -1,4 +1,5 @@
 <script lang="ts">
+  import TagExplorer from "./TagExplorer.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import type { Snapshot } from "./monitoring";
   import PerfMonImport from "./PerfMonImport.svelte";
@@ -858,6 +859,7 @@
       </div>
 
       {/if}
+      {#if !showGenerators && summary?.tagBreakdown}<TagExplorer runs={[summary.tagBreakdown]} />{/if}
       <div class="charts" style:grid-template-columns={$graphColumns === "auto" ? undefined : `repeat(${$graphColumns}, minmax(0, 1fr))`}>
         {#if noteError}<p class="bad">{noteError}</p>{/if}
         {#if chartError}<p class="bad">{chartError}</p>{/if}

@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 bt-live.workspace = true
-bt-ingest = "=0.1.0"
+bt-ingest.workspace = true
 bt-sink.workspace = true
 fastrand.workspace = true
 serde_json.workspace = true

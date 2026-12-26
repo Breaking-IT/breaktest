@@ -1,0 +1,122 @@
+.bt-tags {
+  --bt-current: var(--primary-light, #3985dc);
+  --bt-base: #c58b31;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface, transparent);
+  padding: 1rem;
+  min-width: 0;
+  font-size: 0.84rem;
+  color: inherit;
+  border: 1px solid var(--border, var(--line));
+  border-radius: 0.6rem;
+}
+.bt-tags .bt-tags-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem 1rem;
+  flex-wrap: wrap;
+}
+.bt-tags .bt-tags-row:not(:empty) + .bt-tags-row:not(:empty) {
+  margin-top: 0.7rem;
+}
+.bt-tags h2 {
+  font-size: 1rem;
+  margin: 0;
+}
+.bt-tags label:not([hidden]) {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.bt-tags .bt-tags-muted,
+.bt-tags label {
+  color: var(--text-muted, var(--dim));
+}
+.bt-tags input,
+.bt-tags select,
+.bt-tags button {
+  appearance: auto;
+  display: inline-block;
+  position: static;
+  opacity: 1;
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+  color: var(--text, inherit);
+  background: var(--button-bg, var(--bg));
+  border: 1px solid var(--border, var(--line));
+  border-radius: 0.35rem;
+  max-width: 16rem;
+  height: auto;
+  width: auto;
+}
+.bt-tags input {
+  width: 5rem;
+}
+.bt-tags select,
+.bt-tags button {
+  cursor: pointer;
+}
+.bt-tags button:disabled {
+  opacity: 0.55;
+}
+.bt-tags .bt-tags-warning,
+.bt-tags .bt-tags-regression {
+  color: var(--red, var(--bad, #e06349));
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.bt-tags .bt-tags-table {
+  overflow: auto;
+}
+.bt-tags table {
+  width: 100%;
+  border-collapse: collapse;
+  font: inherit;
+}
+.bt-tags th,
+.bt-tags td {
+  padding: 0.4rem 0.65rem;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border, var(--line));
+}
+.bt-tags th:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  min-width: 6rem;
+  max-width: 20rem;
+}
+.bt-tags .bt-tags-bars {
+  width: 28%;
+  min-width: 7rem;
+}
+.bt-tags .bt-tags-bar {
+  height: 7px;
+  margin: 0.18rem 0;
+  border-radius: 0 3px 3px 0;
+  background: var(--bt-current);
+  print-color-adjust: exact;
+}
+.bt-tags svg {
+  width: 124px;
+  height: 30px;
+  display: block;
+  margin-left: auto;
+}
+.bt-tags polyline {
+  stroke: var(--bt-current);
+  stroke-width: 2;
+  fill: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.bt-tags .bt-tags-base {
+  stroke: var(--bt-base);
+  background: var(--bt-base);
+}
+.bt-tags .bt-tags-table + .bt-tags-row:not(:empty) {
+  margin-top: 0.7rem;
+  justify-content: end;
+}

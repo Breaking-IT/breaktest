@@ -10,6 +10,7 @@ mod error;
 mod exec;
 mod functions;
 mod http;
+mod labels;
 mod lean;
 mod metrics;
 mod pause;

@@ -339,8 +339,7 @@ dependencies = [
 [[package]]
 name = "breaktest-db"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "500e9a4e0b5bf147be8fd4e67fdb41daee67f097eb43732f8f42d92427316588"
+source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=aad80f1ac80b75f51743186e18592ca42ef686f9#aad80f1ac80b75f51743186e18592ca42ef686f9"
 dependencies = [
  "base64 0.22.1",
  "bigdecimal",
@@ -480,6 +479,7 @@ version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "brotli",
+ "bt-ingest",
  "bt-live",
  "bt-plan",
  "bt-sink",
@@ -568,8 +568,7 @@ dependencies = [
 [[package]]
 name = "bt-ingest"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "084902ab9a492a4ff3762edeed3bf14ff59e53bd12f8f2656a53d9a5e81f6b4c"
+source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=aad80f1ac80b75f51743186e18592ca42ef686f9#aad80f1ac80b75f51743186e18592ca42ef686f9"
 dependencies = [
  "sha2 0.11.3",
  "zstd",
@@ -594,6 +593,7 @@ dependencies = [
 name = "bt-plan"
 version = "0.3.0"
 dependencies = [
+ "bt-ingest",
  "bt-test-support",
  "csv",
  "encoding_rs",
@@ -657,6 +657,7 @@ version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "bt-results",
+ "bt-sink",
  "bt-writer-db",
  "chrono",
  "flate2",
