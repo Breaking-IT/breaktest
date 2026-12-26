@@ -1,4 +1,5 @@
 //! Reconstruct Studio's reporting intervals from a sealed Enterprise bundle.
+pub(super) mod tags;
 use super::{Result, Scatter, ScatterPoint, Series as ScatterSeries, read, run as native};
 use bt_local_db::Embedded;
 use serde_json::{Value, json};
@@ -351,6 +352,16 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
     }
     if let Some(state) = metadata["browserResources"].as_str() {
         dashboard["summary"]["browserResources"] = state.into();
+    }
+    // Keep an old or very large bundle readable when the optional breakdown
+    // exceeds its independent budget. Never expose a partial matrix.
+    match tags::project(&db, id, &w) {
+        Ok(Some(tags)) => dashboard["summary"]["tagBreakdown"] = json!(tags),
+        Ok(None) => (),
+        Err(_) => dashboard["summary"]["tagBreakdown"] = json!(tags::TagBreakdown {
+            warning: Some("Tag breakdown unavailable. Check retention and tag cardinality.".into()),
+            ..Default::default()
+        }),
     }
     dashboard["ticks"] = Value::Array(ticks);
     dashboard["finalStatistics"] = detail;

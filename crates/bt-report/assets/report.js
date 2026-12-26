@@ -259,7 +259,8 @@ function thresholdText(t) {
     t.scope === "server" ? t.metric : thresholdMetrics.get(t.metric) ?? t.metric.replace(/Ms$/, "").toUpperCase();
   const unit = t.metric.endsWith("Ms") ? " ms" : t.metric === "errorPct" ? "%" : "";
   const scope = t.transaction ? [t.transaction, t.name].join(" › ") : t.name || "All " + t.scope + "s";
-  return { label, unit, scope };
+  const tags = Object.entries(t.tags ?? {}).map(([k,v]) => k+"="+v);
+  return { label, unit, scope: [scope,...tags].join(" · ") };
 }
 function verdict(t) {
   return (
@@ -1520,6 +1521,7 @@ function navigation() {
       "Report",
       ["overview", "Overview", "overview"],
       ["performance", "Performance", "pulse"],
+      ["metric-tags", "Metric tags", "bars"],
       ["thresholds", "Thresholds", "thresholds"],
     ],
     [
@@ -1672,6 +1674,7 @@ else {
   resourceGraphs();
   errorGraphs();
 }
+mountTagExplorer($("#metric-tags"), (comparing ? pair : [report]).map(r=>r.tagBreakdown));
 navigation();
 function theme(light) {
   document.documentElement.dataset.theme = light ? "light" : "dark";

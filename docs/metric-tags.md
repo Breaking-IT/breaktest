@@ -40,6 +40,21 @@ Tagged threshold rules require combined aggregation. All specified user tags mus
 
 The tag API covers scripted HTTP, custom samples and transactions. Browser network events and socket operations have no new per-event options. The CSV schema is unchanged. The database writer requires native_v2 for tagged writes and will fail an unsupported write. Untagged batches continue to use native_v1 or the existing COPY transport. For DB queries see the matching BreakTest DB documentation on `requests_by_tag`, `transactions_by_tag` and `request_metadata`.
 
+## Editing and reviewing tags
+
+In the Studio threshold editor, expand **Filter by tags** under a combined
+or named rule. Enter a key and an exact value, then select **Add filter**.
+All filters must match. A tagged measurement can be re-evaluated on a
+saved run only when the original rule captured that metric for the same
+sample scope and exact tag selection. If unavailable, Studio blocks saving
+the verdict. Re-run the test with the new rule to collect its measurement.
+
+[Metric tag reports](REPORTS.md#metric-tags) show a filtered breakdown and
+comparison of groups. A native DB writer also warns once during a run if a
+batch has at least 128 distinct tag sets and at least one dictionary entry
+per two requests. Repeated entries from different workers do not count as
+distinct sets. Use metadata for request IDs and similar values.
+
 ## Development and verification
 
 This branch uses local Cargo patches for the matching `breaktest-db` and `bt-ingest` crates. Check out the `codex/metric-tags` DB branch next to this checkout as `../breaktest-db-tags`. Before release, publish compatible versions and replace the local patches with those dependencies.

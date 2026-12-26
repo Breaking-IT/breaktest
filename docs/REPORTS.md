@@ -53,6 +53,34 @@ archive for reopening in Studio. Studio and the CLI use the same HTML renderer.
 JSON and Markdown exports are available through the CLI. Exporting a run you imported into
 Studio works even if you don't have the original project.
 
+## Metric tags
+
+Saved runs with [request tags](metric-tags.md) include a **Metric tags** panel
+in Studio and in exported HTML. Select **Group by** to split requests and custom
+samples by a dimension such as device. **Filter tag** and **Value** narrow the
+selection. Add another filter to combine exact matches. Missing and empty values
+are distinct. **Compare with** sets one group as the baseline within a run.
+In a two-run comparison, A is the baseline and B is the comparison. The table
+shows sample and error counts for B. Missing measurements stay blank (—).
+The panel always covers the entire saved run, independent of dashboard zoom.
+
+Bars share one scale across groups. Trend lines show the shape of each group's
+metric over the run, scaled to that row's peak. Averages weight each time
+bucket by its sample count. Failure rates include all failed samples. The
+regression marker uses an editable relative increase in mean duration or
+an absolute increase in failure rate, measured in percentage points.
+The default is 10% or 10 percentage points. Changing this visual guide leaves
+the recorded test verdict unchanged. A change from zero duration has no
+defined percentage change.
+
+The panel warns at 128 distinct values per key. It includes up to 16 user
+dimensions with up to 512 distinct values each, favoring varying dimensions
+with fewer values. Other dimensions are pooled and listed in the panel.
+At most 24,000 occupied group/time combinations are included. An oversized
+or unavailable breakdown shows a warning. A request-only panel does not
+describe transaction timing or re-estimate percentiles. Use a configured
+tagged threshold for an exact recorded percentile verdict.
+
 ## CLI
 
 ```bash
@@ -126,7 +154,7 @@ These formats omit individual samples, recorded request and response details,
 logs and screenshots. Markdown and GitHub job summaries include the first
 500 characters of the saved run description (`--description`). HTML and JSON
 omit it. Avoid secrets in run descriptions, names, metric labels, paths and
-threshold names.
+threshold names. User tag values and threshold filters appear in reports. Per-sample metadata is excluded.
 A `.btresult` archive includes the underlying saved data and can contain sensitive
 diagnostics. Restrict its distribution and retention accordingly.
 
@@ -138,7 +166,8 @@ JSON schema version 1 includes:
 | `run` | ID, name, test, status, UTC start in Unix milliseconds, duration in seconds and available execution metadata |
 | `scenario` | Saved workload summaries, order, profile name and duration limit. Null on older runs without this snapshot |
 | `totals` | Final request/sample and transaction aggregates, including available percentiles in milliseconds |
-| `thresholds` | Recorded rules with condition, limit, observed value, verdict and optional reason |
+| `thresholds` | Recorded rules with condition, limit, observed value, verdict, optional tag filters and reason |
+| `tagBreakdown` | Optional key cardinalities, keys, indexed tag sets and buckets of [elapsed seconds, set index, samples, errors, mean ms] |
 | `servers` | Server metrics with machine, metric, label, unit, optional device, `min`, `avg`, `p50`, `p75`, `p90`, `p95`, `p99`, `max`, reading interval in seconds and `points` as `[seconds, value]`. Absent without monitoring |
 | `finalStatistics` | Requests and transactions by name, with optional parent transaction |
 | `intervalSeconds` | Nominal saved chart interval, adapted to run length and series count |
