@@ -202,11 +202,12 @@ function mountTagExplorer(root, runs) {
         },
       );
     const deltas = values.map((v) => tagChange(reference(v), current(v), metric, limit));
+    const regressions = deltas.filter((x) => x.regression).length;
     status.textContent = values.length
       ? values.length +
-        " groups" +
+        (values.length === 1 ? " group" : " groups") +
         (compare && metric !== "count"
-          ? " · " + deltas.filter((x) => x.regression).length + " regressions"
+          ? " · " + regressions + (regressions === 1 ? " regression" : " regressions")
           : "") +
         (pair ? " · A is baseline · B is comparison" : "") +
         " · Trends show elapsed time within each run"
