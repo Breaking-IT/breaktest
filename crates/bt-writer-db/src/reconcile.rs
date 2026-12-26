@@ -5,6 +5,14 @@ use super::{Delivery, Lane, Reply, replay::Journal};
 use serde_json::Value;
 use std::time::Instant;
 
+fn finish_deferred(reply: &Value) -> Result<bool, String> {
+    match reply.get("finish_deferred") {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err("invalid finish_deferred flag in checkpoint replay receipt".into()),
+    }
+}
+
 #[derive(PartialEq)]
 struct Identity {
     generation: String,
@@ -16,6 +24,7 @@ pub(super) struct Replay {
     identity: Option<Identity>,
     journal: Journal,
     pub verified_request_rows: u64,
+    pub deferred_finish: bool,
 }
 
 impl Replay {
@@ -24,6 +33,7 @@ impl Replay {
             identity: None,
             journal: Journal::new(limit),
             verified_request_rows: 0,
+            deferred_finish: false,
         }
     }
 
@@ -102,20 +112,26 @@ impl Replay {
         let finished = reply["finished"]
             .as_bool()
             .ok_or("missing replay finish state")?;
+        if finish_deferred(reply)? {
+            return Err("checkpoint replay cannot confirm a deferred finish".into());
+        }
         if finished && !(finishing && accepted == self.journal.high()) {
             return Err("unexpected finished source during checkpoint replay".into());
         }
         self.verify(reply, accepted, finished)?;
         self.identity = Some(identity);
+        self.deferred_finish = reply["deferred_finish"] == true;
         Ok(watermark)
     }
 
     pub fn ack(&mut self, request: Delivery<'_>, reply: &Value) -> Result<(), String> {
-        self.verify(
-            reply,
-            request.sequence,
-            matches!(request.path, "/finish" | "/checkpoint-replay"),
-        )
+        let finish = request.path == "/finish";
+        if finish && request.deferred_finish() != finish_deferred(reply)? {
+            return Err("unexpected deferred finish acknowledgement".into());
+        }
+        let durable =
+            request.path == "/checkpoint-replay" || (finish && !request.deferred_finish());
+        self.verify(reply, request.sequence, durable)
     }
 }
 
@@ -137,7 +153,8 @@ impl Lane {
         loop {
             let frame;
             let watermark_body;
-            let journal = &mut self.replay.as_mut().unwrap().journal;
+            let replay = self.replay.as_mut().unwrap();
+            let journal = &mut replay.journal;
             let request = if self.sequence < journal.high() {
                 frame = journal
                     .get(self.sequence + 1)
@@ -192,7 +209,17 @@ impl Lane {
                     typed: None,
                 }
             } else if target.path == "/finish" {
-                target
+                if target.deferred_finish() && !replay.deferred_finish {
+                    // A restart renegotiated an older server. Require the
+                    // synchronous barrier instead of sending an unknown option.
+                    Delivery {
+                        body: b"",
+                        content_type: "application/octet-stream",
+                        ..target
+                    }
+                } else {
+                    target
+                }
             } else {
                 return Ok(());
             };
@@ -217,16 +244,23 @@ impl Lane {
                     let Reply::Ack(reply) = self.exchange(hello, deadline)? else {
                         return Err("BreakTest DB refused checkpoint replay hello".into());
                     };
-                    if reply["incarnation"] == before {
+                    // An administrator may seal after publication, before
+                    // this lane gets its confirmation. Only the exact sealed
+                    // finish may resolve a same-incarnation conflict. Register
+                    // still checks identity, final prefix and durable coverage.
+                    let changed = reply["incarnation"] != before;
+                    let sealed_finish = request.path == "/finish"
+                        && reply["sealed"] == true
+                        && reply["finished"] == true;
+                    if !changed && !sealed_finish {
                         return Err(format!(
                             "BreakTest DB rejected sequence {} in the same incarnation: 409 {detail}",
                             request.sequence
                         ));
                     }
                     self.register(&reply, request.path == "/finish")?;
-                    self.totals.reconciliations += 1;
+                    self.totals.reconciliations += u64::from(changed);
                     if reply["finished"] == true {
-                        self.state.progress("finish_ack");
                         return Ok(());
                     }
                 }

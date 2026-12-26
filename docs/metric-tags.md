@@ -61,6 +61,8 @@ To keep a replayable copy of outstanding batches, set `BT_DB_CHECKPOINT_REPLAY_B
 
 Keep the producer alive and let it reconnect using the same source token. The journal lives in memory. An outage that exhausts the shared 60-second retry window for a delivery can end the run. The writer verifies the recovered history, sends the missing suffix and waits for durable finish on each lane. Check `BREAKTEST_DB_REPLAY` in the logs for verified request rows and resend attempts. A successful replay can still leave unknown coverage gaps. Inspect the run snapshot before interpreting performance results. Keep independent source records if the producer can also crash.
 
+With a compatible DB the writer automatically shares one synchronous finish checkpoint across its replay lanes. Each lane still confirms its own published receipt. Single-lane writers and older replay servers retain their previous finish behavior. No new setting is needed.
+
 The paired DB checkout documents the protocol, failure cases and benchmark in `docs/producer-replay.md` and `docs/producer-replay-bench.md`. The real producer harness is built with `cargo build --locked --release -p bt-writer-db --example checkpoint_replay`.
 
 ## Development and verification

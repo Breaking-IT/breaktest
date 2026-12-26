@@ -804,6 +804,14 @@ struct Delivery<'a> {
     typed: Option<&'a TypedBatch>,
 }
 
+const DEFERRED_FINISH: &[u8] = br#"{"defer_checkpoint":true}"#;
+
+impl Delivery<'_> {
+    fn deferred_finish(self) -> bool {
+        self.path == "/finish" && self.body == DEFERRED_FINISH
+    }
+}
+
 enum Reply {
     Ack(serde_json::Value),
     Conflict(String),
@@ -1034,11 +1042,9 @@ impl Lane {
             self.state.feedback.observe(reply);
         }
         self.sequence = sequence;
-        self.state.progress(if path == "/finish" {
-            "finish_ack"
-        } else {
-            "batch_ack"
-        });
+        if path != "/finish" {
+            self.state.progress("batch_ack");
+        }
         Ok(())
     }
 
@@ -1991,15 +1997,9 @@ fn pump(
         stream(lanes, None)?
     };
     state.progress("finish");
+    finish_lanes(lanes)?;
     let replay_enabled = lanes[0].replay.is_some();
-    for lane in lanes.iter_mut() {
-        lane.post(
-            "/finish",
-            b"",
-            "application/octet-stream",
-            lane.sequence,
-            None,
-        )?;
+    for lane in lanes.iter() {
         if let Some(replay) = &lane.replay {
             totals.verified_request_rows += replay.verified_request_rows;
         }
@@ -2034,6 +2034,37 @@ fn pump(
     }
     state.progress("complete");
     Ok(totals)
+}
+
+/// A synchronous finish checkpoints the whole run. Stage earlier sources
+/// first so that one publication can cover them all, then require a durable
+/// confirmation from every source. A restart can undo an unconfirmed stage.
+fn finish_lanes(lanes: &mut [Lane]) -> Result<(), String> {
+    let defer = lanes.len() > 1
+        && lanes
+            .iter()
+            .all(|lane| lane.replay.as_ref().is_some_and(|r| r.deferred_finish));
+    let (staged, immediate) = lanes.split_at_mut(if defer { lanes.len() - 1 } else { 0 });
+    for lane in staged.iter_mut() {
+        lane.post(
+            "/finish",
+            DEFERRED_FINISH,
+            "application/json",
+            lane.sequence,
+            None,
+        )?;
+    }
+    for lane in immediate.iter_mut().chain(staged) {
+        lane.post(
+            "/finish",
+            b"",
+            "application/octet-stream",
+            lane.sequence,
+            None,
+        )?;
+        lane.state.progress("finish_ack");
+    }
+    Ok(())
 }
 
 /// Native process counters in the store's nine-column runtime_metrics schema.

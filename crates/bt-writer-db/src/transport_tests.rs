@@ -592,6 +592,10 @@ mod checkpoint_replay {
     #[derive(Debug)]
     enum Step {
         Hello(&'static str, usize, i64),
+        DeferredHello(&'static str),
+        LostStageAck,
+        Stage(usize, usize),
+        RecoveredStage,
         Batch(usize, usize, i64),
         CopyRequests(usize, u64),
         BadFinish,
@@ -600,6 +604,8 @@ mod checkpoint_replay {
         Watermark(usize, i64, usize),
         Finish(usize, usize),
         FinishedHello(usize),
+        InvalidSeal(&'static str, Value),
+        MalformedFinish,
     }
     use Step::*;
 
@@ -690,11 +696,38 @@ mod checkpoint_replay {
                     assert_eq!(path, "/hello");
                     script.hello(inc, through, watermark)
                 }
+                DeferredHello(inc) => {
+                    assert_eq!(path, "/hello");
+                    let mut reply = script.hello(inc, 0, 0);
+                    reply["deferred_finish"] = true.into();
+                    reply
+                }
+                RecoveredStage => {
+                    assert_eq!(path, "/hello");
+                    let mut reply = script.hello("recovered", 0, 0);
+                    reply["finished"] = true.into();
+                    reply
+                }
                 FinishedHello(through) => {
                     assert_eq!(path, "/hello");
                     let mut reply = script.hello("sealed", through, 200);
                     reply["sealed"] = true.into();
                     reply["finished"] = true.into();
+                    reply
+                }
+                InvalidSeal(key, value) => {
+                    assert_eq!(path, "/hello");
+                    let mut reply = script.hello("sealed", script.frames.len(), 200);
+                    reply["sealed"] = true.into();
+                    reply["finished"] = true.into();
+                    reply[key] = value;
+                    reply
+                }
+                MalformedFinish => {
+                    assert_eq!(path, "/finish");
+                    let mut reply = script.receipt(seq, seq);
+                    reply["finished"] = true.into();
+                    reply["finish_deferred"] = "true".into();
                     reply
                 }
                 Conflict(expected) => {
@@ -732,8 +765,23 @@ mod checkpoint_replay {
                     reply["watermark_us"] = wanted.into();
                     reply
                 }
+                Stage(_, _) | LostStageAck => {
+                    assert_eq!(path, "/finish");
+                    assert_eq!(headers["content-type"], "application/json");
+                    assert_eq!(body, br#"{"defer_checkpoint":true}"#);
+                    let Stage(expected, checkpoint) = step else {
+                        return Err("503 lost response".into());
+                    };
+                    assert_eq!(seq, expected);
+                    let mut reply = script.receipt(seq, checkpoint);
+                    reply["finished"] = true.into();
+                    reply["finish_deferred"] = true.into();
+                    reply
+                }
                 Finish(expected, checkpoint) => {
                     assert_eq!((path, seq), ("/finish", expected));
+                    assert_eq!(headers["content-type"], "application/octet-stream");
+                    assert!(body.is_empty());
                     let mut reply = script.receipt(seq, checkpoint);
                     reply["finished"] = true.into();
                     reply
@@ -1031,5 +1079,178 @@ mod checkpoint_replay {
         assert_eq!(source.totals.replayed_batches, 2);
         assert_eq!(source.totals.reconciliations, 2);
         assert!(store.0.lock().unwrap().steps.is_empty());
+    }
+
+    #[test]
+    fn deferred_finish_retries_identically_and_recovers_a_lost_stage_before_confirmation() {
+        let (mut first, first_store) = lane(
+            8192,
+            [
+                DeferredHello("a"),
+                Batch(1, 0, 100),
+                LostStageAck,
+                Stage(1, 0),
+                // Crash before the synchronous finish on the last lane. This
+                // lane learns that its staged data was lost at confirmation.
+                Conflict("/finish"),
+                DeferredHello("b"),
+                Batch(1, 0, 100),
+                Finish(1, 1),
+            ],
+        );
+        first
+            .post("/ingest/batch", b"x", "multipart/mixed", 1, Some(100))
+            .unwrap();
+        let (last, last_store) = lane(
+            8192,
+            [
+                DeferredHello("a"),
+                Conflict("/finish"),
+                DeferredHello("b"),
+                Finish(0, 0),
+            ],
+        );
+        let mut lanes = [first, last];
+        for lane in &lanes {
+            *lane.state.shutdown_progress.lock().unwrap() = Some(0);
+        }
+        finish_lanes(&mut lanes).unwrap();
+        assert_eq!(lanes[0].totals.replayed_batches, 1);
+        assert_eq!(lanes[0].totals.retries, 2);
+        // Only one progress event per durable finish plus the replayed batch.
+        assert_eq!(*lanes[0].state.shutdown_progress.lock().unwrap(), Some(2));
+        assert_eq!(*lanes[1].state.shutdown_progress.lock().unwrap(), Some(1));
+        assert!(first_store.0.lock().unwrap().steps.is_empty());
+        assert!(last_store.0.lock().unwrap().steps.is_empty());
+    }
+
+    #[test]
+    fn deferred_finish_recovery_reports_progress_only_at_confirmation() {
+        let (first, store) = lane(
+            8192,
+            [
+                DeferredHello("a"),
+                Conflict("/finish"),
+                RecoveredStage,
+                Finish(0, 0),
+            ],
+        );
+        let (last, _) = lane(8192, [DeferredHello("a"), Finish(0, 0)]);
+        *first.state.shutdown_progress.lock().unwrap() = Some(0);
+        let mut lanes = [first, last];
+        finish_lanes(&mut lanes).unwrap();
+        assert_eq!(*lanes[0].state.shutdown_progress.lock().unwrap(), Some(1));
+        assert!(store.0.lock().unwrap().steps.is_empty());
+        let mut stale = store.0.lock().unwrap().hello("b", 0, 0);
+        stale["finished"] = true.into();
+        stale["finish_deferred"] = true.into();
+        assert!(
+            lanes[0]
+                .register(&stale, true)
+                .unwrap_err()
+                .contains("deferred")
+        );
+    }
+
+    #[test]
+    fn single_lane_or_mixed_capability_always_uses_synchronous_barriers() {
+        let (first, first_store) = lane(8192, [DeferredHello("a"), Finish(0, 0)]);
+        let (older, older_store) = lane(8192, [Hello("a", 0, 0), Finish(0, 0)]);
+        finish_lanes(&mut [first, older]).unwrap();
+        assert!(first_store.0.lock().unwrap().steps.is_empty());
+        assert!(older_store.0.lock().unwrap().steps.is_empty());
+        let (single, store) = lane(8192, [DeferredHello("a"), Finish(0, 0)]);
+        finish_lanes(&mut [single]).unwrap();
+        assert!(store.0.lock().unwrap().steps.is_empty());
+    }
+
+    #[test]
+    fn stage_renegotiates_a_synchronous_finish_after_server_downgrade() {
+        let (first, store) = lane(
+            8192,
+            [
+                DeferredHello("a"),
+                Conflict("/finish"),
+                Hello("b", 0, 0),
+                Finish(0, 0),
+                Finish(0, 0),
+            ],
+        );
+        let (last, _) = lane(8192, [DeferredHello("a"), Finish(0, 0)]);
+        finish_lanes(&mut [first, last]).unwrap();
+        assert!(store.0.lock().unwrap().steps.is_empty());
+    }
+
+    #[test]
+    fn seal_between_publication_and_confirmation_requires_a_verified_final_receipt() {
+        let (mut first, store) = lane(
+            8192,
+            [
+                DeferredHello("sealed"),
+                Batch(1, 0, 100),
+                Stage(1, 0),
+                Conflict("/finish"),
+                FinishedHello(1),
+            ],
+        );
+        first
+            .post("/ingest/batch", b"x", "multipart/mixed", 1, Some(100))
+            .unwrap();
+        let (last, _) = lane(8192, [DeferredHello("sealed"), Finish(0, 0)]);
+        *first.state.shutdown_progress.lock().unwrap() = Some(0);
+        let mut lanes = [first, last];
+        finish_lanes(&mut lanes).unwrap();
+        assert_eq!(*lanes[0].state.shutdown_progress.lock().unwrap(), Some(1));
+        assert_eq!(lanes[0].totals.reconciliations, 0);
+        assert!(store.0.lock().unwrap().steps.is_empty());
+
+        for (key, bad) in [
+            ("sealed", json!(false)),
+            ("finished", json!(false)),
+            ("run_generation", json!("different")),
+            ("source", json!(1)),
+            ("epoch", json!(2)),
+            ("accepted_sequence", json!(0)),
+            ("checkpoint_sequence", json!(0)),
+            ("replay_hash", json!("e".repeat(64))),
+            ("replay_request_rows", json!(11)),
+            ("finish_deferred", json!(true)),
+            ("finish_deferred", json!("true")),
+            ("finish_deferred", Value::Null),
+        ] {
+            let (mut source, _) = lane(
+                8192,
+                [
+                    Hello("sealed", 0, 0),
+                    Batch(1, 0, 0),
+                    Conflict("/finish"),
+                    InvalidSeal(key, bad),
+                ],
+            );
+            source
+                .post("/ingest/batch", b"x", "multipart/mixed", 1, None)
+                .unwrap();
+            assert!(finish(&mut source).is_err(), "accepted {key} mismatch");
+        }
+    }
+
+    #[test]
+    fn malformed_durable_ack_and_same_incarnation_ingest_conflict_are_rejected() {
+        let (mut source, _) = lane(8192, [Hello("a", 0, 0), MalformedFinish]);
+        assert!(finish(&mut source).unwrap_err().contains("finish_deferred"));
+        let (mut source, _) = lane(
+            8192,
+            [
+                Hello("sealed", 0, 0),
+                Conflict("/ingest/batch"),
+                FinishedHello(1),
+            ],
+        );
+        assert!(
+            source
+                .post("/ingest/batch", b"x", "multipart/mixed", 1, None)
+                .unwrap_err()
+                .contains("same incarnation")
+        );
     }
 }
