@@ -94,7 +94,8 @@ fn generator_source_is_stable_across_new_sockets_and_iterations() {
         main.__options = {state: () => ({ip: ""})};
     "#,
     );
-    let plan = plan_with("http://localhost", json!({}), flow, 8);
+    let mut plan = plan_with("http://localhost", json!({}), flow, 8);
+    plan["tests"]["test"]["flows"][0]["newUserEachIteration"] = json!(false);
     let loaded = common::load(&common::temp_dir("generator-multi-source"), &plan);
     let mut program = bt_engine::compile(&loaded).unwrap();
     program.source_ips = vec!["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()];

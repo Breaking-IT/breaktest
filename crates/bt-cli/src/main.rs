@@ -42,6 +42,9 @@ enum Command {
     MonitoringSetup(commands::monitoring::Setup),
     /// Wait for a controller to send a distributed load test.
     LoadGenerator(commands::generator::Args),
+    /// Inspect local network interfaces and selectable source addresses.
+    #[command(subcommand)]
+    Network(commands::network::Network),
     /// Preview or temporarily add static IPv4 aliases on this generator.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     NetworkHelper(commands::network_helper::Args),
@@ -136,6 +139,7 @@ fn main() -> ExitCode {
     match command {
         Command::MonitoringSetup(setup) => setup.run(),
         Command::MonitoringAgent(args) => commands::generator::monitor_only(args),
+        Command::Network(network) => network.run(format),
         Command::LoadGenerator(args) => commands::generator::run(Some(args)),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::NetworkHelper(args) => commands::network_helper::run(args),

@@ -50,6 +50,7 @@ impl Validate {
         execute(
             &project,
             target,
+            Default::default(),
             None,
             true,
             Progress {
@@ -84,6 +85,8 @@ pub struct Run {
     load: Load,
     #[command(flatten)]
     fleet: super::generator::cli::Fleet,
+    #[command(flatten)]
+    sources: super::network::Sources,
 }
 
 #[derive(clap::Args)]
@@ -118,7 +121,11 @@ impl Run {
             mut store,
             load,
             fleet,
+            sources,
         } = self;
+        if !sources.ips.is_empty() {
+            return Err("Use sourceIps on each generator in --lg-file or --lg-config instead of --source-ip for distributed runs".into());
+        }
         let test = target
             .test
             .as_deref()
@@ -157,7 +164,7 @@ impl Run {
             .unwrap_or_else(|| bt_results::directory(&project));
         let mut request = serde_json::json!({
             "type":"start","path":project,"test":test,"name":store.run_name,"description":store.description,"resultsDir":root,
-            "params":params,"profile":target.profile,
+            "params":params,"profile":target.profile,"strictSourceIps":sources.strict,
             "monitoringSecretsFile":target.monitoring_secrets_file,
             "load":{"duration":load.duration.map(bt_plan::duration::Dur),"users":load.users,"ramp":load.ramp_up.map(bt_plan::duration::Dur),"rate":load.rate,"workload":load.workload},
             "workerOptions":{"workers":workers,"on-error":target.on_error,"verify-tls":target.verify_tls,"base-url":target.base_url,
@@ -202,6 +209,7 @@ impl Run {
             progress,
             store,
             fleet: _,
+            sources,
             load,
         } = self;
         target.events |= matches!(format, Format::Json);
@@ -215,6 +223,7 @@ impl Run {
         execute(
             &project,
             target,
+            sources,
             workers,
             false,
             progress,
@@ -674,6 +683,7 @@ fn browser_flow<'p>(
 fn execute(
     plan: &Path,
     mut target: Target,
+    sources: super::network::Sources,
     workers: Option<usize>,
     validate: bool,
     progress: Progress,
@@ -684,17 +694,22 @@ fn execute(
     flow: Option<String>,
     parallel: bool,
 ) -> ExitCode {
+    let csv_stdout = target.csv.as_deref() == Some(Path::new("-"));
+    if target.events && csv_stdout {
+        return super::failed(
+            "--csv - cannot be combined with --events: stdout must contain only CSV",
+        );
+    }
+    let source_ips = match sources.resolve(target.events, progress.quiet) {
+        Ok(ips) => ips,
+        Err(e) => return super::failed(format!("error: {e}")),
+    };
     let mut outputs = store
         .as_mut()
         .map(|s| std::mem::take(&mut s.outputs))
         .unwrap_or_default();
     if let Err(e) = outputs.prepare(target.csv.as_deref()) {
         return super::failed(e);
-    }
-    let csv_stdout = target.csv.as_deref() == Some(std::path::Path::new("-"));
-    if csv_stdout && target.events {
-        eprintln!("--csv - cannot be combined with --events: stdout must contain only CSV");
-        return ExitCode::FAILURE;
     }
     if target.events {
         println!(
@@ -798,15 +813,7 @@ fn execute(
         },
     ) {
         Ok(mut program) => {
-            if std::env::var_os("BT_GENERATOR_WORKER").is_some()
-                && let Ok(value) = std::env::var("BT_GENERATOR_SOURCE_IPS")
-            {
-                let Ok(ips) = serde_json::from_str(&value) else {
-                    eprintln!("error: invalid generator source IPs");
-                    return ExitCode::FAILURE;
-                };
-                program.source_ips = ips;
-            }
+            program.source_ips = source_ips;
             program.params = inputs.clone();
             program.params.extend(
                 secrets

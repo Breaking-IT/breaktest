@@ -77,6 +77,12 @@ pub fn schema() -> serde_json::Value {
     for (name, definition) in generator.take_definitions(true) {
         definitions.entry(name).or_insert(definition);
     }
+    // Runtime capabilities are annotations, never fields in a project.
+    schema["x-breaktest"]["capabilities"]["network"] = serde_json::json!({
+        "list": true, "sourceIps": true, "strictSourceIps": true,
+        "selection": "randomPerVirtualUser", "protocols": ["http", "ws", "sse", "udp"],
+        "startupEvent": "sourceIps"
+    });
     schema
 }
 

@@ -157,7 +157,9 @@ and leaves the plan and operating system in control. For CLI runs, add
 or `--lg-config`, using addresses assigned to that machine.
 
 Each virtual user randomly chooses one selected address at creation and keeps
-it for HTTP (including HTTP/3), WebSocket, SSE and UDP, across iterations.
+it for HTTP (including HTTP/3), WebSocket, SSE and UDP. A closed workload
+with `newUserEachIteration: false` keeps the same user and IP across iterations.
+The default creates a new user and makes a fresh choice on each iteration.
 This overrides explicit source addresses in the flow and preserves UDP port
 settings. Browser traffic and controller connections are unaffected. Choose
 addresses that can reach every destination, including proxies. An IPv4 source
@@ -170,6 +172,54 @@ worker also checks at startup. If no selected addresses remain, the plan
 and operating system control routing again.
 The OS routes packets from the bound IP. NAT or a proxy may change the IP
 seen by the destination.
+
+#### Standalone runs and platform integration
+
+When a platform schedules workers itself, run discovery and the test in
+the same network namespace. A container sees the addresses assigned to
+it. A host address is usable only if the worker can bind it.
+
+```sh
+bt network list --json
+```
+
+This returns one JSON object. The keys under `interfaces` are device names.
+
+```json
+{"interfaces":{"eth0":["192.0.2.10","192.0.2.11"],"lo":["127.0.0.1","::1"]}}
+```
+
+Pass a comma-separated list or repeat `--source-ip`. Both forms accept
+IPv4 and IPv6 literals. Duplicate entries count once. For example, to run
+a local worker with no controller and require both addresses, use
+
+```sh
+bt run . --test smoke --source-ip 192.0.2.10,192.0.2.11 --strict-source-ips --events
+```
+
+With `--events` or `--format json`, a configured worker emits a `sourceIps`
+JSON line before running the test. For example, if the second address
+has disappeared, the above command reports
+
+```json
+{"type":"sourceIps","accepted":["192.0.2.10"],"rejected":["192.0.2.11"],"strict":true}
+```
+
+- **Strict** exits unsuccessfully before load starts if any selected address
+  is unavailable. The accepted list describes available addresses even on
+  failure. Check the process exit code. This check covers local assignment,
+  not destination reachability or NAT.
+- **Default** uses the accepted list and falls back to normal routing when
+  that list is empty. Omitting source IPs leaves normal routing unchanged
+  and emits no `sourceIps` event. Malformed IP literals always fail parsing.
+- **Distributed CLI** uses each generator's `sourceIps` in `--lg-file` or
+  `--lg-config`. Add `--strict-source-ips` to enforce all configured lists.
+  The controller checks advertised addresses and each worker checks again
+  at startup. Events identify the `generator`. Strict mode requires agents
+  that support the check. Generators without a list keep normal routing.
+- **Capability discovery** reads `["x-breaktest"].capabilities.network`
+  from `bt schema`. Check `list`, `sourceIps` and `strictSourceIps` before
+  using these features with an unknown CLI version.
 
 #### Temporary static addresses on macOS and Linux
 

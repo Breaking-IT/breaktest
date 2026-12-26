@@ -73,7 +73,7 @@ struct Run {
     failed: bool,
     original: Value,
 }
-fn emit(v: Value) {
+pub(super) fn emit(v: Value) {
     println!("{v}")
 }
 fn report(e: impl std::fmt::Display) {
@@ -455,6 +455,11 @@ impl Run {
             return;
         }
         match p.kind() {
+            "sourceIps" => {
+                s.info["sourceIps"] = p.meta["accepted"].clone();
+                emit(json!({"type":"sourceIps","generator":id,"run":self.db.id(),
+                    "accepted":p.meta["accepted"],"rejected":p.meta["rejected"],"strict":p.meta["strict"]}));
+            }
             "rawPoints" => {
                 if self.selected_series.is_some()
                     && let Ok(rows) = serde_json::from_slice::<Value>(&p.data)
@@ -1082,13 +1087,6 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
                     {
                         if p.kind() == "interfaces" {
                             info["interfaces"] = p.meta["interfaces"].clone();
-                            if let Some(active) = run.as_mut()
-                                && p.meta["run"] == active.db.id()
-                                && let Some(worker) = active.workers.get_mut(id)
-                                && let Some(ips) = p.meta.get("sourceIps")
-                            {
-                                worker.info["sourceIps"] = ips.clone();
-                            }
                         } else {
                             info["busy"] = json!(p.meta["busy"] == true);
                         }

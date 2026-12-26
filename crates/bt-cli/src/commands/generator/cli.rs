@@ -465,6 +465,12 @@ fn display(event: &Value, quiet: bool, events: bool) {
             eprintln!("{}", text("message"))
         }
         _ if quiet => {}
+        "sourceIps" => eprintln!(
+            "{}: source IPs accepted {}, rejected {}",
+            text("generator"),
+            event["accepted"],
+            event["rejected"]
+        ),
         "running" => eprintln!("Running on {}", event["workers"]),
         "stage" => eprintln!("{}", text("stage")),
         "reconnecting" | "degraded" | "recovered" => {

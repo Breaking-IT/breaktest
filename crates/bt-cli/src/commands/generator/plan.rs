@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::network;
 use bt_plan::{
     archive::{self, Archive},
     model::{LoadTest, Rate},
@@ -298,6 +299,10 @@ pub(super) fn build(
     let (mut value, mut t) = selected(&p, name)?;
     apply_run_options(&value, &mut t, request)?;
     let mut targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
+    let strict = request["strictSourceIps"] == true;
+    if strict && targets.iter().all(|t| t.source_ips.is_empty()) {
+        return Err("--strict-source-ips requires sourceIps on at least one generator".into());
+    }
     let mut ids = HashSet::new();
     for target in &mut targets {
         if !ids.insert(&target.id) || !target.weight.is_finite() || target.weight <= 0. {
@@ -313,7 +318,26 @@ pub(super) fn build(
                     target.id
                 )
             })?;
-            retain_sources(&mut target.source_ips, &interfaces);
+            let supports_strict = peer["capabilities"]["strictSourceIps"] == true;
+            if strict && !supports_strict {
+                return Err(format!(
+                    "{} cannot enforce --strict-source-ips. Update the generator.",
+                    target.id
+                )
+                .into());
+            }
+            // Fail before reserving any workers. New workers repeat this check against
+            // their live interfaces and report the effective selection at startup.
+            let selection = network::select(&target.source_ips, &interfaces);
+            if let Err(message) = selection.check(strict) {
+                let mut event = selection.event(strict);
+                event["generator"] = json!(target.id);
+                controller::emit(event);
+                return Err(format!("{}: {message}", target.id).into());
+            }
+            if !supports_strict {
+                target.source_ips = selection.accepted;
+            }
         }
         if peer["busy"] == true {
             return Err(format!("{} is busy", target.id).into());
@@ -575,7 +599,7 @@ pub(super) fn build(
         let packet = Packet {
             meta: json!({
                 "type":"prepare", "test":name, "workerOptions":request["workerOptions"],
-                "sourceIps":targets[j].source_ips,
+                "sourceIps":targets[j].source_ips, "strictSourceIps":strict,
                 "paramBytes":bytes.len()-archive_len, "lifecycleOnly":lifecycle,
                 "statistics":!t.thresholds.is_empty(), "sha":archive::sha256(&bytes)
             }),
@@ -609,7 +633,7 @@ pub(super) fn build(
 mod tests {
     use super::*;
     #[test]
-    fn generator_addresses_must_be_distinct_and_present() {
+    fn source_selection_deduplicates_and_reports_missing_addresses() {
         let interfaces = serde_json::from_value(json!({
             "en0": ["192.0.2.1", "192.0.2.2"], "en1": ["2001:db8::1"]
         }))
@@ -621,10 +645,16 @@ mod tests {
         let mut selected = target.source_ips.clone();
         selected.push("192.0.2.99".parse().unwrap());
         selected.push(selected[0]);
-        retain_sources(&mut selected, &interfaces);
-        assert_eq!(selected, target.source_ips);
-        retain_sources(&mut selected, &Interfaces::new());
-        assert!(selected.is_empty());
+        let result = network::select(&selected, &interfaces);
+        assert_eq!(result.accepted, target.source_ips);
+        assert_eq!(result.rejected, [selected[2]]);
+        assert!(result.check(false).is_ok());
+        assert!(result.check(true).unwrap_err().contains("192.0.2.99"));
+        assert!(
+            network::select(&selected, &network::Interfaces::new())
+                .accepted
+                .is_empty()
+        );
         let default: Target = serde_json::from_value(json!({"id":"a","weight":1})).unwrap();
         assert!(default.source_ips.is_empty());
     }
