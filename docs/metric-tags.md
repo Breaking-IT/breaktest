@@ -67,15 +67,19 @@ The paired DB checkout documents the protocol, failure cases and benchmark in `d
 
 ## Development and verification
 
-This branch uses local Cargo patches for the matching `breaktest-db` and `bt-ingest` crates. Check out the `codex/metric-tags` DB branch next to this checkout as `../breaktest-db-tags`. Before release, publish compatible versions and replace the local patches with those dependencies.
+Cargo resolves `breaktest-db` and `bt-ingest` at the same immutable Git revision in the workspace manifest and lockfile. A fresh checkout fetches both crates from GitHub. Keep their revisions in sync when upgrading. Once compatible crate versions ship, update both workspace dependencies and regenerate the lockfile together.
+
+The optional end-to-end tests use a standalone server. These commands build the exact server revision selected in the workspace and run the tagged and untagged paths.
 
 ```sh
-cargo test -p bt-engine --lib -p bt-writer-db -p bt-writer-csv -p bt-sink
-cargo test -p bt-plan --test check --test typescript
-cargo build --manifest-path ../breaktest-db-tags/Cargo.toml --release
-BREAKTEST_DB_BIN="$PWD/../breaktest-db-tags/target/release/breaktest-db" \
-  cargo test -p bt-engine --test breaktest_db --test metric_tags -- --test-threads=1
-cargo test --release -p bt-writer-db bench_tag_collection -- --ignored --nocapture
+cargo test --locked -p bt-engine --lib -p bt-writer-db -p bt-writer-csv -p bt-sink
+cargo test --locked -p bt-plan --test check --test typescript
+rev=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["dependencies"]["breaktest-db"]["rev"])')
+cargo install --locked --git https://github.com/Breaking-IT/breaktest-db.git --rev "$rev" \
+  --root "$PWD/target/db-test" --bin breaktest-db breaktest-db
+BREAKTEST_DB_BIN="$PWD/target/db-test/bin/breaktest-db" \
+  cargo test --locked -p bt-engine --test breaktest_db --test metric_tags -- --test-threads=1
+cargo test --locked --release -p bt-writer-db bench_tag_collection -- --ignored --nocapture
 ```
 
 The collection microbenchmark compares the current writer's untagged and tagged paths. It rotates the order of three cases over nine runs of two million rows per case. On the development Mac, median collector costs were 12.80 ns per row untagged, 12.79 ns with one prepared two-key tag set and 27.09 ns with 100 rotating prepared sets. The first two results are indistinguishable at this precision. These figures isolate request and series collection in the native writer. They exclude JavaScript, label resolution, sink staging, serialization, transmission and database work. Dynamic values, more distinct series, metadata and additional threshold rules all have costs. Rerun the benchmark on your target machine.

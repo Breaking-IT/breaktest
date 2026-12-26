@@ -29,6 +29,10 @@ repository = "https://github.com/Breaking-IT/breaktest"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+# Keep the wire codec and embedded DB on the same revision until both crates ship.
+bt-ingest = { git = "https://github.com/Breaking-IT/breaktest-db.git", rev = "f74e4aacfd14e15519ef4b700eba755f46cf9e42" }
+breaktest-db = { git = "https://github.com/Breaking-IT/breaktest-db.git", rev = "f74e4aacfd14e15519ef4b700eba755f46cf9e42", default-features = false }
+
 # Internal crates.
 bt-agent = { path = "crates/bt-agent" }
 bt-check = { path = "crates/bt-check" }
@@ -123,5 +127,3 @@ debug = false
 
 [patch.crates-io]
 h2 = { path = "vendor/h2" }
-bt-ingest = { path = "../breaktest-db-tags/ingest" }
-breaktest-db = { path = "../breaktest-db-tags" }

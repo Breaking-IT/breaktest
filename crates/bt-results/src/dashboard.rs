@@ -358,10 +358,14 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
     match tags::project(&db, id, &w) {
         Ok(Some(tags)) => dashboard["summary"]["tagBreakdown"] = json!(tags),
         Ok(None) => (),
-        Err(_) => dashboard["summary"]["tagBreakdown"] = json!(tags::TagBreakdown {
-            warning: Some("Tag breakdown unavailable. Check retention and tag cardinality.".into()),
-            ..Default::default()
-        }),
+        Err(_) => {
+            dashboard["summary"]["tagBreakdown"] = json!(tags::TagBreakdown {
+                warning: Some(
+                    "Tag breakdown unavailable. Check retention and tag cardinality.".into()
+                ),
+                ..Default::default()
+            })
+        }
     }
     dashboard["ticks"] = Value::Array(ticks);
     dashboard["finalStatistics"] = detail;
