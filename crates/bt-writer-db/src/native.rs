@@ -246,20 +246,30 @@ impl Pending {
                     .sum::<usize>()
         }
         let size = std::mem::size_of::<Request>();
-        let slot = (Arc::as_ptr(labels) as usize >> 4) % 509;
-        if let Some(Some((l, id))) = self.recent_labels.get(slot)
-            && Arc::ptr_eq(l, labels)
-            && self.used + size <= MAX_BATCH_BYTES
-        {
-            let s = &self.batch.series[*id as usize];
-            if (
-                s.sampler.as_str(),
-                s.transaction.as_deref(),
-                s.success,
-                s.code.as_str(),
-            ) == (r.name, r.transaction, r.ok, r.code)
-            {
-                return self.push_request(*id, time, r, precision, size);
+        // A direct-mapped hint thrashes if two frequently used labels collide.
+        // Leave three slots of padding so a short linear probe never wraps.
+        const PROBES: usize = 4;
+        const SLOTS: usize = 509;
+        let home = (Arc::as_ptr(labels) as usize >> 4) % SLOTS;
+        let mut slot = home;
+        if !self.recent_labels.is_empty() && self.used + size <= MAX_BATCH_BYTES {
+            for i in home..home + PROBES {
+                let Some((l, id)) = &self.recent_labels[i] else {
+                    slot = i;
+                    break;
+                };
+                if Arc::ptr_eq(l, labels) {
+                    let s = &self.batch.series[*id as usize];
+                    if (
+                        s.sampler.as_str(),
+                        s.transaction.as_deref(),
+                        s.success,
+                        s.code.as_str(),
+                    ) == (r.name, r.transaction, r.ok, r.code)
+                    {
+                        return self.push_request(*id, time, r, precision, size);
+                    }
+                }
             }
         }
         // Reserve room for a possible new series before interning batch-local IDs.
@@ -304,7 +314,8 @@ impl Pending {
             self.used += metadata;
         } else {
             if self.recent_labels.is_empty() {
-                self.recent_labels.resize(509, None);
+                self.recent_labels.resize(SLOTS + PROBES - 1, None);
+                slot = home;
             }
             self.recent_labels[slot] = Some((labels.clone(), series));
         }
@@ -667,6 +678,41 @@ mod tests {
         );
         assert_eq!(p.batch.series[0].tag_set, 1);
         assert_eq!(p.batch.tag_sets[0][0].1, "tablet");
+    }
+
+    #[test]
+    fn colliding_hints_check_the_whole_series_across_batch_boundaries() {
+        let mut p = Pending::default();
+        let mut row = fixture();
+        let set = labels("phone");
+        // Every variant shares one label pointer, forcing the same home slot.
+        for _ in 0..2 {
+            for (name, transaction, ok, code) in [
+                ("checkout", Some("purchase"), true, "200"),
+                ("checkout", Some("purchase"), true, "201"),
+                ("checkout", Some("purchase"), false, "200"),
+                ("checkout", None, true, "200"),
+                ("login", Some("purchase"), true, "200"),
+                ("checkout", Some("purchase"), true, "200"),
+            ] {
+                row.name = name;
+                row.transaction = transaction;
+                row.ok = ok;
+                row.code = code;
+                p.tagged_request(b"r", b"x", 0, &row, TimestampPrecision::default(), &set);
+            }
+            assert_eq!(p.batch.tag_sets.len(), 1);
+            assert_eq!(p.batch.series.len(), 5);
+            assert_eq!(
+                p.batch
+                    .requests
+                    .iter()
+                    .map(|r| r.series)
+                    .collect::<Vec<_>>(),
+                [0, 1, 2, 3, 4, 0]
+            );
+            p.used = MAX_BATCH_BYTES;
+        }
     }
 
     /// Measures worker collection including batch-local series lookup. No wire or database.
