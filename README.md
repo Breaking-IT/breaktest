@@ -178,6 +178,11 @@ and progress always go to standard error.
 
 ## Studio
 
+In the project outline, select a request and press **Cmd+D** (Windows/Linux **Ctrl+D**)
+to duplicate it. **Cmd+T** (**Ctrl+T**) toggles a request, transaction or flow.
+The context menu also offers **Disable** and **Enable**. Studio keeps the source
+and blocks edits that would leave later statements using a missing variable.
+
 Studio edits a project: an outline of tests, flows, transactions and requests; the TypeScript
 source with live checks; forms for the parts that have them (profiles, tests, requests,
 headers, extractors, checks, delays, browser settings and a flow's browser overrides); Validate with a request inspector and Run with live
@@ -287,11 +292,26 @@ servers record as they are); `bt record --verify-tls` checks them.
 HAR transactions come from the BreakTest HAR recorder's markers, or else from idle gaps;
 requests that overlapped in the recording run in `vu.parallel`.
 
+For an unpacked TypeScript project, run `bt check . --migration-strict` after import.
+It fails on remaining `TODO(bt import)` and `REVIEW(bt import)` comments, unsupported
+report items and untranslated scripts. After fixing an item, remove its marker and
+set `"resolved": true` on its entry in `import-report.json`. Merged imports keep reports
+under `imports/<namespace>/`. Add `--strict` to fail on review warnings too.
+
+### Limit iterations across users
+
+Use `{ flow: checkout, stages: [{ users: 10 }], maxIterations: 101 }` to share
+101 iterations across ten users. `loops` still limits each user individually.
+Studio exposes **Max iterations** beside **Max users**. Multi-user k6 iteration
+imports use the shared limit. See [Workloads](docs/TYPESCRIPT.md#profiles-variables-tests).
+
 ## Thresholds and CI
 
 Set per-test `thresholds` in TypeScript or in Studio’s test editor. For example,
 `{ scope: "request", metric: "errorPct", lt: 1 }` requires
-fewer than 1% failed requests. Studio can suggest a limit from a recent run of
+fewer than 1% failed requests. Add
+`{ scope: "test", metric: "droppedArrivals", lte: 0 }` to fail when the generator
+cannot start every scheduled arrival. Studio can suggest a limit from a recent run of
 the same test. At the end of `bt run`, the summary shows each threshold and the
 command exits with code 1 if any failed. See [End-of-run thresholds](docs/TYPESCRIPT.md#end-of-run-thresholds).
 
@@ -338,6 +358,10 @@ See [System monitoring](docs/MONITORING.md) for project settings, pass/fail limi
 Reports and `bt results show` include the main server metrics.
 
 ## Results
+
+The Studio dashboard warns about dropped arrivals, interrupted requests, script errors,
+incomplete runs and generators reaching 90% of available CPU. Expand the test summary
+to check the workload, controller and connection settings before comparing runs.
 
 ```bash
 bt validate my-test --csv validation.csv
@@ -426,7 +450,7 @@ metadata alongside the portable Enterprise bundle in `data/`. A graceful stop dr
 the writers and seals completed samples. After an abrupt termination, Results marks the run as interrupted and allows deletion once the writer lock is free.
 Zooming a historical chart in Auto mode targets about 500 intervals. At five seconds or less, latency charts use observed timestamps and rate charts use 100 ms buckets. After clearing raw requests, the table uses overlapping one-second aggregates and leaves request percentiles blank.
 
-Reported per-series P50, P95 and P99 use successful timings at the database’s whole-millisecond resolution. Millisecond mode rounds elapsed times to the nearest millisecond. Microsecond mode truncates them to whole milliseconds for these percentiles. The CLI and Studio interpolate between adjacent samples at rank `p × (n − 1)` (zero-based). A series with only failures has no reported percentiles. Thresholds evaluate all completed samples at the configured histogram precision.
+Reported per-series P50, P95 and P99 use successful timings at the database’s whole-millisecond resolution. Millisecond mode rounds elapsed times to the nearest millisecond. Microsecond mode truncates them to whole milliseconds for these percentiles. The CLI and Studio interpolate between adjacent samples at rank `p × (n − 1)` (zero-based). A series with only failures has no reported percentiles. Percentile thresholds and baseline suggestions use the same successful timings and interpolation. A percentile threshold fails if no samples succeeded. Pair it with an error limit to catch partial failures.
 Newly calculated overall percentiles pool successful timings across sampler series or across transaction series and use the same interpolation. They are unavailable for aggregate-only imports without a latency distribution. Existing saved runs retain the overall percentiles recorded by the version that finalized them.
 The catalog records peak VUs, counts, errors and peak
 passed requests and transactions per rolling minute.
@@ -554,8 +578,7 @@ separately as client overhead and excluded from response-time samples and checks
 redirects, authentication and retries, samples sum the network exchanges; the inspector
 separates earlier exchanges from the final response's phases. The engine supplies one
 canonical sample duration to Studio events, CLI output, CSV and BreakTest DB. CSV keeps
-microseconds; the BreakTest DB protocol stores whole milliseconds, and histogram percentiles
-have finite bucket precision.
+microseconds. BreakTest DB stores whole milliseconds for response-time percentiles.
 
 ## Connections and caching
 

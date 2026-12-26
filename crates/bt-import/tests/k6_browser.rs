@@ -675,3 +675,11 @@ fn network_profiles_used_other_than_as_the_argument_stay_unsupported() {
         converted.source
     );
 }
+
+#[test]
+fn shared_iterations_are_not_rounded_up_per_browser() {
+    let source = "import { browser } from 'k6/browser'; export const options={scenarios:{ui:{executor:'shared-iterations',vus:10,iterations:101,options:{browser:{type:'chromium'}}}}}; export default async function(){const page=await browser.newPage(); await page.goto('https://shop.example.test/');}";
+    let out = k6::convert(source).unwrap().source;
+    has(&out, "maxIterations: 101, stages: [{ users: 10 }]");
+    assert!(!out.contains("loops: 11"));
+}

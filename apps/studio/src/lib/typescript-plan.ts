@@ -278,6 +278,28 @@ function disabledCode(block:string):string | null {
 }
 export function toggleTypeScriptStep(current:string,expected:string,node:OutlineNode){
   if(current!==expected)throw new Error(STALE);
+  if (node.kind === "flow") {
+    const root = parse(current, "flow.ts"), at = (node as TypeScriptNode).source.start;
+    const statement = root.statements.find(s => s.getStart(root) === at);
+    const call = statement && callOf(ts.isExportAssignment(statement) ? statement.expression : statement);
+    const opts = call?.arguments[0];
+    if (!call || name(call.expression) !== "flow" || !opts || !ts.isObjectLiteralExpression(opts)
+      || opts.properties.some(p => ts.isSpreadAssignment(p) || (p.name && ts.isComputedPropertyName(p.name)))) {
+      throw new Error("Edit computed flow options in the code.");
+    }
+    const field = property(opts, "disabled"), flag = value(opts, "disabled");
+    if (field && (!flag || ![ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(flag.kind))) {
+      throw new Error("Edit the computed disabled setting in the code.");
+    }
+    const pos = opts.getStart(root) + 1;
+    const marker = "disabled: true, ";
+    let text: string;
+    if (!flag) text = current.slice(0,pos) + marker + current.slice(pos);
+    else if (current.startsWith(marker,pos)) text = current.slice(0,pos) + current.slice(pos+marker.length);
+    else text = current.slice(0,flag.getStart(root)) + (flag.kind === ts.SyntaxKind.TrueKeyword ? "false" : "true") + current.slice(flag.end);
+    if (invalid(text)) throw new Error(STALE);
+    return {text, at};
+  }
   assertStep(node,"disabled");
   if(node.disabled==="child")throw new Error("Enable the enclosing step first.");
   const root=parse(current,"flow.ts"), slot=slotOf(root,node), item=slot.list[slot.index];
@@ -417,7 +439,8 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
       const exported = ts.isExportAssignment(node) ? "default" : ts.isVariableStatement(node) ? node.declarationList.declarations[0]?.name.getText(root) ?? "default" : "default";
       const sleepProfile = name(value(expr.arguments[0], "profile"));
       const sleepVariables = staticVariables(value(value(expr.arguments[0], "overrides"), "variables"));
-      outline.push({ ...(sleepProfile ? {sleepProfile} : {}), ...(Object.keys(sleepVariables).length ? {sleepVariables} : {}), ...make(node, "flow", name(value(expr.arguments[0], "name")) || "Flow", body(callback(expr.arguments[1])), exported), section: "flows" });
+      const off = value(expr.arguments[0], "disabled")?.kind === ts.SyntaxKind.TrueKeyword;
+      outline.push({ ...(off ? {disabled:"step" as const} : {}), ...(sleepProfile ? {sleepProfile} : {}), ...(Object.keys(sleepVariables).length ? {sleepVariables} : {}), ...make(node, "flow", name(value(expr.arguments[0], "name")) || "Flow", body(callback(expr.arguments[1])), exported), section: "flows" });
     } else if (expr && ts.isCallExpression(expr) && name(expr.expression) === "defineProject") {
       for (const [key, kind] of [["profiles", "profile"], ["tests", "test"]]) {
         const collection = value(expr.arguments[0], key);

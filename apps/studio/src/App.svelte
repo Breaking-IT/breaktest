@@ -3655,6 +3655,11 @@
       if (event.altKey && event.code === "KeyS") { event.preventDefault(); runMenu("save-all"); return; }
       if (event.shiftKey && event.key.toLowerCase() === "s") { event.preventDefault(); runMenu("save-as"); return; }
       const actions: Record<string, string> = { s: "save", o: "open-plan", i: "import-har", k: "palette", p: "palette", e: "toggle-mode", r: "run", ".": "stop", Enter: "validate" };
+      if (event.key.toLowerCase() === "d" && !event.shiftKey && !event.altKey && !typing && section === "design" && selected?.kind === "request") {
+        event.preventDefault();
+        if (!event.repeat) void duplicateItem(selected);
+        return;
+      }
       if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected?.path[0] === "@ts") void toggleStep(selected); return; }
       const action = actions[event.key];
       if (action) {
@@ -3927,7 +3932,7 @@
           onReset={reset} onIds={toggleIds} />
       {/snippet}
       {#snippet outline()}
-        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={beginEntity} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={beginEntity} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onToggle={toggleStep} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}

@@ -72,6 +72,7 @@ struct Run {
     stopped: bool,
     failed: bool,
     original: Value,
+    metadata: Value,
 }
 fn emit(v: Value) {
     println!("{v}")
@@ -282,6 +283,7 @@ impl Run {
                 .sum(),
         )?;
         phase("transfer");
+        let generator_count = plan.assignments.len();
         let mut workers = HashMap::new();
         let mut tokens = tokens.into_iter();
         for a in plan.assignments {
@@ -352,6 +354,21 @@ impl Run {
             paused: false,
             stopped: false,
             failed: false,
+            metadata: {
+                let mut m = crate::commands::banner::metadata(
+                    Path::new(v["path"].as_str().unwrap()),
+                    generator_count,
+                );
+                m["httpVersion"] = json!(
+                    plan.http
+                        .version
+                        .unwrap_or(bt_plan::model::HttpVersion::Auto)
+                );
+                m["keepAlive"] = json!(plan.http.keep_alive.unwrap_or(true));
+                m["verifyTls"] = json!(plan.verify_tls);
+                m["connectionsPerHost"] = json!(plan.http.max_connections_per_host.unwrap_or(6));
+                m
+            },
             original: plan.original,
         })
     }
@@ -751,6 +768,7 @@ impl Run {
         let seconds = self.started.elapsed().as_secs_f64();
         let mut outcome = bt_results::Outcome {
             fields: vec![
+                ("runMetadata", self.metadata),
                 ("generators", json!(generators)),
                 ("degraded", json!(degraded)),
                 ("generatorHardware", hardware),
@@ -772,6 +790,7 @@ impl Run {
                 snapshots,
                 test.metrics_precision,
                 &test.thresholds,
+                sum("droppedArrivals"),
                 degraded || self.failed || missing,
             ) {
                 Ok(t) => {

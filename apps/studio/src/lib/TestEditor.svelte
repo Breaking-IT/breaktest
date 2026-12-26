@@ -50,14 +50,14 @@
     if (lost.length && !(await confirmInApp(modelSwitchQuestion(model, lost)))) return;
     act(() => setModel(data, entryPath(i), model), i);
   }
-  function setMaxUsers(value: string, index?: number) {
+  function setCap(value: string, index?: number, field: 'maxUsers' | 'maxIterations' = 'maxUsers') {
     act(() => {
       const text = value.trim();
       if (text && (!/^[1-9]\d*$/.test(text) || Number(text) > 4294967295)) {
         throw new Error('Enter a whole number between 1 and 4,294,967,295.');
       }
       const parent = index === undefined ? path : entryPath(index);
-      return setValue(data, [...parent, 'maxUsers'], text ? Number(text) : '');
+      return setValue(data, [...parent, field], text ? Number(text) : '');
     }, index);
   }
   function moveEntry(i: number, delta: number) {
@@ -94,7 +94,7 @@
         onchange={e => { const v = e.currentTarget.value.trim(); if (!v) { error = 'A test needs a duration, for example 10m.'; return; } if (parseDuration(v) === null) { error = 'Enter a time, for example 10m or 1h30m.'; return; } act(() => setValue(data, [...path, 'duration'], v)); }} />
       <small class="dim">The hard stop of the run; the load is cut here.</small>
     </label>
-    <label><span>Max users</span><input class="short" inputmode="numeric" value={show(test.maxUsers)} placeholder="No limit" title="Maximum concurrent users across all flows" onchange={e => setMaxUsers(e.currentTarget.value)} /></label>
+    <label><span>Max users</span><input class="short" inputmode="numeric" value={show(test.maxUsers)} placeholder="No limit" title="Maximum concurrent users across all flows" onchange={e => setCap(e.currentTarget.value)} /></label>
     <label><span>Profile</span>
       <Dropdown unset={test.profile == null} value={show(test.profile)} onchange={v => act(() => setValue(data, [...path, 'profile'], v))} options={[
         { value: '', label: defaultProfile ? `Default profile (${defaultProfile})` : 'Default profile (none marked)' },
@@ -188,7 +188,7 @@
               <Dropdown unset={limit === 'none'} value={limit} onchange={v => act(() => setLimit(data, at, v as Limit), i)} options={[{ value: 'none', label: 'No limit (default)' }, { value: 'loops', label: 'Loop count' }, { value: 'duration', label: 'Duration' }, { value: 'both', label: 'Loop count or duration, first reached' }]} />
             </label>
             {#if limit === 'loops' || limit === 'both'}
-              <label class="limit-value"><span>Loops</span><input inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(data, [...at, 'loops'], Number(v)); }, i)} /></label>
+              <label class="limit-value"><span>Loops per user</span><input inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(data, [...at, 'loops'], Number(v)); }, i)} /></label>
             {/if}
             {#if limit === 'duration' || limit === 'both'}
               <label class="limit-value"><span>User duration</span><input value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(data, [...at, 'duration'], v); }, i)} /></label>
@@ -206,11 +206,12 @@
             <Dropdown unset={entry.arrivals == null} value={show(entry.arrivals)} onchange={v => act(() => setValue(data, [...at, 'arrivals'], v), i)} options={[{ value: '', label: 'Even (default)' }, { value: 'even', label: 'Even' }, { value: 'random', label: 'Random' }]} />
           </label>
         {/if}
+        <label><span>Max iterations</span><input inputmode="numeric" value={show(entry.maxIterations)} placeholder="No limit" title="Total iterations shared by all users of this flow entry" onchange={e => setCap(e.currentTarget.value, i, 'maxIterations')} /></label>
         <div class="user-cap">
           <span>Max users <SettingHelp label="Max users" text={model === 'closed'
             ? "Caps concurrent users for this entry. Scheduled users wait for capacity and skip their start if their scheduled window ends first."
             : "Caps concurrent users for this entry. Arrivals above the cap are dropped and counted."} /></span>
-          <input aria-label="Max users for this flow" inputmode="numeric" value={show(entry.maxUsers)} placeholder="No limit" title="Maximum concurrent users for this flow entry" onchange={e => setMaxUsers(e.currentTarget.value, i)} />
+          <input aria-label="Max users for this flow" inputmode="numeric" value={show(entry.maxUsers)} placeholder="No limit" title="Maximum concurrent users for this flow entry" onchange={e => setCap(e.currentTarget.value, i)} />
         </div>
         {#if model === 'closed'}
           <label><span>New user each iteration</span>

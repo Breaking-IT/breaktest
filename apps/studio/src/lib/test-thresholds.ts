@@ -18,7 +18,9 @@ export function testThresholds(config: string | undefined, test: string): Source
     const operators = [...Object.keys(comparisons), "limit"].filter(key => key in source);
     if (operators.length !== 1 || ("condition" in source && !("limit" in source))) return null;
     const rule = comparisonOf(source as SourceRule);
-    if (!["request", "transaction"].includes(rule.scope) || !Object.hasOwn(metricLabels, rule.metric)
+    if (!["request", "transaction", "test"].includes(rule.scope)
+      || (rule.scope === "test") !== (rule.metric === "droppedArrivals")
+      || (rule.scope === "test" && (rule.name != null || rule.transaction != null || rule.aggregation != null)) || !Object.hasOwn(metricLabels, rule.metric)
       || !Object.values(comparisons).includes(rule.condition ?? "<=")
       || !Number.isFinite(rule.limit) || rule.limit < 0 || (rule.metric === "errorPct" && rule.limit > 100)
       || !["combined", "individual"].includes(rule.aggregation ?? "combined")

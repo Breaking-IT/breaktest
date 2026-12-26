@@ -519,6 +519,7 @@ pub fn run_controlled(
                 .keys()
                 .filter(|id| flow.is_none_or(|f| f == id.as_str()))
                 .map(|flow| Workload {
+                    max_iterations: None,
                     max_users: None,
                     name: flow.clone(),
                     flow: flow.clone(),
@@ -661,6 +662,7 @@ pub fn run_controlled(
         .workloads
         .iter()
         .map(|w| worker::UserLimits {
+            iterations: w.max_iterations.map(worker::IterationLimit::new),
             flow: w.max_users.map(worker::user_limit),
             test: test_limit.clone(),
         })
@@ -1361,10 +1363,12 @@ pub fn run_controlled(
         incomplete,
     );
     let (entries, event_rows) = merged.finish_entries(elapsed, final_tick);
+    let dropped_arrivals = progress.dropped_arrivals.load(Ordering::Relaxed);
     let mut thresholds = crate::thresholds::evaluate(
         &entries,
         precision,
         rules,
+        dropped_arrivals,
         capture_baseline && incomplete.is_none(),
         incomplete,
     );
@@ -1388,7 +1392,7 @@ pub fn run_controlled(
         script_errors: merged.script_errors,
         interrupted: merged.interrupted,
         elapsed,
-        dropped_arrivals: progress.dropped_arrivals.load(Ordering::Relaxed),
+        dropped_arrivals,
         time_to_first_byte: crate::startup::time_to_first_byte(),
         startup_phases: crate::startup::phases(),
         browser_resources: match (&browser, &managed) {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { comparisonWarnings } from "../../../../crates/bt-report/assets/compatibility.mjs";
   import ReportSaved from "./ReportSaved.svelte";
   import Monitoring from "./Monitoring.svelte";
   import { formatDateTime } from "./date-time";
@@ -285,6 +286,18 @@
     <Monitoring {width} path={plan} ids={runs.map(r=>r.id)} ticks={(refined ?? details).map(d=>d.ticks)}/>
   {:else}
   {@render summary(sidesDigits)}
+  {@const snapshots = details.map(({summary}, i) => ({test:runs[i].test, metricsPrecision:summary.metricsPrecision ?? runs[i].metricsPrecision, metadata:summary.runMetadata, scenario:summary.scenario}))}
+  {@const differences = comparisonWarnings(snapshots[0], snapshots[1])}
+  {#if differences.length}
+    <details class="compatibility" open>
+      <summary>⚠ Check comparison settings ({differences.length})</summary>
+      <p>These settings differ or were unavailable. Check whether the differences were intentional before interpreting changes.</p>
+      <div class="summary"><table aria-label="Comparison settings to review">
+        <thead><tr><th>Setting</th><th>A · Baseline</th><th>B · Comparison</th></tr></thead>
+        <tbody>{#each differences as [setting,a,b]}<tr><th scope="row">{setting}</th><td>{a}</td><td>{b}</td></tr>{/each}</tbody>
+      </table></div>
+    </details>
+  {/if}
   {#if notesError}<p class="bad" role="alert">Notes: {notesError}</p>{/if}
   {#if graphs.charts.length}
     <div class="chart-controls">
@@ -369,6 +382,10 @@
 <style>
   .bad {color:var(--bad)}
   .resource-comparison {margin-top:18px;border-top:1px solid var(--line)}
+  .compatibility {border-left:3px solid var(--warn,#b7791f);padding:8px 14px;margin:12px 0}
+  .compatibility summary {cursor:pointer;font-weight:600}
+  .compatibility p {color:var(--dim);margin:6px 0}
+  .compatibility .summary {max-height:260px;overflow:auto}
   .resource-comparison summary {padding:12px 0;cursor:pointer;font-weight:600}
   header,.chart-controls {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px}
   header {margin-bottom:6px}

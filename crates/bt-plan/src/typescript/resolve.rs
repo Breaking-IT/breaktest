@@ -136,6 +136,32 @@ impl Project {
                 }
             }
         }
+        // Filter after lowering references so named and imported flows behave alike.
+        let enabled = |id: &Value| {
+            !id.as_str()
+                .and_then(|id| definitions.get(id))
+                .is_some_and(|definition| definition["options"]["disabled"] == true)
+        };
+        let mut skipped = Vec::new();
+        if let Some(tests) = object.get_mut("tests").and_then(Value::as_object_mut) {
+            tests.retain(|id, test| {
+                for key in ["setup", "teardown"] {
+                    if let Some(flows) = test.get_mut(key).and_then(Value::as_array_mut) {
+                        flows.retain(enabled);
+                    }
+                }
+                if let Some(flows) = test.get_mut("flows").and_then(Value::as_array_mut) {
+                    let before = flows.len();
+                    flows.retain(|entry| enabled(&entry["flow"]));
+                    if before > 0 && flows.is_empty() {
+                        skipped.push(id.clone());
+                        return false;
+                    }
+                }
+                true
+            });
+        }
+        definitions.retain(|_, definition| definition["options"]["disabled"] != true);
         let mut flows = serde_json::Map::new();
         let mut flow_sources = BTreeMap::new();
         for (id, definition) in definitions {
@@ -197,6 +223,15 @@ impl Project {
         // Keep entry first: relative resources and diagnostics use files[0].
         loaded.files.extend(self.imported_files());
         loaded.required_secrets = required_secrets;
+        for id in skipped {
+            loaded.report(
+                crate::Severity::Warning,
+                "disabled-test",
+                0,
+                &["tests".into(), id.clone()],
+                format!("Test {id} is unavailable because all its flows are disabled"),
+            );
+        }
         crate::validate::validate(&mut loaded);
         for asset in assets {
             loaded.references.push(crate::load::FileRef {

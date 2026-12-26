@@ -6,6 +6,7 @@
   import GeneratorDelivery from "./GeneratorDelivery.svelte";
   import type { Generator } from "./generators.svelte";
   import LocalFind from "./LocalFind.svelte";
+  import {runWarnings, runDetails} from "./run-findings";
   import ResultStatus from "./ResultStatus.svelte";
   import { failedOnlyThresholds } from "./thresholds";
   import { blockPattern } from "./block-pattern";
@@ -346,6 +347,8 @@
   });
 
   const last = $derived(ticks.at(-1));
+  const warnings = $derived(mode === "run" ? runWarnings(ticks, summary, history?.status) : []);
+  const metadataRows = $derived(runDetails(summary));
   type TimeRange=import("./chart-time").TimeRange;
   let absolute=$state(localStorage.getItem("bt-chart-clock")==="absolute");
   function changeClock(value:boolean){absolute=value;localStorage.setItem("bt-chart-clock",value?"absolute":"relative");}
@@ -834,6 +837,17 @@
       {#if showGenerators}
         {#if generators}<GeneratorDelivery items={generators}/>{/if}
       {:else}
+      {#if warnings.length}
+        <aside class="run-warnings" role="status" aria-label="Run warnings">
+          <strong>Run warnings</strong>
+          {#each warnings as warning}<div>{warning}</div>{/each}
+        </aside>
+      {/if}
+      {#if metadataRows.length}
+        <details class="run-details"><summary>Test summary · BreakTest {summary?.runMetadata?.version}</summary>
+          <dl>{#each metadataRows as [label,value]}<dt>{label}</dt><dd>{value}</dd>{/each}</dl>
+        </details>
+      {/if}
       <div class="tiles">
         <div class="tile"><span class="dim">{history ? "Peak users" : "Users"}</span><b>{(history ? history.peakVus : last?.users ?? 0)?.toLocaleString() ?? "—"}</b></div>
         <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : requestCount.toLocaleString()}</b></div>
@@ -1095,6 +1109,12 @@
     padding: 10px 14px;
   }
 
+  .run-warnings, .run-details { margin: 0 0 10px; padding: 8px 12px; font-size:.86rem; background:var(--bg); border-radius:6px; }
+  .run-warnings { border-left:3px solid #d69228; line-height:1.55; }
+  .run-details summary {cursor:pointer}
+  .run-details dl {display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;user-select:text}
+  .run-details dt {color:var(--dim)}
+  .run-details dd {margin:0;overflow-wrap:anywhere}
   .tiles {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));

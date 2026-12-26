@@ -82,9 +82,15 @@ pub fn comparison_html(
     render(&([a, b], &clock.offsets), &clock)
 }
 
+// Include the same comparison logic as Studio in the offline classic script.
+const COMPATIBILITY: &str = include_str!("../assets/compatibility.mjs");
+
 // Reuse the compressed library across exports in the same Studio session.
 static PACKED_VIEWER: LazyLock<Result<String, String>> = LazyLock::new(|| {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder
+        .write_all(COMPATIBILITY.trim_start_matches("export ").as_bytes())
+        .map_err(|e| e.to_string())?;
     encoder
         .write_all(VIEWER.as_bytes())
         .map_err(|e| e.to_string())?;
@@ -159,7 +165,7 @@ mod tests {
         let packed = STANDARD.decode(PACKED_VIEWER.as_ref().unwrap()).unwrap();
         let viewer =
             std::io::read_to_string(flate2::read::GzDecoder::new(packed.as_slice())).unwrap();
-        assert!(viewer == VIEWER);
+        assert!(viewer == format!("{}{VIEWER}", COMPATIBILITY.trim_start_matches("export ")));
         let embedded = page
             .split_once("type=\"application/octet-stream\">")
             .unwrap()

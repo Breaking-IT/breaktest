@@ -92,7 +92,7 @@
     const source = reference?.observations ?? [];
     return new Map([...scopes.flatMap(scope => suggestionSamples(source, scope)), ...source.filter(r => r.transaction)].map(r => [identity(r), r.values]));
   });
-  const shortLabels: Record<Metric,string> = {minMs:"Min",avgMs:"Avg",p50Ms:"P50",p75Ms:"P75",p90Ms:"P90",p95Ms:"P95",p99Ms:"P99",maxMs:"Max",peakRpm:"Peak",errorPct:"Errors",failedCount:"Failed"};
+  const shortLabels: Record<Metric,string> = {droppedArrivals:"Dropped arrivals",minMs:"Min",avgMs:"Avg",p50Ms:"P50",p75Ms:"P75",p90Ms:"P90",p95Ms:"P95",p99Ms:"P99",maxMs:"Max",peakRpm:"Peak",errorPct:"Errors",failedCount:"Failed"};
   const unit = (metric: Metric) => metric.endsWith("Ms") ? "ms" : metric === "errorPct" ? "%" : metric === "peakRpm" ? "RPM" : "#";
   function edit(key: string, rule: Rule, value: string) {
     if (value === "") delete drafts[key];

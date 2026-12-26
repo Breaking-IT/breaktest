@@ -124,6 +124,33 @@ pub fn prepare(path: &Path) -> Result<Project, Vec<Diagnostic>> {
     prepare_buffers(path, Buffers::new())
 }
 
+/// Import markers in real comments only. Recorded responses can contain
+/// arbitrary JavaScript or even a complete test inside a template literal.
+pub fn migration_markers(source: &str) -> Vec<(usize, &str)> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
+    let starts = line_starts(source);
+    parsed
+        .program
+        .comments
+        .iter()
+        .filter_map(|comment| {
+            let span = comment.content_span();
+            let content = &source[span.start as usize..span.end as usize];
+            let marker = content.trim_start_matches(|c: char| c.is_whitespace() || c == '*');
+            let text = marker.trim_end();
+            (text.starts_with("TODO(bt import)") || text.starts_with("REVIEW(bt import)")).then(
+                || {
+                    (
+                        line_column(source, &starts, span.end as usize - marker.len()).0,
+                        text,
+                    )
+                },
+            )
+        })
+        .collect()
+}
+
 /// Whether `code` is valid TypeScript syntax: an expression, or else statements as the body of
 /// an async function. Code generators use it to keep what does not parse out of a module.
 pub fn parses(code: &str, expression: bool) -> bool {
@@ -282,7 +309,7 @@ const __host = Object.freeze({
  ScopeClosedError: globalThis.__btErrors?.ScopeClosedError ?? class ScopeClosedError extends Error {},
  BodyUnavailableError: globalThis.__btErrors?.BodyUnavailableError ?? class BodyUnavailableError extends Error {},
  ResponseExpiredError: globalThis.__btErrors?.ResponseExpiredError ?? class ResponseExpiredError extends Error {},
- flow(options, body) { if(typeof body!=='function') throw new Error('flow requires a function'); options ||= {}; for(const key of Object.keys(options)) if(!['name','onError','newUserEachIteration','browser','state','setup','teardown','profile','overrides'].includes(key)) throw new Error('Unknown flow option: '+key); if(options.browser!==undefined && typeof options.browser!=='boolean') throw new Error('flow browser must be true or false'); for(const key of ['state','setup','teardown']) if(options[key]!==undefined && typeof options[key]!=='function') throw new Error('flow '+key+' must be a function'); Object.defineProperty(body,'__options',{value:options}); return body; },
+ flow(options, body) { if(typeof body!=='function') throw new Error('flow requires a function'); options ||= {}; for(const key of Object.keys(options)) if(!['name','disabled','onError','newUserEachIteration','browser','state','setup','teardown','profile','overrides'].includes(key)) throw new Error('Unknown flow option: '+key); if(options.disabled!==undefined && typeof options.disabled!=='boolean') throw new Error('flow disabled must be true or false'); if(options.browser!==undefined && typeof options.browser!=='boolean') throw new Error('flow browser must be true or false'); for(const key of ['state','setup','teardown']) if(options[key]!==undefined && typeof options[key]!=='function') throw new Error('flow '+key+' must be a function'); Object.defineProperty(body,'__options',{value:options}); return body; },
  defineProject(project) { return project; },
  csv(path, options={}) { return Object.freeze({next(vu){ return vu.csv(path,options); }, user(vu){ return vu.csv(path,options,true); }}); },
  expect: __btExpect,
@@ -294,7 +321,7 @@ impl Project {
     /// Caller must execute this in a bounded isolated context. The final expression is JSON.
     pub fn evaluation_script(&self) -> String {
         format!(
-            "{}\n(()=>{{ const entry=__btModules.require({}); let project=entry.default; if(typeof project==='function') {{ project={{name:project.__options?.name || {}, profiles:{{}},tests:{{}},flows:{{default:project}}}}; if(entry.options) {{ project.tests={{default:{{duration:'1s',...entry.options,flows:entry.options.flows || [{{flow:entry.default,loops:1}}]}}}}; }} }} if(!project || typeof project!=='object') throw new Error('Default export must be defineProject(...) or flow(...)'); if (typeof __btValidateFlows !== 'undefined' && __btValidateFlows) {{ const flows = {{...project.flows}}; const known = new Set(Object.values(flows)); for (const fn of __btModules.flowExports()) {{ const ref = fn.__btFlow; const id = ref.module+'#'+ref.exportName; if (!known.has(fn) && !Object.hasOwn(flows,id)) flows[id]=fn; }} project={{...project,flows}}; }} return JSON.stringify({{__btProject:project,__btInputs,__btSecretReferences:[...__btModules.secretReferences]}},(key,value)=>{{ if(typeof value==='function') {{ if(value.__btFlow) return {{__btFlow:value.__btFlow,options:{{name:value.__options?.name,onError:value.__options?.onError,newUserEachIteration:value.__options?.newUserEachIteration,browser:value.__options?.browser,profile:value.__options?.profile,overrides:value.__options?.overrides}}}}; throw new Error('Configuration contains an unregistered function at '+key); }} return value; }}); }})()",
+            "{}\n(()=>{{ const entry=__btModules.require({}); let project=entry.default; if(typeof project==='function') {{ project={{name:project.__options?.name || {}, profiles:{{}},tests:{{}},flows:{{default:project}}}}; if(entry.options) {{ project.tests={{default:{{duration:'1s',...entry.options,flows:entry.options.flows || [{{flow:entry.default,loops:1}}]}}}}; }} }} if(!project || typeof project!=='object') throw new Error('Default export must be defineProject(...) or flow(...)'); if (typeof __btValidateFlows !== 'undefined' && __btValidateFlows) {{ const flows = {{...project.flows}}; const known = new Set(Object.values(flows)); for (const fn of __btModules.flowExports()) {{ const ref = fn.__btFlow; const id = ref.module+'#'+ref.exportName; if (!known.has(fn) && !Object.hasOwn(flows,id)) flows[id]=fn; }} project={{...project,flows}}; }} return JSON.stringify({{__btProject:project,__btInputs,__btSecretReferences:[...__btModules.secretReferences]}},(key,value)=>{{ if(typeof value==='function') {{ if(value.__btFlow) return {{__btFlow:value.__btFlow,options:{{name:value.__options?.name,disabled:value.__options?.disabled,onError:value.__options?.onError,newUserEachIteration:value.__options?.newUserEachIteration,browser:value.__options?.browser,profile:value.__options?.profile,overrides:value.__options?.overrides}}}}; throw new Error('Configuration contains an unregistered function at '+key); }} return value; }}); }})()",
             self.bundle,
             q(&self.entry),
             q(&self.entry)

@@ -127,7 +127,7 @@
           "type": "boolean"
         },
         "order": {
-          "description": "`together` (default): every flow entry starts with the run. `sequence`: each starts\nwhen the one before it has finished (JMeter: \"Run Thread Groups consecutively\"), so\nevery entry but the last must end on its own: `loops`, a per-user `duration`, or\nstages that end on 0.",
+          "description": "`together` (default): every flow entry starts with the run. `sequence`: each starts\nwhen the one before it has finished (JMeter: \"Run Thread Groups consecutively\"), so\nevery entry but the last must end on its own: `maxIterations`, `loops`, a per-user `duration`, or\nstages that end on 0.",
           "anyOf": [
             {
               "$ref": "#/$defs/Order"
@@ -219,7 +219,8 @@
       "type": "string",
       "enum": [
         "request",
-        "transaction"
+        "transaction",
+        "test"
       ]
     },
     "ThresholdAggregation": {
@@ -242,7 +243,8 @@
         "maxMs",
         "failedCount",
         "errorPct",
-        "peakRpm"
+        "peakRpm",
+        "droppedArrivals"
       ]
     },
     "ThresholdCondition": {
@@ -314,6 +316,15 @@
           "items": {
             "$ref": "#/$defs/Stage"
           }
+        },
+        "maxIterations": {
+          "description": "Maximum iterations shared by all users of this flow entry. Dropped arrivals do not count.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
         },
         "loops": {
           "description": "Closed model: a user leaves after this many iterations. Default: no limit.",

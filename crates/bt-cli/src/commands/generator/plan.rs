@@ -22,6 +22,8 @@ pub(super) struct Plan {
     pub stages: Vec<String>,
     pub original: Value,
     pub scenario: Value,
+    pub verify_tls: &'static str,
+    pub http: bt_plan::model::HttpSettings,
     pub preview: Vec<Value>,
 }
 fn package(path: &Path, request: &Value) -> Result<Archive> {
@@ -182,6 +184,13 @@ fn csv_parts(
         .collect()
 }
 fn describe_load(w: &bt_plan::model::Workload) -> String {
+    let stages = describe_stages(w);
+    match w.max_iterations {
+        Some(n) => format!("{stages}, max {n} iterations total"),
+        None => stages,
+    }
+}
+fn describe_stages(w: &bt_plan::model::Workload) -> String {
     if w.stages.is_empty() {
         return "1 user".to_string();
     }
@@ -375,6 +384,40 @@ pub(super) fn build(
                 }
             })
             .collect();
+        // Divide only among generators that actually receive users. A one-user
+        // flow can land entirely on one generator, even with many targets.
+        let mut effective = effective;
+        let budgets = flow.max_iterations.map(|limit| {
+            let allocation = if flow.is_open() {
+                effective.clone()
+            } else {
+                let mut slots = vec![0.0; effective.len()];
+                let mut previous = vec![0; effective.len()];
+                let counts = flow
+                    .stages
+                    .iter()
+                    .filter_map(|s| s.users)
+                    .chain(flow.stages.is_empty().then_some(1));
+                for count in counts {
+                    let current = shares(count as usize, &effective);
+                    for (i, &users) in current.iter().enumerate() {
+                        slots[i] += users.saturating_sub(previous[i]) as f64;
+                    }
+                    previous = current;
+                }
+                slots
+            };
+            let budgets = shares(limit as usize, &allocation);
+            // Preserve the full open rate when there are fewer iterations than generators.
+            if flow.is_open() {
+                for (weight, &budget) in effective.iter_mut().zip(&budgets) {
+                    if budget == 0 {
+                        *weight = 0.;
+                    }
+                }
+            }
+            budgets
+        });
         let total: f64 = effective.iter().sum();
         let mut any = false;
         for (k, &j) in selected.iter().enumerate() {
@@ -382,6 +425,12 @@ pub(super) fn build(
                 continue;
             }
             let mut w = flow.clone();
+            if let Some(budgets) = &budgets {
+                if budgets[k] == 0 {
+                    continue;
+                }
+                w.max_iterations = Some(budgets[k] as u32);
+            }
             let mut active = w.stages.is_empty() && shares(1, &effective)[k] > 0;
             if let Some(c) = &caps {
                 w.max_users = Some(c[k] as u32)
@@ -435,14 +484,17 @@ pub(super) fn build(
         let id = &targets[j].id;
         check_capabilities(id, &peers[id], request)?;
     }
-    let profiles: bt_plan::model::Map<bt_plan::model::Profile> =
-        serde_json::from_value(value["profiles"].clone()).unwrap_or_default();
-    let default = profiles
-        .iter()
-        .find(|(_, p)| p.default)
-        .or_else(|| profiles.first())
-        .map(|(name, _)| name.as_str());
-    let test_profile = t.profile.as_deref().or(default);
+    let model: bt_plan::model::Plan =
+        serde_json::from_slice(p.get(&p.manifest.entry).ok_or("Missing plan")?)?;
+    let profiles = &model.profiles;
+    let test_profile = t.profile.as_deref().or_else(|| model.default_profile());
+    let (scenario, verify_tls) = crate::commands::banner::snapshot(
+        &model,
+        &t,
+        None,
+        request["workerOptions"]["verify-tls"] == true,
+        &Default::default(),
+    );
     phase("data");
     let mut files = vec![BTreeMap::new(); parts.len()];
     let copy = json!({"split":false});
@@ -575,21 +627,17 @@ pub(super) fn build(
             packet,
         });
     }
-    let workloads = t.flows.iter().map(|w| json!({
-        "name":w.name.as_ref().unwrap_or(&w.flow), "flow":w.flow, "open":w.is_open(),
-        "browser":value["flows"][&w.flow]["browser"]==true, "load":describe_load(w),
-        "maxUsers":w.max_users,"newUserEachIteration":w.new_user_each_iteration.unwrap_or(false)
-    })).collect::<Vec<_>>();
-    let scenario = json!({
-        "profile":test_profile,"durationSeconds":t.duration.0.as_secs_f64(),"maxUsers":t.max_users,
-        "sequence":sequence,"setup":t.setup,"teardown":t.teardown,"workloads":workloads
-    });
     Ok(Plan {
         preview,
         assignments,
         stages,
-        original: serde_json::to_value(t)?,
-        scenario,
+        original: serde_json::to_value(&t)?,
+        scenario: json!(scenario),
+        verify_tls,
+        http: test_profile
+            .and_then(|id| profiles.get(id))
+            .map(|p| p.http.clone())
+            .unwrap_or_default(),
     })
 }
 

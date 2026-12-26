@@ -529,6 +529,7 @@ fn writer(
     store: Store,
     project: &Path,
     test: Option<&str>,
+    scenario: Option<&bt_report::Scenario>,
     require_local: bool,
     announce: bool,
 ) -> Result<(Option<bt_writer_db::Config>, Option<bt_results::Run>), String> {
@@ -592,7 +593,7 @@ fn writer(
             name,
             &store.description,
             &mut config,
-            super::banner::scenario(program, test).map(|settings| serde_json::json!(settings)),
+            scenario.map(|settings| serde_json::json!(settings)),
         ) {
             Ok(run) => {
                 if announce {
@@ -934,6 +935,20 @@ fn execute(
             eprintln!("warning: --filmstrip has no effect: no flow of this run drives a browser");
         }
     }
+    let snapshot = loaded.plan.as_ref().filter(|_| !validate).and_then(|plan| {
+        let name = target
+            .test
+            .as_ref()
+            .or_else(|| program.tests.keys().next())?;
+        Some(super::banner::snapshot(
+            plan,
+            plan.tests.get(name)?,
+            target.profile.as_deref(),
+            target.verify_tls,
+            &overrides,
+        ))
+    });
+    let scenario = snapshot.as_ref().map(|(scenario, _)| scenario);
     let cloud = if !validate && target.cloud_source.cloud {
         let config = store.as_ref().expect("run has storage options");
         if config.url.is_some() || config.no_db {
@@ -948,6 +963,7 @@ fn execute(
             &target.cloud_source,
             &program,
             test,
+            scenario,
             &config.capture,
             config.queue_mb,
             serde_json::json!({
@@ -988,6 +1004,7 @@ fn execute(
                 store,
                 plan,
                 target.test.as_deref(),
+                scenario,
                 target.events || outputs.requested() || target.cloud_source.cloud,
                 banner.is_none(),
             )
@@ -1234,6 +1251,28 @@ fn execute(
             None,
         )
     });
+    let mut metadata = if validate || distributed {
+        serde_json::Value::Null
+    } else {
+        super::banner::metadata(plan, 1)
+    };
+    if metadata.is_object() {
+        let profile = program
+            .profile
+            .as_ref()
+            .or(program.default_profile.as_ref());
+        let http = loaded
+            .plan
+            .as_ref()
+            .and_then(|p| p.profiles.get(profile?))
+            .map(|p| &p.http);
+        metadata["keepAlive"] = serde_json::json!(http.and_then(|h| h.keep_alive).unwrap_or(true));
+        metadata["httpVersion"] = serde_json::json!(program.http_version);
+        metadata["connectionsPerHost"] = serde_json::json!(program.http.max_connections_per_host);
+        if let Some((_, policy)) = &snapshot {
+            metadata["verifyTls"] = serde_json::json!(policy);
+        }
+    }
     let mut outcome = bt_engine::run_controlled(
         program,
         &options,
@@ -1313,6 +1352,7 @@ fn execute(
             .as_ref()
             .map(|summary| {
                 let mut recorded = recorded_outcome(summary);
+                recorded.fields.push(("runMetadata", metadata.clone()));
                 if !limits.is_empty() {
                     recorded
                         .fields
@@ -1351,6 +1391,10 @@ fn execute(
                 bt_live::log(format_args!("error: {failure}"));
             }
             let mut finished = summary.to_json();
+            if metadata.is_object() {
+                finished["runMetadata"] = metadata;
+                finished["scenario"] = serde_json::json!(scenario);
+            }
             if !limits.is_empty() {
                 finished["serverLimits"] = serde_json::json!(limits);
             }

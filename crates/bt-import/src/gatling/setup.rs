@@ -2,6 +2,7 @@
 //! Follow references to the original scenario tokens, keeping declaration
 //! identity even when several scenarios share a display name.
 use super::{Builder, Expr, HashMap, Outcome, Token, args, json, slug, unique, word};
+use std::time::Duration;
 
 type Flows = HashMap<(usize, usize), String>;
 
@@ -13,6 +14,7 @@ impl Builder<'_> {
             let path = format!("{}:{}", file.display(), start.line);
             let name = file.file_stem().unwrap_or_default().to_string_lossy();
             let mut workloads = vec![];
+            let mut longest_schedule = Duration::ZERO;
             for population in args(&setup[1].children) {
                 let mut candidates = vec![];
                 self.population(population, flows, &mut candidates, 0);
@@ -29,15 +31,41 @@ impl Builder<'_> {
                         "Runtime scenario choice. Using {first} as a placeholder. Restore selection among {choices}"
                     ));
                 }
-                workloads.push(json!({"flow":first,"loops":1}));
+                if let Some((entries, end)) = self.injection(first, population, 0) {
+                    longest_schedule = longest_schedule.max(end);
+                    workloads.extend(entries);
+                } else {
+                    workloads.push(json!({"flow":first,"loops":1}));
+                    self.note(&population[0], &format!(
+                        "Unsupported injection for {first}. One user and one iteration are placeholders. Restore the workload before running"
+                    ));
+                }
             }
             if workloads.is_empty() {
                 continue;
             }
+            // A burst and a subsequent ramp may share one flow. Workload
+            // names must remain unique even when scenario labels collide.
+            let mut used = std::collections::HashSet::new();
+            for entry in &mut workloads {
+                let id = entry["flow"].as_str().unwrap();
+                let label = self.result.plan["flows"][id]["name"].as_str().unwrap_or(id);
+                let mut name = label.to_owned();
+                let mut n = 1;
+                while !used.insert(name.clone()) {
+                    n += 1;
+                    name = format!("{label} ({n})");
+                }
+                if n > 1 {
+                    entry["name"] = json!(name);
+                }
+            }
             let tests = &mut self.result.plan["tests"];
             let id = unique(slug(&name), tests.as_object().unwrap());
-            tests[id] = json!({"duration":"1m","flows":workloads});
-            let reason = "One user and one iteration per population. Review injection, protocol settings and assertions.";
+            // Keep the original one-minute allowance for the last user to finish.
+            let duration = bt_plan::duration::format(longest_schedule + Duration::from_secs(60));
+            tests[id] = json!({"duration":duration,"flows":workloads});
+            let reason = "Review the test duration, protocol settings and assertions. Allow more than one minute after injection for longer journeys.";
             self.result
                 .report
                 .record("setUp", &path, Outcome::Review(reason.into()));

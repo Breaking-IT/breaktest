@@ -51,20 +51,23 @@ pub(super) fn native(options: &Lit, export: &str) -> Option<Tests> {
     }
     let mut tests = Vec::new();
     let mut add = |name: &str, duration: &str, users: u64, loops: Option<u64>| {
-        let loops = loops.map(|n| format!(" loops: {n},")).unwrap_or_default();
+        let key = if users == 1 { "loops" } else { "maxIterations" };
+        let loops = loops.map(|n| format!(" {key}: {n},")).unwrap_or_default();
         tests.push(format!(
             "    {}: {{\n      duration: {},\n      flows: [\n        {{ flow: {export},{loops} stages: [{{ users: {users} }}] }},\n      ],\n    }},",
             property(name), quote(duration)
         ));
     };
     if let Some(iterations) = options.get("iterations") {
-        if options.get("scenarios").is_some()
-            || options.get("duration").is_some()
-            || count(options, "vus", 1)? != 1
-        {
+        if options.get("scenarios").is_some() || options.get("duration").is_some() {
             return None;
         }
-        add("default", "10m", 1, Some(iterations.count(1.0)?));
+        add(
+            "default",
+            "10m",
+            count(options, "vus", 1)?,
+            Some(iterations.count(1.0)?),
+        );
     } else if let Some(scenarios) = options.get("scenarios") {
         let Lit::Obj(items) = scenarios else {
             return None;
@@ -73,6 +76,20 @@ pub(super) fn native(options: &Lit, export: &str) -> Option<Tests> {
         for (name, scenario, _) in items {
             if name == "__proto__" || !keys.insert(name) {
                 return None;
+            }
+            if scenario.get("executor")?.str()? == "shared-iterations" {
+                fields(scenario, &["executor", "maxDuration", "vus", "iterations"])?;
+                let duration = match scenario.get("maxDuration") {
+                    Some(d) => d.str()?,
+                    None => "10m",
+                };
+                add(
+                    name,
+                    duration,
+                    count(scenario, "vus", 1)?,
+                    Some(count(scenario, "iterations", 1)?),
+                );
+                continue;
             }
             fields(scenario, &["executor", "duration", "vus"])?;
             if scenario.get("executor")?.str()? != "constant-vus" {
