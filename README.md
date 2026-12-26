@@ -438,10 +438,10 @@ publish it under its original storage ID into the project's `results/` and open 
 or run `bt results my-test`. A bundle without RS metadata uses its storage ID as its name.
 
 Studio and the CLI embed [BreakTest DB](https://github.com/Breaking-IT/breaktest-db)
-through `bt-local-db`. The [manifest](crates/bt-local-db/Cargo.toml) pins
-[0.4.0](https://crates.io/crates/breaktest-db/0.4.0) with server features disabled for local runs.
-The [writer](crates/bt-writer-db/Cargo.toml) and the store share the same
-[`bt-ingest` codec](https://crates.io/crates/bt-ingest/0.1.0) for typed batches.
+through `bt-local-db`, with server features disabled for local runs.
+The [workspace manifest](Cargo.toml) pins [breaktest-db 0.5.1](https://crates.io/crates/breaktest-db/0.5.1)
+and [bt-ingest 0.2.0](https://crates.io/crates/bt-ingest/0.2.0) from crates.io.
+The writer and embedded store share the same codec for typed batches.
 Cargo fetches the source during the first build. Running a local test or opening
 a saved result works offline without a separate DB service.
 
@@ -452,21 +452,12 @@ existing binary batches carry the samples. A legacy server's `404 route` respons
 allows the original profile to use `/runs/create`. Profile validation failures
 stop provisioning. Enterprise provisions managed runs with its own profile.
 
-To update the database, set `version` in the manifest to the BreakTest DB release
-used by Enterprise and check the writer's `bt-ingest` pin against that release.
-Run `cargo update -p breaktest-db`, verify that `cargo tree -i bt-ingest` shows
-one shared version, and commit `Cargo.lock`.
-Test archive import and rollback with the previous CLI. On Linux or macOS,
-verify remote delivery with a temporary server built from the same release.
-The `--server` check uses Git to fetch the matching test fixtures from GitHub.
-
-```sh
-cargo test --locked -p bt-results -p bt-writer-db
-cargo build --locked --release -p bt-cli --bin bt
-python3 tools/check_result_compatibility.py target/release/bt --previous /path/to/previous/bt
-python3 tools/check_result_compatibility.py target/release/bt --server --server-path-file target/db-server
-BREAKTEST_DB_BIN="$(cat target/db-server)" cargo test --locked -p bt-engine --test breaktest_db
-```
+When upgrading, update the exact database and codec versions together,
+keeping `default-features = false` on the database.
+Regenerate `Cargo.lock`, verify a single codec with `cargo tree -i bt-ingest` and
+keep the recorded writer version in `bt-local-db` in sync. See the
+[upgrade checks and benchmark](docs/db-upgrade.md) for performance comparisons,
+archive rollback and standalone server tests.
 
 For a managed run, the launcher sets `BT_DB_URL`, `BT_DB_RUN_ID`, and `BT_DB_TOKEN`.
 Use the producer token assigned to this generator, or its comma-separated list of up to four

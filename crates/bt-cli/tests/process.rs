@@ -2884,6 +2884,7 @@ fn concurrent_local_runs_seal_and_reopen_from_the_project_catalog() {
                 serde_json::from_slice(&std::fs::read(root.join(id).join("run.json")).unwrap())
                     .unwrap();
             assert!(imported["thresholdBaseline"].is_array());
+            assert_eq!(imported["breaktestDbVersion"], bt_local_db::VERSION);
             assert_eq!(imported["scenario"]["profile"], "local");
             assert_eq!(imported, original);
             // The compact catalog excludes these full-run fields.

@@ -19,7 +19,11 @@ def invoke(binary, *args, legacy_columns=False):
     }
     if legacy_columns:
         env["BT_DB_COMPACT_REQUEST_COLUMNS"] = "0"
-    return subprocess.check_output([binary, *args], env=env, text=True)
+    try:
+        return subprocess.check_output([binary, *args], env=env, text=True, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        sys.stderr.write(error.stderr)
+        raise
 
 
 def results(binary, root, *args):
@@ -36,7 +40,7 @@ def inventory(directory):
     }
 
 
-def write_run(writer, project, *, legacy_columns=False):
+def create_project(project, body, *, duration="10s"):
     (project / "flows").mkdir()
     config = project / "breaktest.config.ts"
     config.write_text("""import { defineProject } from 'breaktest';
@@ -44,17 +48,25 @@ import main from './flows/main';
 export default defineProject({
   name: 'Stored results',
   profiles: { local: { http: { baseUrl: 'http://localhost' } } },
-  tests: { load: { duration: '10s', profile: 'local', flows: [{ flow: main, loops: 1 }] } },
+  tests: { load: { duration: '%s', profile: 'local', flows: [{ flow: main, loops: 1 }] } },
 });
-""")
+""" % duration)
     (project / "flows/main.ts").write_text("""import { flow } from 'breaktest';
 export default flow({ name: 'main' }, async (vu) => {
   await vu.transaction('Visit', async () => {
-    vu.sample('Page', 10);
-    vu.sample('Page', 20);
-    vu.sample('Page', 900, false);
+""" + body + """
   });
 });
+""")
+
+
+def write_run(writer, project, *, legacy_columns=False, tagged=False):
+    phone = ", {tags: {device: 'phone'}}" if tagged else ""
+    desktop = ", {tags: {device: 'desktop'}}" if tagged else ""
+    create_project(project, f"""
+    vu.sample('Page', 10{phone});
+    vu.sample('Page', 20{desktop});
+    vu.sample('Page', 900, false);
 """)
     invoke(
         writer, "run", project, "--test", "load", "--run-name", "Compatibility",
@@ -65,18 +77,27 @@ export default flow({ name: 'main' }, async (vu) => {
     return root, record
 
 
-def exercise(writer, reader, project, *, legacy_columns=False):
-    root, record = write_run(writer, project, legacy_columns=legacy_columns)
+def exercise(writer, reader, project, *, legacy_columns=False, tagged=False):
+    root, record = write_run(writer, project, legacy_columns=legacy_columns, tagged=tagged)
     run = record["id"]
     directory = root / run / "data"
     before = inventory(directory)
     assert "bundle.json" in before
-    if legacy_columns:
-        assert json.loads((directory / "bundle.json").read_text())["format"] == "breaktest-run-bundle-v2"
+    marker = json.loads((directory / "bundle.json").read_text())
+    if tagged:
+        assert record["breaktestDbVersion"]
+    if legacy_columns or record.get("breaktestDbVersion") == "0.5.1":
+        assert marker["format"] == "breaktest-run-bundle-v2"
+    elif record.get("breaktestDbVersion") == "0.5.0":
+        assert marker["format"] == "breaktest-run-bundle-v4"
     expected = results(writer, root, "show", run)
     assert expected["requests"][0]["p95"] == 19.5
     assert expected["requests"][0]["errors"] == 1
     dashboard = results(writer, root, "dashboard", run)
+    if tagged:
+        breakdown = dashboard["summary"]["tagBreakdown"]
+        assert breakdown["cardinality"] == {"device": 2}
+        assert {tuple(row) for row in breakdown["sets"]} == {(None,), ("desktop",), ("phone",)}
     archive = project / "saved.btresult"
     invoke(writer, "results", "export", run, archive, "--results-dir", root)
     restored = project / "restored"
@@ -85,11 +106,12 @@ def exercise(writer, reader, project, *, legacy_columns=False):
         assert results(reader, store, "list") == [record]
         assert results(reader, store, "show", run) == expected
         assert results(reader, store, "dashboard", run) == dashboard
-    # Exercise reconstruction even if both binaries accept the same cached dashboard.
-    (root / run / "studio-dashboard-v1.zst").unlink(missing_ok=True)
-    assert results(reader, root, "dashboard", run) == dashboard
+        # Reconstruct from the bundle even when both binaries accept the cache.
+        (store / run / "studio-dashboard-v1.zst").unlink(missing_ok=True)
+        assert results(reader, store, "dashboard", run) == dashboard
     assert inventory(directory) == before
-    print(f"{writer} -> {reader}: catalog, statistics, dashboard and archive passed")
+    print(f"{writer} -> {reader} ({marker['format']}, tagged={tagged}): catalog, statistics, dashboard and archive passed")
+    return record.get("breaktestDbVersion")
 
 
 def check_server(cli):
@@ -166,6 +188,7 @@ def check_server(cli):
 
     with tempfile.TemporaryDirectory() as tmp:
         root, record = write_run(cli, Path(tmp))
+        assert record["breaktestDbVersion"] == db["version"]
         run = record["id"]
         store = Path(tmp) / "server"
         shutil.copytree(root / run / "data", store / run)
@@ -201,7 +224,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--legacy-columns", action="store_true",
-        help="write the candidate's rollback fixture in the older column layout",
+        help="exercise the deprecated column setting on the rollback fixture",
     )
     parser.add_argument(
         "--server",
@@ -220,11 +243,18 @@ if __name__ == "__main__":
         parser.error("--server-path-file requires --server")
     if args.legacy_columns and not args.previous:
         parser.error("--legacy-columns requires --previous")
+    # Exercise the new default layout independently of rollback settings.
+    with tempfile.TemporaryDirectory() as tmp:
+        exercise(args.candidate, args.candidate, Path(tmp), tagged=True)
     if args.previous:
         with tempfile.TemporaryDirectory() as tmp:
-            exercise(args.previous, args.candidate, Path(tmp))
+            previous_db = exercise(args.previous, args.candidate, Path(tmp))
         with tempfile.TemporaryDirectory() as tmp:
             exercise(args.candidate, args.previous, Path(tmp), legacy_columns=args.legacy_columns)
+        if previous_db == "0.5.0":
+            for writer, reader in [(args.previous, args.candidate), (args.candidate, args.previous)]:
+                with tempfile.TemporaryDirectory() as tmp:
+                    exercise(writer, reader, Path(tmp), tagged=True)
     if args.server:
         server = check_server(args.candidate)
         if args.server_path_file:

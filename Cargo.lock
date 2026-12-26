@@ -338,8 +338,9 @@ dependencies = [
 
 [[package]]
 name = "breaktest-db"
-version = "0.4.0"
-source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=aad80f1ac80b75f51743186e18592ca42ef686f9#aad80f1ac80b75f51743186e18592ca42ef686f9"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0132f609efe06f0e2a85ceac4e67482940149d4f7f02847358dac719a68889e6"
 dependencies = [
  "base64 0.22.1",
  "bigdecimal",
@@ -567,8 +568,9 @@ dependencies = [
 
 [[package]]
 name = "bt-ingest"
-version = "0.1.0"
-source = "git+https://github.com/Breaking-IT/breaktest-db.git?rev=aad80f1ac80b75f51743186e18592ca42ef686f9#aad80f1ac80b75f51743186e18592ca42ef686f9"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c85778411ac4d0d66cb0478d420e2b509212133300ae6e5b3d04d852dd7cb167"
 dependencies = [
  "sha2 0.11.3",
  "zstd",

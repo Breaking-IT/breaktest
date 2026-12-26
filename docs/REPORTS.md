@@ -55,15 +55,20 @@ Studio works even if you don't have the original project.
 
 ### Rolling upgrades
 
-Upgrade the CLI, Studio and any standalone DB readers before enabling new writers.
-New local runs use compact columns by default. Older readers such as CLI 0.3.0
-cannot open compact v4/v5 archives. During a rolling upgrade, set
-`BT_DB_COMPACT_REQUEST_COLUMNS=0` before starting an **untagged local run** if you
-need to reopen it with an older reader. Unset the variable or set it to `1` to
-use compact columns again. Setting the variable explicitly makes local storage
-required for local result runs. A bad value stops the run before load starts.
-This setting does not convert saved runs or add tag
-support to older readers.
+New local runs record the embedded DB version that created the run in
+`run.json` as `breaktestDbVersion`. Export preserves it in `result.json` under
+`run`. Older results can omit it. Import preserves the original metadata.
+Archive compatibility depends on the bundle format in `data/bundle.json`.
+
+BreakTest DB 0.5.1 writes new local runs with canonical columns (v2).
+It can still read compact v4/v5 archives created by 0.5.0. Keep a compatible
+reader for those archives and upgrade readers before using tagged runs.
+Opening an archive does not convert it.
+
+The deprecated `BT_DB_COMPACT_REQUEST_COLUMNS` setting accepts `0` or `1`
+for compatibility. Neither value changes the 0.5.1 layout. Setting it still
+requires local storage for local result runs. Invalid values stop the run
+before load starts.
 
 ## Metric tags
 
