@@ -87,6 +87,9 @@ pub struct Run {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scenario {
+    /// Absent in older snapshots whose load descriptions summarize only the peak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_format: Option<u32>,
     pub profile: Option<String>,
     pub duration_seconds: f64,
     pub max_users: Option<u32>,
@@ -435,6 +438,18 @@ mod tests {
         assert!(text.len() < 2048);
         dashboard["ticks"][0]["rows"][0][0] = json!(1);
         assert!(project(&record, &dashboard.to_string()).is_err());
+    }
+
+    #[test]
+    fn legacy_scenarios_round_trip_without_a_load_format() {
+        let old = json!({"durationSeconds":60,"profile":null,"maxUsers":null,"sequence":false,
+            "setup":[],"teardown":[],"workloads":[{"name":"A","flow":"a","browser":false,
+            "open":false,"load":"4 users, ramp-up 1s","pacing":null,"maxUsers":null,"newUserEachIteration":true}]});
+        let scenario: Scenario = serde_json::from_value(old).unwrap();
+        assert_eq!(scenario.load_format, None);
+        let saved = serde_json::to_value(scenario).unwrap();
+        assert!(saved.get("loadFormat").is_none());
+        assert_eq!(saved["workloads"][0]["load"], "4 users, ramp-up 1s");
     }
 
     #[test]

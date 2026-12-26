@@ -203,6 +203,7 @@ export default defineProject({
 
         local = report("scoped")
         self.assertEqual(local["run"]["metadata"]["verifyTls"], "enabled")
+        self.assertEqual(local["scenario"]["loadFormat"], 1)
         workload = local["scenario"]["workloads"][0]
         self.assertEqual(workload["pacing"], "20ms")
         for text in ("ramp 100ms", "hold 150ms", "2 iterations each", "2s each"):

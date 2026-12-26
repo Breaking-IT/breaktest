@@ -13,6 +13,26 @@ impl Builder<'_> {
             let file = &self.paths[start.file];
             let path = format!("{}:{}", file.display(), start.line);
             let name = file.file_stem().unwrap_or_default().to_string_lossy();
+            // The scanner retains the rest of the file. Follow only the
+            // consecutive calls belonging to this setUp, never later statements.
+            let mut tail = &setup[2..];
+            let mut unsupported = false;
+            while let [dot, method, params, rest @ ..] = tail {
+                if dot.word != "." {
+                    break;
+                }
+                if !matches!(method.word.as_str(), "protocols" | "assertions")
+                    || !matches!(params.word.as_str(), "(" | "{")
+                {
+                    self.note(method, &format!(
+                        "Unsupported setUp modifier {}. One user and one iteration are placeholders. Restore the workload before running",
+                        method.word
+                    ));
+                    unsupported = true;
+                    break;
+                }
+                tail = rest;
+            }
             let mut workloads = vec![];
             let mut longest_schedule = Duration::ZERO;
             for population in args(&setup[1].children) {
@@ -25,6 +45,11 @@ impl Builder<'_> {
                     );
                     continue;
                 };
+                if unsupported {
+                    // A global limit applies to the whole test, not each population.
+                    workloads.push(json!({"flow":first,"loops":1}));
+                    break;
+                }
                 if candidates.len() > 1 {
                     let choices = candidates.join(", ");
                     self.note(start,&format!(

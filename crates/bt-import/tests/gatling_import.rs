@@ -451,3 +451,38 @@ fn rate_concurrency_and_burst_steps_have_explicit_boundaries() {
     assert_eq!(tests["sim_3"]["flows"][1]["name"], "Shop (2)");
     assert_eq!(tests["sim_3"]["flows"][1]["stages"][0]["users"], 12);
 }
+
+#[test]
+fn setup_limits_replace_the_whole_load_but_safe_chains_and_later_statements_do_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("Sim.scala"), r#"
+        val first = scenario("One").exec(http("one").get("/one"))
+        setUp(first.inject(constantUsersPerSec(500).during(60)))
+            .throttle(reachRps(10).in(5), holdFor(60)).protocols(httpProtocol)
+        setUp(first.inject(constantUsersPerSec(500).during(3600))).maxDuration(60)
+        setUp(first.inject(atOnceUsers(7))).protocols(httpProtocol)
+        setUp(first.inject(atOnceUsers(7))).assertions(global.successfulRequests.percent.is(100))
+        setUp(first.inject(atOnceUsers(7)))
+        val later = other.throttle(10)
+        setUp(first.inject(atOnceUsers(7)),first.inject(atOnceUsers(3))).protocols(httpProtocol).customLimit(5)
+    "#).unwrap();
+    let result = bt_import::import_typescript(root, &root.join("out")).unwrap();
+    let tests = &result.plan["tests"];
+    for id in ["sim", "sim_2", "sim_6"] {
+        assert_eq!(tests[id]["duration"], "1m");
+        let flows = tests[id]["flows"].as_array().unwrap();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0]["loops"], 1);
+        assert!(flows[0].get("stages").is_none());
+    }
+    for id in ["sim_3", "sim_4", "sim_5"] {
+        assert_eq!(tests[id]["flows"][0]["stages"][0]["users"], 7);
+    }
+    for method in ["throttle", "maxDuration", "customLimit"] {
+        assert!(result.report.unsupported.iter().any(|item| {
+            item.reason
+                .contains(&format!("Unsupported setUp modifier {method}"))
+        }));
+    }
+}

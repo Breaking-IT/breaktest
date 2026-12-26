@@ -35,3 +35,26 @@ test("comparison identifies settings by workload name and distinguishes missing 
   ]);
   assert.equal(comparisonWarnings({},{}).length,2);
 });
+
+test("legacy load wording does not imply a schedule change, but two detailed ramps can differ", () => {
+  const metadata = {version:"same"};
+  const old = {metadata, scenario:{workloads:[
+    {name:"A", open:false, load:"4 users, ramp-up 1s"},
+    {name:"B", open:true, load:"arrivals up to 5/s"}
+  ]}};
+  const current = {metadata, scenario:{loadFormat:1, workloads:[
+    {name:"A", open:false, load:"4 users, ramp 1s"},
+    {name:"B", open:true, load:"5/s"}
+  ]}};
+  assert.deepEqual(comparisonWarnings(old,current), [
+    ["Load cannot be compared exactly","Legacy summary","Schedule v1"]
+  ]);
+  assert.deepEqual(comparisonWarnings(current,old), [
+    ["Load cannot be compared exactly","Schedule v1","Legacy summary"]
+  ]);
+  const changed = structuredClone(current);
+  changed.scenario.workloads[0].load = "4 users, ramp 5s";
+  assert.deepEqual(comparisonWarnings(current,changed), [
+    ["A · Load","4 users, ramp 1s","4 users, ramp 5s"]
+  ]);
+});

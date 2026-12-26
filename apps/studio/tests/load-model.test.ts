@@ -277,3 +277,20 @@ test('shared iteration caps leave a finite start and a dashed tail in sequences'
     assert.deepEqual(plannedPeaks(load),[{model,peak:15}]);
   }
 });
+
+test('concurrent peaks include possible tails without stacking them in the chart', () => {
+  for (const limit of [{maxIterations:100000}, {loops:10000}]) {
+    const plan = {duration:'10m',flows:[
+      {flow:'first',stages:[{users:10}],...limit},
+      {flow:'second',stages:[{users:50,ramp:'5m'}]}
+    ]};
+    assert.deepEqual(plannedPeaks(plan),[{model:'closed',peak:60}]);
+    const {series} = loadSeries(plan);
+    assert.deepEqual(series[0].tail,[[0,10],[600,10]]);
+    assert.equal(stack(series).at(-1)!.top.at(-1)![1],50);
+  }
+  assert.deepEqual(plannedPeaks({duration:'10m',flows:[
+    {flow:'first',model:'open',stages:[{rate:10}],maxIterations:100000},
+    {flow:'second',model:'open',stages:[{rate:0,rampTo:50,ramp:'5m'}]}
+  ]}),[{model:'open',peak:60}]);
+});

@@ -1,7 +1,7 @@
 // The test screen's edits of a flow entry's load (closed and open model, stages, per-user
 // limits, pacing) and the load-over-time series its chart draws. Edits return a new form model
 // (form-value.ts) that changes only what they edit; defaults are left out of the file.
-import { addIn, deleteIn, getIn, setIn, type Json } from "./form-value.ts";
+import { addIn, deleteIn, getIn, isObject, setIn, type Json } from "./form-value.ts";
 import { placeKey } from "./key-order.ts";
 
 export type Path = (string | number)[];
@@ -475,7 +475,11 @@ export function plannedPeaks(test: Json | undefined) {
   return (["closed", "open"] as const).flatMap(model => {
     const entries = series.filter(entry => entry.model === model);
     if (!entries.length) return [];
-    const top = stack(entries).at(-1)!.top;
+    // A concurrent entry may still be running when another reaches its
+    // peak. In a sequence the next entry waits until this one has finished.
+    const possible = isObject(test) && test.order === "sequence" ? entries : entries.map(entry =>
+      entry.tail.length ? {...entry, points: [...entry.points, ...entry.tail.slice(1)]} : entry);
+    const top = stack(possible).at(-1)!.top;
     return [{model, peak:top.reduce((max, [,value]) => Math.max(max, value), 0)}];
   });
 }

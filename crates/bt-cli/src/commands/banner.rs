@@ -206,6 +206,7 @@ pub(super) fn snapshot(
         _ => "disabled",
     };
     let scenario = bt_report::Scenario {
+        load_format: Some(1),
         profile: profile.map(str::to_owned),
         duration_seconds: overrides.duration.unwrap_or(test.duration.0).as_secs_f64(),
         max_users: test.max_users,

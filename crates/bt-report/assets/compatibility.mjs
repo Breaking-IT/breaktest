@@ -23,6 +23,13 @@ export function comparisonWarnings(a, b) {
   }
   const s = a.scenario, t = b.scenario;
   if (!snapshots("Workload settings", s, t)) return rows;
+  // Legacy snapshots summarize peaks. Comparing their labels against full
+  // schedules would report a workload change even for identical tests.
+  const sameFormat = (s.loadFormat ?? 0) === (t.loadFormat ?? 0);
+  if (!sameFormat) {
+    const format = scenario => scenario.loadFormat == null ? "Legacy summary" : "Schedule v" + scenario.loadFormat;
+    rows.push(["Load cannot be compared exactly", format(s), format(t)]);
+  }
   compare("Profile", s.profile ?? "Default", t.profile ?? "Default");
   compare("Duration limit (s)", s.durationSeconds, t.durationSeconds);
   compare("Maximum users", s.maxUsers ?? "Unlimited", t.maxUsers ?? "Unlimited");
@@ -43,7 +50,7 @@ export function comparisonWarnings(a, b) {
       continue;
     }
     for (const [field, value] of [
-      ["Flow", w => w.flow], ["Load", w => w.load], ["User lifecycle", lifecycle],
+      ["Flow", w => w.flow], ["Load", w => sameFormat ? w.load : null], ["User lifecycle", lifecycle],
       ["Browser", w => w.browser], ["Max users", w => w.maxUsers ?? "Unlimited"],
       ["Pacing", w => w.pacing ?? "None"],
     ]) compare(name + " · " + field, value(l), value(r));
