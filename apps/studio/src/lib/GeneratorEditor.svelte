@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import { tick, onMount, untrack } from "svelte";
   import type { Endpoint, GeneratorSession } from "./generators.svelte";
   import { endpointProblem, generatorAddress, generatorAddresses } from "./generator-selection";
@@ -79,7 +80,7 @@
     <p>{info.ip && info.ip !== id ? info.ip+" · " : ""}{info.os} · bt {info.version} · {info.cpu} CPUs{info.memory ? " · "+(info.memory/1073741824).toFixed(1)+" GiB" : ""}</p>
   {/if}
   {#if id}
-    <h3>Test settings</h3>
+    <h3>Flow settings</h3>
     <label>Location <input bind:this={locationField} bind:value={location} placeholder={info?.location || "Optional"}/></label>
     {#if info?.connection === "incoming"}
       <p>This generator connects to Studio. Manage the listener under Connections.</p>
@@ -92,17 +93,17 @@
       <label>IPs or hostnames
         <textarea bind:this={address} rows="3" placeholder={"192.0.2.10\n192.0.2.11:7359\n192.0.2.16/30"} value={host} oninput={e=>changeHost(e.currentTarget)} spellcheck="false"></textarea>
       </label>
-      <small>Separate with new lines, commas or semicolons. IPv4 ranges /29 to /32 include every address. Default port 7358.</small>
+      <small>Separate with new lines, commas or semicolons. IPv4 ranges /29 to /32 include every address. Default port 7357.</small>
     {:else}
-      <label>IP or hostname <input bind:this={address} placeholder="host or host:7358" value={host} oninput={e=>changeHost(e.currentTarget)} spellcheck="false"/></label>
+      <label>IP or hostname <input bind:this={address} placeholder="host or host:7357" value={host} oninput={e=>changeHost(e.currentTarget)} spellcheck="false"/></label>
     {/if}
     <label>Use TLS <input type="checkbox" bind:checked={tls}/></label>
     <label>Authentication
-      <select bind:value={auth}>
-        <option value="shared" disabled={!s.settings.shared.trim()}>Shared token{s.settings.shared.trim() ? "" : " (not set)"}</option>
-        <option value="custom">Generator token</option>
-        <option value="none">No authentication</option>
-      </select>
+      <Dropdown bind:value={auth} aria-label="Authentication" options={[
+        {value:"shared", label:"Shared token" + (s.settings.shared.trim() ? "" : " (not set)"), disabled:!s.settings.shared.trim()},
+        {value:"custom", label:"Generator token"},
+        {value:"none", label:"No authentication"},
+      ]}/>
     </label>
     {#if auth === "custom"}
       <label>Generator token <input type="password" placeholder="Paste the token from the generator" autocomplete="off" bind:value={draft.token}/></label>

@@ -42,11 +42,18 @@ fn package(path: &Path, request: &Value) -> Result<Archive> {
     } else {
         bt_plan::Buffers::new()
     };
+    let mut param_file = None;
+    if request["params"].as_object().is_some_and(|p| !p.is_empty()) {
+        let file = temp.path().join("params.json");
+        std::fs::write(&file, serde_json::to_vec(&request["params"])?)?;
+        param_file = Some(file);
+    }
     crate::project::pack_with_buffers(
         path,
         &bt_plan::pack::Options {
             engine: bt_plan::VERSION.into(),
             output: Some(output.clone()),
+            param_file,
             ..Default::default()
         },
         buffers,
@@ -93,7 +100,9 @@ pub(super) fn inspect(request: &Value) -> Result<Value> {
         .files()
         .filter(|s| s.to_ascii_lowercase().ends_with(".csv"))
         .collect::<Vec<_>>();
-    Ok(json!({"type":"plan","path":path,"test":test,"flows":flows,"files":files}))
+    Ok(
+        json!({"type":"plan","path":path,"test":test,"flows":flows,"files":files,"durationSeconds":t.duration.0.as_secs_f64()}),
+    )
 }
 /// Largest remainder with a stable tie break in configured order.
 fn shares(total: usize, weights: &[f64]) -> Vec<usize> {
@@ -204,6 +213,85 @@ fn describe_stages(w: &bt_plan::model::Workload) -> String {
         .collect::<Vec<_>>()
         .join(" → ")
 }
+fn apply_run_options(value: &Value, t: &mut LoadTest, request: &Value) -> Result<()> {
+    if let Some(profile) = request["profile"].as_str() {
+        if value["profiles"].get(profile).is_none() {
+            return Err(format!("Unknown profile {profile}").into());
+        }
+        t.profile = Some(profile.into());
+        for w in &mut t.flows {
+            w.profile = None
+        }
+    }
+    // Apply CLI overrides before dividing the global schedule among workers.
+    if request["load"].is_object() {
+        let load = &request["load"];
+        if !load["duration"].is_null() {
+            t.duration = serde_json::from_value(load["duration"].clone())?
+        }
+        let overrides = bt_engine::Overrides {
+            users: serde_json::from_value(load["users"].clone())?,
+            ramp_up: serde_json::from_value::<Option<bt_plan::duration::Dur>>(
+                load["ramp"].clone(),
+            )?
+            .map(|d| d.0),
+            ..Default::default()
+        };
+        let mut closed = false;
+        let mut open = false;
+        for w in &mut t.flows {
+            let label = w
+                .name
+                .as_deref()
+                .or_else(|| value["flows"][&w.flow]["name"].as_str())
+                .unwrap_or(&w.flow);
+            if load["workload"].as_str().is_some_and(|name| name != label) {
+                continue;
+            }
+            if w.is_open() {
+                open = true;
+                if let Some(rate) = load["rate"].as_f64() {
+                    w.stages = vec![bt_plan::model::Stage {
+                        rate: Some(Rate::PerSecond(rate)),
+                        ..Default::default()
+                    }]
+                }
+            } else {
+                closed = true;
+                if let Some(stage) = overrides.closed_stage(&w.stages) {
+                    w.stages = vec![stage];
+                }
+            }
+        }
+        if !closed && !open {
+            return Err("No matching workload".into());
+        }
+        if !closed && (!load["users"].is_null() || !load["ramp"].is_null()) {
+            return Err("--users and --ramp-up require a closed workload".into());
+        }
+        if !open && !load["rate"].is_null() {
+            return Err("--rate requires an open workload".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_capabilities(id: &str, peer: &Value, request: &Value) -> Result<()> {
+    for (field, capability) in [
+        ("params", "runtimeParameters"),
+        ("workerOptions", "workerOptions"),
+    ] {
+        if request[field]
+            .as_object()
+            .is_some_and(|values| !values.is_empty())
+            && peer["capabilities"][capability] != true
+        {
+            return Err(format!("Generator {id} lacks {capability} support. Upgrade its bt binary before running this test.").into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn build(
     request: &Value,
     peers: &HashMap<String, Value>,
@@ -213,7 +301,8 @@ pub(super) fn build(
     let name = request["test"].as_str().ok_or("Missing test")?;
     phase("scripts");
     let p = package(path, request)?;
-    let (mut value, t) = selected(&p, name)?;
+    let (mut value, mut t) = selected(&p, name)?;
+    apply_run_options(&value, &mut t, request)?;
     let targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
     let mut ids = HashSet::new();
     for target in &targets {
@@ -238,7 +327,11 @@ pub(super) fn build(
             if explicit.is_some_and(|v| !v.iter().any(|a| a == &target.id)) {
                 continue;
             }
-            if browser && peers[&target.id]["browser"] != true {
+            let peer = &peers[&target.id];
+            let has_browser = peer["capabilities"]["browser"]
+                .as_bool()
+                .unwrap_or(peer["browser"] == true);
+            if browser && !has_browser {
                 if explicit.is_some() {
                     return Err(format!("{} needs browser support for {id}", target.id).into());
                 }
@@ -386,6 +479,10 @@ pub(super) fn build(
         stages.push(key);
     }
     let active: Vec<_> = (0..parts.len()).filter(|&j| !maps[j].is_empty()).collect();
+    for &j in &active {
+        let id = &targets[j].id;
+        check_capabilities(id, &peers[id], request)?;
+    }
     let profiles: bt_plan::model::Map<bt_plan::model::Profile> =
         serde_json::from_value(value["profiles"].clone()).unwrap_or_default();
     let default = profiles
@@ -497,17 +594,27 @@ pub(super) fn build(
             });
         }
         value["tests"][name] = serde_json::to_value(&parts[j])?;
-        let bytes = archive::write(
+        let mut bytes = archive::write(
             &p.manifest.entry,
             &serde_json::to_vec(&value)?,
             &files[j],
             bt_plan::VERSION,
         )?;
+        // The WebSocket metadata header is limited to 64 KiB. Transfer
+        // runtime parameters in the chunked payload alongside the archive.
+        let archive_len = bytes.len();
+        if request["params"].as_object().is_some_and(|p| !p.is_empty()) {
+            serde_json::to_writer(&mut bytes, &request["params"])?;
+        }
         if bytes.len() > MAX_PACKAGE {
             return Err("Generator package exceeds 128 MiB".into());
         }
         let packet = Packet {
-            meta: json!({"type":"prepare","test":name,"lifecycleOnly":lifecycle,"statistics":!t.thresholds.is_empty(),"sha":archive::sha256(&bytes)}),
+            meta: json!({
+                "type":"prepare", "test":name, "workerOptions":request["workerOptions"],
+                "paramBytes":bytes.len()-archive_len, "lifecycleOnly":lifecycle,
+                "statistics":!t.thresholds.is_empty(), "sha":archive::sha256(&bytes)
+            }),
             data: bytes.into(),
         };
         assignments.push(Assignment {
@@ -542,6 +649,22 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capabilities_are_required_only_for_requested_features() {
+        let legacy = json!({"version":bt_plan::VERSION});
+        let compatible = json!({"version":"older","capabilities":{"workerOptions":true,"runtimeParameters":true}});
+        assert!(
+            check_capabilities("A", &legacy, &json!({"workerOptions": {}, "params": {}})).is_ok()
+        );
+        for request in [
+            json!({"workerOptions":{"verify-tls":true}}),
+            json!({"params":{"region":"us"}}),
+        ] {
+            assert!(check_capabilities("A", &legacy, &request).is_err());
+            assert!(check_capabilities("A", &compatible, &request).is_ok());
+        }
+    }
+
     #[test]
     fn exact_totals() {
         assert_eq!(shares(100, &[1.5, 0.5]), [75, 25]);

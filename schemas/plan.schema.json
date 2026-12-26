@@ -122,6 +122,10 @@
           "description": "Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds.",
           "$ref": "#/$defs/MetricsPrecision"
         },
+        "saveFailedResponseBodies": {
+          "description": "Save up to 64 KiB of response text with each failed request in the results. Defaults to\ntrue. Set it to false when responses may contain sensitive data.",
+          "type": "boolean"
+        },
         "order": {
           "description": "`together` (default): every flow entry starts with the run. `sequence`: each starts\nwhen the one before it has finished (JMeter: \"Run Thread Groups consecutively\"), so\nevery entry but the last must end on its own: `maxIterations`, `loops`, a per-user `duration`, or\nstages that end on 0.",
           "anyOf": [

@@ -6,14 +6,14 @@ import { generatorCommand, generatorTarget, runCommand } from "../src/lib/run-co
 test("the terminal command passes literal project and run values to bt", {skip: process.platform === "win32"}, () => {
   const project = "/project's directory/plan.ts";
   const setup = {test: "Stress test", name: "-a $name", description: "line one\n'quoted' $(echo unexpected)"};
-  const command = runCommand(project, setup, "stopTest", "", false);
+  const command = runCommand(project, setup, "", false);
   const result = spawnSync("sh", ["-c", "bt() { printf '%s\\0' \"$@\"; }\n" + command], {encoding:"utf8"});
   assert.equal(result.status, 0);
-  assert.deepEqual(result.stdout.split("\0").slice(0,-1), ["run", project, "--test=" + setup.test, "--run-name=" + setup.name, "--description=" + setup.description, "--on-error=stopTest"]);
+  assert.deepEqual(result.stdout.split("\0").slice(0,-1), ["run", project, "--test=" + setup.test, "--run-name=" + setup.name, "--description=" + setup.description]);
 });
 
 test("PowerShell doubles apostrophes and leaves plan defaults implicit", () => {
-  assert.equal(runCommand("C:\\my project's", {test:"Smoke",name:"Smoke",description:""}, "plan", "", true),
+  assert.equal(runCommand("C:\\my project's", {test:"Smoke",name:"Smoke",description:""}, "", true),
     "bt run 'C:\\my project''s' --test='Smoke' --run-name='Smoke'");
 });
 
@@ -44,4 +44,47 @@ test("wildcard listeners suggest the controller hostname and allow IPv6", () => 
   for(const host of ["", "0.0.0.0", "[::]", "example:42", "a@b", "ws://host"]) {
     assert.equal(generatorCommand(host, "7357", false, "test", false), "");
   }
+});
+
+test("distributed command preserves selections, weights and routing without credentials", {skip: process.platform === "win32"}, () => {
+  const fleet = {
+    options: {
+      targets: {local:{weight:1,location:""}, a:{weight:0.25,location:"O'Hare"}, b:{weight:2,location:"Dublin"}},
+      inactive: {ignored:{weight:4,location:""}},
+      assign: {"flows:0":["a","local"]},
+      csv: {"data/users.csv":{split:true,shuffle:true}},
+    },
+    peers: {local:{connection:"local"}, a:{connection:"first"}, b:{connection:"incoming"}},
+    settings: {shared:"shared-value", outgoing:[{label:"first",url:"wss://host:7357",token:"private-token",proxy:"private-proxy"}]},
+    listenAddress:"127.0.0.1:7360",
+  };
+  const make = () => runCommand(".", {test:"Smoke",name:"Smoke",description:""}, "private-proxy", false, fleet);
+  const command = make();
+  assert.doesNotMatch(command,/shared-value|private-token|private-proxy|ignored/);
+  const result = spawnSync("sh", ["-c", "bt() { printf '%s\\0' \"$@\"; }\n" + command], {encoding:"utf8"});
+  assert.equal(result.status,0);
+  const args=result.stdout.split("\0");
+  assert.ok(args.includes("--lg-studio"));
+  assert.ok(args.includes("--lg-listen=127.0.0.1:7360"));
+  assert.ok(args.includes("--lg-wait=1"));
+  const value=JSON.parse(args.find(a=>a.startsWith("--lg-config="))!.slice("--lg-config=".length));
+  assert.deepEqual(value,{
+    generators:[{id:"local",url:"local",weight:1},{id:"a",url:"wss://host:7357",weight:0.25,location:"O'Hare"},{id:"b",url:"incoming",weight:2,location:"Dublin"}],
+    assign:fleet.options.assign,csv:fleet.options.csv,
+  });
+  fleet.settings.outgoing[0].url="wss://host:7357/path?token=hidden";
+  assert.doesNotMatch(make(),/hidden/);
+  assert.match(make(),/studio:first/);
+  fleet.settings.outgoing=[];
+  assert.throws(make,/Reconnect a/);
+});
+
+test("AWS generators, whose keys only Studio has, are named instead of asking to reconnect", () => {
+  const fleet = {
+    options: { targets: { "ip-1": { weight: 1, location: "" } }, inactive: {}, assign: {}, csv: {} },
+    peers: { "ip-1": { connection: "i-1" } },
+    settings: { outgoing: [] }, listenAddress: "", cloud: { machines: { "i-1": {} } },
+  };
+  assert.throws(() => runCommand(".", { test: "t", name: "t", description: "" }, "", false, fleet),
+    /only from Studio.*Deselect ip-1/);
 });

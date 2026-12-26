@@ -36,6 +36,8 @@ struct Handles {
 }
 
 const MAIN: &str = "main";
+/// Studio's own item: the system's would quit without asking about running EC2 machines.
+const QUIT: &str = "quit";
 
 /// Chosen while the detached validation window has the keys: whether the action leaves that
 /// window in front. Validate and Stop are what that window is for, and saving and the
@@ -81,14 +83,11 @@ const THEMES: &[(&str, &str, Option<&str>)] = &[
     ("theme-system", "Follow the System", None),
     ("theme-light", "Light", None),
     ("theme-dark", "Dark", None),
-    ("theme-evergreen", "Evergreen", None),
-    ("theme-amethyst", "Amethyst", None),
+    ("theme-midnight", "Midnight", None),
+    ("theme-graphite", "Graphite", None),
+    ("theme-lichen", "Lichen", None),
     ("theme-parchment", "Parchment", None),
     ("theme-glacier", "Glacier", None),
-    ("theme-blueprint", "Blueprint", None),
-    ("theme-ember", "Ember", None),
-    ("theme-sakura", "Sakura", None),
-    ("theme-citron", "Citron", None),
 ];
 const RUN: &[(&str, &str, Option<&str>)] = &[
     ("validate", "Validate", Some("CmdOrCtrl+Enter")),
@@ -166,7 +165,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     if !cfg!(target_os = "macos") {
         file = file
             .item(&separator()?)
-            .item(&PredefinedMenuItem::quit(app, Some("Exit"))?);
+            .item(&MenuItemBuilder::with_id(QUIT, "Exit").build(app)?);
     }
     let file = file.build()?;
 
@@ -231,7 +230,11 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             .item(&PredefinedMenuItem::hide_others(app, None)?)
             .item(&PredefinedMenuItem::show_all(app, None)?)
             .item(&separator()?)
-            .item(&PredefinedMenuItem::quit(app, None)?)
+            .item(
+                &MenuItemBuilder::with_id(QUIT, "Quit BreakTest Studio")
+                    .accelerator("CmdOrCtrl+Q")
+                    .build(app)?,
+            )
             .build()?;
         menu.append(&application)?;
     }
@@ -249,6 +252,12 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         let id = event.id().as_ref();
         if id == "new-window" {
             crate::new_studio_window();
+            return;
+        }
+        if id == QUIT {
+            if !crate::cloud::ask_before_closing(app) {
+                app.exit(0);
+            }
             return;
         }
         // The menu is the application's, whichever window has the keys. Its actions are the
@@ -273,6 +282,10 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 /// Only open destinations shipped with Studio, never a URL supplied by a project.
 #[tauri::command]
 pub fn open_help_link(link: String) -> Result<(), String> {
+    if link == "awsMarketplace" {
+        let url = crate::cloud::listing_url().ok_or("Marketplace listing unavailable")?;
+        return crate::open_external(std::ffi::OsStr::new(url));
+    }
     let links: HashMap<String, String> =
         serde_json::from_str(include_str!("../../src/lib/help-links.json"))
             .map_err(|e| e.to_string())?;

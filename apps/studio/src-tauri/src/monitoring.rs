@@ -131,3 +131,45 @@ pub async fn monitoring_import_perfmon(
     .await
     .map_err(|e| e.to_string())?
 }
+
+/// The main server metrics of a saved run, without their readings.
+#[tauri::command]
+pub async fn monitoring_servers(
+    path: String,
+    id: String,
+) -> Result<Vec<bt_results::monitoring::ServerSeries>, String> {
+    tauri::async_runtime::spawn_blocking(move || measured(&path, &id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Judges a saved run by these limits, as `bt run` does at the end of a test.
+#[tauri::command]
+pub async fn monitoring_limits(
+    path: String,
+    id: String,
+    limits: Vec<Value>,
+) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // A machine that this run did not monitor has no data. Its name can still be right.
+        let machines = limits
+            .iter()
+            .filter_map(|l| l["machine"].as_str().map(str::to_owned))
+            .collect();
+        Ok(bt_results::monitoring::limits::evaluate(
+            &limits,
+            Some(&machines),
+            &machines,
+            &measured(&path, &id)?,
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn measured(path: &str, id: &str) -> Result<Vec<bt_results::monitoring::ServerSeries>, String> {
+    let root = bt_results::directory(Path::new(path));
+    let mut servers = bt_results::monitoring::servers(&root, id, None)?;
+    servers.iter_mut().for_each(|s| s.points.clear());
+    Ok(servers)
+}

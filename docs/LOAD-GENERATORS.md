@@ -1,29 +1,135 @@
-# Distributed runs in BreakTest Studio
+# Distributed runs in the CLI and Studio
 
-One Studio controller can run a test on several machines, including its own
+One CLI or Studio controller can run a test on several machines, including its own
 local engine. Each generator runs one test at a time. Use the same build of
 `bt` and Studio on all machines. Studio checks the wire protocol and package
 format and warns about different engine versions.
 
+> **Upgrading from port 7358?** Listening generators now default to **7357**.
+> Existing Studio endpoints keep their saved port. Check the generator console
+> and edit the endpoint in **Run → Configure → Connections** if needed.
+> To keep the old address, start the generator with `--listen 127.0.0.1:7358`
+> or substitute its existing network interface.
+
+## Run from the CLI
+
+Set `BT_LOAD_GENERATOR_TOKEN` to the same secret in three terminals. Start
+`bt load-generator --id A --listen 127.0.0.1:7357` and
+`bt load-generator --id B --listen 127.0.0.1:7358` in separate terminals.
+Check the addresses printed at startup. Listening generators try
+7357 by default and can move to the next free port. In the third terminal,
+replace `smoke` with a test in your project.
+
+```sh
+# Two external generators
+bt run . --test smoke --lg 127.0.0.1,127.0.0.1:7358
+# Include the controller's local engine
+bt run . --test smoke --lg local --lg 127.0.0.1,127.0.0.1:7358
+```
+
+By default the CLI prints each generator's progress on every tick. To reduce CI log
+volume, use `bt run . --test smoke --lg local,127.0.0.1 --progress-interval 30s`.
+The controller prints one row per generator on its first tick at or after each
+interval boundary. The minimum interval is `1s`. Status changes, errors and the
+final summary still appear immediately. JSON events and stored results are unchanged.
+
+For reverse connections, stop the listeners above. Start the first two
+commands in separate terminals, then start the third. The generators retry
+until the controller becomes available. The controller waits up to 60 seconds
+for both incoming generators before starting. Any local or outgoing targets
+specified with `--lg` are additional.
+
+```sh
+bt load-generator --id A --connect ws://127.0.0.1:7357
+bt load-generator --id B --connect ws://127.0.0.1:7357
+bt run . --test smoke --lg-listen=127.0.0.1:7357 --lg-wait 2 --lg-timeout 60s
+```
+
+Bare `--lg-listen` binds to loopback on port 7357 by default. Use
+`--lg-listen=HOST:PORT` to change it. With `bt load-generator --connect`,
+a bare host uses 7357 and a full URL without a port retains its standard
+WebSocket port (80 for WS or 443 for WSS). The CLI controller always requires
+its chosen port. If it is occupied, free it or change both ends of the connection.
+Rejected or duplicate generator registrations are reported while the controller
+keeps waiting for enough idle generators. With `--control`, sending `stop`
+before startup cancels the wait without creating a run. The controller ignores
+`pause` and `resume` until startup.
+
+Use `wss://` or `--lg-tls` for encrypted outgoing connections and
+`--lg-proxy` for an HTTP CONNECT proxy. Supply `--lg-cert` and `--lg-key`
+for a TLS listener. Set `BT_CONTROLLER_TOKEN` on the controller to use a
+separate incoming token. Connecting generators must use that token.
+
+For weighted allocation, save this as `generators.json`, set `WORKER_KEY`
+and run `bt run . --test smoke --lg-file generators.json`.
+
+```json
+{
+  "generators": [
+    {"url": "local", "weight": 0.25},
+    {"url": "wss://worker.example.org", "id": "A", "weight": 0.75, "tokenEnv": "WORKER_KEY"}
+  ],
+  "assign": {"flows:0": ["A", "local"]}
+}
+```
+
+The optional `assign` map pins flows by zero-based index. Use
+`{"url":"incoming","id":"A"}` with `--lg-listen` to require a specific
+incoming generator. Studio's **Run → Command line** copies the equivalent
+inline `--lg-config` with weights, flow assignments and CSV settings.
+Run it under the same user account so `--lg-studio` can read saved connection
+settings. Close Studio first to free the port for incoming connections.
+A copied command requires that exact listener address because existing
+generators will keep dialing it. If the port is busy, the command exits
+with an error.
+
+### Workload overrides and compatibility
+
+`--users` replaces each matching closed workload with one stage before the
+controller divides its users by weight. Use `--workload NAME` to target one
+workload. An explicit `--ramp-up` sets the new ramp. Otherwise, as in standalone
+runs, the engine derives a single ramp from the original user start times
+when there are multiple users and no scheduled stops. Omit both flags to
+preserve the original stages and holds.
+
+`--param-file` and `--param` supply runtime parameters to local and external
+workers. Command-line values override the file. For a source project these
+values also apply during configuration evaluation. For a prebuilt package
+the configuration is already resolved. Use parameters only for non-secret data.
+
+Generators advertise support for worker options, runtime parameters, live
+scatter and browser flows. A version difference produces a warning in text
+mode. Before creating a run, the controller checks each participating
+generator for the capabilities the run needs. Upgrade any incompatible
+generators or remove the unsupported options.
+
+Use `--events` for JSON lines or `--report report.html` for an HTML report.
+Incomplete runs return a nonzero exit code. Distributed runs require a local
+project or package and a local controller database. Cloud publishing, remote
+databases, disabling the database, streaming CSV output, data and secret
+overrides, and browser endpoint, viewport, network and headed overrides are
+unsupported. CSV input files in the project are split by default.
+
 ## Try it on one machine
 
 1. Run `bt load-generator --id worker-1` in a terminal. Leave the process
-   running. It tries `127.0.0.1:7358` first and prints a fresh bearer token
+   running. It tries `127.0.0.1:7357` first and prints a fresh bearer token
    once to the console. The token changes on restart.
-2. Open the project in Studio and choose **Run → + Add**. Enter a host or IP, optionally followed by a port. The default is 7358.
+2. Open the project in Studio and choose **Run → + Add**. Enter a host or IP, optionally followed by a port. The default is 7357.
    Select **Use TLS** or paste a `wss://` URL to enable it. Choose **Generator token** under **Authentication**, paste the token and choose **Save and connect**.
    The dialog closes and Studio selects each generator for this test when it connects.
    Separate addresses with newlines, commas or semicolons. IPv4 blocks from
    `/29` through `/32` include all addresses, including both ends. For example,
    `192.0.2.4/30` adds four addresses. Repeated addresses reuse saved connections.
 3. On **Run**, check that **worker-1** is selected. A green dot means connected,
-   amber means busy, and a hollow dot means offline. Select **local** as well
-   to include the controller's engine. **Configure → Test settings** contains
+   amber means busy, and a hollow dot means offline. Studio selects **local** by
+   default and restores it if you clear the last generator. Deselect **local**
+   to run only on **worker-1**. With only **local** selected, the test runs
+   as an ordinary local run. **Configure → Flow settings** contains
    flow assignments, CSV options and **Preview allocation**.
 4. Choose **Start test**. **Pause** holds the load schedule while active users
    continue working. Use **Resume** to advance the schedule or **Stop** to end
-   the run. Choose **View results** to see the breakdown. Clear all generator
-   selections to run the test locally in standalone mode.
+   the run. Choose **View results** to see the breakdown.
 
 The process stays in the foreground so a terminal, service manager or
 container can supervise it. Give each machine a unique, stable ID with up to
@@ -36,13 +142,130 @@ groups several generators under one name. Use `--id` and `--location` or
 In **Run**, locations start collapsed. Expand a location and use the gear
 beside a generator to edit its location and connection settings. Edit weights directly in **Run**.
 The location checkbox selects all available members or clears the entire group, including
-offline selections. **Copy IPs** copies the distinct IPs of connected remote
+offline selections. **Configure → Copy IPs** copies the distinct IPs of connected remote
 generators, one per line, regardless of selection. The controller displays
 the peer address it sees, which may be shared behind NAT. When the controller
 dials through an HTTP proxy it uses the generator's reported address instead.
 
-**Configure → Cloud** previews AWS regions and two planned hosting options.
-The preview uses a bundled map. It cannot launch resources or purchase credits.
+## Launch AWS Marketplace generators from Studio
+
+Use **Run → Cloud** with the [BreakTest Load Generator](https://aws.amazon.com/marketplace/pp/prodview-a3enwt46x4gtk)
+in your chosen AWS region. Launches incur EC2, public IPv4, storage and data charges.
+Use a trusted account with access to the AMI and a default VPC with public
+subnets and an internet gateway. Enable the region in your account and allow EC2 access there.
+
+Studio estimates the fleet cost in USD per hour before launch. The estimate uses the selected region’s Linux On-Demand
+rates, one public IPv4
+($0.005/hour) and 8 GiB gp3 ($0.08/GiB-month divided over 730 hours).
+Storage uses the same reference rate in every region. Check [EC2](https://aws.amazon.com/ec2/pricing/on-demand/),
+[VPC](https://aws.amazon.com/vpc/pricing/) and [EBS](https://aws.amazon.com/ebs/pricing/)
+for current rates. Transfer, taxes, extra CPU credits and discounts can change the bill.
+
+Studio checks the selected account's direct
+purchase agreement with `aws-marketplace:SearchAgreements`. If needed,
+choose **Open AWS Marketplace** and accept the terms in that same account,
+or **Copy link for admin**. Return and choose **Check again** after activation.
+Studio never accepts agreements. The listed software rate adds $1.99 per running
+generator-hour for either size. Organization grants without a direct agreement
+are not detected.
+
+Publish compatible updates as versions of the same Marketplace product.
+Studio uses EC2 DescribeImages with the AWS Marketplace owner and BreakTest product
+code. It chooses the newest available, non-deprecated ARM64 image visible to the
+account by creation time. If it changes between review and launch, Studio updates
+the ID on the review screen and waits for you to launch again. Existing instances keep their image.
+IAM policies that list specific image ARNs must allow each new Marketplace copy.
+See the [AMI release guide](../tools/ami/README.md) for buyer verification.
+Private development builds can explicitly set `LISTING` to `None`.
+
+### Prepare AWS
+
+Choose **Documentation** in **Run → Cloud** for the full setup guide. It opens in a separate window
+and has the IAM policy and a request for your AWS administrator, ready to copy.
+
+- **Your AWS administrator, once per account:** gives you access with that policy, preferably as an
+  IAM Identity Center permission set. They also subscribe the account to the Marketplace listing and check the
+  region, default VPC and EC2 quota.
+- **You, on the Studio computer:** install [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html),
+  restart Studio and sign in:
+
+```bash
+aws configure sso --profile breaktest
+aws sts get-caller-identity --profile breaktest
+```
+
+The second command should show the right account ID. With an access key pair, use
+`aws configure --profile breaktest` instead of the first command. When an SSO session expires, run
+`aws sso login --profile breaktest`.
+
+The policy allows launching only c8g.medium and t4g.medium machines named `BreakTest Studio`, and
+terminating only machines with that name. **Create for my IP** needs an optional extra part, because
+AWS cannot limit it to Studio's own security groups. Without it, use a group your administrator created.
+The policy itself is in [aws-policy.ts](../apps/studio/src/lib/aws-policy.ts).
+
+### Launch
+
+1. Select your local **AWS profile**. Studio lists profiles with `aws configure list-profiles`.
+   Choose **Refresh profiles** if yours is missing.
+   Studio checks for a named SSO session or a legacy SSO start URL to tailor its help.
+   Select a region from the menu or map. Use the wheel to zoom around the pointer,
+   or use **+** and **−** and drag the map. **Reset** keeps your region selection.
+   Studio lists mapped regions with C8g support and remembers the last successful selection.
+   Each launch uses one region. Repeat the wizard to add a second location.
+   Choose **Test connection** to see the account ID and principal ARN from
+   `aws sts get-caller-identity`. This checks AWS authentication without
+   creating resources. With an active subscription Studio also checks AMI visibility.
+   It cannot check launch permissions: a missing one only shows when you launch. Choose **Continue** to move to Generators. Studio tests
+   the connection automatically if you have not checked it yet.
+2. Studio uses the Marketplace ARM64 AMI displayed in Cloud. Choose **c8g.medium** for general workloads or
+   **t4g.medium** for browser tests. Enter a positive whole number of load
+   generators. Studio requests the exact count in one EC2 launch. Capacity
+   and account quotas apply, and AWS charges for each instance.
+3. Choose a **Security group** by name and ID from the default VPC. Studio
+   disables groups that fail its TCP 7357 check. Confirm the rule covers
+   your current public IPv4 address. **Create for my IP** looks it up via
+   checkip.amazonaws.com and selects a new reusable group restricted to that
+   address (/32). If your IP changes, update the rule and choose **Refresh groups**.
+   If listing fails, you can enter the group ID manually. Remove unused
+   groups in EC2. Studio needs no inbound port on the controller.
+4. Choose **Review launch** and verify the account, region, machine count and
+   security group. Choose **Launch** for the displayed count. For each instance Studio waits
+   up to three minutes for a public IP,
+   TLS pairing and authenticated WSS connection. Follow each connection in **Startup**.
+   Choose **Finish** when connected, or **Continue in background** to see
+   pending machines on Run. They become selectable as each connects. A machine that
+   comes online during a run connects right away and can take part in the next run.
+   Select the AWS location to use all available generators there, or expand
+   the group to select individual machines. **Refresh** retries disconnected endpoints without
+   dropping healthy connections or launching replacements.
+5. **Stop test** stops the workload and leaves the machines running. Use
+   **Cloud → Terminate** for one machine or **Terminate all** for every EC2
+   instance launched in the current Studio session, including earlier batches
+   and machines still starting. Confirm once. If a termination fails, that
+   instance stays in the list for retry. Local and manually added generators
+   are unaffected. When you close Studio with machines left, it asks whether to
+   terminate them, leave them running or stay open. Quitting from the Dock, logging out
+   or a crash skips that question. Closing Studio ends the local session and loses its temporary pairing
+   keys. It leaves EC2 running. The instance startup script schedules shutdown
+   after two hours, with EC2 configured to terminate on shutdown. The Run page warns when the
+   test lasts longer than a selected machine has left. Startup
+   failure or a reboot can prevent that timer from firing. Check EC2 in
+   each launch region for instances named `BreakTest Studio` after any interruption.
+
+Studio checks for a single inbound rule allowing TCP 7357 from the controller’s
+current public IPv4 (/32). Each launch includes only Studio’s public pairing
+certificate in user data. The instance generates its own TLS key and token.
+Studio trusts the first certificate it receives at the EC2-reported address
+and pins it for this session. This first connection relies on the network
+path to that address. The instance requires Studio’s client certificate
+before releasing the token over TLS. After pairing, the generator takes over
+port 7357 for direct WSS. Studio launches without an EC2 SSH key.
+
+The AWS CLI manages AWS credentials. Studio remembers the
+last local profile and saves group IDs locally per profile, AWS
+account, region and VPC. It restores a group only if it still appears and
+passes the rule check. Studio excludes keys and tokens from saved settings. Use **Configure → Copy IPs**
+for public IPs.
 
 ## Connect to a fleet
 
@@ -53,11 +276,11 @@ your service manager or container secret settings.
 
 ```sh
 bt load-generator --id ams-01 --location Amsterdam \
-  --listen 0.0.0.0:7358 --cert /certs/chain.pem --key /certs/key.pem
+  --listen 0.0.0.0:7357 --cert /certs/chain.pem --key /certs/key.pem
 ```
 
 In Studio set **Shared token** once. Add a URL such as
-`wss://ams-01.example.net:7358` for each machine, select **Shared token**
+`wss://ams-01.example.net:7357` for each machine, select **Shared token**
 and save. To use different tokens per endpoint, clear that checkbox.
 A fixed token can also be supplied with `--token`. Command arguments can be
 visible in process listings and shell history.
@@ -94,8 +317,9 @@ bt load-generator --id private-02 --location Dublin \
 ```
 
 With `--connect` the generator only dials out. No listening port opens.
-The controller defaults to port `7357` and listening generators default to `7358`.
+Studio and listening generators default to port `7357`.
 If the default port is busy, each tries successive ports on the same interface.
+The CLI controller always uses a fixed port for reverse connections.
 A different configured port stays fixed. The console prints the bound address.
 Studio shows the active controller address under **Incoming connections** and
 the listening address for each connected generator that accepts connections.
@@ -143,7 +367,7 @@ in source control.
   shares before the run, using scheduled user slots for closed workloads and rate
   weights for open workloads. Faster users on the same generator can take more
   iterations. Unused shares stay on their assigned generator, including after a disconnect.
-- In **Configure → Test settings**, select **Choose** beside a flow to search by IP or name, filter by location and assign matching generators. **Reset to default** restores automatic assignment. This includes repeated flows and test-level setup and teardown.
+- In **Configure → Flow settings**, select **Choose** beside a flow to search by IP or name, filter by location and assign matching generators. **Reset to default** restores automatic assignment. This includes repeated flows and test-level setup and teardown.
   Automatic lifecycle entries run once on the first eligible generator.
   Explicit lifecycle entries execute once on each selected machine. Per-user
   hooks stay with their user. Sequential steps wait at the controller until
@@ -178,7 +402,12 @@ of successful timings by millisecond. Upgrade the controller and generators toge
 A missing timing distribution from an older generator makes threshold evaluation incomplete. See [reports](REPORTS.md) for export commands.
 
 Studio shows startup progress through script compilation, data preparation,
-packaging, generator readiness and the first metric. During a run the time axis
+packaging, generator readiness and the first metric. The controller builds the
+packages one at a time, then uploads them in parallel over separate WebSocket
+connections. A slow upload can delay the start of the test because the controller
+waits for all assigned generators to be ready.
+
+During a run the time axis
 advances independently of WebSocket delivery. Late readings fill their original
 intervals. Each participating generator reports process CPU, resident memory,
 managed browser usage when available, and bytes sent and received by the test.
@@ -203,8 +432,10 @@ for earlier samples and generators running older builds. Network delay and
 backpressure can slow or skip live previews without changing stored results.
 
 During a distributed run, open **Delivery** beside the current stage to
-compare generators. Studio highlights queues at 80% of the configured byte
-limit. The queue includes buffered and in-flight data. Pending batches count
+compare generators. When any writer reaches 50% of its limit, Studio shows
+the fullest queue and the total queued across active generators on Run.
+At 80%, consider stopping the test while there is still space for results
+from in-flight work. The queue includes buffered and in-flight data. Pending batches count
 writer lanes waiting for a batch reply. Last ack measures elapsed time from
 the first send of that batch until the reply, including timeouts. Retries
 count repeated database requests. Reconnects count successful reattachments
@@ -214,7 +445,9 @@ WebSocket rates measure compressed traffic at the controller, including
 framing and control messages but excluding TCP and TLS overhead. Local workers
 use an internal channel and have no WebSocket rates. These readings are
 separate from traffic to the system under test. Live snapshots are best
-effort, about once per second. The run summary retains the last readings.
+effort, about once per second. The run summary retains the last readings,
+the highest observed queue size per generator and any reported worker failure.
+A fast spike can exceed the sampled peak.
 
 A script error counts toward the failed test outcome. A worker that finishes
 and reports script errors still contributes its results and remains present
@@ -243,7 +476,11 @@ After reconnection the generator retries unacknowledged data and applies the
 current control state. A full writer queue stops the worker and Studio reports
 the generator ID and queue limit.
 A graceful stop allows connected generators to run test-level teardown and
-flush their results. The 30-second deadline applies only to disconnections.
+flush their results. Studio shows how many generators are still finishing
+and the last reported backlog for those generators. Once their writes settle,
+Studio saves results and calculates the summary. Terminating EC2 instances
+during the flush can discard queued data. The 30-second deadline applies only
+to disconnections.
 After that deadline, the generator stops and cleans up. The controller marks the
 run incomplete and keeps surviving generators at their original shares. It
 does not transfer users or CSV rows. If a required sequential step loses every

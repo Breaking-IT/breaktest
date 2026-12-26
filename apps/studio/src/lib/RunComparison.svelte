@@ -1,6 +1,7 @@
 <script lang="ts">
+  import ReportSaved from "./ReportSaved.svelte";
   import Monitoring from "./Monitoring.svelte";
-  let monitoringOpen=$state(false);
+  import { formatDateTime } from "./date-time";
   import { createChartCursor } from "./chart-crosshair";
   import GraphColumns, {graphColumns} from "./GraphColumns.svelte";
   import Dropdown from "./Dropdown.svelte";
@@ -14,6 +15,17 @@
   import { runNotes } from "./run-notes.svelte";
   import { graphIdFor } from "./annotation-graphs";
 
+  const views = ["Overview","System Monitoring"] as const;
+  let view = $state<typeof views[number]>("Overview");
+  const viewId = $props.id();
+  function viewKey(event:KeyboardEvent) {
+    if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? 1 : 1-views.indexOf(view);
+    view = views[next];
+    document.getElementById(`${viewId}-tab-${next}`)?.focus();
+  }
+
   const chartCursor = createChartCursor();
   let {api, plan, runs, onSwap, onBack}: {
     api:Backend; plan:string; runs:[RunRecord, RunRecord]; onSwap:()=>void; onBack:()=>void;
@@ -21,10 +33,11 @@
 
   let exporting = $state(false);
   let exportError = $state("");
+  let reportFile = $state<string|null>(null);
   async function exportComparison() {
     exporting = true;
     exportError = "";
-    try { await api.exportReport(plan, runs[0], runs[1]); }
+    try { reportFile = await api.exportReport(plan, runs[0], runs[1]); }
     catch (error) { exportError = String(error); }
     finally { exporting = false; }
   }
@@ -84,7 +97,7 @@
   const format = new Intl.NumberFormat(undefined, { maximumFractionDigits:3 });
   const percentage = new Intl.NumberFormat(undefined, { style:"percent", maximumFractionDigits:2 });
   const value = (n: number | null | undefined) => n == null || !Number.isFinite(n) ? "—" : format.format(n);
-  const date = (ms:number) => Number.isFinite(ms) ? new Date(ms).toLocaleString() : "—";
+  const date = (ms:number) => formatDateTime(ms);
   const metrics: {label:string; read:(run:RunRecord)=>number|null|undefined; timing?:boolean; display?:(n:number)=>string}[] = [
     {label:"Duration", display:formatDuration, read:run => {
       const seconds = run.seconds ?? (run.endedMs == null ? undefined : (run.endedMs - run.startedMs) / 1000);
@@ -156,6 +169,8 @@
     const pairs = new Map<string,{row:SummaryRow; sides:(SummaryRow|undefined)[]}>();
     details.forEach((detail, side) => {
       for (const row of detail.summary.rows) {
+        // Messages have no timings and often the name of their request: they have a chart.
+        if (row.kind === "message") continue;
         const key = JSON.stringify([row.kind,row.parent ?? null,row.name]);
         const pair = pairs.get(key) ?? {row,sides:[]};
         pair.sides[side] = row;
@@ -186,13 +201,19 @@
 <header>
   <h1>Compare tests</h1>
   <div class="actions">
-    <button aria-pressed={monitoringOpen} onclick={()=>monitoringOpen=!monitoringOpen}>{monitoringOpen?"Overview":"Monitoring"}</button>
     <button onclick={exportComparison} disabled={exporting}>{exporting ? "Exporting…" : "Export HTML report…"}</button>
     <button onclick={onSwap}>Swap A and B</button>
     <button onclick={onBack}>All runs</button>
   </div>
 </header>
 {#if exportError}<p role="alert">{exportError}</p>{/if}
+<div class="views" role="tablist" aria-label="Comparison views">
+  {#each views as name, i}
+    <button type="button" role="tab" id="{viewId}-tab-{i}" aria-controls="{viewId}-panel" aria-selected={view===name}
+      tabindex={view===name ? 0 : -1} onclick={()=>view=name} onkeydown={viewKey}>{name}</button>
+  {/each}
+</div>
+<div role="tabpanel" id="{viewId}-panel" aria-labelledby="{viewId}-tab-{views.indexOf(view)}">
 
 {#snippet summary(digits:number[])}
 <div class="summary">
@@ -206,7 +227,7 @@
             <span class="side" class:second={side === 1}>{comparisonSides[side]}</span>
             <strong class="run-name">{run.name}</strong>
             <span class="dim meta">{date(run.startedMs)}{run.test && run.test !== run.name ? " · " + run.test : ""}</span>
-            <ResultStatus precision={run.metricsPrecision} scriptErrors={run.scriptErrors} error={run.error} status={run.status} rules={run.thresholds} name={run.name} />
+            <ResultStatus precision={run.metricsPrecision} scriptErrors={run.scriptErrors} error={run.error} status={run.status} rules={run.thresholds} limits={run.serverLimits} name={run.name} />
             {#if run.description}<span class="description">{run.description}</span>{/if}
           </th>
         {/each}
@@ -251,8 +272,16 @@
         options={[{value:"0",label:`Auto (${intervalLabel(auto)})`},
           ...options.map(step=>({value:String(step),label:intervalLabel(step)}))]} /></label>
   {/snippet}
-  {#if monitoringOpen}
-    <div class="chart-controls">{@render chartSettings()}</div>
+  {#if view === "System Monitoring"}
+    <div class="chart-controls">
+      <div class="key">
+        {#each runs as run, side}
+          <div><span class="side" class:second={side === 1}>{comparisonSides[side]}</span>
+            <span class="about" title={run.name + " · " + date(run.startedMs) + (run.description ? " · "+run.description : "")}>{run.name} <span class="dim">· {date(run.startedMs)}{run.description ? " · "+run.description : ""}</span></span></div>
+        {/each}
+      </div>
+      {@render chartSettings()}
+    </div>
     <Monitoring {width} path={plan} ids={runs.map(r=>r.id)} ticks={(refined ?? details).map(d=>d.ticks)}/>
   {:else}
   {@render summary(sidesDigits)}
@@ -313,7 +342,9 @@
   <p class="bad" role="alert">Could not load the comparison charts. {error instanceof Error ? error.message : String(error)}</p>
   <button onclick={()=>retry++}>Retry</button>
 {/await}
+</div>
 
+{#if reportFile}<ReportSaved {api} file={reportFile} onClose={()=>reportFile=null}/>{/if}
 <dialog bind:this={dialog} aria-labelledby="comparison-columns-title">
   <h2 id="comparison-columns-title">Comparison columns</h2>
   <fieldset><legend>Metrics and display order</legend>
@@ -340,7 +371,16 @@
   .resource-comparison {margin-top:18px;border-top:1px solid var(--line)}
   .resource-comparison summary {padding:12px 0;cursor:pointer;font-weight:600}
   header,.chart-controls {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px}
-  header {margin-bottom:14px}
+  header {margin-bottom:6px}
+  .views {display:flex;gap:2px;margin-bottom:14px;border-bottom:1px solid var(--line)}
+  .views button {padding:9px 10px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--dim);font-weight:600}
+  .views button:hover {background:var(--raised);color:var(--text)}
+  .views button[aria-selected=true] {border-bottom-color:var(--accent);color:var(--accent)}
+  .views button:focus-visible {outline-offset:-3px}
+  .key {display:flex;gap:6px 28px;flex:1 1 0;min-width:min(100%,480px);font-size:13px}
+  .key > div {display:flex;align-items:baseline;gap:10px;min-width:0}
+  .key .about {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .key .side {margin:0;flex:none}
   h1 {font-size:1.45rem;margin:.4em 0}
   .actions {display:flex;gap:8px}
   .summary {overflow-x:auto;border:1px solid var(--line);border-radius:6px;background:var(--bg)}

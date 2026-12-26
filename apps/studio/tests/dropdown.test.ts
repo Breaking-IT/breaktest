@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filterOptions, moveIndex, typeahead, TypeBuffer, placeList, type DropdownOption } from "../src/lib/dropdown.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { filterOptions, suggestions, moveIndex, typeahead, TypeBuffer, placeList, type DropdownOption } from "../src/lib/dropdown.ts";
 
 const options: DropdownOption[] = [
   { value: "", label: "Default (auto)" },
@@ -77,4 +78,20 @@ test("model searches match partial IDs and display names", () => {
   }
   assert.deepEqual(filterOptions(models, "missing"), []);
   assert.deepEqual(filterOptions(models, ""), models);
+});
+
+test("every drop-down is Studio's own, not the system's", () => {
+  const src = new URL("../src/", import.meta.url);
+  const native = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".svelte"))
+    .filter((file) => /<(select|datalist)[\s>]/.test(readFileSync(new URL(file.replaceAll("\\", "/"), src), "utf8").replace(/<script[\s\S]*?<\/script>/g, "")));
+  assert.deepEqual(native, [], "use Dropdown.svelte or suggest.ts");
+});
+
+test("suggestions that start with the text come first, and a finished text has none", () => {
+  const names = ["Accept", "Content-Type", "Accept-Language", "X-Accept", "Accept"];
+  assert.deepEqual(suggestions(names, ""), ["Accept", "Content-Type", "Accept-Language", "X-Accept"]);
+  assert.deepEqual(suggestions(names, "acc"), ["Accept", "Accept-Language", "X-Accept"]);
+  assert.deepEqual(suggestions(names, "content-type"), []);
+  assert.deepEqual(suggestions(names, "zz"), []);
 });

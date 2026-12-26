@@ -125,7 +125,7 @@ export function storedObservations(record: RunRecord, detail: RunDetail): Observ
 export function canEvaluate(run: RunRecord): boolean {
   if (run.error || run.scriptErrors || run.recovered) return false;
   return run.status === "finished" || run.status === "stopped" ||
-    (run.status === "failed" && !!run.thresholds?.some(t => !t.passed && (!t.reason || t.reason === "no matching samples" || t.reason === "no successful samples")));
+    (run.status === "failed" && (!!run.serverLimits?.some(t => !t.passed) || !!run.thresholds?.some(t => !t.passed && (!t.reason || t.reason === "no matching samples" || t.reason === "no successful samples"))));
 }
 
 export async function savedThresholdRuns(api: Backend, project: string, test: string): Promise<RecentRun[]> {
@@ -236,9 +236,14 @@ export function evaluateThresholds(sources: SourceRule[], observations: Observat
   return results;
 }
 
-/** `bt run` exits 1 when a threshold fails. Tell that apart from an engine or result failure:
+/** The thresholds and server limits of a run that did not hold. */
+export function failedRules(run: Pick<Summary, "thresholds" | "serverLimits">): number {
+  return [...run.thresholds ?? [], ...run.serverLimits ?? []].filter(rule => !rule.passed).length;
+}
+
+/** `bt run` exits 1 when a threshold or server limit fails. Tell that apart from an engine or result failure:
  * the run was saved, nothing else went wrong, and at least one verdict failed. */
 export function failedOnlyThresholds(summary: Summary | null, exitCode: number | null | undefined, saved: boolean): boolean {
   return exitCode === 1 && saved && !!summary && !summary.scriptErrors && !summary.written?.error && !summary.csv?.error
-    && !!summary.thresholds?.some(rule => !rule.passed);
+    && failedRules(summary) > 0;
 }

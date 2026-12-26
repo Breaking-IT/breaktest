@@ -294,6 +294,9 @@ fn addresses(stream: &TcpStream, proxy: bool) -> Addresses {
 }
 async fn dial(n: &Network) -> Result<(WebSocket<Box<dyn Io>>, Addresses)> {
     let url = Url::parse(&n.url)?;
+    if !n.trusted_cert.is_empty() && (url.scheme() != "wss" || n.insecure) {
+        return Err("Pinned connections require verified WSS".into());
+    }
     if !matches!(url.scheme(), "ws" | "wss")
         || !url.username().is_empty()
         || url.password().is_some()
@@ -353,6 +356,13 @@ async fn dial(n: &Network) -> Result<(WebSocket<Box<dyn Io>>, Addresses)> {
                 store.add(cert?)?
             }
             store
+        } else if !n.trusted_cert.is_empty() {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(rustls::pki_types::CertificateDer::from(
+                STANDARD.decode(&n.trusted_cert)?,
+            ))?;
+            roots
         } else {
             rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
         };
@@ -388,6 +398,13 @@ async fn dial(n: &Network) -> Result<(WebSocket<Box<dyn Io>>, Addresses)> {
         Ok(ws) => Ok((ws, addrs)),
     }
 }
+pub(super) const PORT_HINT: &str =
+    "Generators now default to port 7357. Check the listening address printed by the generator.";
+
+pub(super) fn legacy_port(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.port() == Some(7358))
+}
+
 pub(super) fn connect(n: Network, bus: Bus, label: String) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         if n.insecure || n.url.starts_with("ws:") {
@@ -397,6 +414,7 @@ pub(super) fn connect(n: Network, bus: Bus, label: String) -> tokio::task::JoinH
         }
         // A generator dials without a label. Controller endpoints always have one.
         let reverse = label.is_empty();
+        let suggest_port = !reverse && legacy_port(&n.url);
         let mut delay = Duration::ZERO;
         let mut warned = false;
         while !bus.is_closed() {
@@ -414,7 +432,9 @@ pub(super) fn connect(n: Network, bus: Bus, label: String) -> tokio::task::JoinH
                         .err()
                         .map_or_else(|| "connection closed".into(), |e| e.to_string())
                 }
+                Ok(Err(e)) if suggest_port => format!("{e}. {PORT_HINT}"),
                 Ok(Err(e)) => e.to_string(),
+                Err(_) if suggest_port => format!("Connection timed out. {PORT_HINT}"),
                 Err(_) => "connection timed out".into(),
             };
             if !reverse || !warned {
@@ -444,13 +464,26 @@ pub(super) fn connect(n: Network, bus: Bus, label: String) -> tokio::task::JoinH
 
 /// Bind directly rather than probing then reopening the port. Only the default
 /// port can move, so an explicit service port stays predictable.
-async fn bind_listener(address: &str, default_port: u16) -> io::Result<TcpListener> {
+async fn bind_listener(address: &str, default_port: u16, fixed: bool) -> io::Result<TcpListener> {
+    let address = if let Ok(ip) = address.parse::<std::net::IpAddr>() {
+        SocketAddr::new(ip, default_port).to_string()
+    } else if !address.contains(':') || address.ends_with(']') {
+        format!("{address}:{default_port}")
+    } else {
+        address.to_owned()
+    };
     let mut addresses: Vec<_> = tokio::net::lookup_host(address).await?.collect();
     let mut port = addresses
         .first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No listen address resolved"))?
         .port();
-    let fallback = port == default_port;
+    let fallback = !fixed && port == default_port;
+    if fixed && port == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Specify a nonzero controller port",
+        ));
+    }
     loop {
         match TcpListener::bind(&addresses[..]).await {
             Err(e) if fallback && e.kind() == io::ErrorKind::AddrInUse && port < u16::MAX => {
@@ -458,6 +491,14 @@ async fn bind_listener(address: &str, default_port: u16) -> io::Result<TcpListen
                 for addr in &mut addresses {
                     addr.set_port(port);
                 }
+            }
+            Err(e) if fixed && e.kind() == io::ErrorKind::AddrInUse => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!(
+                        "Controller port {port} is busy. Close Studio or free the port, or change both --lg-listen and --connect."
+                    ),
+                ));
             }
             result => return result,
         }
@@ -486,7 +527,7 @@ pub(super) async fn listen(
                 .with_single_cert(chain, PrivateKeyDer::from_pem_file(n.key)?)?;
         Some(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
     };
-    let listener = bind_listener(&n.url, default_port).await?;
+    let listener = bind_listener(&n.url, default_port, n.fixed_port).await?;
     let bound = listener.local_addr()?;
     eprintln!("Listening on {bound}");
     let expected = (!n.token.is_empty()).then(|| format!("Bearer {}", n.token));
@@ -559,6 +600,70 @@ pub(super) async fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stalled_package_upload_does_not_delay_another_generator() {
+        async fn connect() -> (Link, WebSocket<tokio::io::DuplexStream>) {
+            // The pipe cannot buffer even one complete package fragment.
+            let (a, b) = tokio::io::duplex(8192);
+            let ws = WebSocket::from_stream(a, yawc::Role::Server, Options::default()).unwrap();
+            let peer = WebSocket::from_stream(b, yawc::Role::Client, Options::default()).unwrap();
+            let (bus, mut events) = mpsc::channel(1);
+            tokio::spawn(pump(ws, bus, String::new(), Addresses::default()));
+            let Some(Event::Online(_, link, _, _)) = events.recv().await else {
+                panic!("generator did not connect")
+            };
+            (link, peer)
+        }
+
+        async fn finish(
+            peer: &mut WebSocket<tokio::io::DuplexStream>,
+            mut reader: Assembly,
+        ) -> Packet {
+            loop {
+                let frame = peer.next_frame().await.unwrap();
+                if let Some(packet) = reader.accept(frame.payload()).unwrap() {
+                    return packet;
+                }
+            }
+        }
+
+        let (slow, mut first) = connect().await;
+        let (fast, mut second) = connect().await;
+        let package = Packet {
+            meta: json!({"type":"prepare"}),
+            data: vec![42; LEGACY_CHUNK * 2].into(),
+        };
+        timeout(Duration::from_secs(5), async {
+            slow.try_send(package.clone()).unwrap();
+            let mut partial = Assembly::default();
+            while partial.header.is_none() {
+                let frame = first.next_frame().await.unwrap();
+                assert!(partial.accept(frame.payload()).unwrap().is_none());
+            }
+            // Leave the first writer blocked until the second upload completes.
+            fast.try_send(package.clone()).unwrap();
+            let received = finish(&mut second, Assembly::default()).await;
+            assert_eq!(received.kind(), "prepare");
+            assert!(received.data == package.data);
+            assert!(finish(&mut first, partial).await.data == package.data);
+        })
+        .await
+        .expect("package uploads stalled");
+    }
+
+    #[tokio::test]
+    async fn a_pinned_connection_cannot_disable_peer_verification() {
+        for (url, insecure) in [("ws://127.0.0.1", false), ("wss://127.0.0.1", true)] {
+            let config: Network = serde_json::from_value(serde_json::json!({
+                "url":url, "insecure":insecure, "trustedCert":"test"
+            }))
+            .unwrap();
+            let error = dial(&config).await.err().unwrap();
+            assert!(error.to_string().contains("verified WSS"));
+        }
+    }
+
     #[tokio::test]
     async fn full_bus_does_not_block_outbound_frames() {
         let (bus, mut events) = mpsc::channel(1);

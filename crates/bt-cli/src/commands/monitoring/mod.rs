@@ -2,11 +2,12 @@
 pub(crate) mod askpass;
 pub(crate) mod collect;
 mod identity;
-use bt_results::monitoring::{Store, fields};
+use bt_live::eprintln;
+use bt_results::monitoring::{Store, fields, limits};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     sync::{
         Arc,
@@ -17,6 +18,35 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 type Result<T> = std::result::Result<T, &'static str>;
+/// A poll's failure. A remote collector supplies its own text.
+pub(crate) type Failure = std::borrow::Cow<'static, str>;
+
+// Collectors send these texts to the controller, which compares them. Keep them stable.
+const PASSWORD_REJECTED: &str =
+    "SSH password rejected. Check the username, password and server password authentication.";
+const PASSWORD_UNCONFIRMED: &str = "SSH password sent, but the server gave no answer";
+/// The assignment left the controller and no result came back.
+pub(crate) const NO_RESULT: &str = "Collector gave no result";
+/// Older collectors report failures without a reason.
+pub(crate) const NO_REASON: &str = "Remote collection failed";
+
+/// Decides when password polling must end, so a run cannot lock the account.
+/// Failures that never reached the login are retried.
+#[derive(Default)]
+struct PasswordGuard {
+    unanswered: u8,
+}
+impl PasswordGuard {
+    fn halt(&mut self, error: Option<&str>) -> bool {
+        match error {
+            None => self.unanswered = 0,
+            Some(PASSWORD_REJECTED) => return true,
+            Some(PASSWORD_UNCONFIRMED | NO_RESULT | NO_REASON) => self.unanswered += 1,
+            Some(_) => {}
+        }
+        self.unanswered >= 2
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +108,14 @@ impl Target {
                             )
                     }
                 })
+    }
+    /// The name Studio shows. The stored source names the format it reads.
+    fn label(&self) -> &str {
+        match self.source.as_str() {
+            "prometheus" => "Spring Boot",
+            "ssh" => "SSH",
+            other => other,
+        }
     }
     fn local(&self) -> bool {
         self.via.is_empty() || self.via == "controller"
@@ -192,14 +230,18 @@ fn resolve(path: &Path, file: Option<&Value>, t: &Target) -> Result<(Credentials
     };
     Ok((c, remote))
 }
-pub(crate) fn poll_local(t: &Target, c: &Credentials) -> Result<Vec<Reading>> {
-    let rows = collect::poll(t, c)?;
+pub(crate) fn poll_local(t: &Target, c: &Credentials, stop: &AtomicBool) -> Result<Vec<Reading>> {
+    let rows = collect::poll(t, c, stop)?;
     if rows.is_empty() {
         return Err("No selected metrics available");
     }
     Ok(rows)
 }
-fn poll(t: &Target, auth: &Result<(Credentials, Option<Value>)>) -> Result<Vec<Reading>> {
+fn poll(
+    t: &Target,
+    auth: &Result<(Credentials, Option<Value>)>,
+    stop: &AtomicBool,
+) -> std::result::Result<Vec<Reading>, Failure> {
     let (c, remote) = auth.as_ref().map_err(|e| *e)?;
     if let Some(v) = remote {
         let mut rows: Vec<Reading> = super::generator::monitor_poll(v, &t.via, t, c, false)?;
@@ -210,12 +252,12 @@ fn poll(t: &Target, auth: &Result<(Credentials, Option<Value>)>) -> Result<Vec<R
                 .is_none_or(|ids| r.labels.values().any(|id| ids.contains(id)))
         });
         return if rows.is_empty() {
-            Err("No selected metrics available")
+            Err("No selected metrics available".into())
         } else {
             Ok(rows)
         };
     }
-    poll_local(t, c)
+    Ok(poll_local(t, c, stop)?)
 }
 
 #[derive(clap::Args)]
@@ -234,7 +276,7 @@ impl Setup {
             Err(e) => super::failed(e),
         }
     }
-    fn execute(self) -> Result<Value> {
+    fn execute(self) -> std::result::Result<Value, Failure> {
         let mut v: Value =
             serde_json::from_reader(std::io::stdin()).map_err(|_| "Invalid monitoring input")?;
         match self.action.as_str() {
@@ -271,12 +313,12 @@ impl Setup {
                 };
                 Ok(names)
             }
-            _ => Err("Unknown monitoring action"),
+            _ => Err("Unknown monitoring action".into()),
         }
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Project {
     configurations: BTreeMap<String, Vec<Target>>,
     tests: BTreeMap<String, Vec<String>>,
@@ -314,7 +356,7 @@ fn targets(config: &Project, test: &str) -> Vec<Target> {
     }
     list.into_values().flatten().take(64).collect()
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MonitorLog {
     id: String,
     emit: Option<fn(Value)>,
@@ -326,7 +368,8 @@ impl MonitorLog {
         if let Some(emit) = self.emit {
             emit(json!({"type":"monitorLog","run":self.id,"message":line}));
         } else {
-            eprintln!("{line}");
+            // Also reaches a Studio that follows this run.
+            bt_live::log(format_args!("{line}"));
         }
     }
 }
@@ -335,14 +378,53 @@ pub struct Session {
     capture: Option<bt_engine::run_log::Capture>,
     cancel: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
+    log: MonitorLog,
+    root: std::path::PathBuf,
+    limits: Vec<Value>,
+    /// Every machine of the project. `None`: its settings cannot be read.
+    configured: Option<BTreeSet<String>>,
+    selected: BTreeSet<String>,
 }
-impl Drop for Session {
-    fn drop(&mut self) {
+impl Session {
+    /// Ends the collection and checks the test's limits on what it recorded.
+    pub fn finish(mut self) -> Vec<Value> {
+        self.stop();
+        if self.limits.is_empty() {
+            return vec![];
+        }
+        let servers = bt_results::monitoring::servers(&self.root, &self.log.id, None)
+            .unwrap_or_else(|e| {
+                self.log
+                    .send("warn", format_args!("Cannot check the limits: {e}"));
+                vec![]
+            });
+        let results = limits::evaluate(
+            &self.limits,
+            self.configured.as_ref(),
+            &self.selected,
+            &servers,
+        );
+        for result in &results {
+            let level = if result["passed"] == true {
+                "info"
+            } else {
+                "error"
+            };
+            self.log.send(level, limits::describe(result));
+        }
+        results
+    }
+    fn stop(&mut self) {
         self.cancel.store(true, Ordering::Release);
         if let Some(task) = self.worker.take() {
             task.thread().unpark();
             let _ = task.join();
         }
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop();
         if let Some(capture) = self.capture.take()
             && let Err(e) = capture.finish()
         {
@@ -372,12 +454,33 @@ pub fn start(
             .map_err(|e| log.send("warn", format_args!("Cannot save run log: {e}")))
             .ok()
     });
-    let config: Project = serde_json::from_slice(&std::fs::read(file).unwrap_or_default())
-        .map_err(|_| log.send("warn", "Invalid monitoring.json"))
-        .ok()?;
+    let text = std::fs::read(file).unwrap_or_default();
+    let config = serde_json::from_slice::<Project>(&text);
+    let limits = limits::of(&text, test);
+    let valid = config.is_ok();
+    let config = config.unwrap_or_else(|_| {
+        log.send("warn", "Invalid monitoring.json");
+        Project::default()
+    });
     let targets = targets(&config, test);
-    if targets.is_empty() {
+    if targets.is_empty() && limits.is_empty() {
         return None;
+    }
+    let mut session = Session {
+        capture,
+        cancel: Arc::new(AtomicBool::new(false)),
+        worker: None,
+        log: log.clone(),
+        root: run.root().to_owned(),
+        limits,
+        configured: valid.then(|| {
+            let machines = config.configurations.values().flatten();
+            machines.map(|t| t.id.clone()).collect()
+        }),
+        selected: targets.iter().map(|t| t.id.clone()).collect(),
+    };
+    if targets.is_empty() {
+        return Some(session);
     }
     let secrets = secrets.map(|s| {
         serde_json::from_slice(&std::fs::read(s).unwrap_or_default()).unwrap_or_else(|_| {
@@ -388,8 +491,7 @@ pub fn start(
     let dir = run.directory();
     let origin = run.started_ms();
     let project = path.to_owned();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let stop = cancel.clone();
+    let stop = session.cancel.clone();
     let worker = thread::Builder::new()
         .name("monitoring".into())
         .spawn(move || {
@@ -397,10 +499,10 @@ pub fn start(
                 log,
                 ..Default::default()
             };
+            let mut tasks = vec![];
             let result = (|| -> std::result::Result<(), String> {
                 let db = Store::create(&dir, origin)?;
                 let (tx, rx) = mpsc::sync_channel(32);
-                let mut tasks = vec![];
                 let mut resolving = Vec::new();
                 let secrets = Arc::new(secrets);
                 for t in targets {
@@ -411,18 +513,21 @@ pub fn start(
                     };
                     view.log.send(
                         "info",
-                        format_args!("{} · connecting via {} ({})", t.id, via, t.source),
+                        format_args!("{} · connecting via {} ({})", t.id, via, t.label()),
                     );
                     let (tx, stop, path, secrets) =
                         (tx.clone(), stop.clone(), project.clone(), secrets.clone());
                     let pending = Arc::new(AtomicBool::new(true));
                     resolving.push((t.id.clone(), pending.clone(), Instant::now()));
+                    let holds_files = t.source == "ssh" && t.local();
+                    let resolved = pending.clone();
                     let task = thread::Builder::new()
                         .name("monitor-poll".into())
                         .spawn(move || {
                             let mut auth = resolve(&path, secrets.as_ref().as_ref(), &t);
                             pending.store(false, Ordering::Release);
                             let mut failures = 0;
+                            let mut guard = PasswordGuard::default();
                             while !stop.load(Ordering::Acquire) {
                                 let now = Instant::now();
                                 // A local approval can be corrected while a test is running.
@@ -432,7 +537,7 @@ pub fn start(
                                 {
                                     auth = resolve(&path, secrets.as_ref().as_ref(), &t);
                                 }
-                                let result = poll(&t, &auth);
+                                let result = poll(&t, &auth, &stop);
                                 if stop.load(Ordering::Acquire) {
                                     break;
                                 }
@@ -441,9 +546,8 @@ pub fn start(
                                 } else {
                                     0
                                 };
-                                // A rejected password must not repeatedly lock out the account.
-                                let halt = result.is_err()
-                                    && auth.as_ref().is_ok_and(|(c, _)| c.password.is_some());
+                                let halt = auth.as_ref().is_ok_and(|(c, _)| c.password.is_some())
+                                    && guard.halt(result.as_ref().err().map(AsRef::as_ref));
                                 let ms = SystemTime::now()
                                     .duration_since(UNIX_EPOCH)
                                     .unwrap_or_default()
@@ -463,7 +567,7 @@ pub fn start(
                             }
                         })
                         .map_err(|e| e.to_string())?;
-                    tasks.push(task);
+                    tasks.push((task, holds_files.then_some(resolved)));
                 }
                 drop(tx);
                 let mut published = Instant::now() - Duration::from_secs(2);
@@ -501,7 +605,7 @@ pub fn start(
                         dirty = false;
                     }
                 }
-                for task in tasks {
+                for (task, _) in &tasks {
                     task.thread().unpark()
                 }
                 while let Ok((t, time, result)) = rx.try_recv() {
@@ -513,18 +617,46 @@ pub fn start(
             if let Err(e) = result {
                 view.log.send("warn", e)
             }
+            // The process may exit right after this. Wait for local SSH polls to
+            // stop, so they remove their private key files. A thread still waiting
+            // for the credential store has none and may be behind a system prompt.
+            for (task, resolving) in tasks {
+                task.thread().unpark();
+                if resolving
+                    .is_some_and(|pending: Arc<AtomicBool>| !pending.load(Ordering::Acquire))
+                {
+                    let _ = task.join();
+                }
+            }
         })
         .map_err(|e| eprintln!("Monitoring warning: {e}"))
-        .ok()?;
-    Some(Session {
-        capture,
-        cancel,
-        worker: Some(worker),
-    })
+        .ok();
+    session.worker = worker;
+    Some(session)
 }
+/// The metric name, kind and unit of a Linux column.
+fn linux_field<'a>(table: &str, name: &'a str) -> (&'a str, &'static str, &'static str) {
+    match (table, name) {
+        ("linux_cpu", _) => (name, "counter", "ticks"),
+        ("linux_memory", _) => (name, "gauge", "B"),
+        ("linux_load", _) => (name, "gauge", ""),
+        ("linux_filesystem", "used_pct") => (name, "gauge", "%"),
+        ("linux_filesystem", _) => (name, "gauge", "B"),
+        ("linux_tcp", "established" | "time_wait") => (name, "gauge", ""),
+        // Studio shows the rate as a percentage of one core.
+        ("linux_process", "cpu_ms") => ("cpu", "counter", "cpu_ms"),
+        ("linux_process", "memory") => (name, "gauge", "B"),
+        ("linux_process", _) => (name, "gauge", ""),
+        (_, n) if n.ends_with("bytes") => (name, "counter", "B"),
+        (_, n) if n.ends_with("_ms") => (name, "counter", "ms"),
+        _ => (name, "counter", ""),
+    }
+}
+const MAX_SERIES: usize = 4096;
 #[derive(Default)]
 struct View {
     log: MonitorLog,
+    limited: bool,
     ids: HashMap<String, String>,
     states: HashMap<String, String>,
     live: BTreeMap<String, std::collections::VecDeque<Value>>,
@@ -535,9 +667,12 @@ impl View {
         db: &Store,
         t: &Target,
         time: i64,
-        result: Result<Vec<Reading>>,
+        result: std::result::Result<Vec<Reading>, Failure>,
     ) -> std::result::Result<(), String> {
-        let state = result.as_ref().err().copied().unwrap_or("Connected");
+        let state = match &result {
+            Ok(_) => "Connected",
+            Err(reason) => reason.as_ref(),
+        };
         let mut batches = BTreeMap::<String, Vec<Value>>::new();
         if self.states.get(&t.id).map(String::as_str) != Some(state) {
             match &result {
@@ -567,10 +702,8 @@ impl View {
             let Some(cols) = fields(&row.table) else {
                 continue;
             };
-            if !matches!(
-                row.table.as_str(),
-                "prometheus" | "linux_cpu" | "linux_disk" | "linux_memory" | "linux_network"
-            ) || row.values.len() != cols.len()
+            if !(row.table == "prometheus" || row.table.starts_with("linux_"))
+                || row.values.len() != cols.len()
             {
                 continue;
             }
@@ -585,9 +718,17 @@ impl View {
             ])
             .to_string();
             if !self.ids.contains_key(&key) {
-                if self.ids.len() >= 4096 {
-                    self.log.send("warn", "Series limit reached");
-                    break;
+                // Series already in the catalog keep recording past the limit.
+                if self.ids.len() >= MAX_SERIES {
+                    if !std::mem::replace(&mut self.limited, true) {
+                        self.log.send(
+                            "warn",
+                            format_args!(
+                                "Series limit of {MAX_SERIES} reached. New series are skipped."
+                            ),
+                        );
+                    }
+                    continue;
                 }
                 let id = self.ids.len().to_string();
                 let metrics: Vec<_> = cols
@@ -597,19 +738,7 @@ impl View {
                             "prometheus" => {
                                 (row.metric.as_str(), row.kind.as_str(), row.unit.as_str())
                             }
-                            "linux_memory" => (*name, "gauge", "B"),
-                            "linux_cpu" => (*name, "counter", "ticks"),
-                            _ => (
-                                *name,
-                                "counter",
-                                if name.ends_with("bytes") {
-                                    "B"
-                                } else if name.ends_with("_ms") {
-                                    "ms"
-                                } else {
-                                    ""
-                                },
-                            ),
+                            table => linux_field(table, name),
                         };
                         json!({"metric":metric,"kind":kind,"unit":unit,"column":name})
                     })
@@ -732,8 +861,8 @@ mod tests {
             }])
         };
         view.write(&db, &t, 1000, rows()).unwrap();
-        view.write(&db, &t, 6000, Err("timeout")).unwrap();
-        view.write(&db, &t, 11000, Err("timeout")).unwrap();
+        view.write(&db, &t, 6000, Err("timeout".into())).unwrap();
+        view.write(&db, &t, 11000, Err("timeout".into())).unwrap();
         view.write(&db, &t, 16000, rows()).unwrap();
         let logs = MESSAGES.lock().unwrap();
         assert_eq!(logs.len(), 3);
@@ -751,6 +880,70 @@ mod tests {
         assert_eq!(live["data"]["catalog"].as_array().unwrap().len(), 1);
         db.seal().unwrap();
         assert_eq!(snap(), live);
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    #[test]
+    fn password_polling_survives_failures_that_never_reached_the_login() {
+        let mut guard = PasswordGuard::default();
+        for _ in 0..10 {
+            assert!(!guard.halt(Some("Monitoring agent unavailable")));
+        }
+        assert!(!guard.halt(Some(PASSWORD_UNCONFIRMED)));
+        assert!(!guard.halt(None));
+        assert!(!guard.halt(Some(NO_RESULT)));
+        assert!(!guard.halt(Some("Monitoring agent unavailable")));
+        assert!(guard.halt(Some(NO_REASON)));
+        assert!(PasswordGuard::default().halt(Some(PASSWORD_REJECTED)));
+    }
+
+    #[test]
+    fn known_series_keep_recording_past_the_limit() {
+        static WARNINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("test");
+        std::fs::create_dir(&dir).unwrap();
+        let db = Store::create(&dir, 0).unwrap();
+        let t: Target = serde_json::from_value(
+            json!({"id":"app","source":"prometheus","address":"https://app.example/metrics"}),
+        )
+        .unwrap();
+        let mut view = View {
+            log: MonitorLog {
+                id: "test".into(),
+                emit: Some(|e| {
+                    if e["message"].as_str().unwrap().contains("Series limit") {
+                        WARNINGS.fetch_add(1, Ordering::Relaxed);
+                    }
+                }),
+            },
+            ..View::default()
+        };
+        let row = |name: String| Reading {
+            metric: name,
+            kind: "gauge".into(),
+            unit: String::new(),
+            labels: BTreeMap::new(),
+            table: "prometheus".into(),
+            values: vec![json!(1.0)],
+            instance: String::new(),
+        };
+        view.write(&db, &t, 1000, Ok(vec![row("known".into())]))
+            .unwrap();
+        for i in view.ids.len()..MAX_SERIES {
+            view.ids.insert(format!("filler {i}"), i.to_string());
+        }
+        for time in [2000, 3000] {
+            // The new series sorts ahead of the known one.
+            let rows = vec![row(format!("new {time}")), row("known".into())];
+            view.write(&db, &t, time, Ok(rows)).unwrap();
+        }
+        assert_eq!(view.live["prometheus"].len(), 3);
+        assert_eq!(view.live["catalog"].len(), 1);
+        assert_eq!(WARNINGS.load(Ordering::Relaxed), 1);
     }
 }
 

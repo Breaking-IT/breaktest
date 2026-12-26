@@ -1,7 +1,9 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import type { Tick } from "./backend";
   import { series, charts, plotSeries, bucketPoints, type Snapshot, type Calculation } from "./monitoring";
+  import { comparisonColors } from "./run-comparison";
   import LiveChart from "./LiveChart.svelte";
   import { graphColumns } from "./GraphColumns.svelte";
   import { createChartCursor } from "./chart-crosshair";
@@ -161,6 +163,7 @@
       name: ids.length > 1 ? (i ? "B" : "A") : "Requests",
       unit: "ms",
       comparison: ids.length > 1 ? { side: i as 0 | 1, group: "Requests", starts: [] } : undefined,
+      color: ids.length > 1 ? comparisonColors[0][i] : undefined,
       times: r.points.map((p) => p.time),
       values: r.points.map((p) => p.value),
       min: r.points.reduce<number | null>(
@@ -199,11 +202,14 @@
     />
   {/if}
 {/snippet}
+{#snippet paging()}
+  {#if pages > 1}<nav aria-label="Chart pages">
+      <button aria-label="Previous charts" title="Previous charts" disabled={!activePage} onclick={() => (page = activePage - 1)}>‹</button>
+      <span>Charts {activePage * pageSize + 1}–{activePage * pageSize + visible.length} of {groups.length}</span>
+      <button aria-label="Next charts" title="Next charts" disabled={activePage + 1 >= pages} onclick={() => (page = activePage + 1)}>›</button>
+    </nav>{/if}
+{/snippet}
 <div class="monitor">
-  <header>
-    <h2>System monitoring</h2>
-    <span class="dim">{live ? "Live · " : ""}{current ? 1 : choices.length} series</span>
-  </header>
   {#if error}<p role="alert">{error}</p>
   {:else if !sources.length}<p>Loading monitoring data…</p>
   {:else}
@@ -224,10 +230,15 @@
     {/each}
     {#if targets.length}
       <div class="filters">
-        <select aria-label="Machine" bind:value={target} onchange={resetFilter}
-          ><option value="">All machines</option>{#each targets as id}<option value={id}>{id}</option
-            >{/each}</select
-        >
+        <Dropdown
+          aria-label="Machine"
+          value={target}
+          options={[{ value: "", label: "All machines" }, ...targets.map((id) => ({ value: id, label: id }))]}
+          onchange={(id) => {
+            target = id;
+            resetFilter();
+          }}
+        />
         <input
           type="search"
           aria-label="Filter metrics"
@@ -235,54 +246,53 @@
           bind:value={search}
           oninput={resetFilter}
         />
-        <select aria-label="Focus metric" bind:value={selected} onchange={() => (page = 0)}>
-          <option value="">All metrics</option>
-          {#each choices as l}<option value={l.key}>{l.target} · {l.title}</option>{/each}
-        </select>
+        <Dropdown
+          class="metric"
+          aria-label="Focus metric"
+          value={selected}
+          options={[{ value: "", label: "All metrics" }, ...choices.map((l) => ({ value: l.key, label: l.target + " · " + l.title }))]}
+          onchange={(key) => {
+            selected = key;
+            page = 0;
+          }}
+        />
         {#if current && current.kind !== "cpu"}
-          <select
+          <Dropdown
             aria-label="Calculation"
             value={modes[current.key] ?? ""}
-            onchange={(e) => {
+            options={[
+              { value: "", label: "Automatic · " + (current.paired ? "mean" : ["counter", "sum"].includes(current.kind) ? "rate" : "raw") },
+              { value: "raw", label: "Raw" },
+              { value: "rate", label: "Rate / second" },
+              { value: "change", label: "Change" },
+              ...(current.paired ? [{ value: "mean", label: "Interval mean" }] : []),
+            ]}
+            onchange={(mode) => {
               const key = current!.key;
-              if (e.currentTarget.value) modes[key] = e.currentTarget.value as Calculation;
+              if (mode) modes[key] = mode as Calculation;
               else delete modes[key];
               delete units[key];
             }}
-          >
-            <option value=""
-              >Automatic · {current.paired
-                ? "mean"
-                : current.kind === "counter" || current.kind === "sum"
-                  ? "rate"
-                  : "raw"}</option
-            >
-            <option value="raw">Raw</option><option value="rate">Rate / second</option><option value="change"
-              >Change</option
-            >
-            {#if current.paired}<option value="mean">Interval mean</option>{/if}
-          </select>
-          <select
+          />
+          <Dropdown
             aria-label="Display unit"
             value={display}
-            onchange={(e) => (units[current!.key] = e.currentTarget.value)}
-          >
-            <option value="">{current.unit || "Original units"}</option>
-            {#if ["B", "B/s"].includes(current.unit)}<option value="MiB"
-                >MiB{current.unit.endsWith("/s") ? "/s" : ""}</option
-              >
-            {:else if ["s", "s/s"].includes(current.unit)}<option value="ms"
-                >ms{current.unit.endsWith("/s") ? "/s" : ""}</option
-              >
-            {:else if !current.unit}<option value="%">Ratio as %</option>{/if}
-          </select>
+            options={[
+              { value: "", label: ["B", "B/s"].includes(current.unit) ? "Automatic" : current.unit || "Original units" },
+              ...(current.unit === "B"
+                ? [{ value: "MiB", label: "MiB" }]
+                : ["s", "s/s"].includes(current.unit)
+                  ? [{ value: "ms", label: current.unit.endsWith("/s") ? "ms/s" : "ms" }]
+                  : !current.unit
+                    ? [{ value: "%", label: "Ratio as %" }]
+                    : []),
+            ]}
+            onchange={(unit) => (units[current!.key] = unit)}
+          />
         {/if}
+        <span class="dim count">{current ? 1 : choices.length} series</span>
+        {@render paging()}
       </div>
-      {#if pages > 1}<nav aria-label="Chart pages">
-          <button disabled={!activePage} onclick={() => (page = activePage - 1)}>Previous</button>
-          Charts {activePage * pageSize + 1}–{activePage * pageSize + visible.length} of {groups.length}
-          <button disabled={activePage + 1 >= pages} onclick={() => (page = activePage + 1)}>Next</button>
-        </nav>{/if}
       {#if !choices.length}<p>No matching metrics.</p>{/if}
       <div
         class="charts"
@@ -299,6 +309,7 @@
             latency,
           )}{/if}
       </div>
+      {@render paging()}
     {/if}
   {/if}
 </div>
@@ -306,26 +317,35 @@
 <style>
   .monitor {
     min-width: 0;
-    padding: 10px 0;
   }
-  header,
   .filters,
   nav {
     display: flex;
     align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 12px;
+    gap: 6px 8px;
   }
-  h2 {
-    font-size: 17px;
-    margin: 0;
+  .filters {
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+    font-size: 12px;
+  }
+  .count,
+  nav {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
   nav {
-    justify-content: flex-end;
+    margin-inline-start: auto;
+    font-size: 12px;
   }
-  .filters input,
-  .filters select {
+  nav button {
+    padding: 3px 9px;
+  }
+  .monitor > nav {
+    justify-content: flex-end;
+    margin-top: 8px;
+  }
+  .filters input {
     background: var(--bg);
     color: inherit;
     border: 1px solid var(--line);
@@ -336,8 +356,8 @@
     font: inherit;
   }
   .filters input,
-  .filters select[aria-label="Focus metric"] {
-    flex: 1 1 170px;
+  .filters > :global(.metric) {
+    flex: 1 1 150px;
   }
   .charts {
     display: grid;

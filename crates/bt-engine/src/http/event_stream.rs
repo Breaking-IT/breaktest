@@ -34,6 +34,7 @@ impl Client {
         method: Method,
         mut headers: HeaderMap,
         body: Bytes,
+        capture: Option<&mut String>,
     ) -> io::Result<(http::Response<hyper::body::Incoming>, Driver)> {
         let secure = url.scheme() == "https";
         let host = url
@@ -110,6 +111,24 @@ impl Client {
             .uri(uri)
             .body(Full::new(body))
             .map_err(io::Error::other)?;
+        if let Some(head) = capture {
+            // Diagnostics describe the origin request, never the proxy credentials.
+            let mut shown = headers.clone();
+            shown.remove("proxy-authorization");
+            *head = if h2 {
+                fields(
+                    &[
+                        (":method", req.method().as_str()),
+                        (":scheme", url.scheme()),
+                        (":authority", url.authority()),
+                        (":path", &url[url::Position::BeforePath..]),
+                    ],
+                    &shown,
+                )
+            } else {
+                format!("{} {} HTTP/1.1\n{}", req.method(), uri, fields(&[], &shown))
+            };
+        }
         *req.headers_mut() = headers;
         let io = TokioIo::new(stream);
         let (response, driver) = if h2 {

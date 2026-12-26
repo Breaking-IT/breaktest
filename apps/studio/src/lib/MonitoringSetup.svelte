@@ -1,6 +1,8 @@
 <script lang="ts">
   import Dropdown from "./Dropdown.svelte";
-  import { onMount } from "svelte";
+  import { getContext, onMount } from "svelte";
+  import { RunHistory } from "./recent-runs.svelte";
+  import { recentThresholdRuns, type RecentRuns } from "./thresholds";
   import { invoke } from "@tauri-apps/api/core";
   import type { GeneratorSession } from "./generators.svelte";
   import {
@@ -11,12 +13,18 @@
     selectMachine,
     enabled,
     picked,
+    named,
     toggle,
     selectDevices,
+    setLimits,
+    type Limit,
     type Machine,
     type Config,
     type Discovery,
   } from "./monitoring-setup";
+  import ServerLimits from "./ServerLimits.svelte";
+  import ThresholdGrid from "./ThresholdGrid.svelte";
+  import { settingsSaved, testMachines } from "./server-limits";
   let {
     path,
     test,
@@ -26,6 +34,10 @@
   let config = $state<Config>(settings("")),
     original = "",
     loaded = $state(false);
+  let gridOpen = $state(false);
+  const recent = getContext<RecentRuns>(recentThresholdRuns);
+  const history = new RunHistory();
+  const load = () => void history.load(recent, test);
   let manager: HTMLDialogElement;
   let dialog: HTMLDialogElement;
   let step = $state(0),
@@ -50,6 +62,8 @@
     manual = $state(false),
     remove = $state(false);
   const list = $derived(machines(config));
+  const limits = $derived(config.limits?.[test] ?? []);
+  const limitable = $derived(testMachines(config, test));
   const count = $derived(list.filter((m) => enabled(config, test, m)).length);
   const remote = $derived(!!t.via && t.via !== "controller");
   const generators = $derived(
@@ -75,13 +89,21 @@
     linux_memory: "Memory",
     linux_network: "Network interfaces",
     linux_disk: "Disk devices",
+    linux_filesystem: "Disk space",
+    linux_load: "Load average",
+    linux_paging: "Swap activity",
+    linux_process: "Processes",
+    linux_tcp: "TCP connections",
   };
   const metrics = $derived(Object.keys(found).sort());
   const chosen = $derived(metrics.filter((m) => picked(t, m)));
   const search = $derived(filter.trim().toLowerCase());
   function devices(m: string) {
     const info = found[m];
-    return typeof info === "number" ? undefined : info?.devices;
+    if (typeof info === "number") return undefined;
+    // Keep a chosen process in the list while it is not running.
+    if (info && named(m)) return [...new Set([...info.devices, ...(t.devices[m] ?? [])])].sort();
+    return info?.devices;
   }
   function matches(m: string) {
     return (m + " " + (names[m] ?? "")).toLowerCase().includes(search);
@@ -97,6 +119,10 @@
   }
   onMount(() => {
     void read();
+    // The test editor changes the limits too.
+    const reread = () => void read();
+    window.addEventListener(settingsSaved, reread);
+    return () => window.removeEventListener(settingsSaved, reread);
   });
   async function read() {
     try {
@@ -116,6 +142,7 @@
       await invoke("monitoring_settings", { path, expected: original || null, text });
       original = text;
       config = next;
+      window.dispatchEvent(new Event(settingsSaved));
       return true;
     } catch (e) {
       error = String(e);
@@ -127,6 +154,11 @@
   async function choose(m: Machine, on: boolean) {
     const next = settings(original);
     selectMachine(next, test, m, on);
+    await write(next);
+  }
+  async function changeLimits(rules: Limit[]) {
+    const next = settings(original);
+    setLimits(next, test, rules);
     await write(next);
   }
   function clearSecrets() {
@@ -300,13 +332,38 @@
           <b>{m.target.id}</b></label
         >
         <small class="dim"
-          >{m.target.source === "ssh" ? "SSH" : "Prometheus"} · {m.target.address} · {m.target
+          >{m.target.source === "ssh" ? "SSH" : "Spring Boot"} · {m.target.address} · {m.target
             .intervalSeconds}s · {m.target.via || "Controller"}</small
         >
         <button type="button" disabled={saving || !test} onclick={() => open(m)}>Edit</button>
       </div>
     {/each}
   </div>
+  {#if limitable.length || limits.length}
+    <section class="limits" aria-label="Limits">
+      <header>
+        <h3>Limits for {test}</h3>
+        <button
+          type="button"
+          disabled={saving || !limitable.length}
+          title="Choose limits from what an earlier run measured"
+          onclick={() => {
+            gridOpen = true;
+            load();
+          }}>Suggest from a run…</button
+        >
+        <button
+          type="button"
+          disabled={saving || !limitable.length}
+          onclick={() =>
+            changeLimits([...limits, { machine: limitable[0].id, metric: "cpu", statistic: "avg", lte: 80 }])}
+          >Add limit</button
+        >
+      </header>
+      {#if !limits.length}<span class="dim">The test fails when a server exceeds a limit.</span>{/if}
+      <ServerLimits {limits} machines={limitable} disabled={saving} change={(rules) => void changeLimits(rules)} />
+    </section>
+  {/if}
   {#if error && !step}<div role="alert">
       {error} <button type="button" onclick={read}>Reload</button>
     </div>{/if}
@@ -315,6 +372,15 @@
     <button type="button" class="primary" disabled={saving} onclick={() => manager.close()}>Done</button>
   </footer>
 </dialog>
+{#if gridOpen}
+  <ThresholdGrid
+    {history}
+    {test}
+    retry={load}
+    servers={{ machines: limitable, limits, change: (rules) => void changeLimits(rules) }}
+    close={() => (gridOpen = false)}
+  />
+{/if}
 <dialog
   bind:this={dialog}
   aria-label="Monitoring machine"
@@ -361,11 +427,11 @@
                   }
                 }}
               >
-                <strong>{source === "ssh" ? "Linux over SSH" : "Prometheus"}</strong>
+                <strong>{source === "ssh" ? "Linux over SSH" : "Spring Boot"}</strong>
                 <small
                   >{source === "ssh"
                     ? "CPU, memory, disks and network interfaces"
-                    : "Metrics from an exporter or application endpoint"}</small
+                    : "Actuator metrics, or any endpoint in Prometheus format"}</small
                 >
               </button>{/each}
           </div>
@@ -609,15 +675,17 @@
                     ><input
                       type="checkbox"
                       checked={picked(t, m)}
+                      disabled={named(m) && !t.devices[m]?.length}
                       onchange={(e) => toggle(t, m, e.currentTarget.checked)}
                     /><b>{names[m] ?? m}</b></label
                   >
                   {#if ids}
                     <small>{ids.filter((id) => selected(m, id)).length} / {ids.length}</small>
-                    <button type="button" onclick={() => selectDevices(t, m, undefined)}>All</button>
+                    {#if !named(m)}<button type="button" onclick={() => selectDevices(t, m, undefined)}>All</button>{/if}
                     <button type="button" onclick={() => selectDevices(t, m, [])}>None</button>
                   {:else}<small class="dim">{found[m]} series</small>{/if}
                 </div>
+                {#if named(m)}<small class="dim">Choose the processes to record. Those with the same name count as one.</small>{/if}
                 {#if visible}<div class="devices">
                     {#each visible as id}<label class="check"
                         ><input
@@ -658,6 +726,20 @@
 </dialog>
 
 <style>
+  .limits {
+    border-top: 1px solid var(--line);
+    margin-top: 10px;
+    padding-top: 10px;
+    max-height: 32vh;
+    overflow: auto;
+  }
+  h3 {
+    margin: 0;
+    font-size: 1em;
+  }
+  .limits header button + button {
+    margin-left: 0;
+  }
   dialog,
   .group {
     background: var(--panel);
@@ -740,6 +822,9 @@
   .scroll {
     overflow: auto;
     min-height: 0;
+    /* Keep borders and focus rings clear of the clipping edge. */
+    padding: 4px;
+    margin: -4px;
   }
   fieldset {
     min-width: 0;

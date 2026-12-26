@@ -3,6 +3,7 @@
 // The two documents are laid out alike (header names in lower case and sorted, bodies of the
 // same type laid out the same way), so what a line diff finds is a real difference.
 
+import { formatDateTime } from "./date-time.ts";
 import { parseSentHead, recordedAuthority, splitHeader, withHost } from "./header-diff.ts";
 import { diffLines, headerValue, normalHeaders, prettyBody, splitHead, volatileHeader, type DiffLine, type Recorded, type RecordedBody } from "./recorded.ts";
 import type { ResponseImage } from "./response-view.ts";
@@ -163,11 +164,9 @@ export function responseDiffPercent(recorded: Recorded, run: RunMessage): number
   return 100 * changed / Math.max(1, same + changed);
 }
 
-/** "Response · recorded 23 Sep 10:21 ↔ this run" */
+/** "Response · recorded 23/09/2026, 10:21:04 ↔ this run" */
 export function compareTitle(side: Side, startedAt?: string): string {
-  const when = startedAt ? new Date(startedAt) : null;
-  const two = (n: number) => String(n).padStart(2, "0");
-  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const at = when && !Number.isNaN(when.getTime()) ? ` ${when.getDate()} ${MONTHS[when.getMonth()]} ${two(when.getHours())}:${two(when.getMinutes())}` : "";
+  const when = startedAt ? Date.parse(startedAt) : NaN;
+  const at = Number.isNaN(when) ? "" : ` ${formatDateTime(when)}`;
   return `${side === "request" ? "Request" : "Response"} · recorded${at} ↔ this run`;
 }

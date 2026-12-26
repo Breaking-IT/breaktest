@@ -12,6 +12,7 @@ import type { TranslationJob, TranslationReply } from "./script-translate.ts";
 import type { ModelCatalog } from "./chat-model.ts";
 import { requestIds } from "./typescript-plan.ts";
 import { decodeRawSamples, NO_RAW_SAMPLES, type RawSamples } from "./raw-samples.ts";
+import { reportClock } from "./date-time.ts";
 import { streamValidation } from "./mock-validation.ts";
 import { flowIdFor, projectFlowFile } from "./app-menu.ts";
 import { importedProject, newSingleFileProject, newTypeScriptProject, starterAgents, starterFlow } from "./new-project.ts";
@@ -113,6 +114,9 @@ export type Sample = {
   requestBodyTruncated?: boolean | null;
   /** Validation runs: a binary request body as base64. */
   requestBodyBase64?: string | null;
+  /** A native SSE connection and the events or receives that reference it. */
+  sseOpening?: number;
+  sseSource?: number;
   protocol?: string | null;
   /** The `id` of the request (the wire name stays `rec`): its recording is in the store beside the plan. */
   rec?: string | null;
@@ -169,12 +173,14 @@ export type Tick = {
   logicalCpus?:number|null; browserResources?:BrowserResources;
   sentBytes?:number; receivedBytes?:number; resources?:Record<string,number>; errorTypes?:Record<string,number>; startup?:boolean; metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; minMs?: number | null; p50Ms: number|null; p95Ms: number|null; p99Ms: number|null; maxMs: number; perSecond: number; reasons: Record<string, number> };
-export type Summary = { scenario?: import("./run-findings").RunScenario; runMetadata?:import("./run-findings").RunMetadata; rateSeconds?:number; logicalCpus?:number|null; browserResources?:BrowserResources; failure?:string; thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
+/** The verdict on a limit of `monitoring.json`, with its machine and metric as they are shown. */
+export type ServerLimit = { scope:"server"; name:string; metric:string; condition:string; limit:number; observed:number|null; passed:boolean; reason?:string };
+export type Summary = { scenario?: import("./run-findings").RunScenario; runMetadata?:import("./run-findings").RunMetadata; serverLimits?:ServerLimit[]; rateSeconds?:number; logicalCpus?:number|null; browserResources?:BrowserResources; failure?:string; thresholds?: (import("./thresholds").Rule & { observed: number | null; passed: boolean; reason?: string })[]; thresholdBaseline?: import("./thresholds").Observation[]; written?: {error?: string} | null; metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
 export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
 export type EngineEvent = ErrorHistory | {type:"runCreated";id:string} | {type:"savedRun";id:string;startMs:number} | {type:"workloadStarted";startMs:number;durationSeconds:number} | {type:"scatterHistory";series:ScatterSeries;points:RawPoint[]} | {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null; flowId?: string; flowName?: string; transactionId?: string; transaction?: string } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string }
   /** A validation paused and resumed by hand (`pause` and `resume` control lines), and where
    * a flow then holds: before a transaction (`name`), a sleep, or a browser call (`name`). */
-  | { type: "stopping" } | { type: "paused" } | { type: "resumed" } | { type: "held"; at: "transaction" | "sleep" | "browser"; name?: string | null; flowId?: string; flowName?: string }
+  | { type: "stopping"; force?: boolean } | { type: "paused" } | { type: "resumed" } | { type: "held"; at: "transaction" | "sleep" | "browser"; name?: string | null; flowId?: string; flowName?: string }
   /** A validation's page-load mark of a browser transaction, on the clock of `startMs`. */
   | { type: "browserMark"; transactionId: string; name: "domContentLoaded" | "load"; startMs: number }
   /** A validation's browser console line: what the page logged, an uncaught error, or what
@@ -268,11 +274,11 @@ export type PackUnpacked = { folder: string; config: string; files: string[]; co
 /** What Studio asks of the desktop shell (or the browser stand-in). Opening and checking a
  * project is done here, in the front end, on top of `readFile` and `listFiles`
  * (typescript-backend.ts); the transports provide the rest (`Transport`). */
-export type RunOptions = {runName:string; description:string};
+export type RunOptions = {runName:string; description:string; profile?:string | null};
 export type ScatterSeries = [kind:string,name:string,parent:string|null];
 export type RunStats = {count:number;errors:number;min:number|null;avg:number|null;p50:number|null;p75:number|null;p90:number|null;p95:number|null;p99:number|null;max:number|null;maxRpm?:number};
 export type HistoryEdit =
-  | {action:"thresholds"; id:string; trimOriginUs?:number; seconds?:number; results:NonNullable<Summary["thresholds"]>}
+  | {action:"thresholds"; id:string; trimOriginUs?:number; seconds?:number; results:NonNullable<Summary["thresholds"]>; serverLimits?:ServerLimit[]}
   | {action:"rename"; id:string; name:string; description:string}
   | {action:"trim"; id:string; start:number; end:number; copy:boolean}
   | {action:"clear"; id:string; raw:boolean; errors:boolean}
@@ -284,7 +290,7 @@ export type HistoryEdit =
 export type Annotation = {id:string; text:string; timestamp:string; value:number; yAxisIndex?:number; xValue?:number; createdBy?:string; createdAt?:string; updatedBy?:string; updatedAt?:string};
 /** A run's notes per graph id. */
 export type GraphAnnotations = Record<string,{comment:string; authors:unknown[]; annotations:Annotation[]}>;
-export type RunRecord = {droppedArrivals?:number; interrupted?:number;generators?:import("./generators.svelte").Generator[];degraded?:boolean;recovered?:boolean;metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
+export type RunRecord = {droppedArrivals?:number; interrupted?:number;generators?:import("./generators.svelte").Generator[];degraded?:boolean;recovered?:boolean;metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];serverLimits?:ServerLimit[];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
 export function resultFilename(run:RunRecord):string {
   const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
   return (name || "result") + "-" + run.id.slice(-8) + ".btresult";
@@ -449,7 +455,7 @@ export interface Backend {
   /** The start of a file, at most `maxBytes` of it (`FileHead`): only that is read. */
   readFileHead?(path: string, maxBytes: number): Promise<FileHead>;
   /** Files and folders under a folder, folders first. */
-  enableEditorSupport(dir: string): Promise<string>;
+  enableEditorSupport(dir: string, refreshOnly?: boolean): Promise<string>;
   listFiles(dir: string): Promise<FileEntry[]>;
   deleteFile(path: string, entry?: { root: string; manifest: string; directory: boolean }): Promise<void>;
   /** Creates the empty file `name` in `folder` (relative to the project folder `root`, empty
@@ -461,7 +467,7 @@ export interface Backend {
   /** Asks a yes/no question before something that cannot be undone, in Studio's own dialog
    *  (ConfirmDialog, rendered by the window's root). */
   confirm(question: string | ConfirmRequest): Promise<boolean>;
-  save(path: string, text: string): Promise<void>;
+  save(path: string, text: string, expected?: string): Promise<void>;
   /** `headed`: a validation's browser flows show the browser's window (`bt validate --headed`).
    *  `viewport` (`WIDTHxHEIGHT`): a validation's browser flows run at that page size (`--viewport`); a load run never takes one.
    *  `filmstrip`: a validation's browser flows capture their pages' frames (`--filmstrip`).
@@ -474,7 +480,10 @@ export interface Backend {
   resultLibrary():Promise<string>;
   exportResult(path:string,run:RunRecord):Promise<boolean>;
   /** Exports the whole saved run. The desktop asks for a filename and offers to open the report. */
-  exportReport(path:string, run:RunRecord, compare?: RunRecord):Promise<void>;
+  /** The file written, or null when the user cancelled. */
+  exportReport(path:string, run:RunRecord, compare?: RunRecord):Promise<string|null>;
+  /** Opens a report exported before, or its folder. */
+  openReport(file:string, folder:boolean):Promise<void>;
   /** Exports runs as .btresult files: one run to a file the user picks; several either into one
    *  file the user picks (`oneFile`) or into a folder the user picks, each named by `resultFilename`.
    *  Resolves to the number of runs written (0: cancelled). */
@@ -483,6 +492,8 @@ export interface Backend {
    *  several (a one-file export); a file that fails does not stop the rest. */
   importResults(path:string):Promise<{imported:RunRecord[];failed:string[]}>;
   recoverRun(path:string,id:string):Promise<RunRecord>;
+  /** A run's record as it is now. Never changes the store. */
+  runRecord(path:string,id:string):Promise<RunRecord>;
   history(path:string, sizes?:boolean):Promise<RunRecord[]>;
   runLog(path:string,id:string,offset:number):Promise<{lines:string[]; next:number|null}>;
   runDetail(path:string,id:string):Promise<RunDetail>;
@@ -498,9 +509,16 @@ export interface Backend {
   historicalWindow(path:string,id:string,range:[number,number]):Promise<SummaryRow[]>;
   scatter(series:ScatterSeries|null):Promise<void>;
   stop(force?: boolean): Promise<void>;
-  onEvent(handler: (event: EngineEvent) => void): void;
-  onLog(handler: (line: string) => void): void;
-  onExit(handler: (code: number | null) => void): void;
+  /** The load run Studio's own engine is on, for an interface that starts during it. */
+  attachRun(): Promise<import("./run-attach.ts").AttachedRun | null>;
+  /** Makes the load run of stored result `id`, which another process started, this Studio's run
+   * (`attachRun`). Fails when it cannot be reached or a run is under way here. */
+  followRun(path: string, id: string): Promise<void>;
+  /** These listen until the function they resolve to is called. `seq` numbers what a load run
+   * sends (`AttachedRun.seq`). */
+  onEvent(handler: (event: EngineEvent, seq?: number) => void): Promise<() => void>;
+  onLog(handler: (line: string, seq?: number) => void): Promise<() => void>;
+  onExit(handler: (code: number | null) => void): Promise<() => void>;
 }
 /** What a transport (Tauri, the HTTP bridge, the browser stand-in) provides. */
 export type Transport = Omit<Backend, "open" | "check">;
@@ -628,7 +646,7 @@ async function tauriBackend(): Promise<Transport> {
     updateReported: () => invoke("update_reported"),
     readFile,
     readFileHead: (path, maxBytes) => invoke("read_file_head", { path, maxBytes }),
-    enableEditorSupport: (dir) => invoke("enable_editor_support", { dir }),
+    enableEditorSupport: (dir, refreshOnly = false) => invoke("enable_editor_support", { dir, refreshOnly }),
     listFiles: (dir) => invoke("list_files", { dir }),
     deleteFile: async (path, entry) => {
       await invoke("delete_file", { path, entry });
@@ -647,14 +665,15 @@ async function tauriBackend(): Promise<Transport> {
       return to;
     },
     confirm: confirmInApp,
-    save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
+    save: async (path, text, expected = revisions.get(path)) => { await invoke("save_plan", { path, text, expected: expected ?? null }); revisions.set(path, text); },
     start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null, filmstrip = false, network = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, filmstrip: validate && filmstrip, network: validate ? network : null }),
     pause: (paused) => invoke("validation_pause", { paused }),
     editResult: (path,edit) => invoke("edit_result", {path,edit}),
     resultAnnotations: (path,id) => invoke("result_annotations", {path,id}),
     resultLibrary: () => invoke("result_library"),
     exportResult,
-    exportReport: (path,run,compare) => invoke("export_report", {path,id:run.id,compare:compare?.id,name:compare ? "Compare-"+run.name+"-"+compare.name : run.name,startedMs:run.startedMs}),
+    openReport: (file,folder) => invoke("open_report", {file,folder}),
+    exportReport: (path,run,compare) => invoke("export_report", {path,id:run.id,compare:compare?.id,name:compare ? "Compare-"+run.name+"-"+compare.name : run.name,startedMs:run.startedMs,clock:reportClock((compare ? [run,compare] : [run]).map(r=>r.startedMs))}),
     exportResults: async (path,runs,oneFile=false) => {
       if (runs.length === 1) return await exportResult(path,runs[0]) ? 1 : 0;
       if (oneFile) {
@@ -680,6 +699,7 @@ async function tauriBackend(): Promise<Transport> {
       return {imported,failed};
     },
     recoverRun: (path,id) => invoke("result_history",{path,id,record:true}),
+    runRecord: (path,id) => invoke("result_history",{path,id,record:false}),
     history: (path,sizes) => invoke("result_history", {path,sizes}),
     runLog: (path,id,logOffset) => invoke("result_history",{path,id,logOffset}),
     runDetail: (path,id) => invoke<StoredDashboard>("result_history", {path,id}).then(decodeDashboard),
@@ -691,9 +711,11 @@ async function tauriBackend(): Promise<Transport> {
     historicalWindow: (path,id,range) => invoke("result_history",{path,id,range}),
     scatter: series => invoke("scatter", {series}),
     stop: (force = false) => invoke("stop", { force }),
-    onEvent: (handler) => void listen<EngineEvent>("bt-event", (e) => handler(e.payload)),
-    onLog: (handler) => void listen<string>("bt-log", (e) => handler(e.payload)),
-    onExit: (handler) => void listen<number | null>("bt-exit", (e) => handler(e.payload)),
+    followRun: (path, id) => invoke("follow_run", { path, id }),
+    attachRun: () => invoke("run_attach", { distributed: false }),
+    onEvent: (handler) => listen<EngineEvent & {seq?:number}>("bt-event", (e) => handler(e.payload, e.payload.seq)),
+    onLog: (handler) => listen<{line:string;seq?:number}>("bt-log", (e) => handler(e.payload.line, e.payload.seq)),
+    onExit: (handler) => listen<number | null>("bt-exit", (e) => handler(e.payload)),
   };
 }
 
@@ -874,8 +896,12 @@ function previewBackend(): Transport {
     importResults: async () => {throw new Error("Open Studio to import a result");},
     exportResults: async () => {throw new Error("Open Studio to export a result");},
     exportResult: async () => {throw new Error("Open Studio to export a result");},
+    openReport: async () => {},
     exportReport: async () => {throw new Error("Open Studio to export a report");},
     recoverRun: async () => { throw Error("No stored preview run"); },
+    runRecord: async () => { throw Error("No stored preview run"); },
+    attachRun: async () => null,
+    followRun: async () => { throw Error("Open Studio to follow a running test"); },
     history: async () => [],
     runLog: async () => ({lines:[],next:null}),
     runDetail: async () => { throw Error("No stored preview run"); },
@@ -1020,7 +1046,10 @@ function previewBackend(): Transport {
     createFile: async (root, folder, name) => createIn(files, root, folder, name),
     renameEntry: async (root, from, name, manifest) => renameIn(files, root, from, name, manifest),
     confirm: confirmInApp,
-    save: async (path, text) => { files.set(path, text); },
+    save: async (path, text, expected) => {
+      if (expected !== undefined && files.get(path) !== expected) throw new Error(path + ": file changed on disk");
+      files.set(path, text);
+    },
     start: async (_path, _test, validate, _onError, _thinkTime = false, _flow = null, _parallel = false, _options, _headed = false, _viewport = null, filmstrip = false) => {
       clearInterval(timer);
       stopStream?.();
@@ -1107,9 +1136,9 @@ function previewBackend(): Transport {
       onExit(null);
     },
     pause: async (paused) => { pauseStream?.(paused); },
-    onEvent: (handler) => (onEvent = handler),
-    onLog: () => {},
-    onExit: (handler) => (onExit = handler),
+    onEvent: async (handler) => { onEvent = handler; return () => {}; },
+    onLog: async () => () => {},
+    onExit: async (handler) => { onExit = handler; return () => {}; },
   };
 }
 

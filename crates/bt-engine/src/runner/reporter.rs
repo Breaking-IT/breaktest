@@ -4,6 +4,7 @@ mod host_cpu;
 
 use super::browser_processes;
 use super::*;
+use bt_live::eprintln;
 use bt_sink::Users;
 
 use std::collections::BTreeMap;
@@ -147,8 +148,15 @@ impl StudioReceiver {
     }
 }
 
+/// A progress row for people, which a follower's charts show better.
+fn console_row(row: std::fmt::Arguments<'_>) {
+    crate::run_log::record(row);
+    eprintln!("{row}");
+}
+
 /// What the reporter thread reads and how it reports.
 pub(super) struct Reporter {
+    pub(super) text_period: Duration,
     pub(super) progress: Arc<Progress>,
     /// The sinks that count users, when one does.
     pub(super) users_to: Option<Arc<Vec<(Role, Box<dyn RunSink>)>>>,
@@ -168,6 +176,7 @@ impl Reporter {
     /// Starts the thread. It returns the histograms it accumulated for the final summary.
     pub(super) fn spawn(self) -> std::thread::JoinHandle<SeriesEntries> {
         let Reporter {
+            text_period,
             progress,
             users_to,
             live_receiver,
@@ -333,6 +342,9 @@ impl Reporter {
                     .into_iter()
                     .map(|(key, mut w)| {
                         let (kind, name, parent) = &key;
+                        if *kind == bt_sink::Kind::Message {
+                            return serde_json::json!({"kind":"message","name":name,"parent":parent,"count":w.count,"errors":0});
+                        }
                         let [p50, p95, p99] = cumulative
                             .get(&key)
                             .map(|s| s.reported_percentiles())
@@ -381,14 +393,13 @@ impl Reporter {
                 if let Some(state) = browser_state {
                     tick["browserResources"] = state.into();
                 }
-                println!("{tick}");
+                bt_live::event(&tick);
                 true
             };
-            let text_period = Duration::from_secs(5);
             let mut next_text = progress
                 .text_workers
                 .as_ref()
-                .map(|_| run_started + text_period);
+                .and_then(|_| run_started.checked_add(text_period));
             let mut next_users = report_users(false);
             let mut studio_second = 1;
             let mut next_ui = ((events || users_to.is_some()) && !range_details && !distributed)
@@ -407,14 +418,11 @@ impl Reporter {
                     Ok(Report::FirstUser { instant }) => {
                         next_users = report_users(false);
                         if final_tick {
-                            println!(
-                                "{}",
-                                serde_json::json!({
-                                    "type":"tick", "startup":range_details, "finished":false, "metricsPrecision":precision,
-                                    "seconds":instant.duration_since(run_started).as_secs_f64(),
-                                    "users":1, "requests":0, "errors":0, "rows":[], "droppedArrivals":0, "recentErrors":[],
-                                })
-                            );
+                            bt_live::event(&serde_json::json!({
+                                "type":"tick", "startup":range_details, "finished":false, "metricsPrecision":precision,
+                                "seconds":instant.duration_since(run_started).as_secs_f64(),
+                                "users":1, "requests":0, "errors":0, "rows":[], "droppedArrivals":0, "recentErrors":[],
+                            }));
                         }
                         if range_details && !distributed {
                             next_ui = Some(instant + Duration::from_secs(1));
@@ -484,7 +492,7 @@ impl Reporter {
                     let seconds = (now - run_started).as_secs();
                     let elapsed = format!("{:02}:{:02}", seconds / 60, seconds % 60);
                     if last_report == run_started {
-                        crate::run_log::stderr(format_args!(
+                        console_row(format_args!(
                             "{:<19}  {:>7}  {:>7}  {:>11}  {:>10}  {:>10}  Total errors (%)",
                             "Timestamp (local)",
                             "Elapsed",
@@ -494,7 +502,7 @@ impl Reporter {
                             "Cur errors"
                         ));
                     }
-                    crate::run_log::stderr(format_args!(
+                    console_row(format_args!(
                         "{}  {elapsed:>7}  {:>7}  {avg:>11}  {rps:>10.1}  {errors:>10}  {} ({percent:.2}%)",
                         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
                         progress.users.load(Ordering::Relaxed),
@@ -502,7 +510,7 @@ impl Reporter {
                     ));
                     last = total;
                     last_report = now;
-                    next_text = Some(now + text_period);
+                    next_text = now.checked_add(text_period);
                 }
             }
             report_users(true);

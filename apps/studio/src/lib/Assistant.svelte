@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatDate } from "./date-time";
   // The chat panel: a strip of tabs, each a conversation of its own (ChatTab.svelte) with its own
   // agent process. Every open tab stays mounted, so tabs work at the same time; the strip shows
   // which one works, waits for a permission answer or finished while it was not shown. The panel
@@ -25,6 +26,9 @@
   let drafts=$state.raw<Record<string,TabDraft>>({});
   let renaming=$state(''), renameText=$state('');
   let generation=0, previewIds=0;
+  // The host replaces its context whenever editor focus changes. Only a different
+  // project should reload the tab strip and each conversation's draft.
+  const projectPath=$derived(path);
   const active=$derived(index.active);
   const entry=(id:string) => index.chats.find(c => c.id === id);
   const title=(id:string) => tabTitle(entry(id), reports[id]?.firstPrompt);
@@ -42,7 +46,7 @@
   const startAgent=() => agents.length && !agents.includes(defaultAgent) ? agents[0] : defaultAgent;
   // The project's tabs, as they were when it was last open; at least one.
   $effect(()=>{
-    const current=path, round=++generation;
+    const current=projectPath, round=++generation;
     untrack(()=>{
       index=emptyIndex();reports={};unread={};seeds={};renaming='';error='';loading=true;
       if(resume){
@@ -194,7 +198,7 @@
     </div>
     <button class="ghost add" onclick={newTab} disabled={loading} aria-label="New chat" title="New chat with this agent and model (⌘T)">+</button>
     {#if !preview && closed.length}<Dropdown class="history" aria-label="Reopen a closed chat" title="Reopen a closed chat" value="" placeholder="Closed" onchange={id=>void reopen(id)}
-      options={closed.map(c=>({value:c.id, label:c.title || 'Chat without a message', hint:`${label(c.agent)} · ${new Date(c.updated).toLocaleDateString()}`}))}/>{/if}
+      options={closed.map(c=>({value:c.id, label:c.title || 'Chat without a message', hint:`${label(c.agent)} · ${formatDate(new Date(c.updated).getTime())}`}))}/>{/if}
     <button class="ghost settings-button" aria-label="Chat settings" aria-haspopup="dialog" title="Chat settings" disabled={!active} onclick={()=>active && tabs[active]?.openSettings()}><span aria-hidden="true">⚙</span></button>
     {#if onAttach}
       <button class="ghost" onclick={onAttach} title="Return chat to Studio" aria-label="Attach chat">Attach</button>
@@ -211,7 +215,7 @@
   </header>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#each index.open as id (id)}
-    <ChatTab bind:this={tabs[id]} {path} chatId={id} initialAgent={seeds[id]?.agent ?? entry(id)?.agent ?? startAgent()} resume={drafts[id]} initialChoice={drafts[id]?.choice ?? seeds[id]?.choice}
+    <ChatTab bind:this={tabs[id]} path={projectPath} chatId={id} initialAgent={seeds[id]?.agent ?? entry(id)?.agent ?? startAgent()} resume={drafts[id]} initialChoice={drafts[id]?.choice ?? seeds[id]?.choice}
       {agents} {discovering} {defaultAgent} {locked} visible={id===active} panelOpen={open} {section} {contextFocus} {openEvidence} {preview} {sync} {undoTurn}
       onReport={value=>report(id, value)} onAgent={agent=>onAgent(id, agent)}/>
   {/each}

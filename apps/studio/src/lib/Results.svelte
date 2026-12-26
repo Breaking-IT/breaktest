@@ -19,17 +19,18 @@
   import { tick, untrack } from "svelte";
   import { prefersReducedMotion } from "svelte/motion";
   import { formatDuration } from "./load-model";
+  import { formatDateTime } from "./date-time";
   import RunLog from "./RunLog.svelte";
   import ValidationList from "./ValidationList.svelte";
-  import { clampSplit, restoredPick } from "./validation-state";
+  import { clampSplit, restoredPick, sseOpening } from "./validation-state";
   import TimingBar from "./TimingBar.svelte";
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
   import { NO_RAW_SAMPLES } from "./raw-samples";
   import { ChartWindows, type WindowsState } from "./chart-windows";
   import RunErrors from "./RunErrors.svelte";
-  import { errorsOfTypes, nothingPicked } from "./run-errors";
-  import { isGeneratorChart,browserNote,formatChartMetric,runSeries,needsChartWindow,applyObservedTimings,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,dashboardRequests,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
+  import { errorsOfTypes, latestErrors, nothingPicked } from "./run-errors";
+  import { isGeneratorChart,browserNote,formatChartMetric,runSeries,needsChartWindow,applyObservedTimings,zoomWidth,autoChartInterval,chartIntervals,intervalLabel,dashboardRequests,dashboardMessages,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import ScreenshotView from "./ScreenshotView.svelte";
   import ConsoleList from "./ConsoleList.svelte";
@@ -60,7 +61,7 @@
     mode,
     running,
     samples,
-    ticks, runStartMs=0, liveClockStart, workload, runPausedAt, stopping=false, runPrecision, rawPoints=new Map(), runErrors=[], errorHistory=null,
+    ticks, runStartMs=0, liveClockStart, workload, runPausedAt, stopping=false, finalizing=false, runPrecision, rawPoints=new Map(), runErrors=[], errorHistory=null,
     summary,
     logs,
     exitCode,
@@ -84,7 +85,7 @@
     trails = {},
     paused = false,
     held = "",
-  }: { generators?:Record<string,Generator>; savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void;
+  }: { generators?:Record<string,Generator>; savedRun?:{id:string;startMs:number}|null; liveRunId?:string|null; historyHeading?:import("svelte").Snippet; historyAction?:import("svelte").Snippet; history?:{id:string;scriptErrors?:number;error?:string;thresholds?:Summary["thresholds"];serverLimits?:import("./backend").ServerLimit[];rawCleared?:boolean;peakVus?:number;seconds?:number;loading?:boolean;status:string;intervalSeconds:number}; scatterMessage?:string; scatterLoading?:boolean; onScatter?:(key:string|null,range?:[number,number])=>void;
     /** A load run's charts were zoomed to a time range, or back to the whole run (null): seconds from the run's start, as its saved run counts them. */
     onZoom?:(range:[number,number]|null)=>void; runStartMs?:number; liveClockStart?:number; rawPoints?:Map<string,import("./raw-samples").RawSamples>; runErrors?:import("./backend").RunError[]; errorHistory?:import("./backend").ErrorHistory|null; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onSamplerRewrite?: (sample: Sample, pattern: string, replacement: string) => void; onAllowBrowserError?:(sample:Sample | BrowserConsoleEvent, match:"url"|"status"|"domain"|"path")=>void; onBlockBrowserRequest?:(sample:Sample | BrowserConsoleEvent, scope:"domain"|"path")=>void; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
@@ -96,6 +97,7 @@
     runPausedAt?: number;
     /** A live run was asked to stop and is draining. */
     stopping?: boolean;
+    finalizing?: boolean;
     workload?: {start:number; duration:number};
     /** Validation: the list's share of the room, in percent. */
     split?: number;
@@ -134,10 +136,14 @@
   });
   /** What the details show: the result itself, or (for a light row) what `details` has of it. */
   const detail = $derived(picked && details ? details.get(picked, pickedAt) : picked);
+  const connection = $derived(sseOpening(samples, detail?.sseSource));
+  const opening = $derived(connection && details ? details.get(connection.row, connection.index) : connection?.row);
   // Details that are not there are asked for, and again while they do not come.
   $effect(() => {
-    if (!picked || !details || detail) return;
-    const source = details, row = picked, at = pickedAt;
+    if (!picked || !details) return;
+    const missing = detail ? (opening ? null : connection) : { row: picked, index: pickedAt };
+    if (!missing) return;
+    const source = details, { row, index: at } = missing;
     untrack(() => source.want(row, at));
     const again = setInterval(() => source.want(row, at), 2000);
     return () => clearInterval(again);
@@ -220,10 +226,7 @@
   // A row's value: a score (CLS, held times 1000) as the score, else milliseconds.
   const rowValue = (row:{kind:string;name:string}, value:number|null) => isScore(row.kind, row.name) ? scoreText(value ?? NaN) : metricValue(value);
   const failurePercent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
-  const timestamp = new Intl.DateTimeFormat(undefined, {
-    year: "numeric", month: "2-digit", day: "2-digit", hourCycle: "h23",
-    hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3, timeZoneName: "short",
-  });
+  const timestamp = (at: number) => formatDateTime(at, { precise: true, zone: true });
   const ms = (value: number) => !Number.isFinite(value) ? "…" : (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
 
   // Running totals per name while the run is going; the engine's own summary once it ends.
@@ -285,14 +288,16 @@
   });
   const table = $derived.by(():MetricRow[] => {
     if (sharedZoom && resultId && windowRows) return windowRows;
-    if (!sharedZoom && summary?.rows.length && summary.rows.every(row => row.parent !== undefined && row.minMs != null)) {
-      return summary.rows.map(row => ({ ...row, parent: row.parent ?? null }));
+    const timings = summary?.rows.filter(row => row.kind !== "message");
+    if (!sharedZoom && timings?.length && timings.every(row => row.parent !== undefined && row.minMs != null)) {
+      return timings.map(row => ({ ...row, parent: row.parent ?? null }));
     }
 
     const totals = new Map<string, Omit<MetricRow, "avgMs"> & { time: number }>();
     const histogram = new Map<string, Map<number, number>>();
     for (const tick of sharedZoom ? selectTicks(ticks, sharedZoom).ticks : ticks) {
       for (const row of tick.rows) {
+        if (row.kind === "message") continue;
         const key = JSON.stringify([row.parent ?? null,row.kind,row.name]);
         const entry = totals.get(key) ?? { parent:row.parent ?? null, kind: row.kind, name: row.name, count: 0, errors: 0, time: 0, maxMs: 0, p50Ms: NaN, p95Ms: NaN, p99Ms: NaN };
         entry.count += row.count;
@@ -315,8 +320,8 @@
       ...t, avgMs: t.count ? t.time / t.count : 0,
       ...(sharedZoom ? rangePercentiles(histogram.get(key) ?? new Map(), t.count - t.errors) : {}),
     }));
-    if (sharedZoom || !summary?.rows.length) return live;
-    return summary.rows.flatMap<MetricRow>(row => {
+    if (sharedZoom || !timings?.length) return live;
+    return timings.flatMap<MetricRow>(row => {
       if (row.parent !== undefined) {
         const tickRow = totals.get(JSON.stringify([row.parent,row.kind,row.name]));
         return [{...row, minMs: row.minMs ?? (tickRow?.count === row.count ? tickRow.minMs : undefined), parent: row.parent}];
@@ -360,9 +365,11 @@
   let errorTypes = $state.raw<string[]|null>(null);
   let storedErrors = $state.raw<import("./backend").RunError[]|null>(null);
   let errorQueryMessage = $state("");
-  // What the running engine was asked for: the zoomed period, or (types picked) the run up to
-  // `since`, after which the errors it reports as they come are added.
-  let liveQuery = $state.raw<{range:[number,number];types:string[];since:number|null}|null>(null);
+  // If the counter arrived without rows, also query the local store. Its
+  // provisional reply is refreshed as the writer commits the selected period.
+  const missingErrors = $derived(!history && !runErrors.length && (summary?.errors ?? last?.errors ?? 0) > 0);
+  // Match a history reply to the current zoom and selected error types.
+  let liveQuery = $state.raw<{range:[number,number];types:string[]}|null>(null);
   $effect(() => {
     storedErrors = null;
     errorQueryMessage = "";
@@ -370,7 +377,7 @@
     const types = errorTypes;
     // No series picked shows no errors; the store and the engine read an empty list of types
     // as all of them, so they are not asked.
-    if (nothingPicked(types) || (!sharedZoom && !types) || !api || !plan) return;
+    if (nothingPicked(types) || (!sharedZoom && !types && !missingErrors) || !api || !plan) return;
     let current = true;
     const backend = api;
     const failed = (error:unknown) => { if (current) errorQueryMessage = String(error); };
@@ -380,9 +387,8 @@
         if (current) storedErrors = rows;
       }).catch(failed);
     } else if (running) {
-      const since = errorRange ? null : Date.now();
-      const range = errorRange ?? [runStartMs, since!] as [number,number];
-      liveQuery = {range, types:types ?? [], since};
+      const range = errorRange ?? [runStartMs, Date.now()] as [number,number];
+      liveQuery = {range, types:types ?? []};
       backend.errorRange(range, types).catch(failed);
       return () => { current = false; void backend.errorRange(null).catch(() => {}); };
     }
@@ -392,11 +398,11 @@
     && errorHistory.range[1] === liveQuery.range[1] && (errorHistory.types ?? []).join("\n") === liveQuery.types.join("\n") ? errorHistory : null);
   const visibleErrors = $derived.by(() => {
     if (nothingPicked(errorTypes)) return [];
-    if (storedErrors) return storedErrors;
+    if (history && storedErrors) return storedErrors;
     const typed = errorsOfTypes(runErrors, errorTypes);
-    const since = liveQuery?.since;
-    if (liveErrorWindow?.errors) return since == null ? liveErrorWindow.errors : [...typed.filter(e => e.endMs >= since), ...liveErrorWindow.errors].slice(0, 20);
-    return errorRange ? typed.filter(e => e.endMs >= errorRange[0] && e.endMs < errorRange[1]) : typed;
+    const recent = errorRange ? typed.filter(e => e.endMs >= errorRange[0] && e.endMs < errorRange[1]) : typed;
+    const queried = storedErrors ?? liveErrorWindow?.errors;
+    return queried ? latestErrors(recent, queried) : recent;
   });
   let errorSection=$state<HTMLElement>();
   let errorList=$state<ReturnType<typeof RunErrors>>();
@@ -439,6 +445,7 @@
     return { ...row, seriesName: row.name, name: metricLabel(row.kind, row.name) };
   });
 
+  const messages = $derived(dashboardMessages(ticks, summary));
   const requestCount = $derived(dashboardRequests(ticks, summary));
   const latestValues = $derived(latestRequestValues(ticks));
   const historyInterval = $derived(history?.intervalSeconds ?? 1);
@@ -461,7 +468,9 @@
     let frame: number;
     function draw() { advance(); frame = requestAnimationFrame(draw); }
     frame = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(frame);
+    // The system may hold back frames of a window that is not in front.
+    const timer = setInterval(advance, 1000);
+    return () => { cancelAnimationFrame(frame); clearInterval(timer); };
   });
   const liveSeconds = $derived(clockStart === undefined ? undefined : elapsed);
   const displayedSeconds = $derived(liveSeconds !== undefined ? Math.floor(liveSeconds) :
@@ -631,11 +640,29 @@
 </script>
 <svelte:window onkeydown={menuKey} />
 
+{#snippet openingRequest(sample: Sample)}
+  {#if sample.sseSource != null && opening}
+    {@const head = opening.requestHeaders ?? ""}
+    {@const method = head.replace(/^:method: /, "").split(/\s+/, 1)[0]}
+    {#key opening}
+      <details class="opening-request">
+        <summary>Opening request · <strong>{method}</strong> {opening.url}</summary>
+        <MessageBody label="Opening request" headers={opening.requestHeaders} body={opening.requestBody}
+          bodyTruncated={!!opening.requestBodyTruncated} />
+      </details>
+    {/key}
+  {:else if sample.sseSource != null && connection}
+    <p class="dim">Loading opening request…</p>
+  {:else if sample.protocol === "SSE" && sample.kind === "custom" && sample.url}
+    <p class="dim">{sample.url}</p>
+  {/if}
+{/snippet}
+
 <div class="results">
   <div class="run-toolbar" class:tabbed class:liveToolbar={tabbed && running}>
     {@render historyHeading?.()}
     {#if tabbed && running}
-      {@const status = stopping ? "Stopping" : phase || (runPausedAt !== undefined ? "Paused" : "Running")}
+      {@const status = stopping && !finalizing ? "Stopping" : phase || (runPausedAt !== undefined ? "Paused" : "Running")}
       <div class="run-identity">
         {#if runName}<h2 title={runName}>{runName}</h2>{/if}
         <span class="run-stage" title={status}>{status}</span>
@@ -651,7 +678,7 @@
       </div>
     {/if}
     {#if mode==="run"}<div class="chart-controls">
-      {#if history || (!running && (summary || exitCode != null))}<ResultStatus {precision} status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds ?? history?.thresholds} scriptErrors={history?.scriptErrors ?? summary?.scriptErrors} error={history?.error ?? summary?.failure ?? summary?.written?.error ?? summary?.csv?.error} name={runName} showLabel />{/if}
+      {#if history || (!running && (summary || exitCode != null))}<ResultStatus {precision} status={history?.status ?? (exitCode ? "failed" : undefined)} rules={summary?.thresholds ?? history?.thresholds} limits={summary?.serverLimits ?? history?.serverLimits} scriptErrors={history?.scriptErrors ?? summary?.scriptErrors} error={history?.error ?? summary?.failure ?? summary?.written?.error ?? summary?.csv?.error} name={runName} showLabel />{/if}
       {#if !running && plan && notesRunId && (!hasMonitoring || showMonitoring)}
         <PerfMonImport path={plan} runId={notesRunId} onImported={stream=>{
           imported = {stream};
@@ -664,7 +691,7 @@
       {#if onNewRun}<button onclick={onNewRun}>New run</button>{/if}
       {#if history && api && plan}<RunLog lines={[]} load={offset=>api!.runLog(plan!,history!.id,offset)}/>{:else}<RunLog lines={logs} />{/if}
       <GraphColumns />
-      <label class="granularity" title="Granularity"><span>Granularity</span> <Dropdown aria-label="Granularity" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedZoom ? sharedGraphs?.width ?? overviewWidth : autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} /></label>
+      <Dropdown aria-label="Granularity" title="Granularity: the time each point of the graphs covers" value={String(granularity)} onchange={v=>granularity=Number(v)} options={[{value:"0",label:`Auto (${sharedGraphs?.charts.some(c=>c.series.some(s=>s.times)) ? "Raw" : intervalLabel(sharedZoom ? sharedGraphs?.width ?? overviewWidth : autoWidth)})`},...intervals.map(s=>({value:String(s),label:intervalLabel(s)}))]} />
     <ChartClock {absolute} onChange={changeClock}/>{@render historyAction?.()}</div>
     {:else if !history}<RunLog lines={logs}/>{/if}
   </div>
@@ -694,6 +721,7 @@
           <p class="dim pad">Loading what was sent and received…</p>
         {:else if detail?.kind === "custom"}
           <h4>{detail.name}</h4>
+          {@render openingRequest(detail)}
           {#if isBrowserAction(detail.name)}
             {#if detail.actionCode}
               <pre class="action-code"><code>{detail.actionCode}</code></pre>
@@ -701,6 +729,20 @@
               <p class="dim">Source unavailable. Validate again to refresh the action.</p>
             {/if}
             <p class="timing-note dim">Time until the Playwright call completed, including automatic waits.</p>
+          {/if}
+          {#if detail.responseBody != null}
+            {#key detail}
+              <div class="response-heading"><h5>{detail.protocol ?? "Response"} · {bytes(detail.received)}</h5></div>
+              {#if detail.responseBody === ""}
+                <p class="dim">Empty response body.</p>
+              {:else}
+                <MessageBody label="Response data" showHeaders={!!detail.responseHeaders} headers={detail.responseHeaders}
+                  body={detail.responseBody} response={true} bodyTruncated={!!detail.responseBodyTruncated}
+                  find={bodyFind?.side === "response" ? bodyFind : null} />
+              {/if}
+            {/key}
+          {:else if detail.received > 0}
+            <p class="dim">This sample recorded the transfer size only. No response body was captured.</p>
           {/if}
           <table class="response-stats"><tbody>
             <tr><th scope="row">Result</th><td>{detail.ok ? "Successful" : "Failed"}{detail.status ? " · " + detail.status : ""}</td></tr>
@@ -710,10 +752,11 @@
             {#if !isBrowserAction(detail.name) && detail.latencyMs != null}<tr><th scope="row">Latency</th><td>{ms(detail.latencyMs)}</td></tr>{/if}
             {#if detail.connectMs != null}<tr><th scope="row">Connect time</th><td>{ms(detail.connectMs)}</td></tr>{/if}
             {#if detail.sent || detail.received}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent)} sent · {bytes(detail.received)} received</td></tr>{/if}
-            {#if detail.endMs != null}<tr><th scope="row">Completion time</th><td>{new Date(detail.endMs).toISOString()}</td></tr>{/if}
+            {#if detail.endMs != null}<tr><th scope="row">Completion time</th><td title={new Date(detail.endMs).toISOString()}>{timestamp(detail.endMs)}</td></tr>{/if}
           </tbody></table>
         {:else if detail}
           <h4>{detail.name} <span class="dim">{detail.url ?? ""}</span></h4>
+          {@render openingRequest(detail)}
           {#if detail.error && !(tab === 'screenshot' && detail.screenshot)}<pre class="error">{detail.error}</pre>{/if}
           {#if related.length}
             <div class="console-related"><h5>Browser console</h5><ConsoleList onRequestMenu={onAllowBrowserError ? openMenu : undefined} entries={related} start={detail.transactionStartMs ?? null} /></div>
@@ -743,7 +786,7 @@
                 <PageStatsView stats={txStats} frames={txFrames} start={detail.startMs ?? null} requests={txRequests} metrics={txMetrics} filtered={txFiltered} />
               {:else if tab === 'metadata'}
                 {#if detail.startEpochMs != null}
-                  <div class="sample-timestamp"><span class="dim">Start time</span> <time datetime={new Date(detail.startEpochMs).toISOString()} title={new Date(detail.startEpochMs).toISOString()}>{timestamp.format(detail.startEpochMs)}</time></div>
+                  <div class="sample-timestamp"><span class="dim">Start time</span> <time datetime={new Date(detail.startEpochMs).toISOString()} title={new Date(detail.startEpochMs).toISOString()}>{timestamp(detail.startEpochMs)}</time></div>
                 {/if}
                 <div class="response-heading"><h5>Response timing</h5><strong>{ms(detail.ms)}</strong></div>
                 <TimingBar segments={phases(detail)} total={detail.ms} />
@@ -806,17 +849,21 @@
         </details>
       {/if}
       <div class="tiles">
-        <div class="tile"><span class="dim">{history ? "Peak users" : "Users"}</span><b>{history ? history.peakVus ?? "—" : last?.users ?? 0}</b></div>
+        <div class="tile"><span class="dim">{history ? "Peak users" : "Users"}</span><b>{(history ? history.peakVus : last?.users ?? 0)?.toLocaleString() ?? "—"}</b></div>
         <div class="tile"><span class="dim">Requests</span><b>{history?.loading ? "—" : requestCount.toLocaleString()}</b></div>
         <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(history?.loading ? null : history ? requestCount/(summary?.rateSeconds ?? Math.max(1,summary?.seconds ?? 0)) : latestValues.rate, "RPS", timingDecimals)}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{metricValue(history ? graphs.averageMs ?? NaN : latestValues.avgMs)} ms</b></div>
+        {#if messages.total > 0}
+          <div class="tile" title="Total SSE events and WebSocket messages received"><span class="dim">Messages received</span><b>{messages.total.toLocaleString()}</b></div>
+          <div class="tile" title={summary ? "Average messages received per second" : "Messages received per second in the latest interval"}><span class="dim">Messages/s</span><b>{formatChartMetric(messages.rate, "msg/s", timingDecimals)}</b></div>
+        {/if}
         <button class="tile failed-link" title="Show latest errors" onclick={showErrors} class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed requests</span><b>{history?.loading ? "—" : (summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></button>
 
         <div class="tile time-tile">
           {#if running && !summary && !last?.finished}
             <progress aria-label="Elapsed workload time" max={liveWorkload?.duration || 1} value={liveWorkload ? workloadElapsed : undefined}></progress>
           {/if}
-          <div class="time-label"><span>{history ? ["finished","failed"].includes(history.status) ? "Duration" : history.status.charAt(0).toUpperCase()+history.status.slice(1) : running && last?.finished ? "Duration" : running ? (stopping ? "Stopping" : runPausedAt !== undefined ? "Paused" : clockStart !== undefined || last ? "Running" : "Starting") : "Finished"}</span>
+          <div class="time-label"><span>{history ? ["finished","failed"].includes(history.status) ? "Duration" : history.status.charAt(0).toUpperCase()+history.status.slice(1) : running && last?.finished ? "Duration" : running ? (finalizing ? "Saving" : stopping ? "Stopping" : runPausedAt !== undefined ? "Paused" : clockStart !== undefined || last ? "Running" : "Starting") : "Finished"}</span>
             {#if liveWorkload}<small>{formatDuration(Math.ceil(liveWorkload.duration-workloadElapsed))} left</small>{/if}
           </div>
           {#if liveWorkload}<b>{formatDuration(Math.floor(workloadElapsed))} / {formatDuration(liveWorkload.duration)}</b>
@@ -932,6 +979,9 @@
 
   .sample-timestamp { margin: 8px 0; font-variant-numeric: tabular-nums; }
   .sample-timestamp span { margin-right: 6px; }
+  .opening-request { margin: 8px 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+  .opening-request summary { cursor: pointer; overflow-wrap: anywhere; }
+  .opening-request strong { color: var(--accent); }
   .response-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
   .response-stats { width:100%;border-collapse:collapse;margin:8px 0;background:var(--bg); }
@@ -1080,7 +1130,7 @@
     flex-direction: column;
   }
 
-  .failed-link { text-align: left; cursor: pointer; }
+  .failed-link { align-items: stretch; justify-content: flex-start; gap: 0; text-align: left; cursor: pointer; }
   .failed-link:hover .dim, .failed-link:focus-visible .dim { text-decoration: underline; }
 
   .run-toolbar.tabbed {flex:none;gap:0 10px;padding-inline:14px}
@@ -1096,7 +1146,6 @@
   @container (max-width:1120px) {
     .run-toolbar.tabbed {padding-inline:8px;gap:0 6px}
     .tabbed .dashboard-tabs button {padding-inline:7px}
-    .tabbed .granularity span,.tabbed :global(.graph-columns-label) {display:none}
   }
   @container (max-width:899px) {
     .tabbed .chart-controls {flex:auto;min-width:0}
@@ -1109,7 +1158,6 @@
   .run-toolbar{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
   .run-toolbar h2{flex:1 1 12ch;min-width:0;margin:0;padding-inline-start:14px;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .chart-controls{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px 12px;margin-inline-start:auto;padding:4px 14px}
-  .granularity{display:inline-flex;align-items:center;gap:5px;font-size:12px}
   .time-tile{position:relative;isolation:isolate;overflow:hidden}
   .time-tile progress{position:absolute;inset:0;z-index:-1;width:100%;height:100%;border:0;appearance:none;background:transparent;pointer-events:none;--fill:color-mix(in srgb,var(--accent) 33%,var(--bg))}
   .time-tile progress::-webkit-progress-bar{background:transparent}

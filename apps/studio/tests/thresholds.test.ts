@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { testThresholds } from "../src/lib/test-thresholds.ts";
-import { evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
+import { evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, failedRules, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
 import type { Backend, RunDetail, RunRecord, Summary } from "../src/lib/backend.ts";
 
 test("older results retain per-name observations without guessing pooled percentiles", () => {
@@ -31,6 +31,10 @@ test("a run that only failed thresholds is not reported as an engine failure", (
   assert.equal(failedOnlyThresholds({ ...summary, csv: { error: "disk full" } }, 1, true), false);
   assert.equal(failedOnlyThresholds({ ...summary, thresholds: [{ ...failed, passed: true }] } as Summary, 1, true), false);
   assert.equal(failedOnlyThresholds(summary, 0, true), false);
+  const limit = { passed: false, observed: 91, scope: "server", name: "db", metric: "Average CPU (%)", condition: "<=", limit: 80 };
+  const limited = { ...summary, thresholds: [], serverLimits: [limit] } as Summary;
+  assert.equal(failedOnlyThresholds(limited, 1, true), true);
+  assert.equal(failedRules({ ...summary, serverLimits: limited.serverLimits }), 2);
 });
 
 test("a completed run with a missing threshold target can suggest limits for the samples it recorded", async () => {

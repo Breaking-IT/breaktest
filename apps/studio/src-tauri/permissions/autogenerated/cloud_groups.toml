@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-groups"
+description = "Enables the cloud_groups command without any pre-configured scope."
+commands.allow = ["cloud_groups"]
+
+[[permission]]
+identifier = "deny-cloud-groups"
+description = "Denies the cloud_groups command without any pre-configured scope."
+commands.deny = ["cloud_groups"]

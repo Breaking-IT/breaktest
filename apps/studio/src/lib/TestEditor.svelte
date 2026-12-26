@@ -4,6 +4,7 @@
   import { getIn, moveIn, type Json } from './form-value';
   import type { OutlineNode } from "./backend";
   import ThresholdEditor from "./ThresholdEditor.svelte";
+  import SettingHelp from "./SettingHelp.svelte";
   import SchemaForm from './SchemaForm.svelte';
   import LoadChart from './LoadChart.svelte';
   import Dropdown from './Dropdown.svelte';
@@ -105,6 +106,10 @@
     <label><span>Flow entries start</span>
       <Dropdown unset={test.order == null} value={show(test.order)} onchange={v => act(() => setValue(data, [...path, 'order'], v))} options={[{ value: '', label: 'Together (default)' }, { value: 'together', label: 'Together' }, { value: 'sequence', label: 'One after the other' }]} />
     </label>
+    <label><span>Save failed response bodies</span>
+      <input type="checkbox" checked={test.saveFailedResponseBodies !== false} onchange={e => act(() => setValue(data, [...path, 'saveFailedResponseBodies'], e.currentTarget.checked ? undefined : false))} />
+      <small class="dim">Stores up to 64 KiB of text per failure in Results. Responses may contain sensitive data.</small>
+    </label>
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
@@ -178,15 +183,17 @@
           </label>
         {/if}
         {#if model === 'closed'}
-          <label><span>Each user</span>
-            <Dropdown unset={limit === 'none'} value={limit} onchange={v => act(() => setLimit(data, at, v as Limit), i)} options={[{ value: 'none', label: 'No limit (default)' }, { value: 'loops', label: 'Loop count' }, { value: 'duration', label: 'Duration' }, { value: 'both', label: 'Loop count or duration, first reached' }]} />
-          </label>
-          {#if limit === 'loops' || limit === 'both'}
-            <label><span>Loops per user</span><input inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(data, [...at, 'loops'], Number(v)); }, i)} /></label>
-          {/if}
-          {#if limit === 'duration' || limit === 'both'}
-            <label><span>User duration</span><input value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(data, [...at, 'duration'], v); }, i)} /></label>
-          {/if}
+          <div class="limits">
+            <label><span>Each user</span>
+              <Dropdown unset={limit === 'none'} value={limit} onchange={v => act(() => setLimit(data, at, v as Limit), i)} options={[{ value: 'none', label: 'No limit (default)' }, { value: 'loops', label: 'Loop count' }, { value: 'duration', label: 'Duration' }, { value: 'both', label: 'Loop count or duration, first reached' }]} />
+            </label>
+            {#if limit === 'loops' || limit === 'both'}
+              <label class="limit-value"><span>Loops per user</span><input inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(data, [...at, 'loops'], Number(v)); }, i)} /></label>
+            {/if}
+            {#if limit === 'duration' || limit === 'both'}
+              <label class="limit-value"><span>User duration</span><input value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(data, [...at, 'duration'], v); }, i)} /></label>
+            {/if}
+          </div>
           <label><span>Pacing</span>
             <Dropdown unset={pacing.mode === 'none'} value={pacing.mode} onchange={v => act(() => setPacing(data, at, v as PacingMode), i)} options={[{ value: 'none', label: 'None (default)' }, { value: 'fixed', label: 'Fixed' }, { value: 'random', label: 'Random' }, { value: 'gaussian', label: 'Gaussian' }]} />
           </label>
@@ -200,7 +207,12 @@
           </label>
         {/if}
         <label><span>Max iterations</span><input inputmode="numeric" value={show(entry.maxIterations)} placeholder="No limit" title="Total iterations shared by all users of this flow entry" onchange={e => setCap(e.currentTarget.value, i, 'maxIterations')} /></label>
-        <label><span>Max users</span><input inputmode="numeric" value={show(entry.maxUsers)} placeholder="No limit" title="Maximum concurrent users for this flow entry" onchange={e => setCap(e.currentTarget.value, i)} /></label>
+        <div class="user-cap">
+          <span>Max users <SettingHelp label="Max users" text={model === 'closed'
+            ? "Caps concurrent users for this entry. Scheduled users wait for capacity and skip their start if their scheduled window ends first."
+            : "Caps concurrent users for this entry. Arrivals above the cap are dropped and counted."} /></span>
+          <input aria-label="Max users for this flow" inputmode="numeric" value={show(entry.maxUsers)} placeholder="No limit" title="Maximum concurrent users for this flow entry" onchange={e => setCap(e.currentTarget.value, i)} />
+        </div>
         {#if model === 'closed'}
           <label><span>New user each iteration</span>
             <Dropdown value={show(entry.newUserEachIteration)} unset={entry.newUserEachIteration == null}
@@ -235,6 +247,7 @@
   label small { font-size: 11px; }
   label i { color: var(--warn); font-style: normal; margin-left: 3px; }
   input.short { max-width: 160px; }
+  .fields input[type="checkbox"] { justify-self: start; margin: 0; }
   h4 { margin: 16px 0 8px; font-size: 13px; }
   .entry { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
   .entry.collapsed header { margin-bottom: 0; }
@@ -260,7 +273,13 @@
   .stages td button { width: 100%; padding: 2px; justify-content: center; }
   .add { color: var(--accent); font-size: 12px; padding-left: 0; margin: 4px 0 6px; }
   .settings { margin-top: 6px; }
-  .settings label { grid-template-columns: var(--key) minmax(0, 260px); margin: 0; padding: 3px 0; }
+  .limits { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; }
+  .limits > label:first-child { flex: 0 1 442px; }
+  .settings .limits .limit-value { grid-template-columns: auto 90px; justify-content: start; }
+  .user-cap { display: grid; align-items: center; column-gap: 12px; font-size: 12px; }
+  .user-cap span { display: flex; align-items: center; gap: 5px; color: var(--dim); }
+  .user-cap input { min-width: 0; }
+  .settings label, .user-cap { grid-template-columns: var(--key) minmax(0, 260px); margin: 0; padding: 3px 0; }
   .settings label > span { color: var(--dim); }
   .settings label > input, .settings label > :global(.dropdown) { width: 100%; box-sizing: border-box; }
   details { margin-top: 8px; font-size: 12px; }
@@ -270,9 +289,13 @@
   .hooks { border-top: 1px solid var(--line); padding-top: 8px; }
   .error { color: var(--bad); font-size: 12px; margin: 4px 0; }
   .dim { color: var(--dim); }
+  @container (max-width: 650px) {
+    .limits { display: block; }
+    .settings .limits .limit-value { grid-template-columns: var(--key) minmax(0, 90px); }
+  }
   @container (max-width: 560px) {
     .test-editor { --key: minmax(90px, 38%); }
-    label, .settings label { grid-template-columns: var(--key) minmax(0, 1fr); }
+    label, .settings label, .user-cap { grid-template-columns: var(--key) minmax(0, 1fr); }
     label small { grid-column: 2; }
   }
   @container (max-width: 400px) { .model .dim { display: none; } }

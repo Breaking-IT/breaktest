@@ -181,6 +181,56 @@ input {
 select:hover {
   background: var(--button-hover-bg);
 }
+.pick {
+  position: relative;
+  display: inline-flex;
+}
+.pick select,
+.pick:has(select[hidden]),
+.pick [hidden] {
+  display: none;
+}
+.pick button::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin: -3px 0 0 8px;
+  border: solid var(--text-muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.pick [role="listbox"] {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  min-width: 100%;
+  max-height: 320px;
+  overflow: auto;
+  padding: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
+  box-shadow: 0 8px 24px #0006;
+}
+.controls .pick [role="listbox"] {
+  left: auto;
+  right: 0;
+}
+.pick [role="option"] {
+  display: block;
+  padding: 6px 10px;
+  border-radius: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pick [aria-selected="true"] {
+  font-weight: 650;
+}
+.pick .on {
+  background: var(--selection);
+  color: var(--selection-text);
+}
 .icon {
   width: 30px;
   height: 30px;
@@ -280,7 +330,7 @@ main,
   gap: 14px;
 }
 #overview {
-  padding: 20px 21px;
+  padding: 13px 18px;
 }
 h1,
 h2,
@@ -316,9 +366,9 @@ h2 {
   background: color-mix(in srgb, var(--red) 18%, transparent);
 }
 .meta {
-  gap: 9px 20px;
+  gap: 4px 18px;
   flex-wrap: wrap;
-  margin-top: 11px;
+  margin-left: auto;
   color: var(--text-muted);
   font-size: 12.5px;
 }
@@ -336,18 +386,21 @@ h2 {
 }
 .metrics {
   border-top: 1px solid var(--border);
-  padding-top: 18px;
-  margin-top: 18px;
+  padding-top: 11px;
+  margin-top: 11px;
   display: grid;
   grid-template-columns: repeat(6, 1fr);
 }
 .metric {
-  padding-left: clamp(12px, 1.6vw, 32px);
+  padding: 0 clamp(10px, 1.2vw, 22px);
   border-left: 1px solid var(--border);
 }
 .metric:first-child {
   padding-left: 0;
   border: 0;
+}
+.metric:last-child {
+  padding-right: 0;
 }
 .metric label {
   font-size: 12px;
@@ -359,7 +412,8 @@ h2 {
   display: block;
   font-size: clamp(21px, 1.75vw, 29px);
   letter-spacing: -0.6px;
-  margin-top: 5px;
+  margin-top: 2px;
+  text-align: right;
   line-height: 1.2;
   font-weight: 620;
 }
@@ -580,8 +634,11 @@ footer {
     grid-template-columns: repeat(3, 1fr);
     gap: 16px 0;
   }
+  .metric:nth-child(3) {
+    padding-right: 0;
+  }
   .metric:nth-child(4) {
-    padding: 0;
+    padding-left: 0;
     border: 0;
   }
   .layout {
@@ -645,8 +702,11 @@ footer {
     grid-template-columns: repeat(2, 1fr);
   }
   .metric:nth-child(odd) {
-    padding: 0;
+    padding: 0 12px 0 0;
     border: 0;
+  }
+  .metric:nth-child(even) {
+    padding-right: 0;
   }
   .metric:nth-child(4) {
     padding-left: 12px;
@@ -738,6 +798,7 @@ footer {
   .icon,
   input,
   select,
+  .pick,
   .status svg {
     display: none !important;
   }
@@ -989,6 +1050,12 @@ strong {
 }
 .comparison-table :is(td, th):nth-child(3n + 2) {
   border-left: 1px solid var(--border);
+}
+.comparison-rules :is(td, th):nth-child(-n + 4) {
+  text-align: left;
+}
+.comparison-rules td:last-child {
+  font-weight: 600;
 }
 #errors .stats-legend {
   user-select: none;

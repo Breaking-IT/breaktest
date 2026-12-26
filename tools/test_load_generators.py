@@ -27,6 +27,11 @@ def address():
         return f"127.0.0.1:{sock.getsockname()[1]}"
 
 
+class FixtureServer(http.server.ThreadingHTTPServer):
+    # The standard backlog of five is smaller than the simultaneous mixed run.
+    request_queue_size = 64
+
+
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.calls.append(self.path)
@@ -71,7 +76,7 @@ class Tunnel(socketserver.StreamRequestHandler):
                     )
 
 
-class Distribution(unittest.TestCase):
+class Harness(unittest.TestCase):
     def server(self, cls, handler):
         server = cls(("127.0.0.1", 0), handler)
         server.daemon_threads = True
@@ -106,7 +111,7 @@ class Distribution(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.http = self.server(http.server.ThreadingHTTPServer, Fixture)
+        self.http = self.server(FixtureServer, Fixture)
         self.http.calls = []
         (self.root / "breaktest.config.ts").write_text(
             """
@@ -133,6 +138,478 @@ export default defineProject({
 import {flow} from "breaktest";
 export default flow({name:"Step"},async(vu)=>{await vu.get("/");await vu.sleep("100ms")});
 """)
+
+
+class DistributedCli(Harness):
+    def cli(self, *args, test="smoke", **env):
+        return subprocess.run(
+            [BT, "run", self.root, "--test", test, "--format", "json", *args],
+            text=True,
+            capture_output=True,
+            timeout=25,
+            env={**os.environ, **env},
+        )
+
+    def finished(self, result, status="finished"):
+        self.assertEqual(
+            result.returncode,
+            int(status != "finished"),
+            result.stderr + result.stdout[-1600:],
+        )
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        summary = next(e["summary"] for e in events if e["type"] == "finished")
+        self.assertEqual(summary["status"], status)
+        return summary
+
+    def test_cli_mixed_endpoints_and_artifacts(self):
+        a, b = address(), address()
+        for name, addr in (("A", a), ("B", b)):
+            self.process(
+                "load-generator",
+                "--id",
+                name,
+                "--listen",
+                addr,
+                BT_LOAD_GENERATOR_TOKEN="shared-value",
+            )
+        out = self.root / "custom"
+        result = self.cli(
+            "--lg",
+            f"local,{a}",
+            "--lg",
+            "ws://" + b,
+            "--lg-timeout",
+            "8s",
+            "--users",
+            "6",
+            "--profile",
+            "local",
+            "--run-name",
+            "CLI smoke",
+            "--description",
+            "mixed run",
+            "--results-dir",
+            out,
+            "--report",
+            self.root / "report.json",
+            "--export-result",
+            self.root / "data.btresult",
+            "--github-summary",
+            GITHUB_STEP_SUMMARY=str(self.root / "ci.md"),
+            BT_LOAD_GENERATOR_TOKEN="shared-value",
+        )
+        summary = self.finished(result)
+        self.assertTrue((out / summary["id"]).is_dir())
+        for name in ("report.json", "data.btresult", "ci.md"):
+            self.assertGreater((self.root / name).stat().st_size, 0)
+        self.assertEqual(len(self.http.calls), 18)
+        self.assertFalse(summary["degraded"])
+        self.assertEqual(summary["name"], "CLI smoke")
+        self.assertEqual(summary["description"], "mixed run")
+        self.assertNotIn("shared-value", result.stdout + result.stderr)
+        self.assertEqual(
+            {g["id"]: g["requests"] for g in summary["generators"]},
+            {"local": 6, "A": 6, "B": 6},
+        )
+
+    def test_cli_runtime_parameters(self):
+        config = self.root / "breaktest.config.ts"
+        config.write_text(
+            config.read_text().replace(
+                "default:true,http:",
+                'default:true,variables:{region:"${param(region,eu)}",item:"${param(item,default)}"},http:',
+            )
+        )
+        step = self.root / "step.ts"
+        step.write_text(
+            step.read_text().replace(
+                'vu.get("/")', 'vu.get("/"+vu.vars.region+"/"+vu.vars.item)'
+            )
+        )
+        params = self.root / "inputs.json"
+        params.write_text(
+            json.dumps({"region": "eu", "item": "items", "padding": "x" * 70000})
+        )
+        a = address()
+        self.process(
+            "load-generator", "--id", "A", "--listen", a, BT_LOAD_GENERATOR_TOKEN="test"
+        )
+        result = self.cli(
+            "--lg",
+            "local," + a,
+            "--param-file",
+            params,
+            "--param",
+            "region=us",
+            "--lg-timeout",
+            "8s",
+            BT_LOAD_GENERATOR_TOKEN="test",
+        )
+        summary = self.finished(result)
+        self.assertEqual(
+            {g["id"]: g["requests"] for g in summary["generators"]},
+            {"local": 6, "A": 6},
+        )
+        self.assertEqual(self.http.calls, ["/us/items"] * 12)
+
+    def test_cli_listener_busy(self):
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", 7357))
+                sock.listen()
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+            for flag in ["--lg-listen", "--lg-listen=127.0.0.1:7357"]:
+                result = self.cli(
+                    flag, "--lg-timeout", "3s", BT_CONTROLLER_TOKEN="test"
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("7357 is busy", result.stderr)
+                self.assertNotIn("Timed out", result.stderr)
+
+    def test_cli_rejects_self_connection(self):
+        addr = address()
+        result = self.cli(
+            "--lg-listen=" + addr,
+            "--lg",
+            addr,
+            "--lg-timeout",
+            "4s",
+            BT_CONTROLLER_TOKEN="test",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("belongs to the controller", result.stderr)
+        self.assertNotIn("Timed out", result.stderr)
+
+    def test_cli_cancel_while_waiting(self):
+        proc = self.process(
+            "run",
+            self.root,
+            "--test",
+            "smoke",
+            "--lg-listen=" + address(),
+            "--lg-timeout",
+            "4s",
+            "--control",
+            "--events",
+            BT_CONTROLLER_TOKEN="test",
+            stderr=subprocess.PIPE,
+        )
+        out, err = proc.communicate("pause\nresume\nstop\n", timeout=8)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("Cancelled while waiting", err)
+        self.assertFalse(
+            any(
+                json.loads(line)["type"] in ("startup", "running", "finished")
+                for line in out.splitlines()
+            )
+        )
+        self.assertFalse(self.http.calls)
+
+    def test_cli_duplicate_hello_while_waiting(self):
+        addr = address()
+        proc = self.process(
+            "run",
+            self.root,
+            "--test",
+            "smoke",
+            "--lg-listen=" + addr,
+            "--lg-wait",
+            "2",
+            "--lg-timeout",
+            "12s",
+            "--events",
+            BT_CONTROLLER_TOKEN="test",
+        )
+        events = queue.Queue()
+
+        def receive():
+            for line in proc.stdout:
+                events.put(json.loads(line))
+
+        threading.Thread(target=receive, daemon=True).start()
+
+        def wait(kind):
+            deadline = time.monotonic() + 15
+            while True:
+                e = events.get(timeout=max(0, deadline - time.monotonic()))
+                if e["type"] == kind:
+                    return e
+
+        wait("configured")
+
+        def dial(name):
+            return self.process(
+                "load-generator",
+                "--id",
+                name,
+                "--connect",
+                addr,
+                BT_LOAD_GENERATOR_TOKEN="test",
+            )
+
+        dial("A")
+        while "A" not in wait("generators")["items"]:
+            pass
+        duplicate = dial("A")
+        self.assertIn("Duplicate generator ID", wait("error")["message"])
+        duplicate.terminate()
+        self.assertFalse(self.http.calls)
+        dial("B")
+        summary = wait("finished")["summary"]
+        self.assertEqual(proc.wait(timeout=5), 0)
+        self.assertEqual(
+            {g["id"]: g["requests"] for g in summary["generators"]}, {"A": 6, "B": 6}
+        )
+
+    def test_cli_config_and_credentials(self):
+        addr = address()
+        self.process(
+            "load-generator",
+            "--id",
+            "A",
+            "--listen",
+            addr,
+            BT_LOAD_GENERATOR_TOKEN="custom-value",
+        )
+        config = self.root / "fleet.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "generators": [
+                        {"url": "local", "weight": 0.25},
+                        {
+                            "url": addr,
+                            "id": "A",
+                            "location": "Dublin",
+                            "tokenEnv": "WORKER_KEY",
+                            "weight": 0.75,
+                        },
+                    ],
+                    "assign": {"flows:0": ["A", "local"]},
+                }
+            )
+        )
+        result = self.cli(
+            "--lg-file",
+            config,
+            "--lg-timeout",
+            "8s",
+            WORKER_KEY="custom-value",
+            BT_LOAD_GENERATOR_TOKEN="other-value",
+        )
+        summary = self.finished(result)
+        self.assertNotIn("custom-value", result.stdout + result.stderr)
+        self.assertEqual(
+            {g["id"]: g["requests"] for g in summary["generators"]},
+            {"local": 3, "A": 9},
+        )
+        self.assertEqual(summary["generators"][0]["location"], "Dublin")
+
+    def test_cli_incoming_and_saved_studio_settings(self):
+        incoming, remote = address(), address()
+        home = self.root / "home"
+        (home / ".bt").mkdir(parents=True)
+        (home / ".bt/load-generators.json").write_text(
+            json.dumps(
+                {
+                    "incoming": {"token": "incoming-key"},
+                    "shared": "outgoing-key",
+                    "outgoing": [
+                        {"url": "ws://" + remote, "shared": True, "label": "endpoint"}
+                    ],
+                }
+            )
+        )
+        self.process(
+            "load-generator",
+            "--id",
+            "out",
+            "--listen",
+            remote,
+            BT_LOAD_GENERATOR_TOKEN="outgoing-key",
+        )
+        for name in ("A", "B", "extra"):
+            self.process(
+                "load-generator",
+                "--id",
+                name,
+                "--connect",
+                incoming,
+                BT_LOAD_GENERATOR_TOKEN="incoming-key",
+            )
+        config = {
+            "generators": [
+                {"id": "out", "url": "ws://" + remote},
+                {"id": "A", "url": "incoming"},
+                {"id": "B", "url": "incoming"},
+            ]
+        }
+        result = self.cli(
+            "--lg-studio",
+            "--lg-config",
+            json.dumps(config),
+            f"--lg-listen={incoming}",
+            "--lg-wait",
+            "2",
+            "--lg-timeout",
+            "10s",
+            HOME=str(home),
+            USERPROFILE=str(home),
+        )
+        summary = self.finished(result)
+        self.assertEqual({g["id"] for g in summary["generators"]}, {"A", "B", "out"})
+        for key in ("incoming-key", "outgoing-key"):
+            self.assertNotIn(key, result.stdout + result.stderr)
+
+    def test_cli_wait_timeout_and_invalid_selections(self):
+        for args in (
+            ["--lg", "local,local"],
+            ["--lg", "http://host"],
+            ["--lg-config", '{"generators":[{"url":"local","weight":0}]}'],
+            [f"--lg-listen={address()}", "--lg-wait", "2", "--lg-timeout", "250ms"],
+            ["--lg", f"local,{address()}", "--lg-timeout", "250ms"],
+        ):
+            result = self.cli(*args, BT_LOAD_GENERATOR_TOKEN="secret-token")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("secret-token", result.stdout + result.stderr)
+            if "--lg-timeout" in args:
+                self.assertIn("Timed out", result.stderr)
+        self.assertFalse(self.http.calls)
+
+    def test_cli_failure_still_writes_report(self):
+        step = self.root / "step.ts"
+        step.write_text(
+            step.read_text().replace(
+                'await vu.sleep("100ms")', 'throw new Error("fixture")'
+            )
+        )
+        result = self.cli("--lg", "local", "--report", self.root / "failed.html")
+        summary = self.finished(result, "failed")
+        self.assertGreater(summary["scriptErrors"], 0)
+        self.assertTrue((self.root / "failed.html").exists())
+
+    def test_cli_external_only(self):
+        a, b = address(), address()
+        for name, addr in (("A", a), ("B", b)):
+            self.process(
+                "load-generator",
+                "--id",
+                name,
+                "--listen",
+                addr,
+                BT_LOAD_GENERATOR_TOKEN="external-value",
+            )
+        result = self.cli(
+            "--lg",
+            f"ws://{a},ws://{b}",
+            "--lg-timeout",
+            "10s",
+            BT_LOAD_GENERATOR_TOKEN="external-value",
+        )
+        summary = self.finished(result)
+        self.assertEqual(
+            {g["id"]: g["requests"] for g in summary["generators"]}, {"A": 6, "B": 6}
+        )
+        self.assertEqual(len(self.http.calls), 12)
+        self.assertFalse(summary["degraded"])
+
+    def test_cli_reverse_both_retry_before_controller_starts(self):
+        addr = address()
+        token = "reverse-test-key"
+        logs = []
+        processes = []
+        for name in ("A", "B"):
+            log = self.root / (name + ".log")
+            logs.append(log)
+            with log.open("w") as err:
+                processes.append(
+                    self.process(
+                        "load-generator",
+                        "--id",
+                        name,
+                        "--connect",
+                        "ws://" + addr,
+                        stderr=err,
+                        BT_LOAD_GENERATOR_TOKEN=token,
+                    )
+                )
+            deadline = time.monotonic() + 5
+            while "Retrying automatically" not in log.read_text():
+                if time.monotonic() > deadline:
+                    self.fail(f"{name} never reported an unavailable controller")
+                time.sleep(0.05)
+            # Stagger their backoffs so one connects while the other is still waiting.
+            if name == "A":
+                time.sleep(2)
+        time.sleep(5.2)
+        for proc, log in zip(processes, logs):
+            self.assertIsNone(proc.poll())
+            self.assertEqual(log.read_text().count("Retrying automatically"), 1)
+        self.assertFalse(self.http.calls)
+        result = self.cli(
+            f"--lg-listen={addr}",
+            "--lg-wait",
+            "2",
+            "--lg-timeout",
+            "15s",
+            BT_LOAD_GENERATOR_TOKEN=token,
+        )
+        summary = self.finished(result)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        startup = next(i for i, e in enumerate(events) if e["type"] == "startup")
+        connected = [
+            set(e["items"]) - {"local"}
+            for e in events[:startup]
+            if e["type"] == "generators"
+        ]
+        self.assertTrue(any(len(ids) == 1 for ids in connected))
+        self.assertEqual(connected[-1], {"A", "B"})
+        self.assertEqual(
+            {g["id"]: g["requests"] for g in summary["generators"]}, {"A": 6, "B": 6}
+        )
+        self.assertEqual(len(self.http.calls), 12)
+        self.assertFalse(summary["degraded"])
+
+    def test_cli_stdin_controls(self):
+        proc = self.process(
+            "run",
+            str(self.root),
+            "--test",
+            "control",
+            "--control",
+            "--lg",
+            "local",
+            "--events",
+        )
+        events = queue.Queue()
+
+        def receive():
+            for line in proc.stdout:
+                events.put(json.loads(line))
+
+        threading.Thread(target=receive, daemon=True).start()
+
+        def wait_event(kind):
+            deadline = time.monotonic() + 12
+            while True:
+                e = events.get(timeout=max(0, deadline - time.monotonic()))
+                self.assertNotEqual(e["type"], "error", e)
+                if e["type"] == kind:
+                    return e
+
+        wait_event("stage")
+        for action in ("pause", "resume", "stop"):
+            print(action, file=proc.stdin, flush=True)
+            self.assertEqual(wait_event("controlled")["action"], action)
+        self.assertEqual(wait_event("finished")["summary"]["status"], "stopped")
+        self.assertNotEqual(proc.wait(timeout=10), 0)
+
+
+class Distribution(Harness):
+    def setUp(self):
+        super().setUp()
         self.controller = self.process("controller")
         self.events = queue.Queue()
 
@@ -281,6 +758,33 @@ export default flow({name:"Step"},async(vu)=>{await vu.get("/");await vu.sleep("
         self.assertEqual(result["totals"]["requests"]["count"], 11)
         self.assertEqual(len(self.http.calls), 11)
         self.assertEqual({g["id"]: g["requests"] for g in result["generators"]}, {"A": 8, "B": 3})
+
+    def test_a_generator_can_connect_during_a_run_and_join_the_next(self):
+        self.listen("A")
+        self.send("inspect", path=str(self.root), test="control")
+        self.assertEqual(self.wait("plan")["durationSeconds"], 60)
+        self.start("control", ["A"])
+        self.wait("stage")
+        # Fails on any error event, so the running test is not disturbed.
+        self.listen("B")
+        # The connection of a worker still cannot be replaced or removed.
+        for kind in ("connect", "remove"):
+            self.send(kind, label="A", url="ws://127.0.0.1:1", token="swarm")
+            message = self.events_until("error")["message"]
+            self.assertIn("already running", message)
+        self.send("stop")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual([g["id"] for g in summary["generators"]], ["A"])
+        self.assertFalse(summary["degraded"])
+        self.start("smoke")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual({g["id"] for g in summary["generators"]}, {"A", "B"})
+
+    def events_until(self, kind):
+        while True:
+            event = self.events.get(timeout=15)
+            if event["type"] == kind:
+                return event
 
     def test_more_than_four_sources_including_local(self):
         for name in "ABCD":
@@ -458,6 +962,7 @@ export default flow({name:"Browser"},async(vu)=>{const page=await vu.page();awai
         ))
         for worker in summary["generators"]:
             delivery = worker["delivery"]
+            self.assertGreaterEqual(delivery["peakQueuedBytes"], delivery["queuedBytes"])
             self.assertEqual(delivery["outstanding"], 0)
             self.assertEqual(delivery["retries"], 0)
             self.assertGreater(delivery["ackMs"], 0)
@@ -656,7 +1161,13 @@ export default flow({name:"Step"},async(vu)=>{
         self.start("smoke", ["A"])
         message = self.wait("error")["message"]
         self.assertIn("A: BreakTest DB writer queue is full (1 MiB limit)", message)
-        self.assertEqual(self.wait("finished")["summary"]["status"], "incomplete")
+        item = self.wait("progress", lambda e: e["item"].get("settled"))["item"]
+        self.assertTrue(item["lost"])
+        self.wait("state", lambda e: e["action"] == "stop")
+        self.wait("state", lambda e: e["action"] == "finalize")
+        summary = self.wait("finished")["summary"]
+        self.assertEqual(summary["status"], "incomplete")
+        self.assertIn("writer queue is full", summary["generators"][0]["failure"])
 
     def test_stop_allows_connected_worker_to_finish_slow_teardown(self):
         config = self.root / "breaktest.config.ts"
@@ -781,6 +1292,32 @@ export default flow({name:"Cleanup"},async(vu)=>{
         self.assertEqual(summary["totals"]["requests"]["count"], 140)
         self.assertGreaterEqual(summary["generators"][0]["reconnects"], 1)
         self.assertGreaterEqual(proxy.tunnels, 3)
+        # Reuse the TLS listener from a separate one-shot CLI controller.
+        self.send("remove", label="A")
+        self.wait("configured", lambda e: e["label"] == "A")
+        result = subprocess.run(
+            [
+                BT,
+                "run",
+                self.root,
+                "--test",
+                "smoke",
+                "--lg",
+                proxy.target,
+                "--lg-tls",
+                "--lg-insecure",
+                "--lg-proxy",
+                args["proxy"],
+                "--lg-timeout",
+                "8s",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env={**os.environ, "BT_LOAD_GENERATOR_TOKEN": "token"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("12 requests", result.stdout)
 
     def test_reject_own_controller_address(self):
         addr = address()

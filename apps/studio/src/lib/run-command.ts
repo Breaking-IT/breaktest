@@ -1,3 +1,4 @@
+import type { RunOptions } from "./generator-selection.ts";
 import type { RunSetup } from "./run-setup.ts";
 
 function shellQuote(value: string, windows: boolean): string {
@@ -7,14 +8,57 @@ function shellQuote(value: string, windows: boolean): string {
     : "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-export function runCommand(project: string, setup: RunSetup, onError: string, proxy: string, windows: boolean): string {
+type Distribution = {
+  options: RunOptions;
+  peers: Record<string, { connection?: string }>;
+  settings: { outgoing: { label: string; url: string }[] };
+  listenAddress: string;
+  cloud?: { machines: Record<string, unknown> };
+};
+
+function distributedArgs(fleet: Distribution, quote: (s: string) => string) {
+  const { targets, assign, csv } = fleet.options;
+  const endpoints = new Map(fleet.settings.outgoing.map(e => [e.label, e.url]));
+  let incoming = 0;
+  let remote = false;
+  const generators = Object.entries(targets).map(([id, t]) => {
+    const label = fleet.peers[id]?.connection;
+    let url = "local";
+    if (id !== "local") {
+      remote = true;
+      if (label === "incoming") {
+        url = "incoming";
+        incoming++;
+      } else {
+        if (label && fleet.cloud?.machines[label])
+          throw new Error("AWS generators work only from Studio. Deselect " + id + " to copy the command.");
+        const saved = label && endpoints.get(label);
+        if (!saved) throw new Error("Reconnect " + id + " before copying the command.");
+        // Paths, query strings and user info may carry credentials.
+        const parsed = new URL(saved);
+        url = parsed.username || parsed.password || parsed.search || parsed.pathname !== "/"
+          ? "studio:" + label : saved;
+      }
+    }
+    return { id, url, weight: t.weight, location: t.location?.trim() || undefined };
+  });
+  const args = ["--lg-config=" + quote(JSON.stringify({ generators, assign, csv }))];
+  if (remote) args.push("--lg-studio");
+  if (incoming) {
+    if (!fleet.listenAddress) throw new Error("Start the generator listener before copying the command.");
+    args.push("--lg-listen=" + quote(fleet.listenAddress), "--lg-wait=" + incoming);
+  }
+  return args;
+}
+
+export function runCommand(project: string, setup: RunSetup, proxy: string, windows: boolean, fleet?: Distribution): string {
   const quote = (value: string) => shellQuote(value, windows);
   const args = ["bt run", quote(project), "--test=" + quote(setup.test),
     "--run-name=" + quote(setup.name)];
   if (setup.description) args.push("--description=" + quote(setup.description));
-  if (onError !== "plan") args.push("--on-error=" + quote(onError));
+  if (fleet) args.push(...distributedArgs(fleet, quote));
   const command = args.join(" ");
-  if (!proxy) return command;
+  if (!proxy || fleet) return command;
   if (!windows) return "BT_STUDIO_PROXY=" + quote(proxy) + " " + command;
   return "& { $previous = $env:BT_STUDIO_PROXY; try { $env:BT_STUDIO_PROXY = " +
     quote(proxy) + "; " + command + " } finally { $env:BT_STUDIO_PROXY = $previous } }";

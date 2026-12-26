@@ -173,6 +173,7 @@
   const headers = $derived(requestHeaders(get("useHeaders"), inherited, get("headers")));
   function tabCount(tab: string): number {
     if (tab === "Parameters") return entries("query").length;
+    if (tab === "Body") return storedKind !== "none" || computed?.body ? 1 : 0;
     if (tab === "Headers") return headers.count;
     if (tab === "Assertions") return count("assert");
     if (tab === "Extractors") return entries("extract").length;
@@ -375,6 +376,12 @@
 
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Body" aria-labelledby="request-tab-Body" hidden={requestTab !== "Body"}>
+      {#if computed?.body}
+        <section>
+          <h4>Body <button class="ghost" onclick={onShowCode}>Edit in code</button></h4>
+          <pre>{computed.body}</pre>
+        </section>
+      {:else}
       <section>
         <h4>
           Body
@@ -409,6 +416,7 @@
           </label>
         </section>
       {/if}
+      {/if}
 
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Assertions" aria-labelledby="request-tab-Assertions" hidden={requestTab !== "Assertions"}>
@@ -430,7 +438,7 @@
       {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>
-      <SchemaForm {data} path={base} {onEdit} inherited={requestDefaults} only={["report", "timeout", "connectTimeout", "version", "followRedirects", "preflight", ...(get("preflight") ? ["preflightSuffix", "preflightCors"] : [])]}/>
+      <SchemaForm tooltips {data} path={base} {onEdit} inherited={requestDefaults} only={["report", "timeout", "connectTimeout", "version", "followRedirects", "preflight", ...(get("preflight") ? ["preflightSuffix", "preflightCors"] : [])]}/>
 
       </div>
       {#if recorded?.read && RECORDED_TABS.includes(requestTab)}
@@ -587,6 +595,8 @@
     justify-content: center;
     color: var(--dim);
   }
+
+  #request-panel-Body textarea { height: clamp(14rem, 45vh, 48rem); }
 
   textarea {
     width: 100%;

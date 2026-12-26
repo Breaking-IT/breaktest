@@ -12,6 +12,7 @@
   import helpLinks from "./lib/help-links.json";
   import catalog from "./lib/agents.json";
   import TraceparentDialog from "./lib/TraceparentDialog.svelte";
+  import SaveConflictDialog from "./lib/SaveConflict.svelte";
   import ConfirmDialog from "./lib/ConfirmDialog.svelte";
   import { appConfirmation, deleteEntriesQuestion, unusedRecordingsQuestion } from "./lib/confirm";
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
@@ -19,6 +20,7 @@
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { standaloneMetricClock, compactLiveTicks, dashboardRequests, LiveScatter } from "./lib/live-chart";
   import { rawSamples, type RawSamples } from "./lib/raw-samples";
+  import { nextFrame } from "./lib/next-frame";
   import { ScatterLoader, type ScatterState } from "./lib/scatter-load";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, headOf, readHead, type FileHead, type FileEntry, type Backend, type ImportUpdate, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type ManualNote, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { noteTarget } from "./lib/jmx-report";
@@ -31,11 +33,12 @@
   import { canInsert, canRemove, tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import BrowserSupport from "./lib/BrowserSupport.svelte";
+  import CloseStudio from "./lib/CloseStudio.svelte";
   import UpdateDialog from "./lib/UpdateDialog.svelte";
   import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
-  import { functionsFile, moveFunctionFile, createEntity, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
+  import { functionsFile, moveFunctionFile, nextEntityName, createEntity, UnresolvedCollectionName, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
   import ProjectSearch from "./lib/ProjectSearch.svelte";
@@ -47,6 +50,8 @@
   import ChatHost from "./lib/ChatHost.svelte";
   import ElementAgent from "./lib/ElementAgent.svelte";
   import { askShortcut, elementReference, inspectorField } from "./lib/element-agent";
+  import EditorToolbar from "./lib/EditorToolbar.svelte";
+  import { visit as visitEditor, type Navigation } from "./lib/editor-navigation";
   import ChatDock from "./lib/ChatDock.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { BridgeTexts, RESEND } from "./lib/bridge-texts";
@@ -56,12 +61,14 @@
   let agentRun = $state(false);
   import { listen } from "@tauri-apps/api/event";
   import type { ChatState } from "./lib/agent-chat";
-  import { conflictQuestion, diskChanges, newConflicts, saveChecked, syncPoint, type Buffer } from "./lib/disk-sync";
+  import { conflictQuestion, diskChanges, newConflicts, afterSave, saveChecked, syncPoint, withEndingsOf, type Buffer, type SaveConflict, type SaveDecision } from "./lib/disk-sync";
+  import { sameText } from "./lib/text-change";
   import { getIn } from "./lib/form-value";
   import { plannedPeaks } from "./lib/load-model";
   import { runCommand } from "./lib/run-command";
   import { readRunSetups, rememberRunSetup, type RunSetup } from "./lib/run-setup";
   import RunHistory from "./lib/RunHistory.svelte";
+  import { monotonic, restoreCharts, RunFeed, type AttachedRun } from "./lib/run-attach";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
   import { applyForm, formModel } from "./lib/typescript-forms";
@@ -73,6 +80,8 @@
   import { rewriteSettingsKey, type ProjectRewriteSettings } from "./lib/sampler-rewrite";
   import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, insertSamplerRewrite, insertBrowserAllowance, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
+  import DeliveryStatus from "./lib/DeliveryStatus.svelte";
+  import { deliveryStatus } from "./lib/delivery.ts";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import { ValidationDiffs } from "./lib/validation-diffs";
   import ValidationView from "./lib/ValidationView.svelte";
@@ -83,7 +92,7 @@
   import { choiceArguments, readChoice } from "./lib/chat-model";
   import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
   import { runSearch, type SearchProgress, type SearchQuery } from "./lib/validation-search";
-  import { MAX_LOG_LINES, applyAction, bridgePageStats, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, networkArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
+  import { MAX_LOG_LINES, validationProfiles, applyAction, bridgePageStats, bridgeSamples, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, runOptions, SnapshotGate, storeOptions, viewportArgument, networkArgument, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationItem, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
@@ -137,6 +146,14 @@
 
   let api = $state.raw<Backend | undefined>();
   let codeEditor = $state<Editor>();
+  let previewEditor = $state<Editor>();
+  let maximized = $state(false);
+  let quickOpen = $state(false);
+  let idsShown = $state(localStorage.getItem("bt-show-request-ids") === "1");
+  function toggleIds() {
+    idsShown = !idsShown;
+    localStorage.setItem("bt-show-request-ids", idsShown ? "1" : "0");
+  }
 
   // The project: the source text is the single source of truth for both views. The editor holds
   // one of its files at a time: `path` and `text` are that file, `plan` is the project's
@@ -161,7 +178,6 @@
   let checked = $state.raw<Checked>({ name: null, diagnostics: [], outline: [], tests: [] });
   let view = $state<"code" | "ui">(localStorage.getItem("bt-editor-view") === "ui" ? "ui" : "code");
   $effect(() => { localStorage.setItem("bt-editor-view", view); });
-  let onError = $state("plan");
   // The files beside the plan, for the explorer's file tree.
   let files = $state<FileEntry[]>([]);
   // Flags set by hand from the explorer's menu; they clear when the plan changes.
@@ -231,31 +247,28 @@
       return;
     }
     savedScatter.select(null,null);
-    scatterKey=key; rawPoints=new Map(); pendingPoints=[]; liveScatter=new LiveScatter();
+    cancelPoints(); scatterKey=key; rawPoints=new Map(); liveScatter=new LiveScatter();
     scatterCommands=scatterCommands.then(async()=>{
       if(activeRun) await api?.scatter(key ? JSON.parse(key) : null);
     }).catch(error=>appendRunLog(String(error)));
   }
-  let pendingPoints:import("./lib/backend").RawRows=[];
-  let pointFrame=0;
+  let pointFrame:(()=>void)|null=null;
+  function cancelPoints() { pointFrame?.(); pointFrame=null; }
   function collectPoints(rows:import("./lib/backend").RawRows) {
     if(!scatterKey) return;
     for(const row of rows) {
       if(row.points?.length && JSON.stringify([row.kind,row.name,row.parent ?? null])===scatterKey) {
-        pendingPoints.push(row);
-        // Background tabs can suspend animation frames while IPC continues.
-        if(pendingPoints.length>32) pendingPoints.shift();
+        liveScatter.queue(row.points);
+        pointFrame ??= nextFrame(()=>{
+          pointFrame=null;
+          if (scatterKey) rawPoints = new Map([[scatterKey, rawSamples(liveScatter.flush())]]);
+        });
       }
     }
-    if(!pendingPoints.length || pointFrame) return;
-    pointFrame=requestAnimationFrame(()=>{
-      const points = pendingPoints.flatMap(row=>row.points ?? []);
-      if (scatterKey && points.length) rawPoints = new Map([[scatterKey, rawSamples(liveScatter.append(points))]]);
-      pendingPoints=[]; pointFrame=0;
-    });
   }
   let ticks = $state.raw<Tick[]>([]);
-  import { failedOnlyThresholds, savedThresholdRuns, recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
+  import { failedOnlyThresholds, failedRules, savedThresholdRuns, recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
+  import { monitoredProject, type MonitoredProject } from "./lib/server-limits";
   let baselineKey = "";
   let recentRuns = $state.raw<Record<string, RecentRun[]>>({});
   function runsFor(key: string): RecentRun[] {
@@ -278,6 +291,7 @@
       throw error;
     }
   });
+  setContext<MonitoredProject>(monitoredProject, () => plan ?? "");
   function rememberRun(result: Summary) {
     if (!baselineKey || result.scriptErrors || result.csv?.error || result.written?.error || !result.thresholdBaseline?.length) return;
     const recent = [{ at: Date.now(), observations: result.thresholdBaseline }, ...runsFor(baselineKey)].slice(0, 3);
@@ -288,6 +302,12 @@
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
   let validationChoice = $state("");
+  let savedProfile = $state<string | null>(null);
+  const validationSelection = $derived(validationProfiles(checked.outline, savedProfile));
+  function rememberProfile(profile: string) {
+    savedProfile = profile;
+    localStorage.setItem("bt-validation-profile:" + plan, profile);
+  }
   /** The target picked in the validation's dropdown, and the flow the user was on then. */
   let targetPick: TargetPick = null;
   const validationFlows = $derived(checked.outline.filter(n => n.kind === "flow"));
@@ -313,8 +333,8 @@
   let validationLink: Link<MainMessage> | undefined;
   /** A detached window asked for a snapshot and takes the actions that follow it. */
   let replicaLive = false;
-  function appendRunLog(message: string) {
-    const line = timestampLog(message);
+  function appendRunLog(message: string, time = new Date()) {
+    const line = timestampLog(message, time);
     if (runMode === "validate") queueValidation({ type: "log", line });
     else {
       logs.push(line);
@@ -507,6 +527,11 @@
         // Only the window's own validation, which the engine reports back (`paused`, `resumed`).
         if (running && runMode === "validate" && !validation.agent) void api?.pause(command.type === "pause").catch((error) => { message = String(error); });
         break;
+      case "profile":
+        if (!running && plan && (!command.value || validationSelection.profiles.some(p => p.value === command.value))) {
+          rememberProfile(command.value);
+        }
+        break;
       case "target":
         if (!running && plan && (validationFlows.some(n => n.detail === command.value) || ["all-sequential", "all-parallel"].includes(command.value))) {
           validationChoice = command.value;
@@ -605,7 +630,7 @@
   }
   // The validation window names the plan and knows when the engine is busy with a load run.
   $effect(() => {
-    const fields = { flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, browser: validationBrowser(checked.browser, validationTarget), planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
+    const fields = { ...validationSelection, flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, browser: validationBrowser(checked.browser, validationTarget), planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
     untrack(() => {
       const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => validation[key as keyof typeof fields] !== value));
       if (Object.keys(changed).length) dispatch({ type: "patch", fields: changed });
@@ -726,8 +751,8 @@
     for (const file of Object.keys(changes.reload)) await load(file, buffers[file]);
     for (const [file, disk] of Object.entries(changes.settled)) {
       await api.readFile(file);
-      if (file === path && text === disk) savedText = disk;
-      else if (others[file]?.text === disk) others[file] = { text: disk, saved: disk };
+      if (file === path && sameText(text, disk)) { changed(disk); savedText = disk; }
+      else if (others[file] && sameText(others[file].text, disk)) others[file] = { text: disk, saved: disk };
     }
     const conflicts = newConflicts(changes.conflicts, askedConflicts);
     if (conflicts.length && !ended) message = `${conflicts.map(nameOf).join(", ")} changed on disk while you have unsaved edits; Studio asks when the chat has finished`;
@@ -838,6 +863,7 @@
     void listen<string>("traceparent-detected", ({payload}) => tracePrompts.push(payload)).then(keep);
     void listen<string>("traceparent-expired", ({payload}) => dismissTrace(payload)).then(keep);
     void listen<AgentAction>("bt-agent-action", ({ payload }) => { void agentAction(payload); }).then(keep);
+    void listen("close-studio", () => { closingStudio = true; }).then(keep);
     void listen<string>("menu", ({ payload }) => menuAction(payload)).then(keep);
     void listen<ChatState>("bt-agent-chat", ({payload}) => {
       if (payload.path === plan && !payload.running && agentRun && running) {
@@ -856,6 +882,7 @@
 
   // Appearance: follow the system, or a choice kept between sessions.
   import { themes, savedTheme, applyTheme, type Theme } from "./lib/themes";
+  import { dateFormats, dateTimeSettings, formatDateTime, setDateTimeSettings, timeFormats, timeZones } from "./lib/date-time";
   let theme = $state<Theme>(savedTheme());
   $effect(() => {
     applyTheme(theme);
@@ -863,6 +890,25 @@
   });
   let shareChartCursor = $state(true);
   let settingsOpen = $state(false);
+  type SettingsTab = "general" | "display" | "recording" | "browser";
+  let settingsTab = $state<SettingsTab>("general");
+  const settingsTabs = $derived<{ id: SettingsTab; label: string }[]>([
+    { id: "general", label: "General" },
+    { id: "display", label: "Display" },
+    { id: "recording", label: "Recording" },
+    ...(api?.browserStatus ? [{ id: "browser" as const, label: "Browser" }] : []),
+  ]);
+  function settingsTabKey(event: KeyboardEvent) {
+    const n = settingsTabs.length, at = settingsTabs.findIndex(tab => tab.id === settingsTab);
+    const next = event.key === "ArrowRight" ? (at + 1) % n : event.key === "ArrowLeft" ? (at + n - 1) % n : event.key === "Home" ? 0 : event.key === "End" ? n - 1 : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    settingsTab = settingsTabs[next].id;
+    document.getElementById("settings-tab-" + settingsTab)?.focus();
+  }
+  let dateTime = $state(dateTimeSettings());
+  let settingsOpenedAt = $state(0);
+  const zones = timeZones();
   let directory = $state("");
   let proxy = $state("");
   let recorderSettingsReady = $state(false);
@@ -970,7 +1016,7 @@
   }
   async function installUpdate() {
     const version = update.check?.latest;
-    if (!api?.updateInstall || !version || running) return;
+    if (!api?.updateInstall || !version || running || generators.busy || holdsMachines) return;
     // Studio restarts to install: what is not saved would be lost.
     if (dirty && !(await save())) { changeUpdate({ type: "refused", error: `Your changes could not be saved${message ? ` (${message})` : ""}, so the update did not start.` }); return; }
     changeUpdate({ type: "install" });
@@ -984,6 +1030,8 @@
     updateAuto = autoUpdate(localStorage); updateResult = "";
     recorderSettingsReady = false; recorderSettingsError = "";
     shareChartCursor = $sharedCrosshair;
+    dateTime = dateTimeSettings(); settingsOpenedAt = Date.now();
+    if (!settingsTabs.some(tab => tab.id === settingsTab)) settingsTab = "general";
     appearance = theme; agentPreference = defaultAgent; settingsError = ""; settingsOpen = true;
     void refreshSupport(true);
     try {
@@ -1000,10 +1048,10 @@
       try {
         const url = new URL(proxy.trim());
         if (url.protocol !== "http:" || url.pathname !== "/" || url.search || url.hash || url.username || url.password) throw new Error();
-      } catch { settingsError = "Enter an HTTP proxy URL such as http://localhost:8080."; return; }
+      } catch { settingsTab = "recording"; settingsError = "Enter an HTTP proxy URL such as http://localhost:8080."; return; }
     }
     if (!Number.isInteger(caDays) || caDays < 1 || caDays > 365) {
-      settingsError = "Choose a certificate lifetime between 1 and 365 whole days."; return;
+      settingsTab = "recording"; settingsError = "Choose a certificate lifetime between 1 and 365 whole days."; return;
     }
     try { await saveRecorderSettings({ caDir: caFolder, caDays }); }
     catch (error) { settingsError = String(error); return; }
@@ -1013,6 +1061,7 @@
     localStorage.setItem("bt-default-agent", defaultAgent);
     setAutoUpdate(localStorage, updateAuto);
     setSharedCrosshair(shareChartCursor);
+    setDateTimeSettings($state.snapshot(dateTime));
     theme = appearance; settingsOpen = false;
   }
   let runHistory = $state<ReturnType<typeof RunHistory>>();
@@ -1034,8 +1083,9 @@
   // editor from the start, beside a run or the results once it is opened there.
   let chatOpen = $state({design:true, run:false, results:false});
   let chatDetached = $state(false);
-  const assistantOpen = $derived(chatOpen[section] && !chatDetached);
+  const assistantOpen = $derived(chatOpen[section] && !chatDetached && !(section === "design" && maximized));
   function showChat(toggle = false) {
+    if (section === "design" && maximized) { maximized = false; toggle = false; }
     if (chatDetached) assistant?.focus();
     else chatOpen[section] = !toggle || !chatOpen[section];
   }
@@ -1056,8 +1106,14 @@
   let commandField = $state<HTMLTextAreaElement>(null!);
   let commandPreview = $state("");
   let copyStatus = $state("");
-  function commandFor(project: string, setup: RunSetup) {
-    return runCommand(project, setup, onError, localStorage.getItem("bt-proxy") ?? "", windowsShell);
+  function showSelectedCommand() {
+    try {
+      showRunCommand(runCommand(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description},
+        localStorage.getItem("bt-proxy") ?? "", windowsShell,
+        generators.enabled ? generators : undefined));
+    } catch (error) {
+      generators.error = String(error);
+    }
   }
   function showRunCommand(command: string) {
     copyStatus = "";
@@ -1074,6 +1130,10 @@
     }
   }
   const generators = new GeneratorSession(currentBuffers);
+  const delivery = $derived(deliveryStatus(Object.values(generators.live)));
+  /** Studio was asked to close while it has EC2 machines. */
+  let closingStudio = $state(false);
+  const holdsMachines = $derived(!!generators.cloud.pending || Object.keys(generators.cloud.machines).length > 0);
 
   async function refreshAssignments() {
     // A missing flow may have been restored outside Studio. Refresh the
@@ -1092,7 +1152,11 @@
 
   onMount(()=>{
     if(!isDesktop)return;
-    const cleanup=generators.open(()=>{historyRevision++});
+    const cleanup=generators.open(()=>{
+      historyRevision++;
+      // With an error, the Run tab shows it beside a link to the result.
+      if(generators.path===plan && generators.result?.id && !generators.error) showEndedRun(generators.result.id);
+    });
     return ()=>{void cleanup.then(stop=>stop())};
   });
   $effect(()=>{
@@ -1130,6 +1194,8 @@
     void select(runTestNode);
   }
   const activeRun = $derived(running && runMode==="run");
+  /** The stored run the Run tab follows now, with its controls: opening it in Results leads there. */
+  const followedRunId = $derived(activeRun ? liveRunId : generators.busy ? generators.runId ?? null : null);
   // The final tick ends the workload. The engine can still be sealing the results.
   const finalising = $derived(activeRun && ticks.at(-1)?.finished && !summary && !savedRun);
   function openRun() { section="run"; reviewLast=false; }
@@ -1463,9 +1529,17 @@
     folder.children = [...resultNodes, ...folder.children];
     return nodes;
   });
-  function openExplorerResult(node: OutlineNode) {
-    window.history.pushState({...window.history.state,studioResult:{plan,id:node.path[1]}}, "");
+  function openExplorerResult(node: OutlineNode) { showResult(node.path[1]); }
+  function showResult(id: string | undefined) {
+    window.history.pushState({...window.history.state,studioResult:{plan,id}}, "");
     section = "results";
+  }
+  /** A run watched on the Run tab has ended and is saved: what is left to look at is its result.
+   * The chat stays open beside it. */
+  function showEndedRun(id: string) {
+    if (section !== "run") return;
+    chatOpen.results ||= chatOpen.run;
+    showResult(id);
   }
   const tree = $derived([...checked.outline.filter((n) => n.kind !== "file"), ...fileTree]);
   /** Absolute path of a file of the open plan: relative to its folder, empty for the plan. */
@@ -1559,6 +1633,7 @@
   const errors = $derived(checked.diagnostics.filter((d) => d.severity === "error"));
   const visibleErrors = $derived(visibleProblems.filter(d => d.severity === "error").length);
   const visibleWarnings = $derived(visibleProblems.filter(d => d.severity === "warning").length);
+  const editorFile = $derived(previewShown && filePreview ? filePreview.file : activeFile);
   const fileName = $derived(activeFile || (plan?.split(/[\\/]/).pop() ?? ""));
   const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
 
@@ -1573,6 +1648,60 @@
 
   function flatten(nodes: OutlineNode[], trail = ""): { node: OutlineNode; trail: string }[] {
     return nodes.flatMap((node) => [{ node, trail }, ...flatten(node.children, trail ? `${trail} › ${node.label}` : node.label)]);
+  }
+
+  // Keep only file names and stable explorer identities, never old syntax trees.
+  let navigation = $state.raw<Navigation>({ places: [], index: -1 });
+  let navigating = $state(false);
+  /** Selections and explorer edits under way: one in another file opens that file first, which is
+   * no place of its own. */
+  let selecting = $state(0);
+  async function asOneVisit<T>(run: () => Promise<T>): Promise<T> {
+    untrack(() => selecting++);
+    try { return await run(); } finally { selecting--; }
+  }
+  const position = $derived({
+    file: editorFile,
+    uid: selected && selected.kind !== "file" && (selected.file ?? "") === editorFile ? selected.uid : undefined,
+  });
+  $effect(() => {
+    const current = position;
+    if (plan && !navigating && !selecting) untrack(() => navigation = visitEditor(navigation, current));
+  });
+  const fileChoices = $derived(flatten(fileTree).filter(({node}) => node.kind === "file").map(({node}) => ({
+    id: nodeKey(node), title: node.file!, run: () => void select(node),
+  })));
+  async function navigateEditor(direction: -1 | 1) {
+    if (navigating) return;
+    const project = plan;
+    navigating = true;
+    try {
+      for (let i = navigation.index + direction; navigation.places[i]; i += direction) {
+        const place = navigation.places[i];
+        const node = place.uid === undefined
+          ? findNode(fileTree, nodeKey({file: place.file || nameOf(plan!), path: ["@file"]}))
+          : flatten(checked.outline).find(({node}) => node.uid === place.uid)?.node;
+        if (!node) continue;
+        await select(node);
+        if (plan === project && position.file === place.file && position.uid === place.uid)
+          navigation = { ...navigation, index: i };
+        return;
+      }
+    } finally { navigating = false; }
+  }
+  async function editorAction(action: "find" | "format") {
+    if (previewShown) { if (action === "find") previewEditor?.find(); return; }
+    if (!textView) {
+      view = "code";
+      await tick();
+      if (inspectedNode) revealNode(inspectedNode, false);
+    }
+    if (action === "find") codeEditor?.find();
+    else await codeEditor?.format();
+  }
+  async function copyEditorPath(value: string) {
+    try { await navigator.clipboard.writeText(value); message = "Copied " + value; }
+    catch { message = "Could not copy the path."; }
   }
 
   let checkTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1644,7 +1773,8 @@
   /** Edits made in the explorer, one after the other. */
   let editQueue: Promise<unknown> = Promise.resolve();
   function queued(edit: () => Promise<void>): Promise<void> {
-    const next = editQueue.then(edit, edit);
+    const run = () => asOneVisit(edit);
+    const next = editQueue.then(run, run);
     editQueue = next.catch(() => {});
     return next;
   }
@@ -1717,7 +1847,8 @@
 
   /** The last explorer edit (its file, and the key of the element to select once it is undone)
    * and the last one undone: undo and redo from the explorer go to that file first. */
-  type ExplorerEdit = { file: string; key: string; after: string; beforeText: string; afterText: string; patches?:Patch[]; testRename?: [string, string] };
+  type Rename = { kind: "test" | "profile"; from: string; to: string };
+  type ExplorerEdit = { file: string; key: string; after: string; beforeText: string; afterText: string; patches?:Patch[]; rename?: Rename };
   const explorerEdits: ExplorerEdit[] = [], explorerRedos: ExplorerEdit[] = [];
   let outlineView = $state<Outline>();
   /** The status message that offers Undo (a removal from the explorer), while it does:
@@ -1813,7 +1944,7 @@
     for(const p of edits){
       const present=p.file==="" || savedFiles.has(p.file);
       const value=present ? await editorProject!.read(p.file) : null;
-      if(value!==p.before)throw new Error((p.file||"Configuration")+" changed. Refresh and try again.");
+      if(!sameText(value,p.before))throw new Error((p.file||"Configuration")+" changed. Refresh and try again.");
     }
     const applied:Patch[]=[];
     try {
@@ -1828,11 +1959,13 @@
           delete others[target];
         } else {
           await switchFile(p.file);
-          if(activeFile!==p.file || text!==p.before)throw new Error("The active file changed.");
+          if(activeFile!==p.file || !sameText(text,p.before))throw new Error("The active file changed.");
           if (p.persist) {
-            if (savedText !== p.before) throw new Error("The saved configuration changed. Review it before continuing.");
-            await api!.save(target, p.after);
-            savedText = p.after;
+            if (!sameText(savedText, p.before)) throw new Error("The saved configuration changed. Review it before continuing.");
+            const written = withEndingsOf(p.after, savedText);
+            await api!.save(target, written, savedText);
+            savedText = written;
+            p.after = written;
           }
           await tick(); codeEditor?.isolateNextChange(); changed(p.after); await tick();
         }
@@ -1844,37 +1977,66 @@
     }
     await refreshFiles(); clearTimeout(checkTimer); await recheck();
   }
-  async function editEntities(patches:Patch[], key="", testRename?: [string, string]) {
+  /** What Studio remembers by name goes along with a renamed test or profile. */
+  function followRename({ kind, from, to }: Rename) {
+    if (kind === "test") { if (selectedTest === from) selectedTest = to; }
+    else if (savedProfile === from) rememberProfile(to);
+  }
+  async function editEntities(patches:Patch[], key="", rename?: Rename) {
     const file=activeFile;
     const savedManifest = path === plan ? savedText : (plan && others[plan]?.saved) ?? patches.find(p => p.file === "")?.before;
     patches = prepareModuleRemoval(patches, savedManifest ?? undefined);
     await applyPatches(patches);
-    if (testRename && selectedTest === testRename[0]) selectedTest = testRename[1];
-    explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches, testRename });
+    if (rename) followRename(rename);
+    explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches, rename });
     explorerRedos.length=0;
   }
   function renameSelectedEntity(kind: "test" | "profile", from: string, to: string) {
     return queued(async () => {
       try {
         const patches = (kind === "profile" ? renameProfile : renameTest)(await projectSources(), from, to);
-        await editEntities(patches, "", kind === "test" ? [from, to.trim()] : undefined);
+        await editEntities(patches, "", { kind, from, to: to.trim() });
         const renamed = checked.outline.find(n => n.kind === kind && n.label === to.trim());
         if (renamed) await select(renamed, "scroll");
       } catch (error) { message = String(error); }
     });
   }
   let creatingEntity = $state(false);
-  function submitEntity(){
-    const section=entitySection, name=entityName;
+  /** An addition to a collection with generated names, waiting for the user's Create anyway. */
+  let unresolvedEntity = $state.raw<{ section: Entity; name: string; config: string }>();
+  function closeEntityError() {
+    entityError = "";
+    unresolvedEntity = undefined;
+  }
+  function beginEntity(section: Entity) {
+    if (section === "tests" || section === "profiles") {
+      void submitEntity(section, nextEntityName(checked.outline, section, configText));
+      return;
+    }
+    entitySection = section;
+    entityName = "";
+    entityError = "";
+  }
+  function submitEntity(section = entitySection, name = entityName, confirmedConfig?: string) {
     if(!section || creatingEntity)return;
     creatingEntity=true;
     return queued(async()=>{
       try {
-        const patches = createEntity(await projectSources(),checked.outline,section,name);
+        const sources = await projectSources();
+        let patches: Patch[];
+        try {
+          patches = createEntity(sources,checked.outline,section,name,confirmedConfig);
+        } catch (error) {
+          if (!(error instanceof UnresolvedCollectionName)) throw error;
+          unresolvedEntity = { section, name, config: sources[""] };
+          entityError = error.message;
+          return;
+        }
         await editEntities(patches);
-        entitySection=null; entityError=""; message="Added "+name.trim();
+        entitySection=null; closeEntityError(); message="Added "+name.trim();
         const node=checked.outline.find(n=>n.section===section && n.label===name.trim());
         const block = patches.find(patch => patch.cursor !== undefined);
+        if (section === "tests" || section === "profiles") view = "ui";
         if (view === "code" && block) {
           pendingLine = null;
           if (node) await select(node, "none");
@@ -1883,7 +2045,7 @@
           focusInsertion(absOf(block.file), block.after, block.cursor!);
         } else if (node) await select(node, "scroll");
       }
-      catch(error){entityError=String(error);message=entityError;}
+      catch(error){unresolvedEntity=undefined;entityError=String(error);message=entityError;}
       finally{creatingEntity=false;}
     });
   }
@@ -1895,10 +2057,7 @@
         const last = history.at(-1);
         if(last?.patches){
           await applyPatches(last.patches,!redo);
-          if (last.testRename) {
-            const [from, to] = last.testRename;
-            if (selectedTest === (redo ? from : to)) selectedTest = redo ? to : from;
-          }
+          if (last.rename) followRename(redo ? last.rename : { ...last.rename, from: last.rename.to, to: last.rename.from });
           history.pop(); (redo?explorerEdits:explorerRedos).push(last);
           if(!redo && last.key){const node=findNode(checked.outline,last.key);if(node)await select(node,"none");}
           message=redo?"Redone":"Undone";return;
@@ -1908,7 +2067,7 @@
           if (last.file !== activeFile) return;
         }
         await tick(); // the editor shows that file's own history
-        const matches = last && text === (redo ? last.beforeText : last.afterText);
+        const matches = last && sameText(text, redo ? last.beforeText : last.afterText);
         const done = redo ? codeEditor?.redo() : codeEditor?.undo();
         if (!done) { message = redo ? "Nothing to redo" : "Nothing to undo"; return; }
         if (matches) { history.pop(); (redo ? explorerEdits : explorerRedos).push(last); }
@@ -1934,10 +2093,13 @@
       searchDisk.clear();
       explorerEdits.length = explorerRedos.length = 0;
       if (plan) pendingRecordings.delete(plan);
+      navigation = { places: [], index: -1 };
+      maximized = quickOpen = false;
       section="design"; lastRun=""; reviewLast=false; plan = path = opened.path;
       runSetups = setups;
       const tests = new Set(opened.checked.tests.map(([id]) => id));
       changeTest(setups.find(row => tests.has(row.test))?.test ?? opened.checked.tests[0]?.[0] ?? "");
+      savedProfile = localStorage.getItem("bt-validation-profile:" + opened.path);
       validationChoice = localStorage.getItem("bt-validation-target:" + opened.path) ?? "";
       targetPick = null;
       activeFile = "";
@@ -1958,6 +2120,10 @@
       selected = null;
       flags = [];
       message = "";
+      if (!isPreview && base) {
+        try { message = await api.enableEditorSupport(base, true); }
+        catch (error) { message = `Editor support: ${errorText(error)}`; }
+      }
       files = [];
       await refreshFiles();
     } catch (error) {
@@ -2236,24 +2402,62 @@
       for (const id of removed) ids.delete(id);
     }
   }
-  async function saveFile(file: string, next: string): Promise<boolean> {
-    const saved = await saveChecked(file, nameOf(file), next, { save: (f, t) => api!.save(f, t), read: (f) => api!.readFile(f), confirm: (q) => api!.confirm(q) });
-    if (!saved) message = `Not saved: ${nameOf(file)} changed on disk. Your edits are still in the editor.`;
-    return saved;
+  let saveConflict = $state.raw<{ conflict: SaveConflict; answer: (choice: SaveDecision) => void } | null>(null);
+  function reviewSave(conflict: SaveConflict): Promise<SaveDecision> {
+    if (saveConflict) return Promise.resolve(null);
+    return new Promise(resolve => {
+      saveConflict = { conflict, answer: choice => { saveConflict = null; resolve(choice); } };
+    });
+  }
+
+  async function saveFile(file: string): Promise<boolean> {
+    const project = plan, backend = api!;
+    const buffer = () => file === path ? { text, saved: savedText } : others[file];
+    const initial = buffer();
+    if (!initial) return false;
+    const before = { ...initial };
+    const unchanged = () => project === plan && buffer()?.text === before.text && buffer()?.saved === before.saved;
+    const result = await saveChecked(file, nameOf(file), before, {
+      save: (f, t, expected) => backend.save(f, t, expected),
+      read: f => backend.readFile(f, false),
+      resolve: async conflict => {
+        if (!unchanged()) return null;
+        const choice = await reviewSave(conflict);
+        return unchanged() ? choice : null;
+      },
+    });
+    const now = buffer();
+    const next = result !== null && project === plan && now ? afterSave(before, now, result) : null;
+    if (result === null || !next) {
+      message = `Save stopped. Review ${nameOf(file)} before trying again.`;
+      return false;
+    }
+    if (file === path) {
+      if (text !== next.text) {
+        if (!sameText(text, next.text)) codeEditor?.isolateNextChange();
+        changed(next.text);
+      }
+      savedText = next.saved;
+    } else {
+      others[file] = next;
+      if (before.text !== result) projectTextChanged();
+    }
+    if (before.text !== result) { clearTimeout(checkTimer); await recheck(); }
+    return true;
   }
 
   async function save() {
     if (!api || path === null) return false;
     try {
-      for (const [file, other] of Object.entries(others)) {
-        if (other.text === other.saved) continue;
-        const next = other.text;
-        if (!(await saveFile(file, next))) return false;
-        other.saved = next;
+      const current = path;
+      // Text typed while the files were written is saved too: what follows may close the project.
+      for (let round = 0; round === 0 || dirty; round++) {
+        if (round === 5) { message = "The files kept changing while they were saved. Try again."; return false; }
+        for (const [file, other] of Object.entries(others)) {
+          if (other.text !== other.saved && !(await saveFile(file))) return false;
+        }
+        if (path !== current || !(await saveFile(current))) return false;
       }
-      const next = text;
-      if (!(await saveFile(path, next))) return false;
-      savedText = next;
       await cleanupSavedRecordings();
       message = "Saved";
       void refreshFiles();
@@ -2267,9 +2471,7 @@
   async function saveCurrent() {
     if (!api || path === null) return;
     try {
-      const next = text;
-      if (!(await saveFile(path, next))) return;
-      savedText = next;
+      if (!(await saveFile(path))) return;
       await cleanupSavedRecordings();
       message = `Saved ${fileName}`;
       void refreshFiles();
@@ -2378,11 +2580,13 @@
     if (!validate && section==="run" && test && test===selectedRunTest && !chat && generators.enabled) {
       if (!generators.ready) return "Check generator selection and flow assignments";
       if(dirty && !(await save()))return "Save the project before starting a distributed test";
+      if (errors.length) return message = errorsNotice(errors.length);
       closeValidation();
       await generators.start(runTitle.trim()||test,description);
       return generators.error;
     }
     const target = chat?.target ?? validationTarget;
+    const profile = validate && !chat ? validationSelection.profile : "";
     // A validation without a browser flow runs without the browser options chosen for those.
     const options = validate ? runOptions(chat?.options ?? validation.options, validationBrowser(checked.browser, target)) : chat?.options ?? validation.options;
     if (!supportChecked && usesBrowser(checked.browser, { validate, target, test })) {
@@ -2402,6 +2606,12 @@
     starting = true;
     try {
       if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return `The plan could not be saved${message ? ` (${message})` : ""}, so the ${validate ? "validation" : "load test"} did not start`; } // the engine reads the file
+      // Resolving a save conflict can change the project after the initial check.
+      if (errors.length) {
+        message = errorsNotice(errors.length);
+        if (validate) dispatch({ type: "patch", fields: { notice: message } });
+        return message;
+      }
       if (validate && plan && !chat) {
         validationChoice = target;
         localStorage.setItem("bt-validation-target:" + plan, target);
@@ -2416,23 +2626,20 @@
     } finally { starting = false; }
     if (validate) {
       eventQueue = [];
-      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, viewport: viewportArgument(options) ?? "", network: networkArgument(options) ?? "" });
+      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false, profile, viewport: viewportArgument(options) ?? "", network: networkArgument(options) ?? "" });
     } else {
       localStartup="engine";
       baselineKey = plan && test ? historyKey(plan, test) : "";
       section = "run"; lastRun = runTitle.trim() || test || ""; reviewLast=false; closeValidation();
 
-      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; savedScatter.select(null,null); savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
-      summary = null;
-      logs = [];
-      exitCode = undefined;
+      clearRun();
     }
     appendRunLog(validate ? "[info] Starting validation" : `[info] Starting load test ${test}`);
     const runProject = plan!;
     const setup = { test: test ?? "", name: runTitle.trim() || test || "", description };
     const previousSetups = runSetups;
     try {
-      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : onError==="plan"?null:onError, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
+      await api.start(runProject, validate ? null : test, validate, validate ? onErrorPolicy(options) : null, validate && options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel", {runName:setup.name,description:setup.description,profile:profile || null}, validate && options.headed, validate ? viewportArgument(options) : null, validate && !!options.filmstrip, validate ? networkArgument(options) : null);
       if (!validate) {
         const latest = rememberRunSetup(localStorage, runProject, previousSetups, setup);
         if (plan === runProject) {
@@ -2450,6 +2657,14 @@
       return `The engine did not start: ${String(error).replace(/^Error: /, "")}`;
     }
     return "";
+  }
+
+  /** Empties the dashboard for another run. */
+  function clearRun() {
+    cancelPoints(); savedScatter.select(null,null); savedRun=null; liveRunId=null; metricClock=null; workload=undefined; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); runErrors=[]; errorHistory=null; ticks = [];
+    summary = null;
+    logs = [];
+    exitCode = undefined;
   }
 
   async function stop() {
@@ -2854,7 +3069,10 @@
    * (`"scroll"`: stepping from a panel keeps the keyboard there), or not at all (`"none"`). */
   /** The latest selection: one that finishes after a later one (its file read slower) is dropped. */
   let selectSeq = 0;
-  async function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
+  function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
+    return asOneVisit(() => selectNow(node, reveal));
+  }
+  async function selectNow(node: OutlineNode, reveal: "focus" | "scroll" | "none") {
     if (node.kind === "result" || node.kind === "folder" || node.kind === "sharedGroup") return;
     const seq = ++selectSeq;
     pendingLine = null;
@@ -2966,8 +3184,9 @@
     }
     if (activeFile) await switchFile("");
     still("");
-    const profile = validationProfile(text, settings.profile);
-    if (!profile) throw new Error(settings.profile ? `The profile ${settings.profile} is not in the project configuration.` : "The project has no default profile to add the block pattern to.");
+    const selectedProfile = validation.runProfile || settings.profile;
+    const profile = validationProfile(text, selectedProfile);
+    if (!profile) throw new Error(selectedProfile ? `The profile ${selectedProfile} is not in the project configuration.` : "The project has no default profile to add the block pattern to.");
     const next = addBrowserBlock(text, profile, pattern, { config: text });
     const notice = next === text ? `Profile ${profile.label}'s browser.block already has ${pattern}.` : `Added ${pattern} to profile ${profile.label}'s browser.block.`;
     if (next !== text) await showEdit(next, null);
@@ -2975,7 +3194,8 @@
     message = notice;
   }
 
-  async function navigateSample(sample: Sample) {
+  const navigateSample = (sample: Sample) => asOneVisit(() => goToSample(sample));
+  async function goToSample(sample: Sample) {
     const at = actionAt(sample);
     if (at) {
       const seq = ++selectSeq;
@@ -3010,7 +3230,8 @@
   /** An edit asked for by the results (an assertion or extractor from a response, or showing
    * a request's tab): the request's file comes into the editor and the edit goes in as a form
    * edit does, so undo works. */
-  async function editRequest(edit: RequestEdit): Promise<RequestEditResult> {
+  const editRequest = (edit: RequestEdit) => asOneVisit(() => applyRequestEdit(edit));
+  async function applyRequestEdit(edit: RequestEdit): Promise<RequestEditResult> {
     const target = edit.target;
     try {
       // The plan's files are found through the outline: it must be that of the text.
@@ -3362,9 +3583,10 @@
   const commands = $derived<Command[]>([
     { id: "ask-ai", title: "Open agent chat", run: () => showChat() },
     ...(plan ? [{ id: "problems", title: "Problems…", run: () => (problemsOpen = true) }] : []),
-    ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "across the project", keys: `${mod}⇧F`, run: findInCode }] : []),
+    ...(path ? [{ id: "find-replace", title: "Find in project", hint: "Search and replace across files", keys: `${mod}⇧F`, run: findInCode }] : []),
+    ...(path && section === "design" ? [{ id: "find-file", title: "Find / Replace", hint: "in the current file", keys: textView ? `${mod}F` : undefined, run: () => editorAction("find") }] : []),
     ...(path && isTypeScript(path) && textView ? [{ id: "definition", title: "Go to Definition", keys: "F12", run: () => codeEditor?.goToDefinition() }] : []),
-    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", keys: `${mod}F`, run: openFlags },
+    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", keys: section === "design" && textView ? undefined : `${mod}F`, run: openFlags },
     { id: "validate", title: "Validate", hint: "run the selected flows once and show each request", keys: `${mod}↵`, run: () => start(true) },
     ...(path ? [{ id: "validation-window", title: "Show validation window", hint: "the requests of the last validation, without starting one", run: () => openValidation() }] : []),
     { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
@@ -3401,7 +3623,8 @@
     if (event.target instanceof Element && event.target.closest("dialog")) return;
     event.preventDefault();
     event.stopPropagation();
-    openFlags();
+    if (section === "design" && textView) void editorAction("find");
+    else openFlags();
   }
 
   function keydown(event: KeyboardEvent) {
@@ -3453,6 +3676,97 @@
     }
   }
 
+  /** Follows a load run again that Studio's engine was on when this interface started. */
+  function restoreRun(run: AttachedRun) {
+    runMode = "run"; running = true;
+    baselineKey = historyKey(run.path, run.test);
+    const started = run.entries[0]?.at ?? Date.now();
+    runStartMs = started;
+    appendRunLog(`[info] Starting load test ${run.test}`, new Date(started));
+    for (const { at, event, line } of run.entries) {
+      if (event) runEvent(event, at);
+      else if (line !== undefined) appendRunLog(line, new Date(at));
+    }
+    ({ ticks, clock: metricClock } = restoreCharts(run));
+    runErrors = run.errors;
+  }
+  /** Makes a run that another process started this window's run, and shows it live. Returns why it
+   * could not. */
+  async function followRun(id: string): Promise<string> {
+    if (!api || !plan) return "no project is open";
+    if (running || starting || generators.busy) return "another test is running in this window";
+    starting = true;
+    runFeed.hold();
+    let run: AttachedRun | null = null;
+    try {
+      await api.followRun(plan, id);
+      run = await api.attachRun();
+      if (!run) return "the test has just ended";
+      agentRun = false; runPausedAt = undefined; stopping = false; forceStopping = false; engineInfo = "";
+      clearRun(); closeValidation();
+      restoreRun(run);
+      showRun(run);
+      return "";
+    } catch (error) {
+      return String(error).replace(/^Error: /, "");
+    } finally {
+      starting = false;
+      runFeed.release(run?.seq);
+    }
+  }
+  function showRun(run: Pick<AttachedRun, "test" | "name" | "description">) {
+    changeTest(run.test);
+    runTitle = run.name;
+    if (activeRun) lastRun = run.name; // a distributed run is reviewed in Results
+    description = run.description;
+    section = "run"; reviewLast = false;
+  }
+  /** Shows the project and the live dashboard of the run this interface found under way. */
+  async function showRestored(run: Pick<AttachedRun, "path" | "test" | "name" | "description">) {
+    await openPath(run.path);
+    if (!plan) return;
+    showRun(run);
+  }
+  const runFeed = new RunFeed();
+  let stopRunListeners: Promise<(() => void)[]> | undefined;
+  onDestroy(() => void stopRunListeners?.then((stops) => stops.forEach((stop) => stop())));
+  /** What a load run's engine reports, now or at `at` when it is restored. */
+  const runEvent = (event: EngineEvent, at?: number) => {
+    const time = at === undefined ? performance.now() : monotonic(at);
+    if (!runMode) return; // of a run this interface did not start and cannot follow
+    for (const line of eventLogLines(event)) appendRunLog(line, at === undefined ? undefined : new Date(at));
+    if (event.type === "engine") {
+      engineInfo = `${event.path} · PID ${event.pid}`;
+      localStartup="scripts";
+    }
+    else if (runMode === "validate") queueValidation(event);
+    else if (event.type === "stopping") { stopping = true; forceStopping ||= !!event.force; }
+    else if (event.type === "paused") runPausedAt ??= time;
+    else if (event.type === "resumed" && runPausedAt !== undefined) {
+      if (workload) workload = { ...workload, start: workload.start + time - Math.max(workload.start, runPausedAt) };
+      runPausedAt = undefined;
+    }
+    else if(event.type==="workloadStarted") { workload={start:performance.now() - (Date.now()-event.startMs),duration:event.durationSeconds}; }
+    else if(event.type==="savedRun") savedRun=event;
+    else if(event.type==="runCreated") liveRunId=event.id;
+    else if(event.type==="runClock") { localStartup="metrics"; runStartMs=event.startMs; runPrecision=event.metricsPrecision; }
+    else if(event.type==="errorHistory") errorHistory=event;
+    else if(event.type==="scatterHistory") {
+      if(scatterKey && JSON.stringify(event.series)===scatterKey) {
+        rawPoints=new Map([[scatterKey,rawSamples(liveScatter.snapshot(event.points))]]);
+      }
+    }
+    else if(event.type==="rawPoints") {
+      if (!metricClock) {
+        let earliest = Infinity;
+        for (const row of event.rows) for (const point of row.points ?? []) earliest = Math.min(earliest, point[0]);
+        if (Number.isFinite(earliest)) observeMetric((earliest-runStartMs)/1000);
+      }
+      collectPoints(event.rows);
+    }
+    else if (event.type === "tick") addTick(event);
+    else if (event.type === "summary") { summary = event; if (at === undefined) rememberRun(event); }
+  };
   onMount(async () => {
     api = await backend;
     ready = true;
@@ -3461,60 +3775,41 @@
     if (!isPreview) void refreshRecentNames(api);
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
     api.agents().then((found) => { chatAgents = found; translator = found.includes(defaultAgent) ? defaultAgent : (found[0] ?? ""); }).catch(() => {});
-    api.onEvent((event) => {
-      for (const line of eventLogLines(event)) appendRunLog(line);
-      if (event.type === "engine") {
-        engineInfo = `${event.path} · PID ${event.pid}`;
-        localStartup="scripts";
-      }
-      else if (runMode === "validate") queueValidation(event);
-      else if (event.type === "stopping") stopping = true;
-      else if (event.type === "paused") runPausedAt ??= performance.now();
-      else if (event.type === "resumed" && runPausedAt !== undefined) {
-        if (workload) workload = { ...workload, start: workload.start + performance.now() - Math.max(workload.start, runPausedAt) };
-        runPausedAt = undefined;
-      }
-      else if(event.type==="workloadStarted") { workload={start:performance.now() - (Date.now()-event.startMs),duration:event.durationSeconds}; }
-      else if(event.type==="savedRun") savedRun=event;
-      else if(event.type==="runCreated") liveRunId=event.id;
-      else if(event.type==="runClock") { localStartup="metrics"; runStartMs=event.startMs; runPrecision=event.metricsPrecision; }
-      else if(event.type==="errorHistory") errorHistory=event;
-      else if(event.type==="scatterHistory") {
-        if(scatterKey && JSON.stringify(event.series)===scatterKey) {
-          rawPoints=new Map([[scatterKey,rawSamples(liveScatter.snapshot(event.points))]]);
-        }
-      }
-      else if(event.type==="rawPoints") {
-        if (!metricClock) {
-          let earliest = Infinity;
-          for (const row of event.rows) for (const point of row.points ?? []) earliest = Math.min(earliest, point[0]);
-          if (Number.isFinite(earliest)) observeMetric((earliest-runStartMs)/1000);
-        }
-        collectPoints(event.rows);
-      }
-      else if (event.type === "tick") addTick(event);
-      else if (event.type === "summary") { summary = event; rememberRun(event); }
-    });
-    api.onLog(appendRunLog);
-    api.onExit((code) => {
+    const runExit = (code: number | null) => {
+      if (!runMode) return;
       const thresholdsFailed = runMode !== "validate" && failedOnlyThresholds(summary, code, !!savedRun);
       const stoppedCleanly = stopping && code === 0;
       appendRunLog(forceStopping ? "[info] Test force stopped" : stoppedCleanly ? "[info] Test stopped" : code === 0 ? "[info] Engine finished"
-        : thresholdsFailed ? `[info] Engine finished; ${summary!.thresholds!.filter(rule => !rule.passed).length} threshold(s) failed`
+        : thresholdsFailed ? `[info] Engine finished; ${failedRules(summary!)} threshold(s) failed`
         : `[error] Engine ended (exit ${code ?? "unknown"})`);
       running = false;
       if (runMode === "validate") { flushValidation(); dispatch({ type: "exit", code }); }
-      // The finished run stays on screen; "New run" returns to the form.
-      else { exitCode = forceStopping ? undefined : code; historyRevision++; reviewLast = true; }
-    });
+      else {
+        exitCode = forceStopping ? undefined : code; historyRevision++; reviewLast = true;
+        // A run whose engine failed, or that was not saved, stays on the Run tab with its log;
+        // "New run" returns to the form.
+        if (savedRun && (stopping || code === 0 || thresholdsFailed)) showEndedRun(savedRun.id);
+      }
+    };
+    stopRunListeners = Promise.all([
+      api.onEvent((event, seq) => runFeed.receive(() => runEvent(event), seq)),
+      api.onLog((line, seq) => runFeed.receive(() => appendRunLog(line), seq)),
+      api.onExit((code) => runFeed.receive(() => runExit(code))),
+    ]);
+    await stopRunListeners;
+    const ownRun = await api.attachRun().catch((error) => { message = `Cannot follow the running test: ${error}`; return null; });
+    if (ownRun) restoreRun(ownRun);
+    runFeed.release(ownRun?.seq);
+    const underWay = ownRun ?? (isDesktop ? await generators.restored : null);
     // The detached validation window: what it asks for, and that it was closed. One that is
     // still there from before this window loaded gets the state as it is now.
     void mainLink(wireCommand, () => reattach(NO_PICK)).then((link) => {
       validationLink = link;
       if (validationDetached) { host.open(); replicaLive = true; snapshots.request("", -1); }
     });
-    const initial = await api.initialPath();
-    if (initial && /\.har$/i.test(initial)) {
+    const initial = underWay ? null : await api.initialPath();
+    if (underWay) await showRestored(underWay);
+    else if (initial && /\.har$/i.test(initial)) {
       importFrom = initial;
       importing = "import";
     } else if (initial) {
@@ -3543,8 +3838,7 @@
   <header class="bar">
     <div class="project-identity"><strong class="product">BreakTest Studio</strong>
     {#if path}
-      <span class="plan">{checked.name ?? fileName}</span>{#if root}<span class="dim project" title={root}>project</span>{/if}
-      <span class="dim file" title={fileName}>{checked.outline.find((n) => n.kind === "flow" && activeFile !== "" && (n.file ?? "") === activeFile)?.label ?? fileName}{dirty ? " •" : ""}</span>
+      <span class="plan" title={(root ? root + " · " : "") + fileName + (dirty ? " · Unsaved changes" : "")}>{checked.name ?? fileName}{dirty ? " •" : ""}</span>
     {/if}
     </div>
     {#if path}
@@ -3570,7 +3864,7 @@
     {/if}
     {#if path && generators.busy}
       <button disabled={generators.stopping} title="Pause or resume the load schedule. Active users continue working." onclick={()=>generators.send({type:generators.paused?"resume":"pause"})}>{generators.paused?"Resume":"Pause"}</button>
-      <button disabled={generators.stopping} onclick={stop}>{generators.stopping?"Stopping…":"Stop"} <kbd>{mod}.</kbd></button>
+      <button disabled={generators.stopping} onclick={stop}>{generators.finalizing?"Saving…":generators.stopping?"Stopping…":"Stop"} <kbd>{mod}.</kbd></button>
     {:else if path && running}
       {#if finalising}
         <span class="finalising" role="status">Finalising results…</span>
@@ -3626,9 +3920,19 @@
   {:else}
     {#key plan}<ElementAgent bind:this={elementAgent} reference={referenceElement} ask={askAgent} />{/key}
     <ChatDock bind:this={chatDock} open={assistantOpen} left={outlineRight}>
-    <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight onReset={()=>chatDock?.reset()} {flagCount} onFlags={openFlags}>
+    <div class="workspace-shell" hidden={section!=="design"}><Workspace bind:outlineRight {maximized}
+      onReset={()=>{maximized=false;chatDock?.reset();}} {flagCount} onFlags={openFlags}>
+      {#snippet toolbar(reset)}
+        <EditorToolbar file={editorFile || nameOf(plan!)} fullPath={absOf(editorFile)} modified={!previewShown && text !== savedText}
+          preview={previewShown} {maximized} {idsShown}
+          back={!navigating && navigation.index > 0 ? () => navigateEditor(-1) : undefined}
+          forward={!navigating && navigation.index + 1 < navigation.places.length ? () => navigateEditor(1) : undefined}
+          onOpen={() => quickOpen = true} onFind={() => editorAction("find")} onProjectFind={findInCode}
+          onFormat={() => editorAction("format")} onCopy={copyEditorPath} onMaximize={() => maximized = !maximized}
+          onReset={reset} onIds={toggleIds} />
+      {/snippet}
       {#snippet outline()}
-        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onToggle={toggleStep} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={beginEntity} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onToggle={toggleStep} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -3637,11 +3941,11 @@
             <p class="preview-bar" role="status">
               <span>Read-only preview: the first {lineCount(filePreview.text).toLocaleString("en-US")} lines ({sizeLabel(filePreview.text.length)}) of {sizeLabel(filePreview.size)}. Too large to open in the editor; edit it in another program.</span>
             </p>
-            {#key filePreview}<Editor text={filePreview.text} file={filePreview.file} readonly diagnostics={[]} onChange={() => {}} />{/key}
+            {#key filePreview}<Editor bind:this={previewEditor} {idsShown} text={filePreview.text} file={filePreview.file} readonly diagnostics={[]} onChange={() => {}} />{/key}
           </div>
         {/if}
         <div class="pane" class:hidden={!textView || previewShown}>
-          <Editor bind:this={codeEditor} onAsk={askAgent} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
+          <Editor {idsShown} bind:this={codeEditor} onAsk={askAgent} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={cancelExplorerReveal} onChange={(next) => { cancelExplorerReveal(); changed(next); }} project={editorProject} />
         </div>
         {#if !textView}<div class="pane" role="group" aria-label="Plan element inspector" oncontextmenu={event=>elementAgent?.inspector(event, inspectedNode)}><TypeScriptInspector browserUse={checked.browser} onReviewExtractor={reviewExtractor} onRenameTest={(from,to)=>renameSelectedEntity("test",from,to)} onRenameProfile={(from,to)=>renameSelectedEntity("profile",from,to)} node={inspectedNode} {text} onEdit={editInspectorSource} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
@@ -3652,16 +3956,17 @@
           {#if !generators.ticks.length}
             <RunStartup session={generators} step={generators.startup} name={runTitle.trim()||selectedRunTest} {stop} stopping={generators.stopping}/>
           {:else}
-            {#if generators.notice || generators.error}
+            {#if generators.notice || generators.error || (!generators.finalizing && (generators.stopping || delivery.highest >= 0.5))}
             <div class="distributed-summary">
+              <DeliveryStatus status={delivery} total={Object.keys(generators.live).length} stopping={generators.stopping} finalizing={generators.finalizing} />
               {#if generators.notice}<span role="status">{generators.notice}</span>{/if}
               {#if generators.error}<span role="alert">{generators.error}</span>{/if}
             </div>
             {/if}
             <Results {plan} generators={generators.live} liveRunId={generators.runId ?? null} runName={runTitle.trim()||selectedRunTest} onNavigate={navigateSample}
-              mode="run" pending={NONE} phase={generators.paused?"Schedule paused · Active users continue working":generators.stage} running samples={NONE}
+              mode="run" pending={NONE} phase={generators.finalizing?"Saving results and calculating the summary…":generators.paused?"Schedule paused · Active users continue working":generators.stage} running samples={NONE}
               runStartMs={generators.startMs} liveClockStart={generators.clockStart}
-              runPausedAt={generators.pausedAt} stopping={generators.stopping}
+              runPausedAt={generators.pausedAt} stopping={generators.stopping} finalizing={generators.finalizing}
               onScatter={generators.selectScatter} rawPoints={generators.rawPoints}
               scatterMessage={generators.scatterMessage || undefined}
               ticks={generators.ticks} runErrors={generators.recentErrors}
@@ -3687,22 +3992,19 @@
             <label>Description<textarea disabled={generators.busy} rows="3" bind:value={description}></textarea></label>
             {#if isDesktop}
               {#if plan}{#key plan}<MonitoringSetup bind:saving={savingMonitoring} path={plan} test={selectedRunTest} session={generators} />{/key}{/if}
-              <LoadGenerators session={generators} refresh={refreshAssignments} showResults={()=>{
-                window.history.pushState({...window.history.state,studioResult:{plan,id:generators.result?.id}}, "");
-                section="results";
-              }}/>
+              <LoadGenerators session={generators} refresh={refreshAssignments} showResults={()=>showResult(generators.result?.id)}/>
             {/if}
             {#if !checked.tests.length}<p class="dim">Create a test in Design to start a run.</p>{/if}
             {#if lastRun}<p>{lastRun} · {exitCode === 0 ? (stopping ? "Stopped" : "Finished") : exitCode === undefined ? "Stopped" : failedOnlyThresholds(summary, exitCode, !!savedRun) ? (stopping ? "Stopped" : "Thresholds failed") : "Failed"} <button type="button" onclick={()=>reviewLast=true}>View last run</button></p>{/if}
-            <button type="submit" class="primary start-test" disabled={running || savingMonitoring || !selectedRunTest || generators.busy || (generators.enabled && !generators.ready)}>
+            <button type="submit" class="primary start-test" disabled={running || savingMonitoring || !selectedRunTest || generators.busy || generators.cloud.stopping || (generators.enabled && !generators.ready)}>
               <span class="play-icon" aria-hidden="true"></span>Start test
             </button>
-            <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest || generators.enabled} onclick={() => showRunCommand(commandFor(plan!, {test:selectedRunTest, name:runTitle.trim() || selectedRunTest, description}))}>Command line</button>
+            <button type="button" class="command-link" aria-haspopup="dialog" disabled={!selectedRunTest} onclick={showSelectedCommand}>Command line</button>
           </form>
         {/if}
       </main>
     {:else if section==="results" && api && plan}
-      {#key plan}<RunHistory config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} onView={shown=>resultsBrief=shown}/>{/key}
+      {#key plan}<RunHistory config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} liveRunId={followedRunId} onOpenLive={openRun} onFollow={run=>followRun(run.id)} onView={shown=>resultsBrief=shown}/>{/key}
     {/if}
     {#snippet chat()}
       {#key plan}
@@ -3732,6 +4034,12 @@
 {#if commandPreview}
   <dialog class="preferences command-preview" aria-labelledby="run-command-title" use:openDialog oncancel={()=>commandPreview=""}>
     <h2 id="run-command-title">Run from command line</h2>
+    {#if generators.enabled && commandPreview.includes("--lg-studio")}
+      <p class="dim">Uses this user’s saved generator credentials and connection settings.</p>
+      {#if commandPreview.includes("--lg-listen=")}
+        <p>Close Studio before running this command so the CLI can listen on the same port. Incoming generators reconnect automatically.</p>
+      {/if}
+    {/if}
     <label>{windowsShell ? "PowerShell 7.3+" : "Terminal"} command
       <textarea readonly rows="6" value={commandPreview} bind:this={commandField}></textarea>
     </label>
@@ -3766,38 +4074,56 @@
   <BrowserSupport state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onDismiss={() => { changeSupport({ type: "dismiss" }); supportShown = false; }} onContinue={running ? undefined : () => continueAfterSupport()} onRunAnyway={running ? undefined : () => continueAfterSupport(true)} />
 {/if}
 {#if update.open && (update.check || update.report)}
-  <UpdateDialog state={update} blocked={updateBlocker(running)} unsaved={unsavedNote(dirty)} onInstall={() => void installUpdate()} onCancel={() => void api?.updateInstallCancel?.()} onClose={() => changeUpdate({ type: "close" })} onPage={openUpdatePage} />
+  <UpdateDialog state={update} blocked={updateBlocker(running || generators.busy, holdsMachines)} unsaved={unsavedNote(dirty)} onInstall={() => void installUpdate()} onCancel={() => void api?.updateInstallCancel?.()} onClose={() => changeUpdate({ type: "close" })} onPage={openUpdatePage} />
 {/if}
 {#if settingsOpen}
-  <dialog class="preferences" aria-label="Studio settings" use:openDialog oncancel={()=>settingsOpen=false}>
-    <h2>Studio settings</h2>
-    <label>Default project directory <input bind:value={directory} placeholder="System default" /></label>
-    <button onclick={async()=>{const folder=await api?.pickFolder(directory || undefined); if(folder)directory=folder;}}>Browse…</button>
-    <label>Appearance <Dropdown aria-label="Appearance" value={appearance} onchange={v=>appearance=v as Theme} options={[...themes]} /></label>
-    <label class="crosshair-option"><input type="checkbox" bind:checked={shareChartCursor} /> Shared crosshair across graphs</label>
-    <label>Default AI CLI <Dropdown aria-label="Default AI CLI" bind:value={agentPreference} options={catalog.map(a=>({value:a.id,label:a.label}))} /></label>
-    <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
-    <fieldset disabled={!recorderSettingsReady}><legend>Proxy recording certificates</legend>
-      <label>Lifetime for new certificates (days) <input type="number" min="1" max="365" step="1" bind:value={caDays} /></label>
-      <label>Certificate folder <input readonly value={caFolder} placeholder="~/.bt/recorder-ca" /></label>
-      <button onclick={async()=>{const folder=await api?.pickFolder(caFolder || undefined); if(folder)caFolder=folder;}}>Choose folder…</button>
-      {#if caFolder}<button onclick={()=>caFolder=""}>Use default folder</button>{/if}
-      {#if recorderSettingsError}<p role="alert">Could not read the saved recorder settings ({recorderSettingsError}). Saving replaces them with the values above.</p>{/if}
-    </fieldset>
-    {#if api?.browserStatus}<fieldset class="browser-settings"><legend>Browser support</legend>
-      <BrowserSupport inline state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onRefresh={() => void refreshSupport(true)} />
-    </fieldset>{/if}
-    {#if api?.updateCheck}<fieldset><legend>Updates</legend>
-      <label class="crosshair-option"><input type="checkbox" bind:checked={updateAuto} /> Check for updates automatically</label>
-      <div class="update-now">
-        <button onclick={() => void checkUpdatesNow()} disabled={updateChecking}>{updateChecking ? "Checking…" : "Check for updates now"}</button>
-        {#if update.check?.newer}<button class="primary" onclick={() => changeUpdate({ type: "open" })}>{update.check.installable ? "Install…" : "Download…"}</button>{/if}
+  <dialog class="preferences studio-settings" aria-labelledby="studio-settings-title" use:openDialog oncancel={()=>settingsOpen=false}>
+    <h2 id="studio-settings-title">Studio settings</h2>
+    <div class="settings-tabs" role="tablist" aria-label="Settings groups">
+      {#each settingsTabs as tab (tab.id)}
+        <button type="button" role="tab" id={"settings-tab-"+tab.id} aria-controls="settings-panel" aria-selected={settingsTab===tab.id} tabindex={settingsTab===tab.id ? 0 : -1} onclick={()=>settingsTab=tab.id} onkeydown={settingsTabKey}>{tab.label}</button>
+      {/each}
+    </div>
+    <div class="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={"settings-tab-"+settingsTab}>
+    {#if settingsTab === "general"}
+      <label>Default project directory <span class="with-button"><input bind:value={directory} placeholder="System default" />
+        <button onclick={async()=>{const folder=await api?.pickFolder(directory || undefined); if(folder)directory=folder;}}>Browse…</button></span></label>
+      <label>Default AI CLI <Dropdown aria-label="Default AI CLI" bind:value={agentPreference} options={catalog.map(a=>({value:a.id,label:a.label}))} /></label>
+      {#if api?.updateCheck}<fieldset><legend>Updates</legend>
+        <label class="crosshair-option"><input type="checkbox" bind:checked={updateAuto} /> Check for updates automatically</label>
+        <div class="update-now">
+          <button onclick={() => void checkUpdatesNow()} disabled={updateChecking}>{updateChecking ? "Checking…" : "Check for updates now"}</button>
+          {#if update.check?.newer}<button class="primary" onclick={() => changeUpdate({ type: "open" })}>{update.check.installable ? "Install…" : "Download…"}</button>{/if}
+        </div>
+        {#if updateResult}<p role="status">{updateResult}</p>{/if}
+      </fieldset>{/if}
+    {:else if settingsTab === "display"}
+      <label>Appearance <Dropdown aria-label="Appearance" value={appearance} onchange={v=>appearance=v as Theme} options={[...themes]} /></label>
+      <label class="crosshair-option"><input type="checkbox" bind:checked={shareChartCursor} /> Shared crosshair across graphs</label>
+      <fieldset><legend>Date and time</legend>
+        <div class="date-time">
+          <label>Date format <Dropdown aria-label="Date format" bind:value={dateTime.date} options={dateFormats} /></label>
+          <label>Time format <Dropdown aria-label="Time format" bind:value={dateTime.time} options={timeFormats} /></label>
+        </div>
+        <label>Time zone <Dropdown searchable aria-label="Time zone" bind:value={dateTime.zone} options={zones} /></label>
+        <p class="dim">Now: {formatDateTime(settingsOpenedAt, { zone: true }, $state.snapshot(dateTime))}</p>
+      </fieldset>
+    {:else if settingsTab === "recording"}
+      <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
+      <fieldset disabled={!recorderSettingsReady}><legend>Proxy recording certificates</legend>
+        <label>Lifetime for new certificates (days) <input type="number" min="1" max="365" step="1" bind:value={caDays} /></label>
+        <label>Certificate folder <input readonly value={caFolder} placeholder="~/.bt/recorder-ca" /></label>
+        <button onclick={async()=>{const folder=await api?.pickFolder(caFolder || undefined); if(folder)caFolder=folder;}}>Choose folder…</button>
+        {#if caFolder}<button onclick={()=>caFolder=""}>Use default folder</button>{/if}
+        {#if recorderSettingsError}<p role="alert">Could not read the saved recorder settings ({recorderSettingsError}). Saving replaces them with the values above.</p>{/if}
+      </fieldset>
+    {:else if settingsTab === "browser"}
+      <div class="browser-settings">
+        <BrowserSupport inline state={support} onInstall={(choice) => void installSupport(choice)} onCancel={() => void api?.browserInstallCancel?.()} onRefresh={() => void refreshSupport(true)} />
       </div>
-      {#if updateResult}<p role="status">{updateResult}</p>{/if}
-    </fieldset>{/if}
+    {/if}
+    </div>
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
-    {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
-</fieldset>{/if}
     <div class="actions"><button onclick={()=>settingsOpen=false}>Cancel</button><button class="primary" onclick={saveSettings} disabled={!recorderSettingsReady}>Save settings</button></div>
   </dialog>
 {/if}
@@ -3833,7 +4159,16 @@
     </form>
   </dialog>
 {:else if entityError}
-  <dialog class="preferences" use:openDialog oncancel={()=>entityError=""}><p role="alert">{entityError}</p><button onclick={()=>entityError=""}>Close</button></dialog>
+  <dialog class="preferences" use:openDialog oncancel={closeEntityError}>
+    <p role="alert">{entityError}</p>
+    {#if unresolvedEntity}
+      {@const {section,name,config} = unresolvedEntity}
+      <div class="actions">
+        <button onclick={closeEntityError}>Cancel</button>
+        <button class="primary" disabled={creatingEntity} onclick={()=>void submitEntity(section,name,config)}>Create anyway</button>
+      </div>
+    {:else}<button onclick={closeEntityError}>Close</button>{/if}
+  </dialog>
 {/if}
 {#if path && (flagsOpen || searchOpen)}
   <dialog class="project-tools" use:openDialog oncancel={()=>{flagsOpen=false;searchOpen=false;}}>
@@ -3890,6 +4225,7 @@
 {/if}
 
 {#if allowanceSteps}<Palette commands={allowanceSteps} placeholder="Insert the browser error rule before which step?" onClose={() => allowanceSteps = null} />{/if}
+{#if quickOpen}<Palette commands={fileChoices} placeholder="Open a project file…" onClose={() => quickOpen = false} />{/if}
 {#if palette}<Palette {commands} onClose={() => (palette = false)} />{/if}
 
 {#if importing && ready && api}
@@ -4040,6 +4376,10 @@
   />
 {/if}
 
+{#if saveConflict}
+  {#key saveConflict}<SaveConflictDialog conflict={saveConflict.conflict} answer={saveConflict.answer} />{/key}
+{/if}
+{#if closingStudio}<CloseStudio session={generators} onCancel={() => closingStudio = false}/>{/if}
 <ConfirmDialog confirmation={appConfirmation} />
 {#if tracePrompts.length}
   {#key tracePrompts[0]}
@@ -4197,12 +4537,13 @@
     border-radius:8px; font-size:15px; font-weight:700;
   }
   .start-test:not(:disabled) {
-    background:linear-gradient(170deg,color-mix(in srgb,var(--accent) 94%,white),var(--accent));
-    box-shadow:0 2px 6px color-mix(in srgb,var(--accent) 22%,transparent);
+    background:linear-gradient(170deg,color-mix(in srgb,var(--button, var(--accent)) 94%,white),var(--button, var(--accent)));
+    box-shadow:0 2px 6px color-mix(in srgb,var(--button, var(--accent)) 22%,transparent);
   }
-  .start-test:hover:not(:disabled) { box-shadow:0 3px 10px color-mix(in srgb,var(--accent) 36%,transparent); }
+  .start-test:hover:not(:disabled) { box-shadow:0 3px 10px color-mix(in srgb,var(--button, var(--accent)) 36%,transparent); }
   .start-test:active:not(:disabled) { box-shadow:inset 0 2px 3px #0002; }
   .play-icon { width:12px; height:14px; background:currentColor; clip-path:polygon(0 0,100% 50%,0 100%); }
+  .run-setup textarea { font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
   .run-setup h1 {font-size:1.45rem}
   .run-setup > label {display:grid;gap:5px;margin:14px 0}
   .run-setup input:not([type=checkbox]),.run-setup :global(.dropdown),.run-setup textarea {width:100%;padding:7px;box-sizing:border-box}
@@ -4223,7 +4564,18 @@
   .neo-choice .neo-option .dim { grid-column: 2; }
   .neo-choice .dim { font-size: 13px; line-height: 1.5; }
   .preferences::backdrop { background:#0006 }
-  .run-error { display: flex; align-items: center; gap: 6px; color: var(--dim); }
+  .studio-settings { width:min(560px,90vw); box-sizing:border-box; }
+  .studio-settings h2 { margin:0 0 10px; }
+  .settings-tabs { display:flex; gap:2px; overflow-x:auto; border-bottom:1px solid var(--line); }
+  .settings-tabs button { flex:none; padding:8px 12px; border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; color:var(--dim); font-weight:600; }
+  .settings-tabs button:hover { background:var(--raised); color:var(--text); }
+  .settings-tabs button[aria-selected=true] { border-bottom-color:var(--accent); color:var(--accent); }
+  .settings-tabs button:focus-visible { outline-offset:-3px; }
+  /* One height for every group, so the dialog does not jump between them. */
+  .settings-panel { height:min(360px,55vh); overflow:auto; padding:2px 2px 0; }
+  .settings-panel .with-button { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+  .settings-panel .date-time { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+  .settings-panel .browser-settings { margin-top:12px; }
   .validation-actions { display: inline-flex; align-items: stretch; gap: 4px; flex-shrink: 0; }
   .validation-actions button { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 
@@ -4252,10 +4604,6 @@
   .plan {
     margin-left: 10px;
     font-weight: 600;
-  }
-
-  .file {
-    font-size: 12px;
   }
 
   .spacer {

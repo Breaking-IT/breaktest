@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { suggest } from "./suggest";
   // The predefined correlation rules: the built-in ones (switched on or off) and the user's or
   // the open project's own (added, edited, deleted, tried on sample text). A HAR import uses the
   // built-in rules, then the user's, then the project's.
@@ -221,8 +222,7 @@
         {#if draft}
           <h4>{draftOf ? "Edit rule" : "New rule"}</h4>
           <div class="form">
-            <label><span>Group</span><input list="rule-groups" bind:value={draftGroup} /></label>
-            <datalist id="rule-groups">{#each groupNames as name (name)}<option value={name}></option>{/each}</datalist>
+            <label><span>Group</span><input use:suggest={groupNames} bind:value={draftGroup} /></label>
             <label><span>Name</span><input bind:value={draft.name} oninput={() => { if (!draftOf && draft) draft.variableName = variableName(draft.name); }} /></label>
             <label><span>Id</span><input class="mono" bind:value={draft.id} /></label>
             <label><span>Variable</span><input class="mono" bind:value={draft.variableName} /></label>

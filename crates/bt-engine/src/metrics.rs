@@ -2,6 +2,7 @@
 //! per-worker results are merged when the run ends.
 
 pub(crate) mod distributed;
+use bt_live::{eprintln, println};
 use bt_plan::model::MetricsPrecision;
 use hdrhistogram::Histogram;
 use indexmap::IndexMap;
@@ -19,6 +20,8 @@ const MAX_BATCH_ROWS: usize = 16 * 1024;
 
 #[derive(Clone, Copy)]
 pub struct Sample<'a> {
+    pub sse_opening: Option<u64>,
+    pub sse_source: Option<u64>,
     pub recording_id: Option<&'a str>,
     pub flow: Option<(&'a str, &'a str)>,
     pub transaction_id: Option<&'a str>,
@@ -65,6 +68,8 @@ impl<'a> Sample<'a> {
     /// what differs with struct update syntax.
     pub(crate) fn new(kind: Kind, name: &'a str) -> Self {
         Sample {
+            sse_opening: None,
+            sse_source: None,
             recording_id: None,
             flow: None,
             transaction_id: None,
@@ -107,7 +112,7 @@ impl<'a> Sample<'a> {
         Sample {
             status: 200,
             received,
-            ..Self::new(Kind::Custom, name)
+            ..Self::new(Kind::Message, name)
         }
     }
 }
@@ -270,6 +275,10 @@ impl Stats {
     }
 
     fn json(&self, kind: Kind, name: &str, seconds: f64) -> serde_json::Value {
+        if kind == Kind::Message {
+            return serde_json::json!({"kind":"message","name":name,"count":self.count,"errors":0,
+                "perSecond":self.count as f64 / seconds, "reasons":{}});
+        }
         let [p50, p95, p99] = self.reported_percentiles();
         let mut row = serde_json::json!({
             "kind": kind.as_str(),
@@ -620,14 +629,14 @@ impl Recorder {
             })
             .collect();
         if !rows.is_empty() {
-            println!("{}", serde_json::json!({"type":"rawPoints","rows":rows}));
+            bt_live::event(&serde_json::json!({"type":"rawPoints","rows":rows}));
         }
     }
 
     /// A validation event that is no sample (`held`, `browserMark`), printed among the samples.
     pub(crate) fn show_event(&self, event: serde_json::Value) {
         if self.trace && self.json {
-            println!("{event}");
+            bt_live::event(&event);
         }
     }
 
@@ -708,7 +717,7 @@ impl Recorder {
         };
         let message = message.as_ref();
         crate::run_log::record(format_args!("[error] {name}: {message}"));
-        if self.json {
+        if self.json || bt_live::active() {
             let mut event = serde_json::json!({"type":"diagnostic", "severity":"error", "name":name, "message":message, "sourcePath":source_path});
             if let Some((count, _)) = repeated {
                 event["repeated"] = count.into();
@@ -721,8 +730,9 @@ impl Recorder {
                 event["transactionId"] = id.into();
                 event["transaction"] = tx.into();
             }
-            println!("{event}");
-        } else {
+            bt_live::event(&event);
+        }
+        if !self.json {
             eprintln!("{name}: {message}");
         }
     }
@@ -869,7 +879,8 @@ impl Recorder {
             .unwrap_or_default();
         let mut event = serde_json::json!({
             "type": "sample",
-            "kind": sample.kind.as_str(),
+            // Validation groups incoming payloads under Custom samples as before.
+            "kind": if sample.kind == Kind::Message { "custom" } else { sample.kind.as_str() },
             "name": sample.name,
             "sourcePath": sample.source_path,
             "ok": sample.ok,
@@ -892,7 +903,13 @@ impl Recorder {
             "attemptedIp": sample.attempted_ip,
             "responseStats": sample.response_stats,
         });
-        if sample.kind == Kind::Custom {
+        if let Some(id) = sample.sse_opening {
+            event["sseOpening"] = id.into();
+        }
+        if let Some(id) = sample.sse_source {
+            event["sseSource"] = id.into();
+        }
+        if matches!(sample.kind, Kind::Custom | Kind::Message) {
             event["latencyMs"] = (sample.latency.as_secs_f64() * 1000.0).into();
             event["connectMs"] = sample.connect.map(|d| d.as_secs_f64() * 1000.0).into();
             event["endMs"] = (end
@@ -1040,12 +1057,13 @@ impl Recorder {
             let entry = series.get_or_insert(window, Window::default);
             // The live event format carries microseconds for both precisions.
             let us = ticks * micros_per_tick(self.precision);
-            if (self.studio_details && self.all_scatter)
-                || self.scatter.as_ref().is_some_and(|(kind, name, parent)| {
-                    kind == sample.kind.as_str()
-                        && name == sample.name
-                        && parent.as_deref() == sample.parent
-                })
+            if sample.kind != Kind::Message
+                && ((self.studio_details && self.all_scatter)
+                    || self.scatter.as_ref().is_some_and(|(kind, name, parent)| {
+                        kind == sample.kind.as_str()
+                            && name == sample.name
+                            && parent.as_deref() == sample.parent
+                    }))
             {
                 // A selected series can see thousands of samples per worker
                 // between 40 ms handoffs. Keep the smaller all-series budget.
@@ -1110,6 +1128,11 @@ impl Recorder {
         if self.retain_summary {
             // Thresholds and Studio both identify requests by their enclosing transaction.
             let stats = series.get_or_insert(&mut self.entries, || Stats::new(self.precision));
+            if sample.kind == Kind::Message {
+                stats.count += 1;
+                stats.received += sample.received;
+                return;
+            }
             if self.track_rpm && sample.ok && sample.kind != Kind::Custom {
                 *stats
                     .successful_by_second
@@ -1152,12 +1175,12 @@ impl Recorder {
             over.as_secs_f64().max(1.0),
         );
         crate::run_log::record(format_args!("[error] Errors: {message}"));
-        if self.json {
-            println!(
-                "{}",
-                serde_json::json!({"type":"diagnostic", "severity":"error", "name":"Errors", "message":message, "sourcePath":null, "others":count})
+        if self.json || bt_live::active() {
+            bt_live::event(
+                &serde_json::json!({"type":"diagnostic", "severity":"error", "name":"Errors", "message":message, "sourcePath":null, "others":count}),
             );
-        } else {
+        }
+        if !self.json {
             eprintln!("Errors: {message}");
         }
     }
@@ -1261,6 +1284,8 @@ pub struct Summary {
     /// For a run with a browser flow: `measured` when bt started the browsers and measured
     /// their processes, `external` when they ran behind `--browser-endpoint`, unmeasured.
     pub browser_resources: Option<&'static str>,
+    /// Limits on server metrics judged the run too, so having no thresholds is fine.
+    pub server_limits: bool,
 }
 
 impl Summary {
@@ -1352,6 +1377,7 @@ impl Summary {
             (Kind::Transaction, "Transactions"),
             (Kind::Request, "Requests"),
             (Kind::Custom, "Custom samples"),
+            (Kind::Message, "Messages received"),
         ] {
             let rows: Vec<_> = self
                 .entries
@@ -1367,6 +1393,19 @@ impl Summary {
                 .max()
                 .unwrap_or(4)
                 .clamp(12, 48);
+            if kind == Kind::Message {
+                writeln!(f, "\n{title:<width$} {:>9} {:>9}", "count", "per s")?;
+                for ((_, name), stats) in rows {
+                    let shown: String = name.chars().take(width).collect();
+                    writeln!(
+                        f,
+                        "{shown:<width$} {:>9} {:>9.1}",
+                        stats.count,
+                        stats.count as f64 / seconds
+                    )?;
+                }
+                continue;
+            }
             writeln!(
                 f,
                 "\n{title:<width$} {:>9} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}",
@@ -1527,6 +1566,9 @@ impl fmt::Display for Summary {
         if !self.validation {
             let rules = &self.thresholds.results;
             if rules.is_empty() {
+                if self.server_limits {
+                    return Ok(());
+                }
                 writeln!(f, "No thresholds were configured to validate this run.")?;
             } else if rules.len() > 1 {
                 let passed = rules.iter().filter(|rule| rule.passed).count();
@@ -1709,6 +1751,7 @@ mod timing_tests {
             csv_written: None,
             failure: None,
             browser_resources: None,
+            server_limits: false,
         };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
         assert!(summary.to_json().get("browserResources").is_none());

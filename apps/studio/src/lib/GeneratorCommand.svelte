@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from "./Dropdown.svelte";
   import type { ActiveListener } from "./generators.svelte";
   import { generatorCommand, generatorTarget } from "./run-command";
 
@@ -35,10 +36,8 @@
   {#if command}
     <code>{preview}</code>
     <div class="actions">
-      <select aria-label="Generator shell" bind:value={windows} onchange={() => feedback = ""}>
-        <option value={false}>Bash / Zsh</option>
-        <option value={true}>PowerShell</option>
-      </select>
+      <Dropdown aria-label="Generator shell" value={windows ? "powershell" : "bash"} onchange={shell => { windows = shell === "powershell"; feedback = ""; }}
+        options={[{value:"bash", label:"Bash / Zsh"}, {value:"powershell", label:"PowerShell"}]}/>
       <button type="button" onclick={copy}>Copy command</button>
     </div>
     <small>Copy includes the token. Running the command may save it in shell history.</small>

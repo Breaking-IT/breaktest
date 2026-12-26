@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunDetail, Tick } from "../src/lib/backend.ts";
-import { isGeneratorChart, applyObservedTimings, dashboardRequests, latestRequestValues, stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
+import { axisStep, isGeneratorChart, applyObservedTimings, dashboardMessages, dashboardRequests, latestRequestValues, stackStats, stackedLines, isolatedPoints, metricLabel, timeSeries, needsChartWindow, chartIntervals, compactLiveTicks, formatChartMetric, inThroughputUnit, rangePercentiles, runSeries, selectTicks, throughputInBits, throughputPeak, throughputUnit, timingDigits } from "../src/lib/live-chart.ts";
 import { comparisonGraphs, refineComparisonRun } from "../src/lib/run-comparison.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
@@ -549,4 +549,48 @@ test("live generator resources stay separate from request, load and error charts
   const live = keys.filter(key => !isGeneratorChart(key));
   for (const key of ["load-overview", "request-overview", "transaction-duration", "error-types"])
     assert.ok(live.includes(key));
+});
+
+test("SSE and WebSocket deliveries have their own totals and rate even when named like a request", () => {
+  const first = tick(2, 100, 500);
+  first.rows.push(
+    {kind:"message", name:"Cart", count:600, errors:0, avgMs:0, maxMs:0},
+    {kind:"message", name:"Prices / message", count:300, errors:0, avgMs:0, maxMs:0},
+  );
+  const run = savedRun([first], 2);
+  run.summary.rows = first.rows.map(r => ({...r,perSecond:r.count/2,p50Ms:null,p95Ms:null,p99Ms:null,reasons:{}}));
+  for (const summary of [null, run.summary]) {
+    assert.equal(dashboardRequests(run.ticks, summary), 100);
+    assert.deepEqual(dashboardMessages(run.ticks, summary), { total:900, rate:450 });
+  }
+  assert.deepEqual(latestRequestValues(run.ticks), { rate:50, avgMs:500 });
+  const result = runSeries(run.ticks);
+  assert.equal(result.averageMs, 500);
+  assert.deepEqual(result.charts.find(c=>c.key==="message-rate")?.series.map(s=>[s.name,s.unit,s.values]),
+    [["Cart","msg/s",[300]],["Prices / message","msg/s",[150]]]);
+  assert.deepEqual(result.charts.find(c=>c.key==="request-rate")?.series.map(s=>s.values), [[50]]);
+  const quiet = tick(3, 0, 0);
+  assert.deepEqual(dashboardMessages([first,quiet]), {total:900,rate:0});
+  assert.ok(!runSeries([quiet]).charts.some(c=>c.key==="message-rate"));
+});
+
+test("a percentage axis ends at 100 unless its values exceed it", () => {
+  assert.equal(axisStep(99.1, "%"), 25);
+  assert.equal(axisStep(100, "%"), 25);
+  assert.ok(axisStep(3, "%") < 5);
+  assert.ok(4 * axisStep(2586, "%") >= 2586);
+});
+
+test("points that arrive while no frame is drawn are all there at the next one", async () => {
+  const {LiveScatter, scatterLimit} = await import("../src/lib/live-chart.ts");
+  const scatter = new LiveScatter();
+  scatter.queue([[0, 1000, true]]);
+  assert.equal(scatter.flush().length, 1);
+  for (let batch = 0; batch < 500; batch++) scatter.queue([[batch*10+1, 1000, true], [batch*10+2, 1000, true]]);
+  assert.equal(scatter.flush().length, 1001);
+  assert.equal(scatter.flush().length, 1001);
+  scatter.queue(Array.from({length: scatterLimit*2+1}, (_,i): [number, number, boolean] => [10_000+i, 1000, true]));
+  const full = scatter.flush();
+  assert.equal(full.length, scatterLimit);
+  assert.equal(full.at(-1)?.[0], 10_000+scatterLimit*2);
 });

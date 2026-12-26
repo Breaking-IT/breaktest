@@ -135,7 +135,7 @@ browserless.
 | `bt check [project]` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
 | `bt list [project]` | Lists flow IDs, display names, tests, durations and the flows each test uses. Filter with `bt list flows [project]` or `bt list tests [project]`. Supports `--format json`, `--param` and `--param-file` |
 | `bt validate [project]` | Runs every flow once (with `--flow <name-or-id>`, one flow, or with `--test <name>`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing applies only to load runs |
-| `bt load-generator` | Starts a [load generator for Studio](docs/LOAD-GENERATORS.md). Use `--connect` for outbound-only connections. |
+| `bt load-generator` | Starts a [load generator for Studio or distributed `bt run`](docs/LOAD-GENERATORS.md). Use `--connect` for outbound-only connections. |
 | `bt run [project] --test <name>` | Runs the test and prints the results. Use `--report FILE` for HTML, JSON or Markdown, `--github-summary` for GitHub Actions and `--export-result FILE.btresult` for Studio. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
 | `bt browser install` | Installs the browser of browser flows into `~/.bt/browser` (`--system`: the machine-wide folder, for all users): Chromium through Playwright's installer, and the pinned `playwright-core` (checksum verified) unless the installation ships it. Node is `BT_NODE`, else the one shipped beside `bt`, else `node` on `PATH`. `--headless-only` skips full Chromium. `bt browser status` shows the install and starts a browser once; `bt browser serve` runs browser servers for `--browser-endpoint` on another machine (`--host`, `--port`, `--count`, `--headed`). Delete the folder to remove it |
 | `bt results [project]` | Lists the project's saved runs. `bt results show <run-id>` shows one run and its final statistics (`--from`/`--to` seconds for a time window), `export <run-id> <file.btresult>` and `import <file.btresult>` move a run between machines, `report <run-id> -o report.html` renders an offline report, `dashboard <run-id>` prints its dashboard as JSON. `--results-dir` reads another results directory |
@@ -239,8 +239,8 @@ you can act in that window, until **Resume**. Studio passes the `node` of your l
 
 Studio shows the engine's path and PID during a run. **Stop** cancels active validation requests and skips the remaining
 steps, flushing completed results; load runs finish active iterations and flush the database writer.
-The toolbar's **On error** selector overrides the flows' `onError` for one execution (CLI:
-`--on-error continue|stop|stopUser|stopTest`). Studio parses TypeScript without executing it;
+A load run follows each flow's `onError`; `bt run --on-error continue|stop|stopUser|stopTest`
+overrides it for one run. A validation has its own choice in the validation panel. Studio parses TypeScript without executing it;
 evaluating the configuration and execution use the same `bt` as the command line and CI. Source it cannot show as a form stays
 in the editor, untouched.
 
@@ -352,9 +352,10 @@ request and response bodies and screenshots.
 
 ## Monitor systems during a run
 
-In Studio, use **Run → Set up monitoring → Add machine** to set up Prometheus endpoints or Linux hosts over SSH. Check the machines to include in a test. Import PerfMon logs from the Monitoring tab of a saved result.
+In Studio, use **Run → Set up monitoring → Add machine** to set up Spring Boot applications or Linux hosts over SSH. Check the machines to include in a test. Import PerfMon logs from the Monitoring tab of a saved result.
 Open **Monitoring** during the run, in a saved result or while comparing two runs.
-See [System monitoring](docs/MONITORING.md) for project settings, CI credentials, remote collection and portable results.
+See [System monitoring](docs/MONITORING.md) for project settings, pass/fail limits on server metrics, CI credentials, remote collection and portable results.
+Reports and `bt results show` include the main server metrics.
 
 ## Results
 
@@ -496,7 +497,8 @@ Use the producer token assigned to this generator, or its comma-separated list o
 distinct lane tokens. Pass credentials in the process environment to keep them out of command
 lines and test plans. The corresponding flags are `--db-url`, `--db-run-id`, and `--db-token`.
 Optional settings are `BT_DB_LOCATION` (default `Local`), `BT_DB_NODE_NAME` (default hostname),
-and `BT_DB_RESPONSE_BODIES=true` to capture the first 64 KiB of a failed response as text.
+and `BT_DB_RESPONSE_BODIES` (`true` or `false`), which overrides the test's
+`saveFailedResponseBodies` setting. By default the first 64 KiB of a failed response is stored as text.
 A failed request's row holds its request line, headers and body (first 64 KiB, text only); they are
 put together only when a request fails. With response bodies on, each response keeps at most its
 first 64 KiB on the wire, undecoded, until the request passes or fails.
@@ -551,10 +553,19 @@ bt control pause <id>
 bt control status <id>
 bt control resume <id>
 bt control stop <id>
+bt control follow <id>
 ```
 
+`bt control follow` prints a run's events as JSON lines until the run ends: first one
+`attached` line with the run so far, then the events that `bt run --events` prints. It takes the
+control ID or the ID of the run's stored result, accepts the same lines on standard input as
+`bt run --control`, and exits with the run's exit code. A run goes on when the program that
+started it ends. Opening such a run in Studio's **Results** follows it on the live dashboard,
+with **Pause** and **Stop**. This also works for a run started with `bt run`.
+
 For a controller on the runner host, `bt control list --format json` returns an array of
-objects with `id`, `pid`, `project`, `test` and `state` (`running`, `paused` or `stopping`).
+objects with `id`, `pid`, `project`, `test`, `run` (the ID of its stored result) and `state`
+(`running`, `paused` or `stopping`).
 Each action accepts that ID and returns the updated object with `--format json`. The ID
 identifies one process lifetime. Each runner listens on an authenticated loopback connection
 and publishes its credentials in the user's `~/.bt/runs` directory. Set `BT_RUN_CONTROL_DIR`

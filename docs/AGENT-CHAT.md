@@ -228,6 +228,8 @@ why). Undo is unavailable while any chat of the project is working.
     answered with the latest ids; a run still going is referred to `studio_view`.
   - `studio_open {run}` opens a saved run on the Results tab, `studio_open {compare: [a, b]}`
     the comparison of two (the first is Test A), `studio_open {section}` switches the tab.
+  - When a load run ends and is saved while the Run tab is shown, Studio opens its result on the
+    Results tab, with the chat still beside it.
   Cursor and Antigravity read saved runs with `bt results --format json` and
   `bt results show <id> [--from s --to s] --format json`. The MCP agents can start a load test
   in Studio with `studio_run`, follow it with `studio_view {wait}`, and stop it with
@@ -254,6 +256,10 @@ why). Undo is unavailable while any chat of the project is working.
   replacement. Reopen the project after restarting Studio and its tabs come back as they were.
   Interrupted replies appear as stopped; they are not automatically rerun. The CLI's own
   session history must still be available.
+  If you copy or move the project directory and keep the project filename, Studio restores
+  the tabs and transcripts. The next message in each copied chat starts a fresh CLI session,
+  so include any context the agent needs. To start with an empty chat list, exclude
+  `.bt/chats/` when copying the project.
   Studio before tabs kept one chat per provider in `<provider>.json`; the first time the
   project is opened, each of those becomes a tab of its own (the most recently used one shown)
   and the old file is removed once the new one is saved. A file that cannot be read stays where

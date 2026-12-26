@@ -20,6 +20,9 @@ pub enum Edit {
         trim_origin_us: Option<i64>,
         seconds: Option<f64>,
         results: Vec<Value>,
+        /// Verdicts on server metrics. Absent: the run keeps those it has.
+        #[serde(default)]
+        server_limits: Option<Vec<Value>>,
     },
     /// Keeps only the samples between `start` and `end` (seconds from the run start), in a
     /// copy of the run when `copy`.
@@ -367,6 +370,7 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             trim_origin_us,
             seconds,
             results,
+            server_limits,
         } => {
             let _catalog = lock_catalog(root)?;
             let mut row = stored_record(root, &id)?;
@@ -380,6 +384,11 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                             ))
                 })
             });
+            let limit_failed = |row: &Value| {
+                row["serverLimits"]
+                    .as_array()
+                    .is_some_and(|rules| rules.iter().any(|r| r["passed"] == false))
+            };
             let stopped = row["status"] == "stopped";
             if !row["totals"].is_object()
                 || row["recovered"] == true
@@ -387,7 +396,7 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                 || row["scriptErrors"].as_u64().unwrap_or(0) > 0
                 || !(stopped
                     || row["status"] == "finished"
-                    || (row["status"] == "failed" && threshold_failure))
+                    || (row["status"] == "failed" && (threshold_failure || limit_failed(&row))))
             {
                 return Err(
                     "Cannot evaluate an incomplete run or a run with execution errors".into(),
@@ -401,7 +410,16 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             {
                 return Err("Run duration changed. Reopen the run to evaluate it again.".into());
             }
-            if results.is_empty()
+            let limits = server_limits.as_deref().unwrap_or_default();
+            if (results.is_empty() && limits.is_empty())
+                || limits.iter().any(|r| {
+                    r["scope"] != "server"
+                        || !r["passed"].is_boolean()
+                        || !r["limit"].is_number()
+                        || !r["name"].is_string()
+                        || !r["metric"].is_string()
+                        || !(r["observed"].is_number() || r["passed"] == false)
+                })
                 || results.iter().any(|r| {
                     !r["passed"].is_boolean()
                         || !r["limit"].is_number()
@@ -420,12 +438,19 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             {
                 return Err("Invalid threshold results".into());
             }
+            if let Some(limits) = server_limits {
+                row["serverLimits"] = Value::Array(limits);
+                if row["serverLimits"] == json!([]) {
+                    row.as_object_mut().unwrap().remove("serverLimits");
+                }
+            }
             if !stopped {
-                row["status"] = if results.iter().any(|r| r["passed"] == false) {
-                    json!("failed")
-                } else {
-                    json!("finished")
-                };
+                row["status"] =
+                    if limit_failed(&row) || results.iter().any(|r| r["passed"] == false) {
+                        json!("failed")
+                    } else {
+                        json!("finished")
+                    };
             }
             row["thresholds"] = Value::Array(results);
             publish_record(root, &id, &row)?;
@@ -568,7 +593,10 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
             "sealed":true,"gaps":marker["gaps"],"unknown_coverage":marker["unknown"],
             "run_complete":row["status"] != "incomplete"
         });
-        row.as_object_mut().unwrap().remove("thresholdBaseline");
+        // Both describe the whole run, not the part that is left.
+        for field in ["thresholdBaseline", "serverLimits"] {
+            row.as_object_mut().unwrap().remove(field);
+        }
         row["trimOriginUs"] = json!(from);
         row["id"] = json!(target);
         if copy {
@@ -1014,7 +1042,37 @@ mod tests {
             assert_eq!(before["ticks"], after["ticks"]);
             assert_eq!(before["finalStatistics"], after["finalStatistics"]);
         }
+        // A failed limit on a server keeps the run failed, whatever the thresholds say.
         let mut row = stored_record(root, &id).unwrap();
+        row["status"] = json!("failed");
+        row["serverLimits"] = json!([{"scope":"server","name":"db","metric":"Average CPU (%)",
+            "condition":"<=","limit":80,"observed":91,"passed":false}]);
+        atomic_json(&root.join(&id).join("run.json"), &row).unwrap();
+        evaluate(3).unwrap();
+        assert_eq!(stored_record(root, &id).unwrap()["status"], "failed");
+        assert_eq!(dashboard()["summary"]["serverLimits"][0]["observed"], 91);
+        // Limits can be judged again, also without thresholds.
+        let judge = |limits: Value| {
+            act(
+                root,
+                json!({"action":"thresholds","id":id,"seconds":1.0,"results":[],"serverLimits":limits}),
+            )
+        };
+        assert!(judge(json!([])).is_err());
+        assert!(
+            judge(json!([{"scope":"request","metric":"cpu","limit":1,"passed":true}])).is_err()
+        );
+        judge(
+            json!([{"scope":"server","name":"db","metric":"Average CPU (%)","condition":"<=",
+            "limit":95,"observed":91,"passed":true}]),
+        )
+        .unwrap();
+        assert_eq!(stored_record(root, &id).unwrap()["status"], "finished");
+        evaluate(3).unwrap();
+        assert_eq!(
+            stored_record(root, &id).unwrap()["serverLimits"][0]["limit"],
+            95
+        );
         row["status"] = json!("stopped");
         atomic_json(&root.join(&id).join("run.json"), &row).unwrap();
         evaluate(1).unwrap();

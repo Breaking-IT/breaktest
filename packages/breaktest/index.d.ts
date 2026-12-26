@@ -356,7 +356,7 @@ declare module "breaktest" {
         existingSessionAction?: "reconnect" | "reuse" | "fail";
         /** Independent queues populated from the instant the stream opens. */
         listeners?: Readonly<Record<string,SseMatch>>;
-        /** Record a custom arrival sample for each event, outside request totals. Defaults to true. */
+        /** Record a separate message count for each event, outside request totals. Defaults to true. */
         countIncoming?: boolean;
         /** Group all incoming event metrics under this name. */
         incomingSampleName?: string;
@@ -408,7 +408,7 @@ declare module "breaktest" {
         compression?: boolean;
         /** Additional HTTP upgrade headers. */
         headers?: Readonly<Record<string,string>>;
-        /** Record a custom arrival sample for every incoming data message, outside request totals. Defaults to true. */
+        /** Record a separate message count for every incoming data message, outside request totals. Defaults to true. */
         countIncoming?: boolean;
         /** Name of incoming samples. Defaults to the connect name followed by " / message". */
         incomingSampleName?: string;
@@ -847,6 +847,9 @@ declare module "breaktest" {
             profile?: string;
             /** Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds. */
             metricsPrecision?: Native.MetricsPrecision;
+            /** Save up to 64 KiB of response text with each failed request in the results.
+             *  Defaults to true. Set it to false when responses may contain sensitive data. */
+            saveFailedResponseBodies?: boolean;
             /** Evaluated once after a load run; every threshold must pass. */
             thresholds?: readonly Threshold[];
             /** Workloads and load models for this test. */

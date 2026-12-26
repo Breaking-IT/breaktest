@@ -12,9 +12,10 @@ pub(super) struct Capture {
     /// Include request bodies with Cloud error details.
     #[arg(long="cloud-request-bodies",env="BT_CLOUD_REQUEST_BODIES",action=clap::ArgAction::Set,default_value_t=true)]
     requests: bool,
-    /// Include response bodies with Cloud error details.
-    #[arg(long="cloud-response-bodies",env="BT_CLOUD_RESPONSE_BODIES",action=clap::ArgAction::Set,default_value_t=true)]
-    responses: bool,
+    /// Include response bodies with Cloud error details. Default: the test's
+    /// `saveFailedResponseBodies`, which is true unless the test turns it off.
+    #[arg(long="cloud-response-bodies",env="BT_CLOUD_RESPONSE_BODIES",action=clap::ArgAction::Set)]
+    responses: Option<bool>,
     /// Include browser failure screenshots with Cloud error details.
     #[arg(long="cloud-screenshots",env="BT_CLOUD_SCREENSHOTS",action=clap::ArgAction::Set,default_value_t=true)]
     screenshots: bool,
@@ -128,7 +129,9 @@ impl Run {
                 location: "external".into(),
                 node_name: std::env::var("RUNNER_NAME").unwrap_or_else(|_| "bt".into()),
                 error_details: capture.details,
-                response_bodies: capture.responses,
+                response_bodies: capture
+                    .responses
+                    .unwrap_or(plan.save_failed_response_bodies),
                 queue_bytes: (queue_mb as usize).saturating_mul(1024 * 1024),
             },
             bt_writer_db::MirrorCapture {
@@ -172,6 +175,7 @@ impl Run {
     pub fn finish(
         mut self,
         summary: Option<&bt_engine::Summary>,
+        limits_failed: bool,
         stopped: bool,
     ) -> Result<(), String> {
         let _ = self.stop.send(());
@@ -188,6 +192,7 @@ impl Run {
             "stopped"
         } else if summary.failure.is_some()
             || summary.script_errors > 0
+            || limits_failed
             || summary.thresholds.results.iter().any(|r| !r.passed)
         {
             "failed"

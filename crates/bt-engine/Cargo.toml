@@ -11,6 +11,7 @@ license.workspace = true
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 yawc.workspace = true
 serde = { workspace = true, features = ["derive"] }
+bt-live.workspace = true
 bt-plan.workspace = true
 bt-sink.workspace = true
 bytes.workspace = true

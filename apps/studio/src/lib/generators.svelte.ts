@@ -1,9 +1,16 @@
 import { timestampLog } from "./run-log";
-import { LiveScatter, mergeScatterSamples, scatterLimit } from "./live-chart.ts";
+import { awsLocation, timeLimitWarning } from "./cloud-startup.ts";
+import { CloudSession } from "./cloud.svelte";
+import { LiveScatter, mergeScatterSamples } from "./live-chart.ts";
+import { nextFrame } from "./next-frame.ts";
 import { rawSamples, type RawSamples } from "./raw-samples.ts";
 import type { RawRows, RawPoint, ScatterSeries, Tick, RunError } from "./backend";
 import { GeneratorTimeline } from "./generator-timeline";
+import { generatorTicks, monotonic, RunFeed, type AttachedRun } from "./run-attach.ts";
 import {
+  ensureRunTarget,
+  needsController,
+  toggleRunTargets,
   projectError,
   readOptions,
   selectTarget,
@@ -28,6 +35,7 @@ export type Generator = {
   wsTxBps?: number;
   delivery?: {
     queuedBytes: number;
+    peakQueuedBytes?: number;
     limitBytes: number;
     outstanding: number;
     retries: number;
@@ -37,6 +45,7 @@ export type Generator = {
   errors?: number;
   users?: number;
   lost?: boolean;
+  settled?: boolean;
   weight?: number;
 };
 export type Endpoint = {
@@ -87,6 +96,7 @@ type ControllerEvent = {
   rows: { id: string; label: string; load: string }[];
   flows: Entry[];
   files: string[];
+  durationSeconds?: number;
   path: string;
   test: string;
   generator: string;
@@ -113,6 +123,23 @@ export class GeneratorSession {
       enabled: false,
     },
   });
+  readonly cloud = new CloudSession(this);
+  refreshing = $state(false);
+  async refreshConnections() {
+    if (this.busy || this.refreshing) return;
+    this.refreshing = true;
+    try {
+      for (const entry of this.settings.outgoing) {
+        if (!Object.values(this.peers).some(p => p.connection === entry.label))
+          await this.connect(entry);
+      }
+      for (const instance of Object.keys(this.cloud.machines))
+        void this.cloud.connect(instance);
+      await this.send({ type: "status" });
+    } finally {
+      this.refreshing = false;
+    }
+  }
   peers = $state<Record<string, Generator>>({});
   listenAddress = $state("");
   private listenerRevision = 0;
@@ -122,8 +149,9 @@ export class GeneratorSession {
   live = $state<Record<string, Generator>>({});
   options = $state(readOptions(null));
   known = $state<Record<string, Generator>>({});
+  /** The next run goes through the controller. */
   get enabled() {
-    return Object.keys(this.options.targets).length > 0;
+    return needsController(this.options);
   }
   // The controller learns the generator ID only after authentication.
   // Remember which test requested each endpoint until its first hello.
@@ -134,6 +162,14 @@ export class GeneratorSession {
   connectionErrors = $state<Record<string, string>>({});
   flows = $state<Entry[]>([]);
   files = $state<string[]>([]);
+  private testSeconds = $state(0);
+  /** Selected AWS machines that shut down before the test would end. */
+  timeLimit(now: number) {
+    const launched = Object.keys(this.options.targets)
+      .map((id) => this.cloud.machines[this.peers[id]?.connection ?? ""]?.launchedAt)
+      .filter((at) => at !== undefined);
+    return timeLimitWarning(launched, this.testSeconds, now);
+  }
   stage = $state("");
   startup = $state("scripts");
   readyWorkers = $state<string[]>([]);
@@ -149,34 +185,26 @@ export class GeneratorSession {
   private scatterKey: string | null = null;
   private scatterTail: RawPoint[] = [];
   private liveScatter = new LiveScatter();
-  private pendingPoints: RawPoint[] = [];
-  private scatterFrame = 0;
+  private scatterFrame: (() => void) | null = null;
   private collectScatter(rows: RawRows) {
     const key = this.scatterKey;
     if (!key) return;
     for (const row of rows) {
       if (row.points?.length && JSON.stringify([row.kind, row.name, row.parent ?? null]) === key) {
-        // Bound the background-tab buffer by samples, not generator count.
-        for (const point of row.points) this.pendingPoints.push(point);
-        if (this.pendingPoints.length > scatterLimit * 2)
-          this.pendingPoints = this.pendingPoints.slice(-scatterLimit);
+        this.liveScatter.queue(row.points);
+        this.scatterFrame ??= nextFrame(() => {
+          this.scatterFrame = null;
+          this.rawPoints = new Map([[key, rawSamples(this.liveScatter.flush())]]);
+        });
       }
     }
-    if (!this.pendingPoints.length || this.scatterFrame) return;
-    this.scatterFrame = requestAnimationFrame(() => {
-      this.scatterFrame = 0;
-      const points = this.pendingPoints;
-      this.pendingPoints = [];
-      this.rawPoints = new Map([[key, rawSamples(this.liveScatter.append(points))]]);
-    });
   }
   rawPoints = $state.raw(new Map<string, RawSamples>());
   scatterMessage = $state("");
   selectScatter = (key: string | null) => {
     this.scatterKey = key;
-    cancelAnimationFrame(this.scatterFrame);
-    this.scatterFrame = 0;
-    this.pendingPoints = [];
+    this.scatterFrame?.();
+    this.scatterFrame = null;
     this.liveScatter = new LiveScatter();
     this.scatterTail = [];
     this.rawPoints = new Map();
@@ -190,30 +218,31 @@ export class GeneratorSession {
       if (key === this.scatterKey) this.scatterMessage = String(error);
     });
   };
-  private frame = 0;
+  private frame: (() => void) | null = null;
   private addSample(item: Generator, tick: Tick) {
     this.timeline.add(item.id, item.cpu, tick);
     if (tick.recentErrors?.length)
       this.recentErrors = [...tick.recentErrors, ...this.recentErrors]
         .sort((a, b) => b.endMs - a.endMs)
         .slice(0, 20);
-    if (!this.frame)
-      this.frame = requestAnimationFrame(() => {
-        this.frame = 0;
-        this.ticks = this.timeline.snapshot();
-      });
+    this.frame ??= nextFrame(() => {
+      this.frame = null;
+      this.ticks = this.timeline.snapshot();
+    });
   }
   busy = $state(false);
   paused = $state(false);
   stopping = $state(false);
+  finalizing = $state(false);
   result = $state<ControllerEvent["summary"]>();
   notice = $state("");
   error = $state("");
   loaded = $state(false);
   inspected = $state(false);
-  private path = "";
+  path = "";
   private test = "";
   get problem() {
+    if (!this.enabled) return "";
     const { targets, assign } = this.options;
     const ids = Object.keys(targets);
     for (const id of ids) {
@@ -239,10 +268,7 @@ export class GeneratorSession {
   }
   toggle(ids: string[], checked: boolean) {
     const first = !this.enabled;
-    for (const id of ids) {
-      if (checked === Object.hasOwn(this.options.targets, id)) continue;
-      selectTarget(this.options, id, checked, this.peers[id]?.location);
-    }
+    toggleRunTargets(this.options, ids, checked, this.peers);
     this.save();
     if (!this.enabled) this.error = "";
     else if (first) void this.inspect();
@@ -250,15 +276,45 @@ export class GeneratorSession {
   private get key() {
     return "bt-distribution:" + JSON.stringify([this.path, this.test]);
   }
+  private foundRun!: (run: AttachedRun<Event> | null) => void;
+  /** The distributed run this interface found under way when it started, once it has looked. */
+  readonly restored = new Promise<AttachedRun<Event> | null>((resolve) => { this.foundRun = resolve; });
+  /** Shows what the desktop shell kept of a run, up to where its events go on. */
+  private restore(run: AttachedRun<Event>, apply: (event: { payload: Event }, at: number) => void) {
+    this.path = run.path;
+    this.test = run.test;
+    this.options = readOptions(localStorage.getItem(this.key));
+    this.stage = "Starting";
+    this.busy = true;
+    for (const { at, event } of run.entries) {
+      if (!event) continue;
+      apply({ payload: event }, at);
+      if (event.type === "running")
+        for (const item of Object.values(run.items))
+          apply({ payload: { type: "progress", item } as ControllerEvent }, at);
+    }
+    for (const { id, tick } of generatorTicks(run))
+      this.timeline.add(id, run.items[id]?.cpu ?? 0, tick);
+    this.ticks = this.timeline.snapshot();
+    this.recentErrors = run.errors;
+  }
   async open(onFinish: () => void) {
-    const unlisten = await listen<Event>(
-      "generator-event",
-      ({ payload: e }) => {
+    const feed = new RunFeed();
+    let connectAfter = false;
+    const apply = (
+      { payload: e }: { payload: Event }, at = Date.now()) => {
         switch (e.type) {
           case "token":
             this.settings.incoming.token = e.value;
             break;
           case "generators":
+            for (const g of Object.values(e.items)) {
+              const m = g.connection && this.cloud.machines[g.connection];
+              if (m) {
+                g.ip = m.ip ?? g.ip;
+                g.location = awsLocation(m.region);
+              }
+            }
             this.peers = e.items;
             this.listenAddress = e.listeners?.incoming ?? "";
             if (this.activeListener?.address !== this.listenAddress)
@@ -299,6 +355,7 @@ export class GeneratorSession {
             if (e.path !== this.path || e.test !== this.test) break;
             this.flows = e.flows;
             this.files = e.files;
+            this.testSeconds = e.durationSeconds ?? 0;
             this.inspected = true;
             for (const f of e.files)
               this.options.csv[f] ??= { split: true, shuffle: false };
@@ -325,7 +382,7 @@ export class GeneratorSession {
           }
           case "monitorLog":
             if (e.run === this.runId) {
-              this.logs.push(timestampLog(e.message));
+              this.logs.push(timestampLog(e.message, new Date(at)));
               if (this.logs.length > 2000) this.logs.shift();
             }
             break;
@@ -347,8 +404,8 @@ export class GeneratorSession {
           case "stage": {
             if (this.clockStart === undefined) {
               this.startup = "metrics";
-              this.clockStart = performance.now();
-              this.startMs = Date.now();
+              this.clockStart = monotonic(at);
+              this.startMs = at;
             }
             const [group, index] = e.stage.split(":");
             const flow = this.flows.find((item) => item.key === e.stage);
@@ -364,8 +421,9 @@ export class GeneratorSession {
           case "state":
             this.busy = e.action !== "idle";
             this.paused = e.action === "pause";
-            this.stopping = e.action === "stop";
-            this.pausedAt = this.paused ? performance.now() : undefined;
+            this.finalizing = e.action === "finalize";
+            this.stopping = this.finalizing || e.action === "stop";
+            this.pausedAt = this.paused ? this.pausedAt ?? monotonic(at) : undefined;
             break;
           case "reconnecting":
             this.notice = "Reconnecting to " + e.generator + " (30 seconds)";
@@ -380,8 +438,10 @@ export class GeneratorSession {
           case "finished":
             this.runId = undefined;
             this.result = e.summary;
-            this.busy = this.paused = this.stopping = false;
+            this.busy = this.paused = this.stopping = this.finalizing = false;
             onFinish();
+            if (connectAfter) void this.configure(false);
+            connectAfter = false;
             break;
           case "error":
             if (
@@ -401,13 +461,22 @@ export class GeneratorSession {
             this.busy = false;
             break;
         }
-      },
-    );
+    };
+    const unlisten = await listen<Event & { seq?: number }>("generator-event",
+      (event) => feed.receive(() => apply(event), event.payload.seq));
+    const run = await invoke<AttachedRun<Event> | null>("run_attach", { distributed: true }).catch(() => null);
+    if (run) this.restore(run, apply);
+    feed.release(run?.seq);
+    this.foundRun(run);
     try {
       const saved = await invoke<Settings | null>("generator_settings");
       if (saved) this.settings = saved;
       this.loaded = true;
-      if (saved && (saved.incoming.enabled || saved.outgoing.length))
+      if (run) {
+        // The controller keeps its connections, and changes none of them during a run.
+        connectAfter = true;
+        await this.send({ type: "status" });
+      } else if (saved && (saved.incoming.enabled || saved.outgoing.length))
         await this.configure(false);
     } catch (e) {
       this.loaded = true;
@@ -437,9 +506,11 @@ export class GeneratorSession {
     this.preview = [];
     this.flows = [];
     this.files = [];
+    this.testSeconds = 0;
     this.inspected = false;
     this.error = "";
     this.options = readOptions(localStorage.getItem(this.key));
+    ensureRunTarget(this.options);
     if (!this.busy) {
       if (this.enabled) void this.inspect();
       else if (!this.peers.local) void this.send({ type: "status" });
@@ -550,8 +621,8 @@ export class GeneratorSession {
   async start(name: string, description: string, preview = false) {
     this.error = this.notice = "";
     if (!preview) {
-      cancelAnimationFrame(this.frame);
-      this.frame = 0;
+      this.frame?.();
+      this.frame = null;
       this.timeline = new GeneratorTimeline();
       this.ticks = [];
       this.recentErrors = [];
@@ -560,7 +631,7 @@ export class GeneratorSession {
       this.totalWorkers = 0;
       this.live = {};
       this.result = undefined;
-      this.stopping = this.paused = false;
+      this.stopping = this.paused = this.finalizing = false;
       this.startup = "scripts";
       this.stage = "Starting";
       this.busy = true;

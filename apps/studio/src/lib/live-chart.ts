@@ -3,7 +3,7 @@ import type { TimeRange } from "./chart-time.ts";
 import { isScore, PAGE_METRIC_ORDER, pageMetricOf } from "./page-metrics.ts";
 
 /** `score`: a unitless page metric (CLS). */
-export type Unit = "RPS" | "TPS" | "samples/s" | "ms" | "score" | "VU" | "errors" | ThroughputUnit | "%" | "MiB";
+export type Unit = "RPS" | "TPS" | "samples/s" | "msg/s" | "ms" | "score" | "VU" | "errors" | ThroughputUnit | "%" | "B" | "KiB" | "MiB" | "GiB" | "TiB";
 export type ThroughputUnit = "KiB/s" | "MiB/s" | "GiB/s" | "Kibit/s" | "Mibit/s" | "Gibit/s";
 export const THROUGHPUT_UNITS: readonly ThroughputUnit[] = ["KiB/s", "MiB/s", "GiB/s", "Kibit/s", "Mibit/s", "Gibit/s"];
 export const isThroughputUnit = (unit: Unit): unit is ThroughputUnit => (THROUGHPUT_UNITS as readonly Unit[]).includes(unit);
@@ -118,7 +118,7 @@ const smallThroughputFormat = new Intl.NumberFormat(undefined, { maximumSignific
 export function formatChartMetric(value: number | null | undefined, unit: Unit, timingDecimals: number) {
   if (value == null) return "—";
   if (unit === "RPS") return rateFormat.format(value);
-  if (unit === "TPS" || unit === "samples/s") return transactionRateFormat.format(value);
+  if (unit === "TPS" || unit === "samples/s" || unit === "msg/s") return transactionRateFormat.format(value);
   // A throughput far below its unit (Sent beside Received in Gibit/s) keeps three significant
   // digits instead of reading 0.
   if (isThroughputUnit(unit) && value !== 0 && Math.abs(value) < 1) return smallThroughputFormat.format(value);
@@ -150,12 +150,18 @@ function addMetrics(target:IntervalMetrics, tick:IntervalMetrics) {
     types[name] = (types[name] ?? 0) + count;
   }
 }
-type Bucket = Count & IntervalMetrics & { vuOnly:boolean; errors:number; end: number; start: number; users: number; requests: Map<string, Count>; transactions: Map<string, Count>; custom: Map<string, Count> };
+type Bucket = Count & IntervalMetrics & { vuOnly:boolean; errors:number; end: number; start: number; users: number; requests: Map<string, Count>; transactions: Map<string, Count>; messages: Map<string, Count>; custom: Map<string, Count> };
 
 export function niceStep(value: number) {
   if (value <= 0) return 1;
   const magnitude = 10 ** Math.floor(Math.log10(value));
   return ([1, 2, 5, 10].find(n => n * magnitude >= value) ?? 10) * magnitude;
+}
+
+/** The distance between an axis's four steps. A percentage that stays within 100% ends there. */
+export function axisStep(max: number, unit: Unit) {
+  const step = niceStep(max / 4);
+  return unit === "%" && max <= 100 ? Math.min(step, 25) : step;
 }
 
 export function timeStep(end: number) {
@@ -224,6 +230,20 @@ export function rangePercentiles(bins: Map<number, number>, count: number) {
     return low + (at(Math.ceil(position)) - low) * (position % 1);
   });
   return { p50Ms, p95Ms, p99Ms };
+}
+
+/** Incoming SSE and WebSocket deliveries have a count but no request latency. */
+export function dashboardMessages(ticks: Tick[], summary?: Summary | null) {
+  const count = (rows: {kind: string; count: number}[]) => rows.reduce((n, row) => n + (row.kind === "message" ? row.count : 0), 0);
+  if (summary) {
+    const total = count(summary.rows);
+    return { total, rate: total / Math.max(0.001, summary.rateSeconds ?? summary.seconds) };
+  }
+  const last = ticks.at(-1), previous = ticks.at(-2);
+  const merge = last && previous && shortFinal(last, previous.seconds);
+  const seconds = (last?.seconds ?? 0) - (ticks.at(merge ? -3 : -2)?.seconds ?? 0);
+  const recent = (last ? count(last.rows) : 0) + (merge ? count(previous.rows) : 0);
+  return { total: ticks.reduce((n, tick) => n + count(tick.rows), 0), rate: seconds > 0 ? recent / seconds : 0 };
 }
 
 export function latestRequestValues(ticks:Tick[]) {
@@ -334,7 +354,7 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   const autoWidth = Math.max(minimumWidth, autoChartInterval(ticks,start));
   const width = granularity || autoWidth;
   const buckets: Bucket[] = [];
-  const names = {requests:new Set<string>(), transactions:new Set<string>(), custom:new Set<string>()};
+  const names = {requests:new Set<string>(), transactions:new Set<string>(), messages:new Set<string>(), custom:new Set<string>()};
   let previous = start, lastIndex = -1;
   for (const tick of ticks) {
     if (tick.seconds < previous || (tick.seconds === previous && (buckets.length || previous !== 0))) continue;
@@ -344,7 +364,7 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     let b = buckets.at(-1);
     const vuOnly = !b && !!tick.startup && tick.users > 0 && !tick.requests && !tick.rows.length;
     if (!b || b.vuOnly || alreadyBucketed || (index !== lastIndex && !shortFinal(tick,previous))) {
-      b = { vuOnly, errors:0, start: previous, end: tick.seconds, users: tick.users, requests: new Map(), transactions:new Map(), custom:new Map(), ...empty() };
+      b = { vuOnly, errors:0, start: previous, end: tick.seconds, users: tick.users, requests: new Map(), transactions:new Map(), messages:new Map(), custom:new Map(), ...empty() };
       buckets.push(b);
       lastIndex = index;
     }
@@ -352,6 +372,13 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     b.users = tick.users;
     addMetrics(b, tick);
     for (const row of tick.rows) {
+      if (row.kind === "message") {
+        names.messages.add(row.name);
+        const stat = b.messages.get(row.name) ?? empty();
+        stat.count += row.count;
+        b.messages.set(row.name, stat);
+        continue;
+      }
       if (row.kind !== "request" && row.kind !== "transaction" && row.kind !== "custom") continue;
       const group = isRequestTiming(row) ? "requests" : row.kind === "custom" ? "custom" : "transactions";
       names[group].add(row.name);
@@ -366,7 +393,7 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
   type Group = keyof typeof names;
   const rates = (name?: string, group:Group="requests"): Series => {
     return {
-      name: name ?? "Requests per second", unit: group === "custom" ? "samples/s" : group === "transactions" ? "TPS" : "RPS",
+      name: name ?? "Requests per second", unit: group === "messages" ? "msg/s" : group === "custom" ? "samples/s" : group === "transactions" ? "TPS" : "RPS",
       avg: end > start ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(measuredIntervals ? .000001 : 1,rateSeconds ?? (end-start)) : null,
       values: buckets.map(b => {
         const count = name === undefined ? b.count : b[group].get(name)?.count ?? 0;
@@ -511,6 +538,9 @@ export function runSeries(ticks: Tick[], granularity = 0, precision = ticks.at(-
     { key: "request-overview", legendLabel: "Metric", title: "RPS vs response time", times: buckets.at(-1)?.vuOnly ? [] : undefined, series: [overviewRate, latency] },
     { key: "request-duration", legendLabel: "Request", title: "Response time per request", series: requests.map(n=>times(n)) },
     { key: "request-rate", legendLabel: "Request", title: "RPS per request", series: requests.map(n=>rates(n)) },
+    ...(names.messages.size ? [
+      { key: "message-rate", legendLabel: "Stream", title: "Messages received per second", series: [...names.messages].sort().map(n=>rates(n,"messages")) },
+    ] : []),
     { key: "transaction-duration", legendLabel: "Transaction", title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
     { key: "transaction-rate", legendLabel: "Transaction", title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },
     ...(actions.length ? [
@@ -567,6 +597,10 @@ export function compactLiveTicks(ticks: Tick[]): Tick[] {
         rows.set(key,stat);
         merged.rows.push(stat);
       } else {
+        if (row.kind === "message") {
+          prev.count += row.count;
+          continue;
+        }
         const count = prev.count + row.count;
         prev.avgMs = count ? (prev.avgMs * prev.count + row.avgMs * row.count) / count : 0;
         prev.count = count;
@@ -627,6 +661,20 @@ export class LiveScatter {
   private history: RawPoint[] = [];
   private live: RawPoint[] = [];
   private shown: RawPoint[] = [];
+  private queued: RawPoint[] = [];
+
+  /** Holds points until the next `flush`. However long that takes, as while the window is
+   * hidden, only points beyond what the scatter keeps are let go. */
+  queue(points: RawPoint[]) {
+    for (const point of points) this.queued.push(point);
+    if (this.queued.length > scatterLimit * 2) this.queued = this.queued.slice(-scatterLimit);
+  }
+
+  flush() {
+    const points = this.queued;
+    this.queued = [];
+    return this.append(points);
+  }
 
   snapshot(points: RawPoint[]) {
     this.history = points;

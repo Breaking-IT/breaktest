@@ -74,6 +74,10 @@ export type ValidationState = {
   options: ValidationOptions;
   flows: {value:string;label:string}[];
   target: string;
+  profiles: {value:string;label:string}[];
+  profile: string;
+  /** Profile override used for the displayed results, even after the selection changes. */
+  runProfile: string;
   /** The target may drive a browser (validationBrowser in browser-support.ts): a browser flow
    * is among what it runs, or that is not known. Without, the browser options are not shown
    * and a validation runs without them (runOptions). */
@@ -128,14 +132,14 @@ export type ValidationState = {
 };
 
 export type Action =
-  | { type: "reset"; phase: string; agent: boolean; viewport?: string; network?: string }
+  | { type: "reset"; phase: string; agent: boolean; viewport?: string; network?: string; profile?: string }
   | { type: "clear" }
   | { type: "responseDiff"; run: number; values: [number, number | null][] }
   | { type: "events"; events: (EngineEvent | LogEvent)[] }
   | { type: "exit"; code: number | null }
   /** A run reported whole, as the agent chat's validations are. */
   | { type: "replace"; samples: ValidationItem[]; diagnostics?: Diagnostic[]; console?: BrowserConsoleEvent[]; stats?: BrowserStatsEvent[]; longFrames?: BrowserLongFrameEvent[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
-  | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "flows" | "target" | "browser" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
+  | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "flows" | "target" | "profiles" | "profile" | "browser" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
 
 export const MAX_LOG_LINES = 500;
 export const MAX_DIAGNOSTICS = 100;
@@ -149,8 +153,17 @@ export const MAX_INPUTS = 20000;
  * sockets and streams do not push a secret out. */
 export const MAX_FRAMES = 20000;
 
+/** Empty means keep each flow's own settings. A missing preference follows the project default. */
+export function validationProfiles(outline: readonly {kind:string;label:string;detail:string}[], saved: string | null) {
+  const nodes = outline.filter(n => n.kind === "profile" && n.detail !== "computed" && n.label);
+  const fallback = nodes.find(n => n.detail === "default") ?? (nodes.length === 1 ? nodes[0] : undefined);
+  const profiles = nodes.map(n => ({ value: n.label, label: n === fallback ? n.label + " (default)" : n.label }));
+  const profile = saved !== null && (saved === "" || profiles.some(p => p.value === saved)) ? saved : fallback?.label ?? "";
+  return { profiles, profile };
+}
+
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false, headed: false, viewport: "", filmstrip: false }): ValidationState {
-  return { film: emptyFilm(), viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, flows: [], target: "all-sequential", browser: true, planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], stats: {}, longFrames: [], inputs: [], frames: 0, inputsCut: false, trails: {}, trailed: 0, trailChars: 0 };
+  return { film: emptyFilm(), viewport: "", run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], diagnostics: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, browserFailed: 0, options, profiles: [], profile: "", runProfile: "", flows: [], target: "all-sequential", browser: true, planName: "", planPath: null, busy: false, notice: "", stale: false, paused: false, held: "", marks: [], metrics: [], console: [], stats: {}, longFrames: [], inputs: [], frames: 0, inputsCut: false, trails: {}, trailed: 0, trailChars: 0 };
 }
 
 /** Where a paused flow holds, in words: from the engine's `held` event. */
@@ -259,11 +272,11 @@ export function applyAction(state: ValidationState, action: Action): void {
   switch (action.type) {
     case "reset":
       clearResults(state);
-      state.run++; state.running = true; state.stopping = false; state.stopped = false; state.agent = action.agent; state.phase = action.phase; state.viewport = action.viewport ?? ""; state.network = action.network ?? "";
+      state.run++; state.running = true; state.stopping = false; state.stopped = false; state.agent = action.agent; state.phase = action.phase; state.viewport = action.viewport ?? ""; state.network = action.network ?? ""; state.runProfile = action.profile ?? "";
       break;
     case "clear":
       clearResults(state);
-      state.run = 0; state.running = false; state.stopping = false; state.stopped = false; state.agent = false; state.phase = ""; state.viewport = ""; state.network = "";
+      state.run = 0; state.running = false; state.stopping = false; state.stopped = false; state.agent = false; state.phase = ""; state.viewport = ""; state.network = ""; state.runProfile = "";
       break;
     case "responseDiff":
       if (action.run === state.run) for (const [index, percent] of action.values) {
@@ -280,7 +293,7 @@ export function applyAction(state: ValidationState, action: Action): void {
     case "replace":
       // The same run reported again keeps its number: the list keeps what was expanded.
       if (!state.agent || state.run === 0 || action.samples.length < state.samples.length) { state.run++; state.stale = false; }
-      state.agent = true; state.stopping = false; state.pending = []; state.notice = ""; state.paused = false; state.held = "";
+      state.agent = true; state.runProfile = ""; state.stopping = false; state.pending = []; state.notice = ""; state.paused = false; state.held = "";
       // The chat's results come without the flow's inputs: those of the run before are not theirs.
       state.inputs = []; state.frames = 0; state.inputsCut = false; state.trails = {}; state.trailed = 0; state.trailChars = 0; state.film = emptyFilm();
       state.metrics = []; state.marks = state.marks.filter(m => m.name !== "FCP" && m.name !== "LCP");
@@ -375,10 +388,19 @@ export function pauseControl(state: Pick<ValidationState, "running" | "stopping"
 /** The timing phases the waterfall draws; those that took no time are left out. */
 const TIMING = ["priorMs", "dnsMs", "connectionMs", "sslMs", "gapMs", "waitMs", "receiveMs"] as const;
 
+/** Match by connection because subscriptions can share a URL and reuse a socket ID. */
+export function sseOpening(samples: ValidationItem[], source?: number) {
+  if (source == null) return null;
+  const index = samples.findIndex(item => !("flow" in item) && item.sseOpening === source);
+  const row = samples[index];
+  return row && !("flow" in row) ? { index, row } : null;
+}
+
 export function lightSample(sample: Sample): LightSample {
   if (isLight(sample)) return sample;
   const row: Record<string, unknown> = { type: "sample", light: true, kind: sample.kind, name: sample.name, ok: sample.ok, status: sample.status, ms: round(sample.ms) };
   if (sample.flowId != null) { row.flowId=sample.flowId; row.flowName=sample.flowName; }
+  if (sample.sseOpening != null) row.sseOpening = sample.sseOpening;
   if (sample.responseDiff !== undefined) row.responseDiff = sample.responseDiff;
   if (sample.startMs != null) row.startMs = round(sample.startMs);
   if (sample.transactionStartMs != null) row.transactionStartMs = round(sample.transactionStartMs);
@@ -501,6 +523,7 @@ export type SearchMessage = { kind: "search"; id: number; progress: SearchProgre
 /** What the validation view itself asks for, in the panel and in the detached window. */
 export type ViewCommand =
   | { type: "target"; value: string }
+  | { type: "profile"; value: string }
   | { type: "start" }
   | { type: "stop" }
   /** Hold a running validation at its next step, and go on (`bt validate --control`). */
@@ -878,7 +901,7 @@ export function isCommand(value: unknown): value is WireCommand {
   switch (value.type) {
     case "bye": case "focus": case "start": case "stop": case "pause": case "resume": return true;
     case "hello": return typeof value.client === "string" && Number.isInteger(value.have);
-    case "target": return typeof value.value === "string";
+    case "profile": case "target": return typeof value.value === "string";
     case "options": return isOptions(value.options);
     case "navigate": return place(value.index);
     case "samplerRewrite": return place(value.index) && place(value.run) && typeof value.pattern === "string" && !!value.pattern && typeof value.replacement === "string" && !!value.replacement.trim();

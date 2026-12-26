@@ -66,6 +66,41 @@ fn errors(out: &mut String, report: &Report) {
     }
 }
 
+fn servers(out: &mut String, report: &Report) {
+    const ROWS: usize = 30;
+    if report.servers.is_empty() {
+        return;
+    }
+    out.push_str(
+        "\n### Servers\n\n| Machine | Metric | Avg | P95 | Max |\n|---|---|---:|---:|---:|\n",
+    );
+    for s in report.servers.iter().take(ROWS) {
+        let device = s
+            .device
+            .as_ref()
+            .map_or_else(String::new, |d| format!(" › {}", label(d)));
+        writeln!(
+            out,
+            "| {} | {}{device} | {:.2} {unit} | {:.2} {unit} | {:.2} {unit} |",
+            label(&s.machine),
+            s.label,
+            s.statistics.avg,
+            s.statistics.p95,
+            s.statistics.max,
+            unit = s.unit
+        )
+        .unwrap();
+    }
+    if report.servers.len() > ROWS {
+        writeln!(
+            out,
+            "\nShowing {ROWS} of {} server metrics.",
+            report.servers.len()
+        )
+        .unwrap();
+    }
+}
+
 fn scenario(out: &mut String, report: &Report) {
     out.push_str("\n### Scenario settings\n\n");
     let Some(s) = &report.scenario else {
@@ -237,6 +272,21 @@ pub fn markdown(report: &Report) -> Result<String, String> {
     if mixed {
         out.push_str("Totals include custom samples. Request thresholds exclude them.\n\n");
     }
+    let messages: u64 = report
+        .ticks
+        .iter()
+        .flat_map(|t| &t.rows)
+        .filter(|row| report.series.get(row.0).is_some_and(|s| s.0 == "message"))
+        .map(|row| row.1)
+        .sum();
+    if messages > 0 {
+        writeln!(
+            out,
+            "{messages} messages received ({:.2} msg/s)\n",
+            messages as f64 / run.seconds.max(0.001)
+        )
+        .unwrap();
+    }
     let n = report.thresholds.len();
     if n == 0 {
         out.push_str("No threshold results recorded.\n");
@@ -317,6 +367,7 @@ pub fn markdown(report: &Report) -> Result<String, String> {
             .unwrap()
         }
     }
+    servers(&mut out, report);
     errors(&mut out, report);
     let rows = &report.final_statistics.transactions;
     if !rows.is_empty() {
@@ -362,6 +413,21 @@ pub fn markdown(report: &Report) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incoming_messages_have_a_separate_count_and_rate() {
+        let mut report = Report::default();
+        report.run.seconds = 2.;
+        report.series.push(("message".into(), "Push".into(), None));
+        report.ticks.push(crate::Tick {
+            rows: vec![(0, 7, 0, None, None, None)],
+            ..Default::default()
+        });
+        assert!(
+            markdown(&report)
+                .unwrap()
+                .contains("7 messages received (3.50 msg/s)")
+        );
+    }
     #[test]
     fn timings_follow_recorded_precision() {
         let mut report = Report::default();

@@ -1,18 +1,19 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import type { MetricsPrecision, Summary } from "./backend";
+  import type { MetricsPrecision, ServerLimit, Summary } from "./backend";
   import ThresholdResults from "./ThresholdResults.svelte";
   import { savedVerdict } from "./thresholds";
 
-  let { precision, status, rules, scriptErrors = 0, error, name = "", showLabel = false }: {
-    precision?: MetricsPrecision; status?: string; scriptErrors?:number; error?:string; rules?: Summary["thresholds"]; name?: string; showLabel?: boolean;
+  let { precision, status, rules, limits, scriptErrors = 0, error, name = "", showLabel = false }: {
+    precision?: MetricsPrecision; status?: string; scriptErrors?:number; error?:string; rules?: Summary["thresholds"]; limits?: ServerLimit[]; name?: string; showLabel?: boolean;
   } = $props();
-  const verdicts = $derived(rules?.map(savedVerdict));
-  const failed = $derived(verdicts?.filter(rule => !rule.passed).length ?? 0);
-  const outcome = $derived(!verdicts?.length ? "neutral" : failed ? "failed" : "passed");
+  const verdicts = $derived([...(rules ?? []).map(savedVerdict), ...(limits ?? [])]);
+  const failed = $derived(verdicts.filter(rule => !rule.passed).length);
+  const outcome = $derived(!verdicts.length ? "neutral" : failed ? "failed" : "passed");
   const label = $derived(outcome === "neutral" ? "No thresholds" : outcome === "passed" ? "Thresholds passed" : "Thresholds failed");
   const execution = $derived(scriptErrors ? `${scriptErrors.toLocaleString()} flow execution ${scriptErrors === 1 ? "error" : "errors"}`
     : error ? "Run error" : status === "failed" && !failed ? "Execution failed"
+    : status === "unfinalized" ? "Running"
     : status && !["finished","failed"].includes(status) ? status.charAt(0).toUpperCase()+status.slice(1) : "");
   const description = $derived([name,label,execution,error].filter(Boolean).join(" · "));
   let opened = $state(false);
@@ -27,7 +28,7 @@
 {#snippet icon()}
   <span class="mark" class:passed={outcome === "passed"} class:failed={outcome === "failed"} aria-hidden="true">{outcome === "passed" ? "✓" : outcome === "failed" ? "×" : "–"}</span>
 {/snippet}
-{#if rules?.length}
+{#if verdicts.length}
   <button class="trigger" aria-label={description} title={description} aria-haspopup="dialog" onclick={open}>
     {@render icon()}{#if showLabel} Thresholds{/if}
   </button>
@@ -35,7 +36,7 @@
   <span class="static" role="img" aria-label={description} title={description}>{@render icon()}{#if showLabel} {label}{/if}</span>
 {/if}
 {#if execution}<small class="execution" title={error ?? execution}>{execution}</small>{/if}
-{#if opened && verdicts?.length}
+{#if opened && verdicts.length}
   <dialog bind:this={dialog} onclose={() => opened = false} aria-label="Threshold results">
     <header><div><strong>Thresholds</strong><small>{name ? name + " · " : ""}{verdicts.length - failed} passed · {failed} failed</small></div>
       <form method="dialog"><button aria-label="Close threshold results">Close</button></form>
