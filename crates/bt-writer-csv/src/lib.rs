@@ -329,6 +329,7 @@ mod tests {
 
     fn row() -> Row<'static> {
         Row {
+            labels: None,
             end: UNIX_EPOCH + Duration::from_micros(123),
             kind: Kind::Request,
             name: "A, \"quoted\"",
@@ -380,6 +381,7 @@ mod tests {
                 .ends_with("\",2\r\n")
         );
         let transaction = Row {
+            labels: None,
             kind: Kind::Transaction,
             name: "Buy",
             transaction: None,
@@ -394,6 +396,7 @@ mod tests {
             "0,transaction,Buy,,true,,0,0,3,5,6,\r\n"
         );
         let custom = Row {
+            labels: None,
             kind: Kind::Custom,
             status: 0,
             ..transaction
@@ -409,6 +412,7 @@ mod tests {
             encode_into(
                 &mut out,
                 &Row {
+                    labels: None,
                     name: &long,
                     ..row()
                 },

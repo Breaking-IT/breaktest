@@ -20,6 +20,7 @@ const MAX_BATCH_ROWS: usize = 16 * 1024;
 
 #[derive(Clone, Copy)]
 pub struct Sample<'a> {
+    pub labels: Option<&'a std::sync::Arc<bt_sink::Labels>>,
     pub sse_opening: Option<u64>,
     pub sse_source: Option<u64>,
     pub recording_id: Option<&'a str>,
@@ -68,6 +69,7 @@ impl<'a> Sample<'a> {
     /// what differs with struct update syntax.
     pub(crate) fn new(kind: Kind, name: &'a str) -> Self {
         Sample {
+            labels: None,
             sse_opening: None,
             sse_source: None,
             recording_id: None,
@@ -119,6 +121,7 @@ impl<'a> Sample<'a> {
 
 /// A result held until its attempt is known to count (`retry` with `report: last`).
 pub struct Kept {
+    labels: Option<std::sync::Arc<bt_sink::Labels>>,
     recording_id: Option<String>,
     transaction_id: Option<String>,
     transaction_started: Option<std::time::Instant>,
@@ -454,6 +457,8 @@ pub struct Recorder {
     precision: MetricsPrecision,
     pub(crate) retain_summary: bool,
     pub(crate) track_rpm: bool,
+    pub(crate) tag_rules: Vec<(usize, bt_plan::model::Threshold)>,
+    pub(crate) tag_stats: BTreeMap<usize, Stats>,
     pub(crate) entries: SeriesEntries,
     pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
@@ -570,6 +575,8 @@ impl Recorder {
             precision,
             retain_summary: true,
             track_rpm: false,
+            tag_rules: Vec::new(),
+            tag_stats: BTreeMap::new(),
             entries: IndexMap::new(),
             request_bytes: (0, 0),
             script_errors: 0,
@@ -777,6 +784,7 @@ impl Recorder {
     /// An owned copy of a result whose attempt may still be dropped (`report: last`).
     fn keep(&self, sample: &Sample, attempt: u32, end: std::time::SystemTime) -> Kept {
         Kept {
+            labels: sample.labels.cloned(),
             recording_id: sample.recording_id.map(str::to_owned),
             transaction_id: sample.transaction_id.map(str::to_owned),
             transaction_started: sample.transaction_started,
@@ -831,6 +839,7 @@ impl Recorder {
         });
         // The retained event already carries the flow identity.
         let sample = Sample {
+            labels: kept.labels.as_ref(),
             recording_id: kept.recording_id.as_deref(),
             transaction_id: kept.transaction_id.as_deref(),
             transaction_started: kept.transaction_started,
@@ -904,6 +913,15 @@ impl Recorder {
             "attemptedIp": sample.attempted_ip,
             "responseStats": sample.response_stats,
         });
+        if let Some(labels) = sample.labels {
+            event["tags"] = serde_json::json!(
+                labels
+                    .tags
+                    .iter()
+                    .map(|(k, v)| (k, v))
+                    .collect::<BTreeMap<_, _>>()
+            );
+        }
         if let Some(id) = sample.sse_opening {
             event["sseOpening"] = id.into();
         }
@@ -986,6 +1004,7 @@ impl Recorder {
                 _ => None,
             };
             batch.push(&bt_sink::Row {
+                labels: sample.labels,
                 kind: sample.kind,
                 end,
                 name: sample.name,
@@ -1001,7 +1020,7 @@ impl Recorder {
                 attempt,
                 detail,
             });
-            if batch.len() >= MAX_BATCH_ROWS {
+            if batch.len() >= MAX_BATCH_ROWS || batch.label_bytes() >= 4 << 20 {
                 self.hand_over(Handover::Capacity);
             }
         }
@@ -1052,6 +1071,41 @@ impl Recorder {
                 self.recent_errors.pop_front();
             }
             self.recent_errors.push_back(error);
+        }
+        // Keep a histogram per configured rule, never per tag combination.
+        if !self.tag_rules.is_empty()
+            && matches!(sample.kind, Kind::Request | Kind::Transaction)
+            && let Some(labels) = sample.labels
+        {
+            for (index, rule) in &self.tag_rules {
+                if (rule.scope == bt_plan::model::ThresholdScope::Request)
+                    != (sample.kind == Kind::Request)
+                    || rule.name.as_deref().is_some_and(|n| n != sample.name)
+                    || rule
+                        .transaction
+                        .as_deref()
+                        .is_some_and(|n| Some(n) != sample.parent)
+                    || !rule.tags.iter().all(|(k, v)| {
+                        labels
+                            .tags
+                            .iter()
+                            .any(|(key, value)| k == key && v == value)
+                    })
+                {
+                    continue;
+                }
+                let s = self
+                    .tag_stats
+                    .entry(*index)
+                    .or_insert_with(|| Stats::new(self.precision));
+                s.count += 1;
+                s.total_ticks += u128::from(ticks);
+                s.errors += u64::from(!sample.ok);
+                let _ = s.times.record(ticks);
+                if sample.ok && rule.metric == bt_plan::model::ThresholdMetric::PeakRpm {
+                    *s.successful_by_second.entry(end_ms() / 1000).or_default() += 1;
+                }
+            }
         }
         let series = SeriesRef(sample.kind, sample.name, sample.parent);
         if let Some(window) = &mut self.window {
@@ -1220,6 +1274,12 @@ impl Recorder {
         self.interrupted += other.interrupted;
         self.request_bytes.0 += other.request_bytes.0;
         self.request_bytes.1 += other.request_bytes.1;
+        for (i, stats) in other.tag_stats {
+            self.tag_stats
+                .entry(i)
+                .or_insert_with(|| Stats::new(self.precision))
+                .merge_timings(&stats);
+        }
         merge_series(&mut self.entries, other.entries);
     }
 
@@ -1549,9 +1609,16 @@ impl fmt::Display for Summary {
                 .map(str::to_owned)
                 .or_else(|| result.observed.map(|v| v.to_string()))
                 .unwrap_or_default();
+            // Quote values and escape control characters so filters remain unambiguous
+            // and cannot create extra verdict lines in the terminal.
+            let tags = if rule.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" tags={:?}", rule.tags)
+            };
             writeln!(
                 f,
-                "Threshold {}: {:?} {} {:?} (observed {}, required {} {})",
+                "Threshold {}: {:?} {}{tags} {:?} (observed {}, required {} {})",
                 if result.passed { "PASS" } else { "FAIL" },
                 rule.scope,
                 rule.transaction.as_ref().map_or_else(

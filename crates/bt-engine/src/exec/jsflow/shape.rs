@@ -42,6 +42,8 @@ impl<'p> User<'p> {
         if let Some(fields) = o.as_object() {
             for key in fields.keys() {
                 if ![
+                    "tags",
+                    "metadata",
                     "name",
                     "headers",
                     "json",
@@ -78,6 +80,8 @@ impl<'p> User<'p> {
         if let Some(fields) = o.as_object() {
             for (key, value) in fields {
                 if [
+                    "tags",
+                    "metadata",
                     "name",
                     "body",
                     "json",
@@ -158,6 +162,11 @@ impl<'p> User<'p> {
         shape.request.name = Tpl::literal(o.get("name").and_then(Value::as_str).unwrap_or(path));
         shape.request.source_path = source_path(o.get("__source"));
         shape.request.id = request_id(o);
+        shape.request.labels = crate::labels::resolve(
+            flow.template.labels.as_ref(),
+            o.get("tags"),
+            o.get("metadata"),
+        )?;
         if let Some(h) = o.get("headers").and_then(Value::as_object) {
             for (k, v) in h {
                 if let Some((_, value)) = shape
@@ -316,6 +325,7 @@ impl<'p> User<'p> {
             .filter(|e| *e != encoding_rs::UTF_8)
             .or(t.encoding);
         let request = Request {
+            labels: None,
             auth,
             report,
             route,

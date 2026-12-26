@@ -11,12 +11,14 @@ import sys
 import tempfile
 
 
-def invoke(binary, *args):
+def invoke(binary, *args, legacy_columns=False):
     env = {
         k: v
         for k, v in os.environ.items()
         if not k.startswith(("BT_DB_", "BREAKTEST_DB_"))
     }
+    if legacy_columns:
+        env["BT_DB_COMPACT_REQUEST_COLUMNS"] = "0"
     return subprocess.check_output([binary, *args], env=env, text=True)
 
 
@@ -34,7 +36,7 @@ def inventory(directory):
     }
 
 
-def write_run(writer, project):
+def write_run(writer, project, *, legacy_columns=False):
     (project / "flows").mkdir()
     config = project / "breaktest.config.ts"
     config.write_text("""import { defineProject } from 'breaktest';
@@ -54,18 +56,23 @@ export default flow({ name: 'main' }, async (vu) => {
   });
 });
 """)
-    invoke(writer, "run", project, "--test", "load", "--run-name", "Compatibility")
+    invoke(
+        writer, "run", project, "--test", "load", "--run-name", "Compatibility",
+        legacy_columns=legacy_columns,
+    )
     root = project / "results"
     (record,) = results(writer, root, "list")
     return root, record
 
 
-def exercise(writer, reader, project):
-    root, record = write_run(writer, project)
+def exercise(writer, reader, project, *, legacy_columns=False):
+    root, record = write_run(writer, project, legacy_columns=legacy_columns)
     run = record["id"]
     directory = root / run / "data"
     before = inventory(directory)
     assert "bundle.json" in before
+    if legacy_columns:
+        assert json.loads((directory / "bundle.json").read_text())["format"] == "breaktest-run-bundle-v2"
     expected = results(writer, root, "show", run)
     assert expected["requests"][0]["p95"] == 19.5
     assert expected["requests"][0]["errors"] == 1
@@ -105,12 +112,12 @@ def check_server(cli):
             ]
         )
     )
-    (manifest,) = [
-        Path(p["manifest_path"])
-        for p in metadata["packages"]
-        if p["name"] == "breaktest-db"
-    ]
-    target = Path(metadata["target_directory"]) / "db-test-server"
+    (db,) = [p for p in metadata["packages"] if p["name"] == "breaktest-db"]
+    manifest = Path(db["manifest_path"])
+    # Standalone builds use the DB manifest as a workspace root. Two Git
+    # revisions can share a package name/version and stale build artifacts.
+    source = hashlib.sha256(db["id"].encode()).hexdigest()[:16]
+    target = Path(metadata["target_directory"]) / "db-test-server" / source
     subprocess.run(
         [
             "cargo",
@@ -193,6 +200,10 @@ if __name__ == "__main__":
         "--previous", help="previous CLI to cross-check archives and rollback"
     )
     parser.add_argument(
+        "--legacy-columns", action="store_true",
+        help="write the candidate's rollback fixture in the older column layout",
+    )
+    parser.add_argument(
         "--server",
         action="store_true",
         help="build and cross-check the pinned DB server",
@@ -207,10 +218,13 @@ if __name__ == "__main__":
         parser.error("specify --previous or --server or both")
     if args.server_path_file and not args.server:
         parser.error("--server-path-file requires --server")
+    if args.legacy_columns and not args.previous:
+        parser.error("--legacy-columns requires --previous")
     if args.previous:
-        for pair in [(args.previous, args.candidate), (args.candidate, args.previous)]:
-            with tempfile.TemporaryDirectory() as tmp:
-                exercise(*pair, Path(tmp))
+        with tempfile.TemporaryDirectory() as tmp:
+            exercise(args.previous, args.candidate, Path(tmp))
+        with tempfile.TemporaryDirectory() as tmp:
+            exercise(args.candidate, args.previous, Path(tmp), legacy_columns=args.legacy_columns)
     if args.server:
         server = check_server(args.candidate)
         if args.server_path_file:

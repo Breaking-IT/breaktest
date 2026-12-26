@@ -102,6 +102,10 @@ declare module "breaktest" {
         gaussian: DelayRange;
     };
     export interface SampleOptions {
+        /** Group by these tags, overriding inherited values. */
+        tags?: Record<string, string>;
+        /** Fields excluded from grouping and reports, such as trace IDs. */
+        metadata?: Record<string, string>;
         /** Completion time as a Date or whole Unix milliseconds. Defaults to now. */
         timestamp?: Date | number;
         /** Optional HTTP-style status code from 100 to 599. */
@@ -294,6 +298,10 @@ declare module "breaktest" {
         };
     }
     export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body"> {
+        /** Group by these tags, overriding inherited values. */
+        tags?: Record<string, string>;
+        /** Fields excluded from grouping and reports, such as trace IDs. */
+        metadata?: Record<string, string>;
         /** Label in request results. Defaults to the request path without the query. */
         name?: string;
         /** A stable identity of this request, unique in the project, optional. It links the request to its recording (`recorded/<id>.json`) and lets tools find it; it never changes what is sent. */
@@ -527,6 +535,8 @@ declare module "breaktest" {
         networkError?: string;
     });
     export interface TransactionOptions {
+        /** Tags on this transaction and its children. */
+        tags?: Record<string, string>;
         /** Measure elapsed wall time (default), add child sample durations, or subtract merged timer pauses from wall time. */
         timing?: "elapsed" | "sumSamples" | "excludeTimers";
     }
@@ -763,6 +773,8 @@ declare module "breaktest" {
         stop(scope: "iteration" | "user" | "test"): never;
     }
     export interface FlowOptions<S extends object> {
+        /** Metric tags that override test defaults. */
+        tags?: Record<string, string>;
         /** Name of the flow in reports. */
         name: string;
         /** Action after failure. Defaults to "stop", ending the iteration. */
@@ -823,6 +835,8 @@ declare module "breaktest" {
     };
     export type Profile = Native.Profile;
     export interface Project {
+        /** Default metric tags for all tests. */
+        tags?: Record<string, string>;
         /** Required runtime bindings. Values are supplied separately and never packed. */
         secrets?: readonly string[];
         /** Additional project-relative files needed by dynamic runtime code. */
@@ -837,6 +851,8 @@ declare module "breaktest" {
         profiles?: Readonly<Record<string, Profile>>;
         /** Named tests available to bt run --test. */
         tests: Readonly<Record<string, {
+            /** Metric tags that override project defaults. */
+            tags?: Record<string, string>;
             /** Time to run the workload. */
             duration: Duration;
             /** Maximum concurrent users across all flow entries. */

@@ -278,6 +278,9 @@ pub fn markdown(report: &Report) -> Result<String, String> {
                 scope.push_str(" › ");
                 scope.push_str(&label(name))
             }
+            for (key, value) in &rule.tags {
+                scope.push_str(&format!(" · {}={}", label(key), label(value)));
+            }
             let (metric, unit) = match rule.metric.as_str() {
                 "errorPct" => ("Error rate".to_owned(), "%"),
                 "failedCount" => ("Failed count".to_owned(), ""),

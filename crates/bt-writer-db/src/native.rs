@@ -94,6 +94,10 @@ pub(super) struct Pending {
     ready: Vec<(Typed, usize)>,
     batch: Typed,
     series: HashMap<u64, Vec<u32>>,
+    tag_sets: HashMap<u64, Vec<u32>>,
+    // Exact-series hints for immutable prepared requests. The owned Arc prevents
+    // allocator address reuse and metadata-bearing requests never enter the cache.
+    recent_labels: Vec<Option<(Arc<bt_sink::Labels>, u32)>>,
     keys: RandomState,
     // Speculative series indices for common sampler names. Only an exact
     // comparison can hit, so the hint never needs to own worker strings.
@@ -124,6 +128,8 @@ impl Pending {
         self.queued
             + self.used
             + std::mem::size_of::<Self>()
+            + self.recent_labels.capacity()
+                * std::mem::size_of::<Option<(Arc<bt_sink::Labels>, u32)>>()
             + extra(&self.batch)
             + self.ready.capacity() * std::mem::size_of::<(Typed, usize)>()
             + self.ready.iter().map(|(b, _)| extra(b)).sum::<usize>()
@@ -140,21 +146,24 @@ impl Pending {
                 .push((std::mem::take(&mut self.batch), self.used));
             self.queued += std::mem::take(&mut self.used);
             self.series.clear();
+            self.tag_sets.clear();
+            self.recent_labels.clear();
         }
     }
-    fn request_series(&mut self, run: &[u8], location: &[u8], r: &RequestRow) -> u32 {
+    fn request_series(&mut self, run: &[u8], location: &[u8], r: &RequestRow, tag_set: u32) -> u32 {
         let size = std::mem::size_of::<Request>();
         if self.used + size > MAX_BATCH_BYTES {
             self.close();
         }
         let key = (r.name, r.transaction, r.ok, r.code);
         let matches = |s: &Series| {
-            (
-                s.sampler.as_str(),
-                s.transaction.as_deref(),
-                s.success,
-                s.code.as_str(),
-            ) == key
+            s.tag_set == tag_set
+                && (
+                    s.sampler.as_str(),
+                    s.transaction.as_deref(),
+                    s.success,
+                    s.code.as_str(),
+                ) == key
         };
         // Most worker batches reuse a small sampler set. Use the name suffix
         // and length to pick a hint, falling back to the keyed map on a miss.
@@ -170,7 +179,11 @@ impl Pending {
         if self.batch.series.get(hint as usize).is_some_and(matches) {
             return hint;
         }
-        let hash = self.keys.hash_one(key);
+        let hash = if tag_set == 0 {
+            self.keys.hash_one(key)
+        } else {
+            self.keys.hash_one((key, tag_set))
+        };
         if let Some(id) = self.series.get(&hash).and_then(|ids| {
             ids.iter()
                 .copied()
@@ -197,6 +210,7 @@ impl Pending {
             transaction: r.transaction.map(str::to_owned),
             success: r.ok,
             code: r.code.into(),
+            tag_set,
         });
         self.used += cost;
         self.recent[slot] = idx;
@@ -211,7 +225,111 @@ impl Pending {
         precision: TimestampPrecision,
     ) {
         let size = std::mem::size_of::<Request>();
-        let id = self.request_series(run, location, r);
+        let id = self.request_series(run, location, r, 0);
+        self.push_request(id, time, r, precision, size);
+    }
+
+    pub(super) fn tagged_request(
+        &mut self,
+        run: &[u8],
+        location: &[u8],
+        time: i64,
+        r: &RequestRow,
+        precision: TimestampPrecision,
+        labels: &Arc<bt_sink::Labels>,
+    ) {
+        fn charge(set: &bt_ingest::TagSet) -> usize {
+            std::mem::size_of::<bt_ingest::TagSet>()
+                + set
+                    .iter()
+                    .map(|(k, v)| 48 + k.len() + v.len())
+                    .sum::<usize>()
+        }
+        let size = std::mem::size_of::<Request>();
+        // A direct-mapped hint thrashes if two frequently used labels collide.
+        // Leave three slots of padding so a short linear probe never wraps.
+        const PROBES: usize = 4;
+        const SLOTS: usize = 509;
+        let home = (Arc::as_ptr(labels) as usize >> 4) % SLOTS;
+        let mut slot = home;
+        if !self.recent_labels.is_empty() && self.used + size <= MAX_BATCH_BYTES {
+            for i in home..home + PROBES {
+                let Some((l, id)) = &self.recent_labels[i] else {
+                    slot = i;
+                    break;
+                };
+                if Arc::ptr_eq(l, labels) {
+                    let s = &self.batch.series[*id as usize];
+                    if (
+                        s.sampler.as_str(),
+                        s.transaction.as_deref(),
+                        s.success,
+                        s.code.as_str(),
+                    ) == (r.name, r.transaction, r.ok, r.code)
+                    {
+                        return self.push_request(*id, time, r, precision, size);
+                    }
+                }
+            }
+        }
+        // Reserve room for a possible new series before interning batch-local IDs.
+        let reserve = size
+            + std::mem::size_of::<Series>()
+            + run.len()
+            + location.len()
+            + r.name.len()
+            + r.transaction.map_or(0, str::len)
+            + r.code.len();
+        let metadata = if labels.metadata.is_empty() {
+            0
+        } else {
+            charge(&labels.metadata) + 8
+        };
+        let id = {
+            if self.used + reserve + metadata + charge(&labels.tags) + 64 > MAX_BATCH_BYTES {
+                self.close();
+            }
+            if labels.tags.is_empty() {
+                0
+            } else {
+                let hash = self.keys.hash_one(&labels.tags);
+                let ids = self.tag_sets.entry(hash).or_default();
+                ids.iter()
+                    .copied()
+                    .find(|&id| self.batch.tag_sets[id as usize - 1] == labels.tags)
+                    .unwrap_or_else(|| {
+                        self.batch.tag_sets.push(labels.tags.clone());
+                        self.used += charge(&labels.tags) + 64;
+                        let id = self.batch.tag_sets.len() as u32;
+                        ids.push(id);
+                        id
+                    })
+            }
+        };
+        let series = self.request_series(run, location, r, id);
+        if metadata != 0 {
+            self.batch
+                .metadata
+                .push((self.batch.requests.len() as u32, labels.metadata.clone()));
+            self.used += metadata;
+        } else {
+            if self.recent_labels.is_empty() {
+                self.recent_labels.resize(SLOTS + PROBES - 1, None);
+                slot = home;
+            }
+            self.recent_labels[slot] = Some((labels.clone(), series));
+        }
+        self.push_request(series, time, r, precision, size);
+    }
+
+    fn push_request(
+        &mut self,
+        id: u32,
+        time: i64,
+        r: &RequestRow,
+        precision: TimestampPrecision,
+        size: usize,
+    ) {
         self.batch.requests.push(Request {
             series: id,
             time,
@@ -253,6 +371,20 @@ impl Pending {
                 for r in &mut b.requests {
                     r.series += base;
                 }
+                let tag_base = self.batch.tag_sets.len() as u32;
+                if tag_base != 0 {
+                    for s in &mut b.series {
+                        if s.tag_set != 0 {
+                            s.tag_set += tag_base;
+                        }
+                    }
+                }
+                self.batch.tag_sets.append(&mut b.tag_sets);
+                let request_base = self.batch.requests.len() as u32;
+                for (idx, _) in &mut b.metadata {
+                    *idx += request_base;
+                }
+                self.batch.metadata.append(&mut b.metadata);
                 self.batch.requests.append(&mut b.requests);
                 self.batch.series.append(&mut b.series);
                 for (name, mut rows) in b.tables {
@@ -323,6 +455,22 @@ impl Cell for Fields<'_> {
     }
 }
 
+// Merged worker dictionaries can repeat entries. Check actual distinct
+// sets only on unusually dense batches and stop once the warning is certain.
+fn high_cardinality(batch: &Typed) -> bool {
+    if batch.tag_sets.len() < 128 || batch.tag_sets.len() * 2 < batch.requests.len() {
+        return false;
+    }
+    let mut distinct = std::collections::HashSet::with_capacity(128);
+    for set in &batch.tag_sets {
+        distinct.insert(set);
+        if distinct.len() >= 128 {
+            return true;
+        }
+    }
+    false
+}
+
 impl Lane {
     fn send_native(
         &mut self,
@@ -348,16 +496,29 @@ impl Lane {
         }
         let count = groups.len();
         for (i, batch) in groups.into_iter().enumerate() {
+            if batch.content_type() == bt_ingest::CONTENT_TYPE_V2 && !self.native_v2 {
+                return Err("The database did not negotiate native_v2 for request tags".into());
+            }
+            if batch.tag_sets.len() >= 128
+                && !self.state.warned_tag_count.load(Ordering::Relaxed)
+                && high_cardinality(&batch)
+                && !self.state.warned_tag_count.swap(true, Ordering::Relaxed)
+            {
+                super::eprintln!(
+                    "BREAKTEST_DB_WARNING High tag cardinality in a request batch. Move unique identifiers into metadata."
+                );
+            }
             let seq = self.sequence + 1;
             let barrier = if i + 1 == count { watermark } else { None };
-            if !self.config.uses_wire() {
+            if !self.config.uses_wire() && self.replay.is_none() {
                 self.deliver(
                     "/ingest/batch",
                     b"",
-                    bt_ingest::CONTENT_TYPE,
+                    batch.content_type(),
                     seq,
                     barrier,
                     Some(&batch),
+                    0,
                 )?;
             } else {
                 let body = if self.native_plain {
@@ -365,7 +526,15 @@ impl Lane {
                 } else {
                     encoder.encode(&batch)?
                 };
-                self.post("/ingest/batch", body, bt_ingest::CONTENT_TYPE, seq, barrier)?;
+                self.deliver(
+                    "/ingest/batch",
+                    body,
+                    batch.content_type(),
+                    seq,
+                    barrier,
+                    None,
+                    batch.requests.len() as u64,
+                )?;
                 self.totals.wire_bytes += body.len() as u64;
             }
             self.totals.batches += 1;
@@ -480,6 +649,164 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture() -> RequestRow<'static> {
+        RequestRow {
+            end: UNIX_EPOCH,
+            transaction: Some("purchase"),
+            name: "checkout",
+            ok: true,
+            sent: 160,
+            received: 388,
+            code: "200",
+            connect: None,
+            latency: Duration::ZERO,
+            elapsed: Duration::from_millis(17),
+        }
+    }
+    fn labels(device: &str) -> Arc<bt_sink::Labels> {
+        Arc::new(bt_sink::Labels {
+            tags: vec![
+                ("device".into(), device.into()),
+                ("service".into(), "shop".into()),
+            ],
+            metadata: vec![],
+        })
+    }
+    #[test]
+    fn warning_deduplicates_worker_sets_and_skips_recurring_dimensions() {
+        let mut batch = Typed::default();
+        batch.requests.resize(256, Request::default());
+        batch.tag_sets = vec![labels("phone").tags.clone(); 128];
+        assert!(!high_cardinality(&batch));
+        batch.tag_sets = (0..128)
+            .map(|i| labels(&i.to_string()).tags.clone())
+            .collect();
+        assert!(high_cardinality(&batch));
+        batch.requests.resize(1000, Request::default());
+        assert!(!high_cardinality(&batch));
+    }
+
+    #[test]
+    fn tags_survive_rotation_and_worker_merge() {
+        let row = fixture();
+        let mut p = Pending::default();
+        for device in ["desktop", "mobile"] {
+            let mut worker = Pending::default();
+            let set = labels(device);
+            let meta = Arc::new(bt_sink::Labels {
+                tags: set.tags.clone(),
+                metadata: vec![("trace".into(), device.into())],
+            });
+            worker.request(b"r", b"x", 0, &row, TimestampPrecision::default());
+            for l in [&set, &meta, &set] {
+                worker.tagged_request(b"r", b"x", 1, &row, TimestampPrecision::default(), l);
+            }
+            assert_eq!(worker.batch.series.len(), 2);
+            p.merge(worker);
+        }
+        let b = &p.batch;
+        assert_eq!(b.metadata[0].0, 2);
+        assert_eq!(b.metadata[1].0, 6);
+        assert_eq!(
+            b.series.iter().map(|s| s.tag_set).collect::<Vec<_>>(),
+            [0, 1, 0, 2]
+        );
+        assert_eq!(
+            bt_ingest::decode(&bt_ingest::encode(b).unwrap()).unwrap(),
+            *b
+        );
+        p.used = MAX_BATCH_BYTES;
+        p.tagged_request(
+            b"r",
+            b"x",
+            2,
+            &row,
+            TimestampPrecision::default(),
+            &labels("tablet"),
+        );
+        assert_eq!(p.batch.series[0].tag_set, 1);
+        assert_eq!(p.batch.tag_sets[0][0].1, "tablet");
+    }
+
+    #[test]
+    fn colliding_hints_check_the_whole_series_across_batch_boundaries() {
+        let mut p = Pending::default();
+        let mut row = fixture();
+        let set = labels("phone");
+        // Every variant shares one label pointer, forcing the same home slot.
+        for _ in 0..2 {
+            for (name, transaction, ok, code) in [
+                ("checkout", Some("purchase"), true, "200"),
+                ("checkout", Some("purchase"), true, "201"),
+                ("checkout", Some("purchase"), false, "200"),
+                ("checkout", None, true, "200"),
+                ("login", Some("purchase"), true, "200"),
+                ("checkout", Some("purchase"), true, "200"),
+            ] {
+                row.name = name;
+                row.transaction = transaction;
+                row.ok = ok;
+                row.code = code;
+                p.tagged_request(b"r", b"x", 0, &row, TimestampPrecision::default(), &set);
+            }
+            assert_eq!(p.batch.tag_sets.len(), 1);
+            assert_eq!(p.batch.series.len(), 5);
+            assert_eq!(
+                p.batch
+                    .requests
+                    .iter()
+                    .map(|r| r.series)
+                    .collect::<Vec<_>>(),
+                [0, 1, 2, 3, 4, 0]
+            );
+            p.used = MAX_BATCH_BYTES;
+        }
+    }
+
+    /// Measures worker collection including batch-local series lookup. No wire or database.
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_tag_collection() {
+        const N: i64 = 2_000_000;
+        let row = fixture();
+        let sets: Vec<_> = (0..100).map(|i| labels(&i.to_string())).collect();
+        let mut times = [Vec::new(), Vec::new(), Vec::new()];
+        for round in 0..9 {
+            for j in 0..3 {
+                let mode = (round + j) % 3;
+                let start = std::time::Instant::now();
+                let mut p = Pending::default();
+                for i in 0..N {
+                    let r = std::hint::black_box(&row);
+                    if mode == 0 {
+                        p.request(b"r", b"x", i, r, TimestampPrecision::default());
+                    } else {
+                        p.tagged_request(
+                            b"r",
+                            b"x",
+                            i,
+                            r,
+                            TimestampPrecision::default(),
+                            &sets[if mode == 1 { 0 } else { (i % 100) as usize }],
+                        );
+                    }
+                    if !p.ready.is_empty() {
+                        std::hint::black_box(p.ready.pop());
+                    }
+                }
+                std::hint::black_box(&p);
+                times[mode].push(start.elapsed().as_nanos());
+            }
+        }
+        for (case, mut v) in ["untagged", "static", "100 rotating"]
+            .into_iter()
+            .zip(times)
+        {
+            v.sort_unstable();
+            println!("{case} median {:.2} ns/row", v[4] as f64 / N as f64);
+        }
+    }
+
     #[test]
     fn adaptive_width_tracks_backlog_and_shared_cpu_budget() {
         let width = |queued| choose_width(4, 14, 1, queued, None);

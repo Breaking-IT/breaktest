@@ -86,7 +86,7 @@
         options={[{value:"request", label:"Requests"}, {value:"transaction", label:"Transactions"}]} />
       {#if rule.transaction}<span>{rule.transaction} ›</span>{/if}
       <Dropdown class="threshold-target" aria-label="Threshold target" value={customIndex === i ? "custom" : rule.name != null ? "name:" + rule.name : rule.aggregation ?? "combined"}
-        options={[{value:"combined", label:"All Combined"}, {value:"individual", label:"All Individual"},
+        options={[{value:"combined", label:"All Combined"}, ...(Object.keys(rule.tags ?? {}).length ? [] : [{value:"individual", label:"All Individual"}]),
           ...[...new Set([...(names[rule.scope] ?? []), ...(rule.name ? [rule.name] : [])])].sort().map(name => ({value:"name:" + name, label:name})),
           {value:"custom", label:"Enter a name…"}]}
         onchange={target => {
@@ -106,6 +106,28 @@
         onchange={e => { if (e.currentTarget.reportValidity()) patch(i, {limit: e.currentTarget.valueAsNumber}); }} />
       <button aria-label="Remove threshold" title="Remove threshold" class="remove" onclick={() => change(rules.filter((_, n) => i !== n))}>×</button>
     </div>
+    {#if rule.aggregation !== "individual"}
+      <details class="tag-rule">
+        <summary>{Object.entries(rule.tags ?? {}).map(([k,v])=>k+"="+v).join(" · ") || "Filter by tags"}</summary>
+        {#each Object.entries(rule.tags ?? {}) as [key,value]}
+          <div class="rule">
+            <label>{key} <input aria-label={"Match "+key} {value} onchange={e=>patch(i,{tags:{...rule.tags,[key]:e.currentTarget.value}})} /></label>
+            <button type="button" aria-label={"Remove tag "+key} onclick={()=>patch(i,{tags:Object.fromEntries(Object.entries(rule.tags ?? {}).filter(([k])=>k!==key))})}>×</button>
+          </div>
+        {/each}
+        <div class="rule">
+          <input aria-label="New tag key" placeholder="Tag key" maxlength="64" pattern="[a-zA-Z_][a-zA-Z0-9._\-]*" />
+          <input aria-label="New tag value" placeholder="Exact value" />
+          <button type="button" onclick={e=>{
+            const [key,value] = e.currentTarget.parentElement!.querySelectorAll("input");
+            key.setCustomValidity(!key.value ? "Enter a tag key" : Object.hasOwn(rule.tags ?? {},key.value) ? "This tag already has a filter" : "");
+            if (!key.reportValidity()) return;
+            patch(i,{tags:{...rule.tags,[key.value]:value.value}});
+            key.value=""; value.value="";
+          }}>Add filter</button>
+        </div>
+      </details>
+    {/if}
   {/each}
   </div>
   {#if servers?.limits.length}
@@ -128,6 +150,8 @@
 <style>
   fieldset { margin: .8rem 0; min-width: 0; }
   .rule { display: flex; gap: .4rem; align-items: center; margin-bottom: .55rem; }
+  .tag-rule {margin: -.2rem 0 .8rem; color:var(--dim); overflow-wrap:anywhere}
+  .tag-rule .rule {flex-wrap:wrap;margin-top:.4rem}
   .rules { container-type: inline-size; }
   .rule > :global(*) { flex: none; } .rule > :global(.threshold-target) { flex: 0 1 auto; min-width: 6rem; }
   .rule > :global(.threshold-metric) { flex: 0 20 auto; min-width: 5.8rem; }

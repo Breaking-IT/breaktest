@@ -843,6 +843,12 @@ pub fn run_controlled(
         &test.thresholds
     };
     // Local CLI runs print a final per-series table even with --quiet.
+    let tag_rules: Vec<_> = rules
+        .iter()
+        .enumerate()
+        .filter(|(_, rule)| !rule.tags.is_empty())
+        .map(|(i, r)| (i, r.clone()))
+        .collect();
     let retain_summary = !rules.is_empty()
         || !roles.contains(&Role::Database { local: false })
         || events
@@ -949,6 +955,7 @@ pub fn run_controlled(
             precision,
         )));
         recorder.borrow_mut().retain_summary = retain_summary;
+        recorder.borrow_mut().tag_rules = tag_rules.clone();
         recorder.borrow_mut().track_rpm = track_rpm;
         recorder.borrow_mut().retry = program.has_flows();
         recorder.borrow_mut().json = options.events;
@@ -1042,6 +1049,7 @@ pub fn run_controlled(
         .into_iter()
         .enumerate()
         .map(|(index, tasks)| {
+            let tag_rules = tag_rules.clone();
             let sinks = worker_sinks(index);
             let studio = studio_streams.pop();
             let scatter = scatter.clone();
@@ -1080,6 +1088,7 @@ pub fn run_controlled(
                     recorder.borrow_mut().sampler_name_rewrites =
                         program.sampler_name_rewrites.clone();
                 }
+                recorder.borrow_mut().tag_rules = tag_rules.clone();
                 recorder.borrow_mut().track_rpm = track_rpm;
                 recorder.borrow_mut().set_sinks(sinks, wants);
                 recorder.borrow_mut().retry = program.has_flows();
@@ -1352,7 +1361,10 @@ pub fn run_controlled(
         None
     };
     if let Some(send) = options.send_statistics {
-        send(crate::metrics::distributed::snapshot(&merged.entries));
+        send(crate::metrics::distributed::snapshot(
+            &merged.entries,
+            &merged.tag_stats,
+        ));
     }
     let scoped = crate::thresholds::scoped_requests(
         &merged.entries,
@@ -1369,6 +1381,11 @@ pub fn run_controlled(
         incomplete,
     );
     thresholds.results.extend(scoped.results);
+    thresholds.results.extend(crate::thresholds::tagged(
+        rules,
+        &merged.tag_stats,
+        incomplete,
+    ));
     thresholds.baseline.extend(scoped.baseline);
     Ok(Summary {
         validation: options.validate,

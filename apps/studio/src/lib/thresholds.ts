@@ -15,17 +15,17 @@ const keys = Object.keys(comparisons) as Comparison[];
 export function comparisonOf(source: SourceRule): Rule {
   for (const key of keys) {
     const limit = source[key];
-    if (limit !== undefined) return { scope: source.scope, aggregation: source.aggregation, ...(source.transaction ? {transaction:source.transaction} : {}), name: source.name, metric: source.metric, condition: comparisons[key], limit };
+    if (limit !== undefined) return { scope: source.scope, ...(source.tags ? {tags:source.tags} : {}), aggregation: source.aggregation, ...(source.transaction ? {transaction:source.transaction} : {}), name: source.name, metric: source.metric, condition: comparisons[key], limit };
   }
   return source as Rule;
 }
 
 export function writeRule(rule: Rule): SourceRule {
   const key = keys.find(k => comparisons[k] === (rule.condition ?? "<="))!;
-  return { scope: rule.scope, ...(rule.transaction ? {transaction:rule.transaction} : {}), ...(rule.aggregation === "individual" ? {aggregation: "individual"} : {}), ...(rule.name ? {name: rule.name} : {}), metric: rule.metric, [key]: rule.limit } as SourceRule;
+  return { scope: rule.scope, ...(rule.tags && Object.keys(rule.tags).length ? {tags:rule.tags} : {}), ...(rule.transaction ? {transaction:rule.transaction} : {}), ...(rule.aggregation === "individual" ? {aggregation: "individual"} : {}), ...(rule.name ? {name: rule.name} : {}), metric: rule.metric, [key]: rule.limit } as SourceRule;
 }
 
-export type Observation = { scope: Rule["scope"]; name: string | null; count: number; transaction?: string; individual?: boolean; values: Partial<Record<Metric, number>> };
+export type Observation = { tags?:Rule["tags"]; scope: Rule["scope"]; name: string | null; count: number; transaction?: string; individual?: boolean; values: Partial<Record<Metric, number>> };
 export type RecentRun = { at: number; name?: string; stopped?: boolean; id?: string; observations: Observation[] };
 export type RecentRuns = (test: string) => Promise<RecentRun[]>;
 export const recentThresholdRuns = Symbol("recent threshold runs");
@@ -88,9 +88,28 @@ function legacyObservation(scope: Rule["scope"], name: string | null, rows: RunS
   return { scope, name, count, values };
 }
 
+function tagIdentity(tags: Rule["tags"]) {
+  return JSON.stringify(Object.entries(tags ?? {}).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0));
+}
+
+function target(rule: Rule | Observation) {
+  return JSON.stringify([rule.scope,rule.name,rule.transaction,tagIdentity(rule.tags)]);
+}
+
 export function storedObservations(record: RunRecord, detail: RunDetail): Observation[] {
   const baseline = record.trimOriginUs ? undefined : detail.summary.thresholdBaseline;
-  if (baseline?.length && (!detail.finalStatistics || baseline.some(row => row.transaction))) return baseline;
+  // Only reuse a tagged measurement for the identical pool. Dashboard averages
+  // include custom samples, while engine threshold rules exclude them.
+  const tagged = new Map<string, Observation>();
+  if (!record.trimOriginUs) for (const rule of record.thresholds ?? []) {
+    if (!Object.keys(rule.tags ?? {}).length || rule.observed == null) continue;
+    const id = target(rule);
+    const row: Observation = tagged.get(id) ?? {scope:rule.scope,name:rule.name ?? null,transaction:rule.transaction ?? undefined,
+      tags:rule.tags,count:0,values:{}};
+    row.values[rule.metric] = rule.observed;
+    tagged.set(id,row);
+  }
+  if (baseline?.length && (!detail.finalStatistics || baseline.some(row => row.transaction))) return [...baseline,...tagged.values()];
   const result: Observation[] = [];
   for (const scope of ["request", "transaction"] as const) {
     const group = scope === "request" ? "requests" : "transactions";
@@ -113,11 +132,12 @@ export function storedObservations(record: RunRecord, detail: RunDetail): Observ
   }
   // Saved verdicts carry exact engine observations even in older bundles.
   if (!record.trimOriginUs) for (const rule of record.thresholds ?? []) {
+    if (Object.keys(rule.tags ?? {}).length) continue;
     const row = result.find(r => r.scope === rule.scope && r.transaction === (rule.transaction ?? undefined) && r.name === (rule.name ?? null));
     if (row && rule.observed != null) row.values[rule.metric] = rule.observed;
   }
-  if (baseline?.length) return [...baseline, ...result.filter(row => row.transaction && !baseline.some(b => b.transaction === row.transaction && b.name === row.name))];
-  return result;
+  if (baseline?.length) return [...baseline, ...tagged.values(), ...result.filter(row => row.transaction && !baseline.some(b => b.transaction === row.transaction && b.name === row.name))];
+  return [...result, ...tagged.values()];
 }
 
 export function canEvaluate(run: RunRecord): boolean {
@@ -142,7 +162,7 @@ export async function savedThresholdRuns(api: Backend, project: string, test: st
 }
 
 export function suggestionSamples(rows: Observation[], scope: Rule["scope"]): Observation[] {
-  const matching = rows.filter(row => row.scope === scope && !row.transaction);
+  const matching = rows.filter(row => row.scope === scope && !row.transaction && !row.tags);
   const members = matching.filter(row => row.name !== null);
   const combined = matching.filter(row => row.name === null);
   if (!members.length) return combined;
@@ -201,14 +221,13 @@ export const unavailableMetric = "metric unavailable in this run";
 /** Evaluate the saved measurements without pooling percentiles or substituting zeros. */
 export function evaluateThresholds(sources: SourceRule[], observations: Observation[]): Verdict[] {
   const rules = sources.map(comparisonOf);
-  const target = (rule: Rule | Observation) => JSON.stringify([rule.scope, rule.name, rule.transaction]);
-  const measured = new Map(observations.filter(row => row.count > 0).map(row => [target(row), row]));
-  const overrides = new Set(rules.filter(rule => rule.name && !rule.transaction)
+  const measured = new Map(observations.filter(row => row.count > 0 || row.tags).map(row => [target(row), row]));
+  const overrides = new Set(rules.filter(rule => rule.name && !rule.transaction && !Object.keys(rule.tags ?? {}).length)
     .map(rule => JSON.stringify([rule.scope, rule.name, rule.metric, bound(rule)])));
   const results: Verdict[] = [];
   function evaluate(rule: Rule, row?: Observation) {
     const value = row?.values[rule.metric];
-    if (row && (value == null || !Number.isFinite(value))) {
+    if ((row || Object.keys(rule.tags ?? {}).length) && (value == null || !Number.isFinite(value))) {
       results.push({...rule, observed:null, passed:false, reason:unavailableMetric});
     } else results.push(verdict(rule, value ?? null));
   }
@@ -219,7 +238,7 @@ export function evaluateThresholds(sources: SourceRule[], observations: Observat
     }
     let matched = false;
     for (const row of measured.values()) {
-      if (row.scope !== rule.scope || row.name == null || row.transaction) continue;
+      if (row.scope !== rule.scope || row.name == null || row.transaction || row.tags) continue;
       matched = true;
       if (!overrides.has(JSON.stringify([row.scope, row.name, rule.metric, bound(rule)]))) {
         evaluate({...rule, name:row.name}, row);

@@ -8,7 +8,7 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
-breaktest-db = { version = "=0.4.0", default-features = false }
+breaktest-db.workspace = true
 
 [lints]
 workspace = true

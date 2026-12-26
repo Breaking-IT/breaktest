@@ -107,3 +107,20 @@ test("named rules override individual limits only for the same bound, and can be
   assert.deepEqual(results.map(r=>[r.name,r.passed]), [["B",false],["C",true],["A",true],["B",true]]);
   assert.deepEqual(savedRules(results),rules);
 });
+
+test("tag-specific verdicts survive edits without replacing pooled measurements", () => {
+  const rule = {scope:"request" as const, metric:"p95Ms" as const, passed:true,limit:30,observed:20,
+    tags:{service:"shop",device:"phone"}};
+  const record={thresholds:[rule]} as RunRecord;
+  const detail = {summary:{thresholdBaseline:[{scope:"request",name:null,count:10,values:{p95Ms:80}}]}} as unknown as RunDetail;
+  const observed=storedObservations(record,detail);
+  const saved=savedRules([rule]);
+  assert.deepEqual(saved[0].tags,rule.tags);
+  const results=evaluateThresholds([...saved,
+    {scope:"request",metric:"p95Ms",lte:20,tags:{device:"phone",service:"shop"}},
+    {scope:"request",metric:"p95Ms",lte:20,tags:{device:"unknown"}},
+    {scope:"request",metric:"p95Ms",lte:20}],observed);
+  assert.deepEqual(results.map(r=>r.observed),[20,20,null,80]);
+  assert.equal(results[2].reason,unavailableMetric);
+  assert.equal(suggestionSamples(observed,"request").length,1);
+});

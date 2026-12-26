@@ -572,6 +572,14 @@ const FlowVu = freeze({
                 binary = true;
             }
         }
+        // Read inherited callbacks and binary bodies before copying the options.
+        // Transaction tags may differ between invocations of the same call site.
+        if (c.tags) {
+            const tags = opts?.tags;
+            if (tags !== undefined && (!tags || typeof tags !== "object" || Array.isArray(tags))) throw new TypeError("request tags must be an object");
+            o = {...o, tags: {...c.tags, ...tags}};
+            site = undefined;
+        }
         const native = site !== undefined && typeof site.id === "number"
             ? __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, site.id, binary ? 0 : site.mode, site, site.responseMask)
             : __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, 0, 0, undefined, 15);
@@ -594,12 +602,14 @@ const FlowVu = freeze({
             else options = successful;
             successful = true;
         }
+        if (c.tags && options === undefined) options = {};
         if (options !== undefined) {
             if (options === null || typeof options !== "object" ||
                 (Object.getPrototypeOf(options) !== Object.prototype && Object.getPrototypeOf(options) !== null))
                 throw new TypeError("sample expects an options object");
             const {timestamp: end, ...metadata} = options;
-            timestamp = end;
+            if (c.tags) metadata.tags = {...c.tags, ...metadata.tags};
+            timestamp = end ?? timestamp;
             // A standalone HTTP status can cross the host boundary as a number.
             const keys = Object.keys(metadata);
             if (keys.length === 1 && keys[0] === "status" && Number.isInteger(metadata.status)) {
@@ -607,6 +617,7 @@ const FlowVu = freeze({
             } else {
                 for (const key of keys) {
                     const value = metadata[key];
+                    if (key === "tags" || key === "metadata") continue;
                     if (value === undefined || typeof value === "boolean" || typeof value === "string" || Number.isFinite(value)) continue;
                     throw new TypeError("Invalid sample option: " + key);
                 }
@@ -661,9 +672,13 @@ const FlowVu = freeze({
     async transaction(name, body, options = {}, source) {
         const timing = options.timing ?? "elapsed";
         if (!["elapsed", "sumSamples", "excludeTimers"].includes(timing)) throw new TypeError("Unknown transaction timing: " + timing);
-        const c = flowScope(this), t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1, timing);
+        const c = flowScope(this);
+        if (options.tags !== undefined && (!options.tags || typeof options.tags !== "object" || Array.isArray(options.tags))) throw new TypeError("transaction tags must be an object");
+        const tags = options.tags === undefined ? c.tags : {...c.tags, ...options.tags};
+        const t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1, timing, tags && JSON.stringify(tags));
         const owned = new Set(), nested = {...c, tx:t, transactions:[...(c.transactions || []), owned]};
         // In a run with a browser flow: the transaction the browser's requests belong to.
+        if (tags) nested.tags = tags;
         const frame = browserFlows ? browserFlows.frameOpen(c, t, undefined, text(name), source) : undefined;
         if (frame) nested.frame = frame;
         let pending, value, error, failed=false;

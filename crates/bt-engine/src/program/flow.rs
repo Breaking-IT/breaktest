@@ -43,7 +43,19 @@ impl Compiler<'_> {
             .to_owned();
         // A base with `${…}` in it is filled in for each user, as a plan request's is.
         let base_tpl = base.contains("${").then(|| self.tpl(&base));
-        let template = self.template()?;
+        let mut template = self.template()?;
+        if !self.run_tags.is_empty() || !flow.tags.is_empty() {
+            let mut tags = self.run_tags.clone();
+            tags.extend(flow.tags.clone());
+            template.labels =
+                match crate::labels::resolve(None, Some(&serde_json::json!(tags)), None) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        self.errors.push(format!("flow {id}: {e}"));
+                        return None;
+                    }
+                };
+        }
         // The browser settings of the flow; its context's base URL is the profile's unless
         // set, which a templated one cannot be.
         let mut browser = self.contexts[self.context].settings.browser.clone();

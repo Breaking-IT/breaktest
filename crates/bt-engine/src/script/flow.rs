@@ -40,6 +40,8 @@ pub(super) use sockets::{
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomMetricFields {
+    pub tags: Option<serde_json::Value>,
+    pub metadata: Option<serde_json::Value>,
     pub status: Option<u16>,
     pub error: Option<String>,
     pub latency_ms: f64,
@@ -149,6 +151,7 @@ pub enum Op {
         delay: crate::program::Delay,
     },
     TxBegin {
+        tags: Option<String>,
         timing: String,
         index: i32,
         name: String,
