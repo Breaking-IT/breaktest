@@ -141,6 +141,42 @@ fn profile_plan(profiles: Value) -> Value {
 }
 
 #[test]
+fn threshold_selectors_must_fit_metric_tag_limits() {
+    let check = |tags: Value| {
+        let mut input = profile_plan(json!({}));
+        input["tests"]["run"]["thresholds"] = json!([{
+            "scope": "request", "metric": "avgMs", "condition": "<=", "limit": 1, "tags": tags
+        }]);
+        from_json(&plan("threshold.json"), &input)
+    };
+    let mut tags = json!({"_test.x-y": "é".repeat(512)});
+    for i in 1..64 {
+        tags[format!("key{i}")] = json!("");
+    }
+    let valid = check(tags.clone());
+    assert!(!valid.has_errors(), "{:?}", valid.diagnostics);
+    tags["extra"] = json!("value");
+    for invalid in [
+        tags,
+        json!({"status": "200"}),
+        json!({"a b": "x"}),
+        json!({"name": "é".repeat(513)}),
+    ] {
+        let checked = check(invalid);
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "invalid-threshold"
+                    && d.path == "tests.run.thresholds[0].tags"
+                    && d.severity == Severity::Error),
+            "{:?}",
+            checked.diagnostics
+        );
+    }
+}
+
+#[test]
 fn profile_files_define_their_variables() {
     let dir = folder(
         "profile-files",

@@ -1049,7 +1049,8 @@ pub fn run_controlled(
         .into_iter()
         .enumerate()
         .map(|(index, tasks)| {
-            let tag_rules=tag_rules.clone();let sinks = worker_sinks(index);
+            let tag_rules = tag_rules.clone();
+            let sinks = worker_sinks(index);
             let studio = studio_streams.pop();
             let scatter = scatter.clone();
             let script_stop = script_stop.clone();
@@ -1087,7 +1088,8 @@ pub fn run_controlled(
                     recorder.borrow_mut().sampler_name_rewrites =
                         program.sampler_name_rewrites.clone();
                 }
-                recorder.borrow_mut().tag_rules=tag_rules.clone();recorder.borrow_mut().track_rpm = track_rpm;
+                recorder.borrow_mut().tag_rules = tag_rules.clone();
+                recorder.borrow_mut().track_rpm = track_rpm;
                 recorder.borrow_mut().set_sinks(sinks, wants);
                 recorder.borrow_mut().retry = program.has_flows();
                 // A worker that cannot start ends the run; what the others measured is kept.

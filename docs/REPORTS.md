@@ -53,6 +53,16 @@ archive for reopening in Studio. Studio and the CLI use the same HTML renderer.
 JSON and Markdown exports are available through the CLI. Exporting a run you imported into
 Studio works even if you don't have the original project.
 
+### Rolling upgrades
+
+Upgrade the CLI, Studio and any standalone DB readers before enabling new writers.
+New local runs use compact columns by default. Older readers such as CLI 0.3.0
+cannot open compact v4/v5 archives. During a rolling upgrade, set
+`BT_DB_COMPACT_REQUEST_COLUMNS=0` before starting an **untagged local run** if you
+need to reopen it with an older reader. Unset the variable or set it to `1` to
+use compact columns again. This setting does not convert saved runs or add tag
+support to older readers.
+
 ## Metric tags
 
 Saved runs with [request tags](metric-tags.md) include a **Metric tags** panel

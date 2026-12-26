@@ -1609,9 +1609,16 @@ impl fmt::Display for Summary {
                 .map(str::to_owned)
                 .or_else(|| result.observed.map(|v| v.to_string()))
                 .unwrap_or_default();
+            // Quote values and escape control characters so filters remain unambiguous
+            // and cannot create extra verdict lines in the terminal.
+            let tags = if rule.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" tags={:?}", rule.tags)
+            };
             writeln!(
                 f,
-                "Threshold {}: {:?} {} {:?} (observed {}, required {} {})",
+                "Threshold {}: {:?} {}{tags} {:?} (observed {}, required {} {})",
                 if result.passed { "PASS" } else { "FAIL" },
                 rule.scope,
                 rule.transaction.as_ref().map_or_else(

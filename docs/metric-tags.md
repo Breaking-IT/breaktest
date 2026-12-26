@@ -65,6 +65,10 @@ With a compatible DB the writer automatically shares one synchronous finish chec
 
 The paired DB checkout documents the protocol, failure cases and benchmark in `docs/producer-replay.md` and `docs/producer-replay-bench.md`. The real producer harness is built with `cargo build --locked --release -p bt-writer-db --example checkpoint_replay`.
 
+Upgrade the database before running tagged workloads. Against an older server, the
+first tagged write can fail after load has started. For local archives, follow the
+[rolling upgrade guidance](REPORTS.md#rolling-upgrades).
+
 ## Development and verification
 
 Cargo resolves `breaktest-db` and `bt-ingest` at the same immutable Git revision in the workspace manifest and lockfile. A fresh checkout fetches both crates from GitHub. Keep their revisions in sync when upgrading. Once compatible crate versions ship, update both workspace dependencies and regenerate the lockfile together.
@@ -72,6 +76,10 @@ Cargo resolves `breaktest-db` and `bt-ingest` at the same immutable Git revision
 The optional end-to-end tests use a standalone server. These commands build the exact server revision selected in the workspace and run the tagged and untagged paths.
 
 ```sh
+# To verify rollback of untagged results with an older CLI:
+cargo build --locked -p bt-cli --bin bt
+python3 tools/check_result_compatibility.py target/debug/bt --previous /path/to/old/bt --legacy-columns
+
 cargo test --locked -p bt-engine --lib -p bt-writer-db -p bt-writer-csv -p bt-sink
 cargo test --locked -p bt-plan --test check --test typescript
 rev=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["dependencies"]["breaktest-db"]["rev"])')

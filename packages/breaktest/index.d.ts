@@ -102,9 +102,9 @@ declare module "breaktest" {
         gaussian: DelayRange;
     };
     export interface SampleOptions {
-        /** Group metrics by these sample tags. More specific tags override inherited values. */
+        /** Group by these tags, overriding inherited values. */
         tags?: Record<string, string>;
-        /** Per-sample fields such as trace identifiers. Excluded from metric grouping and reports. */
+        /** Fields excluded from grouping and reports, such as trace IDs. */
         metadata?: Record<string, string>;
         /** Completion time as a Date or whole Unix milliseconds. Defaults to now. */
         timestamp?: Date | number;
@@ -298,9 +298,9 @@ declare module "breaktest" {
         };
     }
     export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body"> {
-        /** Group metrics by these request tags. More specific tags override inherited values. */
+        /** Group by these tags, overriding inherited values. */
         tags?: Record<string, string>;
-        /** Per-sample fields such as trace identifiers. Excluded from metric grouping and reports. */
+        /** Fields excluded from grouping and reports, such as trace IDs. */
         metadata?: Record<string, string>;
         /** Label in request results. Defaults to the request path without the query. */
         name?: string;
@@ -773,7 +773,7 @@ declare module "breaktest" {
         stop(scope: "iteration" | "user" | "test"): never;
     }
     export interface FlowOptions<S extends object> {
-        /** Group metrics by these flow tags. More specific tags override inherited values. */
+        /** Metric tags that override test defaults. */
         tags?: Record<string, string>;
         /** Name of the flow in reports. */
         name: string;
@@ -835,7 +835,7 @@ declare module "breaktest" {
     };
     export type Profile = Native.Profile;
     export interface Project {
-        /** Group metrics by these project tags. More specific tags override inherited values. */
+        /** Default metric tags for all tests. */
         tags?: Record<string, string>;
         /** Required runtime bindings. Values are supplied separately and never packed. */
         secrets?: readonly string[];
@@ -851,7 +851,7 @@ declare module "breaktest" {
         profiles?: Readonly<Record<string, Profile>>;
         /** Named tests available to bt run --test. */
         tests: Readonly<Record<string, {
-            /** Group metrics by these test tags. More specific tags override inherited values. */
+            /** Metric tags that override project defaults. */
             tags?: Record<string, string>;
             /** Time to run the workload. */
             duration: Duration;

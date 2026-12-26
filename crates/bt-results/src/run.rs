@@ -152,6 +152,18 @@ impl Run {
         if count == 0 {
             return Err("no result sources".to_string().into());
         }
+        // Old readers cannot open compact v4/v5 archives. Only the local
+        // run owner selects the layout, before any results are written.
+        let compact = match std::env::var("BT_DB_COMPACT_REQUEST_COLUMNS").as_deref() {
+            Err(std::env::VarError::NotPresent) => None,
+            Ok("0") => Some(false),
+            Ok("1") => Some(true),
+            _ => {
+                return Err("BT_DB_COMPACT_REQUEST_COLUMNS must be 0 or 1"
+                    .to_string()
+                    .into());
+            }
+        };
         let db = Arc::new(Database {
             store: bt_local_db::Embedded::open(&root, key()?, false)?,
             committed_through_us: Default::default(),
@@ -174,6 +186,9 @@ impl Run {
                         .and_then(|ms| ms.checked_mul(1000))
                         .ok_or("invalid run origin")?
                 );
+            }
+            if let Some(compact) = compact {
+                body["compact_request_columns"] = json!(compact);
             }
             body["source_tokens"] = json!(tokens);
             db.store.admin(path, &body).map(|_| ())

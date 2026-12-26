@@ -559,12 +559,6 @@ const FlowVu = freeze({
         const c = flowScope(this);
         if (path === undefined) throw new TypeError("request path is undefined");
         let o = opts || undefined, after, binary = false;
-        // An inherited tag may differ for the same call site on each invocation.
-        if (c.tags) {
-            if (o?.tags !== undefined && (!o.tags || typeof o.tags !== "object" || Array.isArray(o.tags))) throw new TypeError("request tags must be an object");
-            o = {...o, tags: {...c.tags, ...o?.tags}};
-            site = undefined;
-        }
         if (o !== undefined) {
             after = o.after;
             if (after !== undefined) {
@@ -577,6 +571,14 @@ const FlowVu = freeze({
                 o = {...o, body};
                 binary = true;
             }
+        }
+        // Read inherited callbacks and binary bodies before copying the options.
+        // Transaction tags may differ between invocations of the same call site.
+        if (c.tags) {
+            const tags = opts?.tags;
+            if (tags !== undefined && (!tags || typeof tags !== "object" || Array.isArray(tags))) throw new TypeError("request tags must be an object");
+            o = {...o, tags: {...c.tags, ...tags}};
+            site = undefined;
         }
         const native = site !== undefined && typeof site.id === "number"
             ? __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, site.id, binary ? 0 : site.mode, site, site.responseMask)

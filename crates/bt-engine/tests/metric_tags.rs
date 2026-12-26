@@ -31,13 +31,26 @@ fn pooled_thresholds_only_observe_matching_requests() {
                 {"scope":"request","metric":"avgMs","condition":"==","limit":23,"tags":{"service":"payment"}},
                 {"scope":"request","metric":"avgMs","condition":"==","limit":12,"tags":{"service":"base"}},
                 {"scope":"transaction","metric":"errorPct","condition":"==","limit":0,"tags":{"service":"payment"}},
-                {"scope":"request","metric":"avgMs","condition":"==","limit":0,"tags":{"device":"missing"}}
+                {"scope":"request","metric":"avgMs","condition":"==","limit":0,"tags":{"device":" missing \n\" "}}
             ]
         }),
     );
     plan["tags"] = json!({"env":"test","build":"override"});
     let run = common::run(&common::load(&dir, &plan), "test");
     assert_eq!(run.requests(), 3, "{:?}", common::reasons(&run));
+    let summary = run.to_string();
+    assert!(
+        summary.contains(r#"tags={"service": "payment"} AvgMs"#),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(r#"tags={"service": "base"} AvgMs"#),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(r#"tags={"device": " missing \n\" "} AvgMs"#),
+        "{summary}"
+    );
     assert_eq!(
         run.thresholds
             .results
@@ -80,4 +93,34 @@ fn typescript_site_rebinds_tags_on_each_iteration() {
     let run = common::run(&loaded, "test");
     assert_eq!(run.requests(), 2);
     assert_eq!(run.thresholds.results[0].observed, Some(5.));
+}
+
+#[test]
+fn transaction_tags_preserve_inherited_binary_body_and_callback() {
+    let server = HttpServer::start(|_| Response::ok("ok"));
+    let dir = common::temp_dir("tagged-binary");
+    let flow = common::flow_on_error(
+        "continue",
+        r#"
+        const options = Object.create({
+            body: new Uint8Array([0, 255, 17]),
+            after(_, sample) { sample.setDuration(53); }
+        });
+        await vu.transaction("purchase", async () => {
+            await vu.post("/upload", options);
+        }, {tags: {service: "payment"}});
+        "#,
+    );
+    let plan = common::plan(
+        &server.base_url(),
+        &[("main", flow)],
+        json!({
+            "duration":"10s","flows":[{"flow":"main","loops":1}],
+            "thresholds":[{"scope":"request","metric":"avgMs","condition":"==","limit":53,"tags":{"service":"payment"}}]
+        }),
+    );
+    let run = common::run(&common::load(&dir, &plan), "test");
+    assert_eq!(run.requests(), 1, "{:?}", common::reasons(&run));
+    assert_eq!(server.requests()[0].body, [0, 255, 17]);
+    assert_eq!(run.thresholds.results[0].observed, Some(53.));
 }
