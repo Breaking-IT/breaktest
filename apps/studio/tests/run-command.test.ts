@@ -49,7 +49,7 @@ test("wildcard listeners suggest the controller hostname and allow IPv6", () => 
 test("distributed command preserves selections, weights and routing without credentials", {skip: process.platform === "win32"}, () => {
   const fleet = {
     options: {
-      targets: {local:{weight:1,location:""}, a:{weight:0.25,location:"O'Hare"}, b:{weight:2,location:"Dublin"}},
+      targets: {local:{weight:1,location:""}, a:{weight:0.25,sourceIps:["192.0.2.1","192.0.2.2"],location:"O'Hare"}, b:{weight:2,location:"Dublin"}},
       inactive: {ignored:{weight:4,location:""}},
       assign: {"flows:0":["a","local"]},
       csv: {"data/users.csv":{split:true,shuffle:true}},
@@ -69,7 +69,7 @@ test("distributed command preserves selections, weights and routing without cred
   assert.ok(args.includes("--lg-wait=1"));
   const value=JSON.parse(args.find(a=>a.startsWith("--lg-config="))!.slice("--lg-config=".length));
   assert.deepEqual(value,{
-    generators:[{id:"local",url:"local",weight:1},{id:"a",url:"wss://host:7357",weight:0.25,location:"O'Hare"},{id:"b",url:"incoming",weight:2,location:"Dublin"}],
+    generators:[{id:"local",url:"local",weight:1},{id:"a",url:"wss://host:7357",weight:0.25,sourceIps:["192.0.2.1","192.0.2.2"],location:"O'Hare"},{id:"b",url:"incoming",weight:2,location:"Dublin"}],
     assign:fleet.options.assign,csv:fleet.options.csv,
   });
   fleet.settings.outgoing[0].url="wss://host:7357/path?token=hidden";

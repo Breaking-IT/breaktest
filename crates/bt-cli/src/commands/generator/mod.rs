@@ -26,6 +26,14 @@ use std::{
 use tokio::sync::mpsc;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type Interfaces = std::collections::BTreeMap<String, Vec<std::net::IpAddr>>;
+
+fn retain_sources(ips: &mut Vec<std::net::IpAddr>, interfaces: &Interfaces) {
+    let mut available: HashSet<_> = interfaces.values().flatten().copied().collect();
+    // A repeated address must not give it additional weight.
+    ips.retain(|ip| available.remove(ip));
+}
+
 const GRACE: Duration = Duration::from_secs(30);
 const MAX_PACKAGE: usize = 128 * 1024 * 1024;
 const LOCAL: &str = "local";

@@ -10,6 +10,8 @@ pub mod generator;
 pub mod import;
 pub mod list;
 pub mod monitoring;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod network_helper;
 pub mod pack;
 mod publish;
 pub mod record;

@@ -78,6 +78,7 @@ struct Entry {
     id: Option<String>,
     location: String,
     weight: Option<f64>,
+    source_ips: Vec<std::net::IpAddr>,
     token: Option<String>,
     token_env: Option<String>,
     proxy: Option<String>,
@@ -374,7 +375,7 @@ impl Setup {
             if s.label == "incoming" {
                 named += 1
             }
-            targets.push(json!({"id":id,"weight":e.weight.unwrap_or(1.),"location":e.location}));
+            targets.push(json!({"id":id,"weight":e.weight.unwrap_or(1.),"location":e.location,"sourceIps":e.source_ips}));
         }
         for (id, p) in peers {
             if named >= self.incoming {

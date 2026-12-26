@@ -42,6 +42,9 @@ enum Command {
     MonitoringSetup(commands::monitoring::Setup),
     /// Wait for a controller to send a distributed load test.
     LoadGenerator(commands::generator::Args),
+    /// Preview or temporarily add static IPv4 aliases on this generator.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    NetworkHelper(commands::network_helper::Args),
     /// Studio's long-lived distributed run coordinator.
     #[command(hide = true)]
     Controller,
@@ -134,6 +137,8 @@ fn main() -> ExitCode {
         Command::MonitoringSetup(setup) => setup.run(),
         Command::MonitoringAgent(args) => commands::generator::monitor_only(args),
         Command::LoadGenerator(args) => commands::generator::run(Some(args)),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::NetworkHelper(args) => commands::network_helper::run(args),
         Command::Controller => commands::generator::run(None),
         Command::License => {
             let text = include_str!("../../../LICENSE");

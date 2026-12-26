@@ -5,6 +5,30 @@ use tokio::{
     process::Command,
 };
 
+fn interfaces() -> Interfaces {
+    let mut result = std::collections::BTreeMap::new();
+    if let Ok(networks) = sysinfo::Networks::new_with_refreshed_list() {
+        for (name, network) in &networks {
+            let mut ips: Vec<_> = network
+                .ip_networks()
+                .iter()
+                .map(|n| n.addr)
+                .filter(|ip| {
+                    !ip.is_unspecified()
+                        && !ip.is_multicast()
+                        && !matches!(ip, std::net::IpAddr::V6(v6) if v6.is_unicast_link_local())
+                })
+                .collect();
+            ips.sort_unstable();
+            ips.dedup();
+            if !ips.is_empty() {
+                result.insert(name.to_string_lossy().into_owned(), ips);
+            }
+        }
+    }
+    result
+}
+
 fn capacity() -> (f64, u64) {
     let mut system = sysinfo::System::new().ok();
     let memory = system.as_mut().map_or(0, |system| {
@@ -223,6 +247,23 @@ async fn worker(
     if let Some(file) = &params {
         std::fs::write(file, parameters)?;
     }
+    let mut sources: Vec<std::net::IpAddr> = serde_json::from_value(
+        p.meta
+            .get("sourceIps")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    )?;
+    if !sources.is_empty() {
+        // An address may have disappeared since the last handshake.
+        let current = interfaces();
+        let requested = sources.len();
+        retain_sources(&mut sources, &current);
+        if sources.len() != requested {
+            let update =
+                json!({"type":"interfaces","run":run,"interfaces":current,"sourceIps":sources});
+            bus.send(Event::Worker(run.clone(), update.into())).await?;
+        }
+    }
     let options = p.meta["workerOptions"].clone();
     drop(package);
     drop(p);
@@ -244,7 +285,11 @@ async fn worker(
         .env_remove("BREAKTEST_DB_ADMIN_TOKEN")
         .env_remove("BT_STUDIO_PROXY")
         .env_remove("BT_STUDIO_RUN_DETAILS")
-        .env_remove("BT_GENERATOR_LIFECYCLE_ONLY");
+        .env_remove("BT_GENERATOR_LIFECYCLE_ONLY")
+        .env_remove("BT_GENERATOR_SOURCE_IPS");
+    if !sources.is_empty() {
+        cmd.env("BT_GENERATOR_SOURCE_IPS", serde_json::to_string(&sources)?);
+    }
     if let Some(file) = params {
         cmd.arg("--param-file").arg(file);
     }
@@ -371,6 +416,9 @@ pub(super) async fn supervise(
                     );
                 }
                 let mut hello = info.clone();
+                if hello["protocol"] == 1 {
+                    hello["interfaces"] = json!(interfaces());
+                }
                 hello["ip"] = json!(addresses.local);
                 hello["busy"] = json!(active.is_some());
                 if tx.send(hello.into()).await.is_ok() {
@@ -395,6 +443,12 @@ pub(super) async fn supervise(
                     continue;
                 }
                 if info["protocol"] == "monitoring-v1" {
+                    continue;
+                }
+                if p.kind() == "refreshInterfaces" {
+                    let _ = tx
+                        .send(json!({"type":"interfaces", "interfaces":interfaces()}).into())
+                        .await;
                     continue;
                 }
                 let run = p.meta["run"].as_str().unwrap_or_default().to_owned();

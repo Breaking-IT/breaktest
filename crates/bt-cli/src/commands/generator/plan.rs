@@ -11,6 +11,8 @@ pub(super) struct Target {
     pub weight: f64,
     #[serde(default)]
     pub location: String,
+    #[serde(default, rename = "sourceIps")]
+    pub source_ips: Vec<std::net::IpAddr>,
 }
 pub(super) struct Assignment {
     pub target: Target,
@@ -295,15 +297,24 @@ pub(super) fn build(
     let p = package(path, request)?;
     let (mut value, mut t) = selected(&p, name)?;
     apply_run_options(&value, &mut t, request)?;
-    let targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
+    let mut targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
     let mut ids = HashSet::new();
-    for target in &targets {
+    for target in &mut targets {
         if !ids.insert(&target.id) || !target.weight.is_finite() || target.weight <= 0. {
             return Err("Select distinct generators with positive weights".into());
         }
         let peer = peers
             .get(&target.id)
             .ok_or_else(|| format!("{} is offline", target.id))?;
+        if !target.source_ips.is_empty() {
+            let interfaces = serde_json::from_value(peer["interfaces"].clone()).map_err(|_| {
+                format!(
+                    "{} did not report interfaces. Update the generator and reconnect.",
+                    target.id
+                )
+            })?;
+            retain_sources(&mut target.source_ips, &interfaces);
+        }
         if peer["busy"] == true {
             return Err(format!("{} is busy", target.id).into());
         }
@@ -564,6 +575,7 @@ pub(super) fn build(
         let packet = Packet {
             meta: json!({
                 "type":"prepare", "test":name, "workerOptions":request["workerOptions"],
+                "sourceIps":targets[j].source_ips,
                 "paramBytes":bytes.len()-archive_len, "lifecycleOnly":lifecycle,
                 "statistics":!t.thresholds.is_empty(), "sha":archive::sha256(&bytes)
             }),
@@ -596,6 +608,26 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generator_addresses_must_be_distinct_and_present() {
+        let interfaces = serde_json::from_value(json!({
+            "en0": ["192.0.2.1", "192.0.2.2"], "en1": ["2001:db8::1"]
+        }))
+        .unwrap();
+        let target: Target = serde_json::from_value(json!({
+            "id":"a","weight":1,"sourceIps":["192.0.2.2", "2001:db8::1"]
+        }))
+        .unwrap();
+        let mut selected = target.source_ips.clone();
+        selected.push("192.0.2.99".parse().unwrap());
+        selected.push(selected[0]);
+        retain_sources(&mut selected, &interfaces);
+        assert_eq!(selected, target.source_ips);
+        retain_sources(&mut selected, &Interfaces::new());
+        assert!(selected.is_empty());
+        let default: Target = serde_json::from_value(json!({"id":"a","weight":1})).unwrap();
+        assert!(default.source_ips.is_empty());
+    }
     #[test]
     fn capabilities_are_required_only_for_requested_features() {
         let legacy = json!({"version":bt_plan::VERSION});

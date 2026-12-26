@@ -75,6 +75,78 @@ fn plan_with(url: &str, mut http: Value, main: Value, loops: u32) -> Value {
     json!({"version":3,"name":"Connections","profiles":{"local":{"http":http}},"flows":{"main":main},"tests":{"test":{"duration":"30s","flows":[{"flow":"main","loops":loops}]}}})
 }
 #[test]
+fn generator_source_is_stable_across_new_sockets_and_iterations() {
+    if std::net::UdpSocket::bind("[::1]:0").is_err() {
+        return;
+    }
+    let flow = common::module(
+        r#"
+        async function main(vu) {
+            for (const socketId of ["a", "b"]) {
+                const {localAddress} = await vu.udpBind({socketId});
+                if (!["127.0.0.1", "::1"].includes(localAddress)) throw Error("unexpected source");
+                if (vu.state.ip && vu.state.ip !== localAddress) throw Error("changed source");
+                vu.state.ip = localAddress;
+                await vu.udpClose({socketId});
+            }
+            vu.sample("checked", 1);
+        }
+        main.__options = {state: () => ({ip: ""})};
+    "#,
+    );
+    let plan = plan_with("http://localhost", json!({}), flow, 8);
+    let loaded = common::load(&common::temp_dir("generator-multi-source"), &plan);
+    let mut program = bt_engine::compile(&loaded).unwrap();
+    program.source_ips = vec!["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()];
+    let result = bt_engine::run(
+        Arc::new(program),
+        &Options::new().test("test").workers(1).quiet(true),
+    )
+    .unwrap();
+    assert_eq!(result.script_errors, 0, "{result}");
+    assert_eq!(
+        result.entries[&(Kind::Custom, "checked".into())].count,
+        8,
+        "{result}"
+    );
+}
+
+#[test]
+fn generator_source_overrides_http_and_udp_binds_across_iterations() {
+    let server = server(Duration::ZERO, "ok", 200);
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let body = r#"
+        const options = {host:"127.0.0.1", port:PORT, payload:"ok",
+                         bindAddress:"::1", waitForResponse:false};
+        await vu.udpSend(options);
+        const socketId = "media";
+        const bound = await vu.udpBind({socketId, bindAddress:"::1"});
+        if (bound.localAddress !== "127.0.0.1") throw Error("wrong UDP source");
+        await vu.udpSend({...options, socketId});
+        await vu.udpClose({socketId});
+        await vu.get("/", {sourceAddress:"::1"});
+    "#
+    .replace("PORT", &udp.local_addr().unwrap().port().to_string());
+    let plan = plan_with(&server.url, json!({}), common::flow(&body), 2);
+    let loaded = common::load(&common::temp_dir("generator-source"), &plan);
+    let mut program = bt_engine::compile(&loaded).unwrap();
+    program.source_ips = vec!["127.0.0.1".parse().unwrap()];
+    let result = bt_engine::run(
+        Arc::new(program),
+        &Options::new().test("test").workers(1).quiet(true),
+    )
+    .unwrap();
+    assert_eq!(result.errors(), 0, "{result}");
+    assert_eq!(result.script_errors, 0, "{result}");
+    assert_eq!(server.heads.lock().unwrap().len(), 2);
+    for _ in 0..4 {
+        let (_, from) = udp.recv_from(&mut [0; 8]).unwrap();
+        assert_eq!(from.ip(), std::net::Ipv4Addr::LOCALHOST);
+    }
+}
+
+#[test]
 fn h1_connection_limit_excludes_queue_from_timeout_and_timing() {
     let s = server(Duration::from_millis(40), "ok", 200);
     let body = "const branches=[];\nfor(let n=0;n<18;n++) branches.push(()=>vu.get('/',{name:`r${n}`,timeout:'150ms'}));\nawait vu.parallel(branches,{concurrency:18});";

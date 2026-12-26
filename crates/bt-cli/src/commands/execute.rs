@@ -798,6 +798,15 @@ fn execute(
         },
     ) {
         Ok(mut program) => {
+            if std::env::var_os("BT_GENERATOR_WORKER").is_some()
+                && let Ok(value) = std::env::var("BT_GENERATOR_SOURCE_IPS")
+            {
+                let Ok(ips) = serde_json::from_str(&value) else {
+                    eprintln!("error: invalid generator source IPs");
+                    return ExitCode::FAILURE;
+                };
+                program.source_ips = ips;
+            }
             program.params = inputs.clone();
             program.params.extend(
                 secrets

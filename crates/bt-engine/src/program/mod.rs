@@ -53,6 +53,8 @@ pub struct Program {
     pub compiled_for: Option<String>,
     pub tests: IndexMap<String, LoadTest>,
     pub connect_timeout: Duration,
+    /// Generator addresses to choose from once per virtual user.
+    pub source_ips: Vec<std::net::IpAddr>,
     pub response_timeout: Duration,
     pub http_version: m::HttpVersion,
     /// Number of CSV sources, for per-user cursors.
@@ -445,6 +447,7 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
             Some(target.test.unwrap_or_default().to_owned())
         },
         tests,
+        source_ips: Vec::new(),
         connect_timeout: http.connect_timeout.map(|d| d.0).unwrap_or(CONNECT_TIMEOUT),
         response_timeout: http
             .response_timeout

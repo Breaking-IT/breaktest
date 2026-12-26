@@ -275,13 +275,14 @@ impl Worker {
             .flows
             .get_key_value(flow)
             .expect("compiled flow");
-        let client = Client::new(
+        let mut client = Client::new(
             self.tls[flow_id].clone(),
             self.dns.clone(),
             flow.route.clone(),
             flow.cookies,
             self.program.connect_timeout,
         );
+        client.generator_source = fastrand::choice(&self.program.source_ips).copied();
         // A validation run for the Studio shows each exchange as it went over the wire, and so
         // does a Studio load run that shows failures live. DB error details are put together
         // only for requests that fail, so a load run without the Studio keeps capture off.
