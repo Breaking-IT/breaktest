@@ -119,9 +119,23 @@ test("a run's own measurements without its warm-up are never mixed with whole-ru
   assert.deepEqual(storedObservations(run, detail), [measured]);
   const tagged = { ...run, thresholds: [{ scope: "request", metric: "p95Ms", lte: 30, tags: { service: "shop" }, observed: 10, passed: true }] } as unknown as RunRecord;
   assert.deepEqual(storedObservations(tagged, detail).map(row => [row.tags?.service, row.values.p95Ms]), [[undefined, 20], ["shop", 10]]);
-  // Only whole statistics are left after a trim, or when no sample came after the warm-up.
+  // Only whole statistics are left after a trim or when the baseline is missing.
   assert.equal(leftOutSeconds({ ...run, trimOriginUs: 1 }, detail), undefined);
-  assert.equal(leftOutSeconds(run, { ...detail, summary: { ...detail.summary, thresholdBaseline: [] } }), undefined);
+  assert.equal(leftOutSeconds(run, { ...detail, summary: { ...detail.summary, thresholdBaseline: undefined } }), undefined);
+});
+
+test("re-evaluation keeps no matching samples when the entire load was warm-up", () => {
+  const run = { thresholdWarmupSeconds: 60 } as RunRecord;
+  const detail = {
+    summary: { rows: [], thresholdBaseline: [] },
+    finalStatistics: { transactions: [], requests: [{ name: "Cold", count: 1, errors: 0 }] },
+  } as unknown as RunDetail;
+  assert.equal(leftOutSeconds(run, detail), 60);
+  const rows = storedObservations(run, detail);
+  assert.deepEqual(rows, []);
+  const [result] = evaluateThresholds([{ scope: "request", metric: "errorPct", lte: 0 }], rows);
+  assert.equal(result.passed, false);
+  assert.equal(result.reason, "no matching samples");
 });
 
 test("tag-specific verdicts survive edits without replacing pooled measurements", () => {

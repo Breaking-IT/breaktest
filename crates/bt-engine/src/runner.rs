@@ -858,6 +858,9 @@ pub fn run_controlled(
         || events
         || roles.iter().any(|role| matches!(role, Role::Csv { .. }));
     let warmup = test.threshold_warmup.filter(|_| !options.validate);
+    // A duration override can leave no measurement window. Keep the warm-up
+    // active through teardown even if the hard stop and warm-up would race.
+    let reachable_warmup = warmup.filter(|&w| w < test.duration);
     let warmup_ended = Arc::new(OnceLock::new());
     let warmup_record = || {
         warmup.map(|_| Warmup {
@@ -952,8 +955,13 @@ pub fn run_controlled(
     let step_barrier: Option<StepBarrier> = options.step_barrier.clone().map(|wait| {
         let signal = report.clone();
         let started = std::sync::Once::new();
+        let ended = warmup_ended.clone();
         Arc::new(move |group: &str, index| {
             let load_elapsed = wait(group, index);
+            // This generator may have finished early or only run lifecycle flows.
+            if group == "teardown" && reachable_warmup.is_some_and(|w| load_elapsed >= w) {
+                let _ = ended.set(std::time::SystemTime::now());
+            }
             started.call_once(|| {
                 let _ = signal.send(Report::GeneratorStarted {
                     instant: Instant::now(),
@@ -1068,10 +1076,14 @@ pub fn run_controlled(
                 .map_err(|e| EngineError::Setup(format!("cannot start workload scheduler: {e}")))?,
         ))
     };
-    let warmup_end = schedule.as_ref().zip(warmup).map(|(schedule, warmup)| {
-        let left = warmup.saturating_sub(load_elapsed);
-        schedule.note_at((started + left).into(), warmup_ended.clone())
-    });
+    let warmup_end = schedule
+        .as_ref()
+        .filter(|_| !plans.is_empty())
+        .zip(reachable_warmup)
+        .map(|(schedule, warmup)| {
+            let left = warmup.saturating_sub(load_elapsed);
+            schedule.note_at((started + left).into(), warmup_ended.clone())
+        });
     let handles: Vec<_> = plans
         .into_iter()
         .enumerate()
@@ -1320,7 +1332,8 @@ pub fn run_controlled(
             )),
         }
     }
-    // A load that ended during its warm-up has nothing to judge, teardown included.
+    // Teardown time cannot finish a warm-up. Distributed teardown gets the
+    // global load duration at its barrier, even if the local load was shorter.
     drop(warmup_end);
     if let Some((runtime, local, worker, recorder, _)) = lifecycle {
         if let Some(mut stream) = teardown_stream {

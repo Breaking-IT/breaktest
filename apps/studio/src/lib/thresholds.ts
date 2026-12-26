@@ -91,7 +91,7 @@ function legacyObservation(scope: Rule["scope"], name: string | null, rows: RunS
 /** Seconds of the load that the run's own measurements leave out. Final statistics, which
  * stand in for them after a trim, cover everything. */
 export function leftOutSeconds(record: RunRecord, detail: RunDetail): number | undefined {
-  return !record.trimOriginUs && detail.summary.thresholdBaseline?.length ? record.thresholdWarmupSeconds : undefined;
+  return !record.trimOriginUs && Array.isArray(detail.summary.thresholdBaseline) ? record.thresholdWarmupSeconds : undefined;
 }
 
 function tagIdentity(tags: Rule["tags"]) {

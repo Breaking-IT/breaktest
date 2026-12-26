@@ -2558,6 +2558,44 @@ fn request_thresholds_distinguish_transactions_with_the_same_request_name() {
 }
 
 #[test]
+fn duration_equal_to_warmup_excludes_teardown_and_saves_an_empty_baseline() {
+    let (dir, plan, _) = fixture();
+    edit_config(
+        &plan,
+        "duration: '30s'",
+        "duration: '30s', thresholdWarmup: '500ms', teardown: [main], thresholds: [{ scope: 'transaction', name: 'Visit', metric: 'errorPct', lte: 0 }]",
+    );
+    let root = dir.join("results");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
+        .args([
+            "--test",
+            "load",
+            "--duration",
+            "500ms",
+            "--events",
+            "--results-dir",
+        ])
+        .arg(&root)
+        .env_remove("BT_DB_URL")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let summary = events(output.stdout).pop().unwrap();
+    assert!(summary["requests"].as_u64().unwrap() > 0);
+    assert_eq!(summary["thresholds"][0]["reason"], "no matching samples");
+    let runs = bt_results::list(&root).unwrap();
+    let dashboard =
+        serde_json::to_value(bt_results::dashboard(&root, runs[0].id()).unwrap()).unwrap();
+    assert_eq!(dashboard["summary"]["thresholdWarmupSeconds"], 0.5);
+    assert_eq!(
+        dashboard["summary"]["thresholdBaseline"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
 fn a_warmup_leaves_setup_and_the_start_of_the_load_out_of_the_thresholds_only() {
     let first = std::sync::OnceLock::new();
     let server = HttpServer::start(move |request| {

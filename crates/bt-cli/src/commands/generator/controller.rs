@@ -70,6 +70,7 @@ struct Run {
     chart_start: Option<Instant>,
     /// When the load began, after setup, on the clock that stands still during a pause.
     load_start: Option<Instant>,
+    load_end: Option<Instant>,
     pause: bt_engine::Pause,
     stopped: bool,
     failed: bool,
@@ -352,6 +353,7 @@ impl Run {
             started: Instant::now(),
             chart_start: None,
             load_start: None,
+            load_end: None,
             pause: Default::default(),
             stopped: false,
             failed: false,
@@ -369,6 +371,7 @@ impl Run {
         }
         self.pause.set(action == "pause");
         if action == "stop" {
+            self.load_end.get_or_insert(self.pause.schedule_now());
             self.stopped = true;
             for source in self.workers.values_mut() {
                 if source
@@ -703,12 +706,18 @@ impl Run {
                 .as_secs_f64();
             // A generator whose first flow starts later still leaves out the same warm-up.
             let now = self.pause.schedule_now();
-            let load_elapsed = if stage.starts_with("flows") {
-                now.duration_since(*self.load_start.get_or_insert(now))
+            if stage.starts_with("flows") {
+                self.load_start.get_or_insert(now);
+            } else if stage.starts_with("teardown:") {
+                // All teardown steps see the same load duration, including after a stop.
+                self.load_end.get_or_insert(now);
+            }
+            let load_elapsed = self.load_start.map_or(0., |start| {
+                self.load_end
+                    .unwrap_or(now)
+                    .duration_since(start)
                     .as_secs_f64()
-            } else {
-                0.
-            };
+            });
             emit(json!({"type":"stage","stage":stage,"generators":active}));
             for id in active {
                 let s = self.workers.get_mut(&id).unwrap();

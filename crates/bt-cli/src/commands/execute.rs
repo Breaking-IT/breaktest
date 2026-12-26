@@ -1408,7 +1408,9 @@ fn recorded_outcome(summary: &bt_engine::Summary) -> bt_results::Outcome {
         ("maxVus", json!(summary.max_users)),
         ("scriptErrors", json!(summary.script_errors)),
     ];
-    if !summary.thresholds.baseline.is_empty() {
+    // An empty warm-up baseline means no eligible samples. Missing baselines
+    // let Studio fall back to whole-run statistics for older or trimmed runs.
+    if summary.threshold_warmup.is_some() || !summary.thresholds.baseline.is_empty() {
         fields.push(("thresholdBaseline", json!(summary.thresholds.baseline)));
     }
     if !summary.thresholds.results.is_empty() {

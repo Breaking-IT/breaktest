@@ -742,6 +742,29 @@ class Distribution(Harness):
         )
         self.assertEqual(len(self.http.calls), 20)
 
+    def test_threshold_warmup_includes_teardown_on_a_separate_generator(self):
+        cfg = self.root / "breaktest.config.ts"
+        cfg.write_text(
+            cfg.read_text().replace('import step', 'import cleanup from "./cleanup";\nimport step').replace(
+                "  control:",
+                """  warm:{duration:"10s",thresholdWarmup:"500ms",teardown:[cleanup],
+    thresholds:[{scope:"request",name:"Cleanup",metric:"failedCount",limit:0}],
+    flows:[{flow:step,loops:12,stages:[{users:1}]}]},
+  control:""",
+            )
+        )
+        (self.root / "cleanup.ts").write_text(
+            (self.root / "step.ts").read_text()
+            .replace('name:"Step"', 'name:"Cleanup"')
+            .replace('vu.get("/")', 'vu.get("/cleanup",{name:"Cleanup"})')
+        )
+        self.listen("A")
+        self.listen("B")
+        self.start("warm", assign={"flows:0": ["A"], "teardown:0": ["B"]})
+        summary = self.wait("finished")["summary"]
+        self.assertEqual(summary["totals"]["requests"]["count"], 13)
+        self.assertTrue(summary["thresholds"][0]["passed"])
+
     def test_threshold_warmup_counts_from_the_start_of_the_whole_load(self):
         # B's only flow starts after the warm-up, so all its samples count.
         (self.root / "later.ts").write_text(
