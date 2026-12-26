@@ -103,6 +103,34 @@ impl Lit {
         }
     }
 
+    /// k6 defaults a shared executor to one iteration, but the VU-only
+    /// shortcut schedules one iteration for each VU.
+    pub(super) fn validate_shared(&self) -> Result<(), Vec<String>> {
+        let check = |entry: &Lit, shortcut: bool| {
+            let vus = entry.get("vus").and_then(|v| v.count(1.0)).unwrap_or(1);
+            let iterations = entry
+                .get("iterations")
+                .and_then(|v| v.count(0.0))
+                .unwrap_or(if shortcut { vus } else { 1 });
+            if iterations < vus {
+                return Err(vec![format!(
+                    "k6 shared iterations ({iterations}) cannot be less than the number of VUs ({vus})"
+                )]);
+            }
+            Ok(())
+        };
+        if let Some(Lit::Obj(scenarios)) = self.get("scenarios") {
+            for (_, entry, _) in scenarios {
+                if entry.get("executor").and_then(Lit::str) == Some("shared-iterations") {
+                    check(entry, false)?;
+                }
+            }
+        } else if self.get("iterations").is_some() && self.get("scenarios").is_none() {
+            check(self, true)?;
+        }
+        Ok(())
+    }
+
     /// A whole number of at least `min`.
     pub(super) fn count(&self, min: f64) -> Option<u64> {
         self.num()
@@ -299,7 +327,7 @@ impl Reader<'_> {
                 let iterations = options
                     .get("iterations")
                     .and_then(|v| v.count(1.0))
-                    .unwrap_or(1);
+                    .unwrap_or(vus);
                 if vus == 1 {
                     Some((
                         vec![format!("loops: {iterations}")],

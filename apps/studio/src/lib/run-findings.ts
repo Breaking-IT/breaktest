@@ -29,7 +29,7 @@ export function runWarnings(ticks: Tick[], summary?: Summary | null, status?: st
 export type RunScenario = {
   loadFormat?: number;
   profile?:string|null; durationSeconds:number; maxUsers?:number; sequence:boolean;
-  workloads:{name:string; load:string; open:boolean; newUserEachIteration:boolean}[];
+  workloads:{name:string; profile?:string; load:string; open:boolean; newUserEachIteration:boolean}[];
 };
 export type RunMetadata = {
   version:string; os:string; arch:string; cpus?:number; memoryBytes?:number;

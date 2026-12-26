@@ -252,6 +252,10 @@ pub(super) fn snapshot(
                 bt_report::Workload {
                     name: name.clone(),
                     flow: w.flow.clone(),
+                    profile: profile_override
+                        .or(w.profile.as_deref())
+                        .or(profile)
+                        .map(str::to_owned),
                     browser: flow.and_then(|f| f.browser).unwrap_or(false),
                     open: w.is_open(),
                     load: describe_schedule(&effective),

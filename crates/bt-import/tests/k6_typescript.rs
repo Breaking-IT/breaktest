@@ -435,3 +435,55 @@ fn shared_iterations_keep_the_exact_total_in_literal_and_computed_options() {
         assert_eq!(entry.stages[0].users, Some(10));
     }
 }
+
+#[test]
+fn protocol_shared_iteration_bounds() {
+    for vus in ["3", "1+2"] {
+        for (fields, n) in [
+            ("", 1),
+            (",iterations:2", 2),
+            (",iterations:3", 3),
+            (",iterations:4", 4),
+        ] {
+            let mut cases = vec![format!(
+                "{{scenarios:{{s:{{executor:'shared-iterations',vus:{vus}{fields}}}}}}}"
+            )];
+            if n != 1 {
+                cases.push(format!("{{vus:{vus}{fields}}}"));
+            }
+            for options in cases {
+                let source =
+                    format!("export const options={options}; export default function(){{}}");
+                let result = k6::convert(&source)
+                    .map_err(|e| e.join(" "))
+                    .and_then(|converted| {
+                        let dir = bt_test_support::TestDir::new("k6-bounds");
+                        let path = dir.join("flow.ts");
+                        std::fs::write(&path, converted.source).unwrap();
+                        let project = bt_plan::typescript::prepare(&path).unwrap();
+                        let output = std::process::Command::new("node")
+                            .arg("-e")
+                            .arg(project.evaluation_script())
+                            .output()
+                            .unwrap();
+                        output
+                            .status
+                            .success()
+                            .then_some(())
+                            .ok_or_else(|| String::from_utf8_lossy(&output.stderr).into_owned())
+                    });
+                if n < 3 {
+                    let error = result.expect_err(&options);
+                    assert!(
+                        error.contains("iterations")
+                            && error.contains(&n.to_string())
+                            && error.contains('3'),
+                        "{error}"
+                    );
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+    }
+}

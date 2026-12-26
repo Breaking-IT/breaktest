@@ -39,20 +39,52 @@ export function comparisonWarnings(a, b) {
     compare(key === "setup" ? "Setup" : "Teardown", names(s[key]), names(t[key]));
   }
   const workloads = (v) => (Array.isArray(v.workloads) ? v.workloads : []).filter(w => typeof w?.name === "string");
-  const left = new Map(workloads(s).map(w => [w.name, w]));
-  const right = new Map(workloads(t).map(w => [w.name, w]));
-  if (s.sequence && t.sequence) compare("Flow order", [...left.keys()].join(" → "), [...right.keys()].join(" → "));
+  const left = workloads(s), right = workloads(t);
+  const flow = w => sameFormat ? w.flow : w.flow?.split("\nprofile ")[0];
+  const pairs = [];
+  if (sameFormat) {
+    const byName = list => new Map(list.map(w => [w.name, w]));
+    const l = byName(left), r = byName(right);
+    if (s.sequence && t.sequence) compare("Flow order", [...l.keys()].join(" → "), [...r.keys()].join(" → "));
+    for (const name of new Set([...l.keys(), ...r.keys()])) pairs.push([l.get(name), r.get(name)]);
+  } else {
+    // Older distributed runs used the flow ID as the name. Reserve exact
+    // names first, then consume each remaining flow occurrence at most once.
+    const remaining = new Set(right);
+    for (const key of [w => w.name, flow]) {
+      const byKey = new Map();
+      for (const w of remaining) {
+        const id = key(w);
+        if (!id) continue;
+        if (!byKey.has(id)) byKey.set(id, []);
+        byKey.get(id).push(w);
+      }
+      left.forEach((w, index) => {
+        if (pairs[index]?.[1]) return;
+        const match = byKey.get(key(w))?.shift();
+        remaining.delete(match);
+        pairs[index] = [w, match];
+      });
+    }
+    for (const w of remaining) pairs.push([undefined, w]);
+  }
   const lifecycle = w => w.open ? "Open arrivals" : w.newUserEachIteration ? "Fresh user" : "Returning user";
-  for (const name of new Set([...left.keys(), ...right.keys()])) {
-    const l = left.get(name), r = right.get(name);
+  for (const [l, r] of pairs) {
+    const name = (l ?? r).name;
     if (!l || !r) {
       compare(name, l ? "Present" : "Absent", r ? "Present" : "Absent");
       continue;
     }
+    compare(name + " · Flow", flow(l), flow(r));
+    if (l.profile != null && r.profile != null) compare(name + " · Profile", l.profile, r.profile);
+    // Legacy distributed snapshots omitted pacing and defaulted lifecycle differently.
+    if (sameFormat) {
+      compare(name + " · Load", l.load, r.load);
+      compare(name + " · User lifecycle", lifecycle(l), lifecycle(r));
+    }
     for (const [field, value] of [
-      ["Flow", w => w.flow], ["Load", w => sameFormat ? w.load : null], ["User lifecycle", lifecycle],
       ["Browser", w => w.browser], ["Max users", w => w.maxUsers ?? "Unlimited"],
-      ["Pacing", w => w.pacing ?? "None"],
+      ["Pacing", w => sameFormat ? w.pacing ?? "None" : null],
     ]) compare(name + " · " + field, value(l), value(r));
   }
   return rows;

@@ -410,7 +410,11 @@ fn convert_script(
                                 .next()
                                 .is_none()
                         {
-                            native = workloads::native(&options::Lit::read(init), export);
+                            let literal = options::Lit::read(init);
+                            if literal.is_literal() {
+                                literal.validate_shared()?;
+                            }
+                            native = workloads::native(&literal, export);
                             if native.is_some() {
                                 end = declaration.span.end;
                             }
@@ -847,6 +851,7 @@ function __tests(options,flow) {
   function shared(users=1,iterations=1,duration='10m') {
     if(!Number.isSafeInteger(users) || users<1 || !Number.isSafeInteger(iterations) || iterations<1)
       throw new Error('Shared iterations require positive integer user and iteration counts');
+    if(iterations<users)throw new Error('k6 shared iterations ('+iterations+') cannot be less than the number of VUs ('+users+')');
     const limit=users===1?{loops:iterations}:{maxIterations:iterations};
     return {duration,flows:[{flow,...limit,stages:[{users}]}]};
   }

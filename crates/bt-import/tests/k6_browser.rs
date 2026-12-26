@@ -683,3 +683,54 @@ fn shared_iterations_are_not_rounded_up_per_browser() {
     has(&out, "maxIterations: 101, stages: [{ users: 10 }]");
     assert!(!out.contains("loops: 11"));
 }
+
+#[test]
+fn browser_shared_iteration_bounds() {
+    let convert = |options: &str| {
+        k6::convert(&format!(
+            "import {{ browser }} from 'k6/browser'; export const options={options}; export default async function(){{const page=await browser.newPage();}}"
+        ))
+    };
+    for fields in [
+        "vus:3, iterations:2",
+        "executor:'shared-iterations', vus:3, iterations:2",
+        "executor:'shared-iterations', vus:3",
+    ] {
+        let count = if fields.contains("iterations:2") {
+            "2"
+        } else {
+            "1"
+        };
+        let options = if fields.contains("executor") {
+            format!("{{scenarios:{{ui:{{{fields}}}}}}}")
+        } else {
+            format!("{{{fields}}}")
+        };
+        let error = convert(&options)
+            .err()
+            .expect("invalid shared iterations")
+            .join(" ");
+        assert!(
+            error.contains("iterations") && error.contains(count) && error.contains('3'),
+            "{error}"
+        );
+    }
+    for n in [3, 4] {
+        for options in [
+            format!("{{vus:3, iterations:{n}}}"),
+            format!("{{scenarios:{{ui:{{executor:'shared-iterations',vus:3,iterations:{n}}}}}}}"),
+        ] {
+            has(
+                &convert(&options).unwrap().source,
+                &format!("maxIterations: {n}"),
+            );
+        }
+    }
+    has(&convert("{vus:3}").unwrap().source, "maxIterations: 3");
+    has(
+        &convert("{scenarios:{ui:{executor:'per-vu-iterations',vus:3,iterations:2}}}")
+            .unwrap()
+            .source,
+        "loops: 2",
+    );
+}

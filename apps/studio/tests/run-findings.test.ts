@@ -58,3 +58,40 @@ test("legacy load wording does not imply a schedule change, but two detailed ram
     ["A · Load","4 users, ramp 1s","4 users, ramp 5s"]
   ]);
 });
+
+test("entry profile changes only warn when both profiles were recorded", () => {
+  const run = (profile?: string) => ({metadata:{},scenario:{loadFormat:1,profile:"base",workloads:[{name:"A",flow:"a",profile}]}});
+  assert.deepEqual(comparisonWarnings(run("base"),run("big")), [["A · Profile","base","big"]]);
+  assert.deepEqual(comparisonWarnings(run(),run("big")), []);
+  assert.deepEqual(comparisonWarnings(run("base"),run()), []);
+});
+
+test("legacy workloads match by name first and then by normalized flow exactly once", () => {
+  const id = "breaktest.config.ts#a";
+  const old = {metadata:{},scenario:{sequence:true,workloads:[
+    {name:id,flow:id,newUserEachIteration:false},
+    {name:"Named",flow:id},
+    {name:"Old B",flow:"b"}
+  ]}};
+  const current = {metadata:{},scenario:{sequence:true,loadFormat:1,workloads:[
+    {name:"Named",flow:id,profile:"base"},
+    {name:"A",flow:id,profile:"big",pacing:"2s",newUserEachIteration:true},
+    {name:"B",flow:"b",profile:"base"}
+  ]}};
+  const format = ["Load cannot be compared exactly","Legacy summary","Schedule v1"];
+  assert.deepEqual(comparisonWarnings(old,current), [format]);
+  assert.deepEqual(comparisonWarnings(current,old), [[format[0],format[2],format[1]]]);
+  const removed = structuredClone(current);
+  removed.scenario.workloads.splice(1,1);
+  assert.deepEqual(comparisonWarnings(old,removed), [format,[id,"Present","Absent"]]);
+  assert.deepEqual(comparisonWarnings(removed,old).slice(1),[[id,"Absent","Present"]]);
+  const fewer = structuredClone(current);
+  fewer.scenario.workloads.pop();
+  assert.deepEqual(comparisonWarnings(old,fewer), [format,["Old B","Present","Absent"]]);
+  const local = structuredClone(old);
+  local.scenario.workloads[0] = {name:"A",flow:id+"\nprofile other"};
+  assert.deepEqual(comparisonWarnings(local,current),[format]);
+  const renamed = structuredClone(current);
+  renamed.scenario.workloads[1].name = "Different";
+  assert.deepEqual(comparisonWarnings(current,renamed).slice(1), [["A","Present","Absent"],["Different","Absent","Present"]]);
+});

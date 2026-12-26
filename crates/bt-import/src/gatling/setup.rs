@@ -17,23 +17,24 @@ impl Builder<'_> {
             // consecutive calls belonging to this setUp, never later statements.
             let mut tail = &setup[2..];
             let mut unsupported = false;
-            while let [dot, method, params, rest @ ..] = tail {
+            while let [dot, method, rest @ ..] = tail {
                 if dot.word != "." {
                     break;
                 }
                 if !matches!(method.word.as_str(), "protocols" | "assertions")
-                    || !matches!(params.word.as_str(), "(" | "{")
+                    || !matches!(word(rest), "(" | "{")
                 {
                     self.note(method, &format!(
-                        "Unsupported setUp modifier {}. One user and one iteration are placeholders. Restore the workload before running",
+                        "Unsupported setUp modifier {}. One user and one iteration per flow are placeholders. Restore the workload before running",
                         method.word
                     ));
                     unsupported = true;
                     break;
                 }
-                tail = rest;
+                tail = &rest[1..];
             }
             let mut workloads = vec![];
+            let mut placeholders = std::collections::HashSet::new();
             let mut longest_schedule = Duration::ZERO;
             for population in args(&setup[1].children) {
                 let mut candidates = vec![];
@@ -45,16 +46,24 @@ impl Builder<'_> {
                     );
                     continue;
                 };
-                if unsupported {
-                    // A global limit applies to the whole test, not each population.
-                    workloads.push(json!({"flow":first,"loops":1}));
-                    break;
-                }
                 if candidates.len() > 1 {
                     let choices = candidates.join(", ");
-                    self.note(start,&format!(
-                        "Runtime scenario choice. Using {first} as a placeholder. Restore selection among {choices}"
+                    let placeholder = if unsupported {
+                        "Keeping each flow as a placeholder".to_owned()
+                    } else {
+                        format!("Using {first} as a placeholder")
+                    };
+                    self.note(start, &format!(
+                        "Runtime scenario choice. {placeholder}. Restore selection among {choices}"
                     ));
+                }
+                if unsupported {
+                    for flow in candidates {
+                        if placeholders.insert(flow.clone()) {
+                            workloads.push(json!({"flow":flow,"loops":1}));
+                        }
+                    }
+                    continue;
                 }
                 if let Some((entries, end)) = self.injection(first, population, 0) {
                     longest_schedule = longest_schedule.max(end);

@@ -486,3 +486,67 @@ fn setup_limits_replace_the_whole_load_but_safe_chains_and_later_statements_do_n
         }));
     }
 }
+
+#[test]
+fn limited_setup_keeps_distinct_populations_and_resolution_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("Sim.scala"), r#"
+        val first = scenario("One").exec(http("one").get("/one"))
+        val second = scenario("Two").exec(http("two").get("/two"))
+        val third = scenario("Three").exec(http("three").get("/three"))
+        val fourth = scenario("Four").exec(http("four").get("/four"))
+        val chosen = config.app match { case "a" => first case "b" => fourth }
+        setUp(first.inject(atOnceUsers(8)), second.inject(atOnceUsers(4)), third.inject(atOnceUsers(2)), missing, chosen.inject(atOnceUsers(1))).protocols(httpProtocol).maxDuration(600)
+    "#).unwrap();
+    let result = bt_import::import_typescript(root, &root.join("out")).unwrap();
+    let flows = result.plan["tests"]["sim"]["flows"].as_array().unwrap();
+    assert_eq!(flows.len(), 4);
+    for (entry, id) in flows.iter().zip(["one", "two", "three", "four"]) {
+        assert_eq!(entry["flow"], id);
+        assert_eq!(entry["loops"], 1);
+        assert!(entry.get("stages").is_none());
+    }
+    let notes = &result.report.unsupported;
+    for message in [
+        "Unsupported setUp modifier",
+        "Could not resolve",
+        "Runtime scenario choice",
+    ] {
+        assert_eq!(
+            notes.iter().filter(|n| n.reason.contains(message)).count(),
+            1,
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn trailing_setup_modifiers_without_parentheses_are_unsupported() {
+    for suffix in [
+        ".disablePauses",
+        ".disablePauses\nval later = other.foo()",
+        ".protocols(httpProtocol).disablePauses",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("Sim.scala"),
+            format!(
+                r#"class Sim extends Simulation {{
+            val first = scenario("One").exec(http("one").get("/one"))
+            setUp(first.inject(atOnceUsers(8))){suffix}
+        }}"#
+            ),
+        )
+        .unwrap();
+        let result = bt_import::import_typescript(root, &root.join("out")).unwrap();
+        assert!(
+            result.report.unsupported.iter().any(|n| n
+                .reason
+                .contains("Unsupported setUp modifier disablePauses")),
+            "{suffix}"
+        );
+        assert_eq!(result.plan["tests"]["sim"]["flows"][0]["loops"], 1);
+    }
+}

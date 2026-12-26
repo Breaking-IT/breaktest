@@ -654,6 +654,9 @@ impl<'s, 'a> Cx<'s, 'a> {
                 "the k6 default function's parameter (setup data) has no bt equivalent".into(),
             ));
         }
+        if let Some((options, _)) = &options {
+            options.validate_shared()?;
+        }
         let mut reader = options::Reader {
             source: self.src,
             findings: vec![],

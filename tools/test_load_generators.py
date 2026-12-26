@@ -205,6 +205,8 @@ export default defineProject({
         self.assertEqual(local["run"]["metadata"]["verifyTls"], "enabled")
         self.assertEqual(local["scenario"]["loadFormat"], 1)
         workload = local["scenario"]["workloads"][0]
+        self.assertEqual(workload.get("profile"), "strict")
+        self.assertNotIn("\nprofile ", workload["flow"])
         self.assertEqual(workload["pacing"], "20ms")
         for text in ("ramp 100ms", "hold 150ms", "2 iterations each", "2s each"):
             self.assertIn(text, workload["load"])
@@ -218,9 +220,16 @@ export default defineProject({
         self.assertEqual(distributed["run"]["metadata"]["verifyTls"], "enabled")
         for args in [(), ("--lg", "local")]:
             for test, policy in [("mixed","mixed"), ("plain","disabled"), ("override","enabled")]:
-                self.assertEqual(report(test, *args)["run"]["metadata"]["verifyTls"], policy)
+                snapshot = report(test, *args)
+                self.assertEqual(snapshot["run"]["metadata"]["verifyTls"], policy)
+                self.assertEqual(snapshot["scenario"]["workloads"][0]["profile"], "base" if test == "plain" else "strict")
             self.assertEqual(report("plain", *args, "--verify-tls")["run"]["metadata"]["verifyTls"], "enabled")
-            self.assertEqual(report("scoped", *args, "--profile", "base")["run"]["metadata"]["verifyTls"], "disabled")
+            scoped = report("scoped", *args, "--profile", "base")
+            self.assertEqual(scoped["run"]["metadata"]["verifyTls"], "disabled")
+            plain = report("plain", *args, "--profile", "base")
+            self.assertEqual(plain["scenario"]["workloads"][0]["profile"], "base")
+            self.assertEqual(scoped["scenario"]["workloads"][0]["profile"], "base")
+            self.assertEqual(scoped["scenario"]["workloads"][0]["flow"], plain["scenario"]["workloads"][0]["flow"])
 
     def test_cli_mixed_endpoints_and_artifacts(self):
         a, b = address(), address()
