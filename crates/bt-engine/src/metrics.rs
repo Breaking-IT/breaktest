@@ -1543,11 +1543,26 @@ impl fmt::Display for Summary {
         }
         for result in &self.thresholds.results {
             let rule = &result.rule;
-            let measured = result
+            let mut measured = result
                 .reason
                 .map(str::to_owned)
                 .or_else(|| result.observed.map(|v| v.to_string()))
                 .unwrap_or_default();
+            if let Some(count) = result.sample_count {
+                let population = match rule.metric {
+                    bt_plan::model::ThresholdMetric::P50Ms
+                    | bt_plan::model::ThresholdMetric::P75Ms
+                    | bt_plan::model::ThresholdMetric::P90Ms
+                    | bt_plan::model::ThresholdMetric::P95Ms
+                    | bt_plan::model::ThresholdMetric::P99Ms
+                    | bt_plan::model::ThresholdMetric::PeakRpm => "successful",
+                    _ => "completed",
+                };
+                measured.push_str(&format!(", {count} {population} samples"));
+                if let Some(minimum) = result.limited_below {
+                    measured.push_str(&format!(", warning: limited samples (below {minimum})"));
+                }
+            }
             writeln!(
                 f,
                 "Threshold {}: {:?} {} {:?} (observed {}, required {} {})",

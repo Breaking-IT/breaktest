@@ -301,27 +301,6 @@ fn duration(d: Duration) -> String {
     text
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn durations() {
-        assert_eq!(duration(Duration::from_secs(120)), "2m");
-        assert_eq!(duration(Duration::from_secs(3723)), "1h2m3s");
-        assert_eq!(duration(Duration::from_millis(250)), "250ms");
-        assert_eq!(duration(Duration::ZERO), "0s");
-    }
-
-    #[test]
-    fn logo_fits_eighty_columns_and_its_parts() {
-        for (line, parts) in LOGO.iter().zip(PARTS) {
-            assert!(line.is_ascii() && line.len() <= 80, "{line}");
-            assert_eq!(line.len(), parts.len(), "{line}");
-        }
-    }
-}
-
 /// Snapshot before the test starts. Only record a commit hash, never remote URLs,
 /// author data, local paths, command arguments or configuration values.
 pub(super) fn metadata(path: &std::path::Path, generators: usize) -> serde_json::Value {
@@ -343,7 +322,7 @@ pub(super) fn metadata(path: &std::path::Path, generators: usize) -> serde_json:
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
         .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit()));
     let memory = sysinfo::System::new().ok().map(|mut system| {
-        let _ = system.refresh_memory();
+        system.refresh_memory();
         system.total_memory()
     });
     serde_json::json!({
@@ -351,4 +330,25 @@ pub(super) fn metadata(path: &std::path::Path, generators: usize) -> serde_json:
         "gitCommit":git, "generators":generators, "cpus":std::thread::available_parallelism().ok(),
         "memoryBytes":memory
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations() {
+        assert_eq!(duration(Duration::from_secs(120)), "2m");
+        assert_eq!(duration(Duration::from_secs(3723)), "1h2m3s");
+        assert_eq!(duration(Duration::from_millis(250)), "250ms");
+        assert_eq!(duration(Duration::ZERO), "0s");
+    }
+
+    #[test]
+    fn logo_fits_eighty_columns_and_its_parts() {
+        for (line, parts) in LOGO.iter().zip(PARTS) {
+            assert!(line.is_ascii() && line.len() <= 80, "{line}");
+            assert_eq!(line.len(), parts.len(), "{line}");
+        }
+    }
 }

@@ -121,6 +121,10 @@ pub struct Threshold {
     pub condition: String,
     pub limit: f64,
     pub observed: Option<f64>,
+    #[serde(rename = "sampleCount", skip_serializing_if = "Option::is_none")]
+    pub sample_count: Option<u64>,
+    #[serde(rename = "limitedBelow", skip_serializing_if = "Option::is_none")]
+    pub limited_below: Option<u64>,
     pub passed: bool,
     pub reason: Option<String>,
 }

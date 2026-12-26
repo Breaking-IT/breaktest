@@ -40,6 +40,12 @@ from zero to a nonzero value displays an em dash. **Test A** and **Test B** open
 save their scenario settings when the run starts. Older runs without a snapshot
 show that the settings were unavailable.
 
+Studio and offline comparisons flag differences in the recorded workload, user lifecycle,
+profile, timing precision, generator count, controller and HTTP settings. The comparison
+matches workloads by name. Concurrent workloads can appear in either order. Missing
+snapshots are marked unavailable. These warnings help you assess whether a change was
+intentional. They do not block the comparison or change any verdict.
+
 For runs with more than 50 series, use **Show all** to expand the selection.
 The sortable legends show saved response times in milliseconds and rates per
 second. Maximum rates use the saved chart intervals. Clock labels retain the
@@ -83,6 +89,18 @@ bt results report baseline.btresult --compare candidate.btresult -o compare.html
 The archive command validates and extracts the run to a temporary directory.
 Allow space for the uncompressed result. For a multi-run archive, first use
 `bt results import runs.btresult --results-dir ./saved`, then report each run by ID.
+
+## Sample counts and percentile warnings
+
+Request and transaction thresholds show how many samples were used. Percentiles and
+peak RPM count successful samples. Other sample metrics count all matching completed
+samples. Test-wide and server limits have no request sample count. Older results
+without a recorded count show it as unavailable.
+
+P90 below 10 successes, P95 below 20 and P99 below 100 show **Limited samples**.
+These are advisory cutoffs for interpreting the tail, not statistical confidence
+guarantees. They do not change the verdict or CI exit code. With zero successful
+samples a percentile cannot be evaluated and the rule fails as before.
 
 ## CI behavior
 
@@ -139,7 +157,7 @@ JSON schema version 1 includes:
 | `run.metadata` | When recorded, BreakTest version, controller OS, architecture, CPU count and memory, generator count, project Git commit and default HTTP/TLS settings. These settings describe configuration, not negotiated connections. |
 | `scenario` | Saved workload summaries, order, profile name and duration limit. Null on older runs without this snapshot |
 | `totals` | Final request/sample and transaction aggregates, including available percentiles in milliseconds |
-| `thresholds` | Recorded rules with condition, limit, observed value, verdict and optional reason |
+| `thresholds` | Recorded rules with condition, limit, observed value, verdict and optional reason, `sampleCount` and `limitedBelow` |
 | `servers` | Server metrics with machine, metric, label, unit, optional device, `min`, `avg`, `p50`, `p75`, `p90`, `p95`, `p99`, `max`, reading interval in seconds and `points` as `[seconds, value]`. Absent without monitoring |
 | `finalStatistics` | Requests and transactions by name, with optional parent transaction |
 | `intervalSeconds` | Nominal saved chart interval, adapted to run length and series count |

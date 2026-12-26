@@ -217,6 +217,15 @@ export function evaluateThresholds(sources: SourceRule[], observations: Observat
     } else if (row && (value == null || !Number.isFinite(value))) {
       results.push({...rule, observed:null, passed:false, reason:unavailableMetric});
     } else results.push(verdict(rule, value ?? null));
+    const result = results[results.length - 1];
+    if (rule.scope === "test" || result.reason === unavailableMetric) return;
+    const successes = /^p\d+Ms$/.test(rule.metric) || rule.metric === "peakRpm";
+    if (successes && row && row.values.failedCount == null) return;
+    const count = (row?.count ?? 0) - (successes ? row?.values.failedCount ?? 0 : 0);
+    if (!Number.isSafeInteger(count) || count < 0) return;
+    result.sampleCount = count;
+    const minimum = rule.metric === "p90Ms" ? 10 : rule.metric === "p95Ms" ? 20 : rule.metric === "p99Ms" ? 100 : 0;
+    if (count > 0 && count < minimum) result.limitedBelow = minimum;
   }
   for (const rule of rules) {
     if (rule.aggregation !== "individual") {

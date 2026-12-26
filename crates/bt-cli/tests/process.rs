@@ -3525,6 +3525,8 @@ fn report_after_a_failed_threshold_matches_saved_and_portable_results() {
     assert_eq!(json["scenario"]["profile"], "local");
     assert_eq!(json["run"]["status"], "failed");
     assert_eq!(json["thresholds"][0]["observed"], 1.0);
+    // The custom sample contributes to totals, but not request thresholds.
+    assert_eq!(json["thresholds"][0]["sampleCount"], 2);
     assert_eq!(json["totals"]["requests"]["count"], 3, "{json}");
     assert_eq!(json["finalStatistics"]["transactions"][0]["name"], "Visit");
     assert!(read("step-summary").starts_with("Previous summary\n"));
@@ -3805,6 +3807,7 @@ export default defineProject({name:'shared',tests:{load:{duration:'10s',order:'s
         .output()
         .unwrap();
     assert!(!invalid.status.success());
+}
 
 /// A run in the background with a control directory of its own.
 fn spawn_run(dir: &Path, plan: &Path, args: &[&str]) -> std::process::Child {

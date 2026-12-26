@@ -160,6 +160,8 @@ mod tests {
                 distributed_thresholds(vec![failed], precision, &rules, 0, false).unwrap();
             assert_eq!(only_errors.results[3].reason, Some("no successful samples"));
             assert!(!only_errors.results[3].passed);
+            assert_eq!(only_errors.results[3].sample_count, Some(0));
+            assert_eq!(only_errors.results[3].limited_below, None);
             assert!(only_errors.results[5].passed);
             assert!(
                 serde_json::to_value(&only_errors.baseline).unwrap()[0]["values"]
@@ -173,6 +175,10 @@ mod tests {
             snapshots.extend(snapshot(&failures.entries));
             let remote = distributed_thresholds(snapshots, precision, &rules, 0, false).unwrap();
             for report in [local, remote] {
+                assert_eq!(report.results[3].sample_count, Some(2));
+                assert_eq!(report.results[3].limited_below, Some(20));
+                assert_eq!(report.results[5].sample_count, Some(3));
+                assert_eq!(report.results[5].limited_below, None);
                 for result in report.results {
                     assert_eq!(result.observed, Some(result.rule.limit));
                     assert!(result.passed);

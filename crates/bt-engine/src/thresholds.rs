@@ -13,6 +13,11 @@ pub struct ThresholdResult {
     #[serde(flatten)]
     pub rule: Threshold,
     pub observed: Option<f64>,
+    #[serde(rename = "sampleCount", skip_serializing_if = "Option::is_none")]
+    pub sample_count: Option<u64>,
+    /// Advisory only. Never used to determine the verdict.
+    #[serde(rename = "limitedBelow", skip_serializing_if = "Option::is_none")]
+    pub limited_below: Option<u64>,
     pub passed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
@@ -223,7 +228,21 @@ fn evaluate_one(
         (Some(_), None) => Some("no successful samples"),
         _ => None,
     });
-    verdict(rule, observed, reason)
+    use ThresholdMetric::*;
+    let count = stats.map_or(0, |s| match rule.metric {
+        P50Ms | P75Ms | P90Ms | P95Ms | P99Ms | PeakRpm => s.count - s.errors,
+        _ => s.count,
+    });
+    let minimum = match rule.metric {
+        P90Ms => 10,
+        P95Ms => 20,
+        P99Ms => 100,
+        _ => 0,
+    };
+    let mut result = verdict(rule, observed, reason);
+    result.sample_count = Some(count);
+    result.limited_below = (count > 0 && count < minimum).then_some(minimum);
+    result
 }
 
 fn verdict(
@@ -241,6 +260,8 @@ fn verdict(
             ThresholdCondition::Unequal => value != rule.limit,
         });
     ThresholdResult {
+        sample_count: None,
+        limited_below: None,
         rule,
         observed,
         passed,

@@ -261,14 +261,22 @@ const thresholdMetrics = new Map(
     avgMs: "Average",
     failedCount: "Failed count",
     errorPct: "Error rate",
+    droppedArrivals: "Dropped arrivals",
     peakRpm: "Peak RPM",
   }),
 );
+function sampleNote(t) {
+  if (t.scope !== "request" && t.scope !== "transaction") return "";
+  if (t.sampleCount == null) return "<small>Sample count unavailable</small>";
+  const population = /^p\d+Ms$/.test(t.metric) || t.metric === "peakRpm" ? "successful" : "completed";
+  return "<small>" + fmt(t.sampleCount) + " " + population + " samples" +
+    (t.limitedBelow ? " · ⚠ Limited samples (below " + fmt(t.limitedBelow) + ")" : "") + "</small>";
+}
 function thresholdText(t) {
   const label =
     t.scope === "server" ? t.metric : thresholdMetrics.get(t.metric) ?? t.metric.replace(/Ms$/, "").toUpperCase();
   const unit = t.metric.endsWith("Ms") ? " ms" : t.metric === "errorPct" ? "%" : "";
-  const scope = t.transaction ? [t.transaction, t.name].join(" › ") : t.name || "All " + t.scope + "s";
+  const scope = t.transaction ? [t.transaction, t.name].join(" › ") : t.name || (t.scope === "test" ? "Entire test" : "All " + t.scope + "s");
   return { label, unit, scope };
 }
 function verdict(t) {
@@ -398,7 +406,7 @@ function thresholdTable() {
       '</td><td class="' +
       c +
       '">' +
-      observed +
+      observed + sampleNote(t) +
       (t.reason ? "<small>" + esc(t.reason) + "</small>" : "") +
       "</td><td>" +
       bar +

@@ -119,3 +119,19 @@ test("reevaluation keeps no-success verdicts distinct and includes whole-test dr
   assert.equal(results[1].reason,"no successful samples");
   assert.equal(evaluateThresholds(rules,[])[0].reason,unavailableMetric);
 });
+
+test("sample warnings use successful timings and leave verdicts unchanged", () => {
+  for (const [metric, minimum] of [["p90Ms",10],["p95Ms",20],["p99Ms",100]] as const) {
+    for (const n of [minimum-1, minimum]) {
+      const [latency, errors] = evaluateThresholds([
+        {scope:"request",metric,lte:50}, {scope:"request",metric:"errorPct",lt:1}
+      ], [{scope:"request",name:null,count:n+5,values:{[metric]:50,failedCount:5,errorPct:500/(n+5)}}]);
+      assert.equal(latency.sampleCount,n);
+      assert.equal(latency.limitedBelow,n < minimum ? minimum : undefined);
+      assert.equal(latency.passed,true);
+      assert.equal(errors.sampleCount,n+5);
+      assert.equal(errors.limitedBelow,undefined);
+      assert.equal(errors.passed,false);
+    }
+  }
+});

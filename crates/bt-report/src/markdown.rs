@@ -330,7 +330,7 @@ pub fn markdown(report: &Report) -> Result<String, String> {
                 "!=" => "≠".into(),
                 other => label(other),
             };
-            let observed = rule.observed.map_or_else(
+            let mut observed = rule.observed.map_or_else(
                 || label(rule.reason.as_deref().unwrap_or("—")),
                 |v| {
                     if unit == " ms" {
@@ -350,6 +350,16 @@ pub fn markdown(report: &Report) -> Result<String, String> {
                     format!("{value}{unit}")
                 },
             );
+            if let Some(count) = rule.sample_count {
+                let population = match rule.metric.as_str() {
+                    "p50Ms" | "p75Ms" | "p90Ms" | "p95Ms" | "p99Ms" | "peakRpm" => "successful",
+                    _ => "completed",
+                };
+                observed.push_str(&format!(" · {count} {population} samples"));
+                if let Some(minimum) = rule.limited_below {
+                    observed.push_str(&format!(" · ⚠ Limited samples (below {minimum})"));
+                }
+            }
             writeln!(
                 out,
                 "| {} | {} | {metric} | {condition} {}{unit} | {observed} |",
