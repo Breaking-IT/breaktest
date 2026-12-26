@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { typescriptOutline, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, moveTypeScriptStep, extractTypeScriptTransaction, editTypeScriptProperty, nodeFrom } from "../src/lib/typescript-plan.ts";
+import { toggleTypeScriptStep, typescriptOutline, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, moveTypeScriptStep, extractTypeScriptTransaction, editTypeScriptProperty, nodeFrom } from "../src/lib/typescript-plan.ts";
 import { formModel, applyForm } from "../src/lib/typescript-forms.ts";
 import { createTsService, virtualName } from "../src/lib/ts-service.ts";
 import { diskDeclarations } from "./support/declarations.ts";
@@ -122,7 +122,7 @@ test("removing and duplicating a request written in the array", () => {
   const copy = duplicateTypeScriptStep(source, source, pick(source, "GET /api/config"));
   clean(copy.text);
   assert.deepEqual(branches(copy.text), ["GET /api/config", "GET /api/config", "Menu", "Old", ["First", "Second"]]);
-  assert.ok(copy.text.includes('vu.get("/api/config", { id: "api-config", headers: { ...api } }),\n            vu.get("/api/config", { headers: { ...api } }),'), copy.text);
+  assert.ok(copy.text.includes('vu.get("/api/config", { id: "api-config", headers: { ...api } }),\n            vu.get("/api/config", { id: "api-config-copy", headers: { ...api } }),'), copy.text);
   // The last one, without a trailing comma.
   const last = `import { flow } from "breaktest";\nexport default flow({}, async (vu) => {\n    await vu.parallel([vu.get("/a"), vu.get("/b")]);\n});`;
   const gone = removeTypeScriptStep(last, last, pick(last, "GET /b"));
@@ -154,4 +154,41 @@ test("the language service checks the options of a request written in the array,
   assert.match(service.diagnostics(file)[0]?.message ?? "", /missing/);
   service.setFile(file, flow(`    await vu.parallel([vu.sleep("1s")]);`));
   assert.equal(service.diagnostics(file).length, 1, "a pause is written as a callback");
+});
+
+test("disable parallel requests without shifting results, then restore exact source", async () => {
+  for (const label of ["GET /api/config", "Menu", "Old", "First"]) {
+    const original = source.replaceAll("\n", "\r\n");
+    const off = toggleTypeScriptStep(original, original, pick(original, label));
+    clean(off.text);
+    assert.deepEqual(branches(off.text), branches(original));
+    const row = pick(off.text, label);
+    assert.equal(row.disabled, "step");
+    assert.equal(toggleTypeScriptStep(off.text, off.text, row).text, original);
+  }
+  const off = toggleTypeScriptStep(source, source, pick(source, "GET /api/config"));
+  const calls: string[] = [];
+  const vu = {
+    get: (url: string) => { calls.push(url); return url; },
+    transaction: (_: string, fn: Function) => fn(),
+    parallel: async (items: any[]) => {
+      const results = await Promise.all(items.map(item => typeof item === "function" ? item() : item));
+      assert.deepEqual(results, [undefined, "/api/menu", "/old", undefined]);
+    },
+  };
+  const flow = new Function("flow", off.text.slice(off.text.indexOf("const api")).replace("export default", "return"))((_: unknown, fn: Function) => fn);
+  await flow(vu);
+  assert.deepEqual(calls, ["/", "/api/menu", "/old", "/first", "/second", "/end"]);
+});
+
+test("duplicating a disabled parallel request gives the inactive copy its own id", () => {
+  const off = toggleTypeScriptStep(source, source, pick(source, "GET /api/config")).text;
+  const copied = duplicateTypeScriptStep(off, off, pick(off, "GET /api/config")).text;
+  const [original, copy] = parallel(copied).children;
+  assert.equal(original.rec, "api-config");
+  assert.equal(copy.rec, "api-config-copy");
+  assert.equal(copy.disabled, "step");
+  const restored = toggleTypeScriptStep(copied, copied, copy).text;
+  assert.equal(parallel(restored).children[0].disabled, "step");
+  assert.equal(parallel(restored).children[1].rec, "api-config-copy");
 });

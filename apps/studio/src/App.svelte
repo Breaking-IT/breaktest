@@ -2921,7 +2921,8 @@
           message = `Duplicated ${node.label}`;
           return;
         }
-        const copied = node.kind === "profile" ? duplicateTypeScriptProfile(text, outlineText!, node) : duplicateTypeScriptStep(text, outlineText!, node);
+        const ids = flatten(checked.outline).map(({node}) => (node as TypeScriptNode).rec).filter((id): id is string => !!id);
+        const copied = node.kind === "profile" ? duplicateTypeScriptProfile(text, outlineText!, node) : duplicateTypeScriptStep(text, outlineText!, node, ids);
         await showStep(copied,node,node.kind);
         message = `Duplicated ${node.label}`;
       } catch (error) { message = String(error); }
