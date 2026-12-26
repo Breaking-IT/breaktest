@@ -10,6 +10,16 @@ impl Checker<'_> {
             let base = at(&here, &["flows"]);
             for (i, rule) in test.thresholds.iter().enumerate() {
                 let path = at(&here, &["thresholds", &i.to_string()]);
+                if !rule.tags.is_empty()
+                    && (rule.aggregation == Some(ThresholdAggregation::Individual))
+                {
+                    self.error(
+                        0,
+                        &path,
+                        "invalid-threshold",
+                        "tags require combined aggregation",
+                    );
+                }
                 if !rule.limit.is_finite()
                     || rule.limit < 0.0
                     || (rule.metric == ThresholdMetric::ErrorPct && rule.limit > 100.0)

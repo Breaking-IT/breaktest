@@ -132,6 +132,7 @@ fn retries_identical_batches_and_finishes_with_the_rebased_sequence() {
     });
     let mut lane = Lane {
         native: false,
+        native_v2: false,
         native_plain: false,
         agent: agent(),
         config,
@@ -207,6 +208,7 @@ fn a_duplicate_batch_on_the_same_incarnation_counts_as_delivered() {
     });
     let mut lane = Lane {
         native: false,
+        native_v2: false,
         native_plain: false,
         agent: agent(),
         config,
@@ -267,6 +269,7 @@ fn native_lane(listener: &TcpListener) -> Lane {
 
     Lane {
         native: false,
+        native_v2: false,
         native_plain: true,
         agent: agent(),
         config,
@@ -511,6 +514,7 @@ fn pipeline_overlaps_sources_but_commits_each_flush_in_order() {
     state.queued.store(100, Ordering::Relaxed);
     let mut lanes = ["slow", "fast"].map(|token| Lane {
         native: true,
+        native_v2: false,
         native_plain: false,
         agent: agent(),
         config: Config {

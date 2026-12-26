@@ -42,6 +42,17 @@ fn post(url: &str, admin: &str, body: &str) -> serde_json::Value {
 
 #[test]
 fn a_run_arrives_complete_in_breaktest_db() {
+    round_trip(false);
+}
+
+#[test]
+fn tagged_run_round_trip() {
+    if std::env::var_os("BREAKTEST_DB_BIN").is_some() {
+        round_trip(true);
+    }
+}
+
+fn round_trip(tagged: bool) {
     let dir = bt_test_support::TestDir::new("db-test");
     let (store, url, admin) = if let Ok(binary) = std::env::var("BREAKTEST_DB_BIN") {
         let port = bt_test_support::free_port();
@@ -76,7 +87,7 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let shop = common::shop_server();
 
     // Two of every five requests fail: one with a wrong status, one on a check.
-    let main = common::flow_on_error(
+    let mut main = common::flow_on_error(
         "continue",
         r#"
         if (vu.vars.firstTimestamp === undefined) vu.vars.firstTimestamp = Date.now();
@@ -96,6 +107,20 @@ fn a_run_arrives_complete_in_breaktest_db() {
         "#,
     );
     // The rejection and timestamp below are recorded once per persistent user.
+    if tagged {
+        main["tags"] = serde_json::json!({"service":"shop"});
+        let src = main["script"]["inline"].as_str().unwrap();
+        main["script"]["inline"] = src
+            .replace(
+                "name: 'Home'",
+                "name: 'Home',tags:{page:'home'},metadata:{trace:'123'}",
+            )
+            .replace(
+                "status:422",
+                "tags:{page:'reject'},metadata:{trace:'reject'},status:422",
+            )
+            .into();
+    }
     let test = serde_json::json!({"duration": "4s", "flows": [{"flow": "main", "newUserEachIteration": false, "stages": [{"users": 20, "ramp": "1s"}], "pacing": "50ms"}]});
     let loaded = common::load(&dir, &common::plan(&shop, &[("main", main)], test));
     let program = Arc::new(bt_engine::compile(&loaded).unwrap());
@@ -206,6 +231,45 @@ fn a_run_arrives_complete_in_breaktest_db() {
         &admin,
         &format!(r#"{{"table":"requests_raw",{window}}}"#),
     );
+    if tagged {
+        let q = |v: serde_json::Value| {
+            post(
+                &format!("{url}/runs/{run_id}/query"),
+                &admin,
+                &v.to_string(),
+            )
+        };
+        let report = q(
+            serde_json::json!({"table":"requests_by_tag","start_us":0,"end_us":i64::MAX/2,"group_by":["page"],"tag_filters":{"service":"shop","page":"home"}}),
+        );
+        assert_eq!(report["rows"][0][1], "home", "{report}");
+        assert_eq!(
+            report["rows"][0][2],
+            requests["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r[4] == "Home")
+                .count()
+        );
+        let tx = q(
+            serde_json::json!({"table":"transactions_by_tag","start_us":0,"end_us":i64::MAX/2,"group_by":["service"],"tag_filters":{"service":"shop"}}),
+        );
+        assert_eq!(tx["rows"][0][2], visits, "{tx}");
+        let meta = q(
+            serde_json::json!({"table":"request_metadata","start_us":0,"end_us":i64::MAX/2,"limit":1000}),
+        );
+        let rows = meta["rows"].as_array().unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r[1] == "Home" && r[4]["trace"] == "123"),
+            "{meta}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r[1] == "Rejected item" && r[4]["trace"] == "reject")
+        );
+    }
     let rejected_row = requests["rows"]
         .as_array()
         .unwrap()

@@ -8,6 +8,7 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+bt-ingest = "=0.1.0"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 yawc.workspace = true
 serde = { workspace = true, features = ["derive"] }

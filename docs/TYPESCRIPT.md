@@ -2274,3 +2274,5 @@ then up to three from other tests. For All Individual it uses the worst member
 (maximum for upper limits, minimum for peak RPM). Older result bundles offer
 only measurements recoverable from their stored statistics. Save the edited project to use the same
 thresholds in CI.
+
+See [Metric tags](metric-tags.md) for inherited dimensions, request metadata and filtered thresholds.

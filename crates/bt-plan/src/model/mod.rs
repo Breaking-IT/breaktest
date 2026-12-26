@@ -35,6 +35,9 @@ pub type Map<V> = IndexMap<String, V>;
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Plan {
+    /// Request tag defaults. Inner scopes override outer scopes by key.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub tags: Map<String>,
     /// Format version. This is version 3.
     pub version: u32,
     /// Project display name.
@@ -310,6 +313,9 @@ impl Scalar {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Flow {
+    /// Request tag defaults. Inner scopes override outer scopes by key.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub tags: Map<String>,
     /// Display name; the id is used when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

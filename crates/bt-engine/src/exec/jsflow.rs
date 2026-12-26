@@ -576,6 +576,7 @@ impl<'p> User<'p> {
                 }
                 match op {
                     Op::TxBegin {
+                        tags,
                         timing,
                         index,
                         name,
@@ -597,7 +598,28 @@ impl<'p> User<'p> {
                                 .and_then(Option::as_deref)
                                 .or(outer)
                                 .is_some_and(|tx| tx.intervals.is_some());
+                        let labels = if let Some(json) = tags {
+                            let resolved = serde_json::from_str(&json)
+                                .map_err(|e| e.to_string())
+                                .and_then(|v| {
+                                    crate::labels::resolve(
+                                        flow.template.labels.as_ref(),
+                                        Some(&v),
+                                        None,
+                                    )
+                                });
+                            match resolved {
+                                Ok(labels) => labels,
+                                Err(e) => {
+                                    self.diagnose("Transaction", &e, None);
+                                    return Err(Abort::NextIteration);
+                                }
+                            }
+                        } else {
+                            flow.template.labels.clone()
+                        };
                         txs[index] = Some(Rc::new(Tx {
+                            labels,
                             exclude_timers,
                             sum_samples: timing == "sumSamples",
                             sample_time: Cell::default(),
@@ -1022,6 +1044,17 @@ impl<'p> User<'p> {
                         retry,
                     } => {
                         let parent = txs.get(tx as usize).and_then(Option::as_deref).or(outer);
+                        let labels = match crate::labels::resolve(
+                            flow.template.labels.as_ref(),
+                            fields.tags.as_ref(),
+                            fields.metadata.as_ref(),
+                        ) {
+                            Ok(labels) => labels,
+                            Err(error) => {
+                                self.diagnose("Custom sample", &error, None);
+                                return Err(Abort::NextIteration);
+                            }
+                        };
                         let status = fields.status.unwrap_or(0);
                         let error = (!ok).then(|| {
                             fields.error.unwrap_or_else(|| match fields.status {
@@ -1056,6 +1089,7 @@ impl<'p> User<'p> {
                                     elapsed,
                                     ok,
                                     flow: self.validation_flow,
+                                    labels: labels.as_ref(),
                                     latency: Duration::from_secs_f64(fields.latency_ms / 1000.0),
                                     connect: fields
                                         .connect_ms
@@ -1927,6 +1961,7 @@ impl<'p> User<'p> {
                 },
                 sent: inner.sent.get(),
                 received: inner.received.get(),
+                labels: inner.labels.as_ref(),
                 ..Sample::new(Kind::Transaction, &inner.name)
             })
         };

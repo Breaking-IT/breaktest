@@ -6,6 +6,9 @@ use super::*;
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LoadTest {
+    /// Request tag defaults. Inner scopes override outer scopes by key.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub tags: Map<String>,
     /// End-of-run criteria for completed requests or transactions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thresholds: Vec<Threshold>,
@@ -54,6 +57,9 @@ fn is_enabled(value: &bool) -> bool {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Threshold {
+    /// Match all of these request tags.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub tags: Map<String>,
     pub scope: ThresholdScope,
     /// Pool all names (default), or evaluate each observed name separately.
     #[serde(default, skip_serializing_if = "Option::is_none")]

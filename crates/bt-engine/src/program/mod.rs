@@ -215,6 +215,7 @@ impl Tpl {
 }
 
 struct Compiler<'a> {
+    run_tags: m::Map<String>,
     /// Settings per flow; `contexts[0]` is the run's profile without overrides.
     contexts: Vec<Context>,
     /// The context of the flow being compiled.
@@ -292,7 +293,23 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
             return Err(none_chosen(&format!("flow `{id}`")));
         }
     }
+    if !target.validate
+        && target.test.is_none()
+        && plan.tests.len() > 1
+        && plan.tests.values().any(|t| !t.tags.is_empty())
+    {
+        return Err(vec![
+            "select a test when compiling multiple tests with per-test tags".into(),
+        ]);
+    }
+    let mut run_tags = plan.tags.clone();
+    if let Some(test) = target.test.and_then(|id| plan.tests.get(id)).or_else(|| {
+        (target.test.is_none() && !target.validate && plan.tests.len() == 1).then(|| &plan.tests[0])
+    }) {
+        run_tags.extend(test.tags.clone());
+    }
     let mut c = Compiler {
+        run_tags,
         contexts: Vec::new(),
         context: 0,
         loaded,

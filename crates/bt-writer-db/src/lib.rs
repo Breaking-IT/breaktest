@@ -196,6 +196,7 @@ pub struct Rows {
     omit_screenshot: bool,
     response_bodies: bool,
     native: Option<Box<Pending>>,
+    missing_native: bool,
     requests: Vec<u8>,
     transactions: Vec<u8>,
     errors: Vec<u8>,
@@ -215,6 +216,7 @@ pub struct Rows {
 /// One hand-over from a worker.
 pub struct Chunk {
     native: Option<Box<Pending>>,
+    missing_native: bool,
     requests: Vec<u8>,
     transactions: Vec<u8>,
     errors: Vec<u8>,
@@ -239,6 +241,7 @@ impl Rows {
             omit_screenshot: false,
             response_bodies: config.error_details && config.response_bodies,
             native: None,
+            missing_native: false,
             requests: Vec::new(),
             transactions: Vec::new(),
             errors: Vec::new(),
@@ -273,7 +276,7 @@ impl Rows {
     /// request_size, response_size, response_code, connect, latency, response_time.
     pub fn request(&mut self, row: &RequestRow, error: Option<&ErrorDetail>) {
         let time = self.time(row.end);
-        self.request_at(time, row, error);
+        self.request_at(time, row, error, None);
     }
 
     /// A script may report its sample after later HTTP requests have completed: with
@@ -285,12 +288,32 @@ impl Rows {
         } else {
             self.time(row.end)
         };
-        self.request_at(time, row, error);
+        self.request_at(time, row, error, None);
     }
 
-    fn request_at(&mut self, time: i64, row: &RequestRow, error: Option<&ErrorDetail>) {
+    fn request_at(
+        &mut self,
+        time: i64,
+        row: &RequestRow,
+        error: Option<&ErrorDetail>,
+        labels: Option<&Arc<bt_sink::Labels>>,
+    ) {
         if let Some(native) = &mut self.native {
-            native.request(&self.run_id, &self.location, time, row, self.precision);
+            if let Some(labels) = labels {
+                native.tagged_request(
+                    &self.run_id,
+                    &self.location,
+                    time,
+                    row,
+                    self.precision,
+                    labels,
+                );
+            } else {
+                native.request(&self.run_id, &self.location, time, row, self.precision);
+            }
+        } else if labels.is_some() {
+            self.missing_native = true;
+            return;
         } else {
             let out = &mut self.requests;
             out.extend_from_slice(&12i16.to_be_bytes());
@@ -388,13 +411,31 @@ impl Rows {
         received: u64,
         elapsed: Duration,
     ) {
+        self.transaction_with_tags(end, name, ok, sent, received, elapsed, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transaction_with_tags(
+        &mut self,
+        end: SystemTime,
+        name: &str,
+        ok: bool,
+        sent: u64,
+        received: u64,
+        elapsed: Duration,
+        labels: Option<&bt_sink::Labels>,
+    ) {
         let time = self.time(end);
-        let out = &mut Fields::new(
-            &mut self.transactions,
-            self.native.as_deref_mut(),
-            "transactions",
-            8,
-        );
+        if labels.is_some() && self.native.is_none() {
+            self.missing_native = true;
+            return;
+        }
+        let (table, n) = if labels.is_some() {
+            ("tagged_transactions", 9)
+        } else {
+            ("transactions", 8)
+        };
+        let out = &mut Fields::new(&mut self.transactions, self.native.as_deref_mut(), table, n);
         int64(out, time);
         text(out, &self.run_id);
         text(out, &self.location);
@@ -403,6 +444,12 @@ impl Rows {
         int32(out, sent.min(i32::MAX as u64) as i32);
         int32(out, received.min(i32::MAX as u64) as i32);
         int32(out, self.precision.elapsed_ms(elapsed));
+        if let Some(labels) = labels {
+            text(
+                out,
+                &serde_json::to_vec(&labels.tags).expect("tag pairs serialize"),
+            );
+        }
     }
 
     /// The error of a failed browser transaction, beside its `transactions` row: one
@@ -502,13 +549,14 @@ impl Rows {
                 }
             }
             Kind::Transaction => {
-                self.transaction(
+                self.transaction_with_tags(
                     row.end,
                     row.name,
                     row.ok,
                     row.sent,
                     row.received,
                     row.elapsed,
+                    row.labels.map(Arc::as_ref),
                 );
                 // Only a failed browser transaction has a detail.
                 if let Some(detail) = row.detail.filter(|d| d.is_browser() && !row.ok) {
@@ -541,7 +589,14 @@ impl Rows {
                     latency: row.latency,
                     elapsed: row.elapsed,
                 };
-                if row.kind == Kind::Custom {
+                if row.labels.is_some() {
+                    let time = if row.kind == Kind::Custom && self.backdated {
+                        self.precision.time(row.end)
+                    } else {
+                        self.time(row.end)
+                    };
+                    self.request_at(time, &request, row.detail, row.labels);
+                } else if row.kind == Kind::Custom {
                     self.custom_metric(&request, row.detail);
                 } else {
                     self.request(&request, row.detail);
@@ -562,6 +617,7 @@ impl Rows {
     pub fn take_pending(&mut self) -> Chunk {
         Chunk {
             native: self.native.as_mut().map(std::mem::take),
+            missing_native: std::mem::take(&mut self.missing_native),
             requests: std::mem::take(&mut self.requests),
             transactions: std::mem::take(&mut self.transactions),
             errors: std::mem::take(&mut self.errors),
@@ -705,6 +761,7 @@ fn agent() -> ureq::Agent {
 /// The connection to the store for one source of one run.
 struct Lane {
     native: bool,
+    native_v2: bool,
     native_plain: bool,
     agent: ureq::Agent,
     config: Config,
@@ -791,6 +848,7 @@ impl Lane {
                 self.config.run_id
             ));
         }
+        self.native_v2 = reply["native_v2"] == true;
         self.native = reply["native_v1"] == true
             && self
                 .config
@@ -1319,6 +1377,7 @@ impl Writer {
             };
             let mut lane = Lane {
                 native: false,
+                native_v2: false,
                 native_plain,
                 agent: agent(),
                 config,
@@ -1636,6 +1695,12 @@ fn pump(
                     chunk,
                     last,
                 }) => {
+                    if chunk.missing_native {
+                        return Err(
+                            "Request tags and metadata require a native_v2 BreakTest DB writer"
+                                .into(),
+                        );
+                    }
                     match (pending.as_mut(), chunk.native) {
                         (Some(p), Some(data)) => request_rows += p.merge(*data),
                         (None, None) => request_rows += count_rows(&chunk.requests),
@@ -1956,6 +2021,7 @@ mod tests {
     fn engine_rows_encode_like_the_direct_calls() {
         let end = UNIX_EPOCH + Duration::from_millis(1_800_000_000_000);
         let engine = |kind, status| bt_sink::Row {
+            labels: None,
             kind,
             end,
             name: "pay",
@@ -2087,6 +2153,7 @@ mod tests {
     fn a_custom_sample_is_backdated_only_when_the_run_allows_it() {
         let custom = |rows: &mut Rows, end: SystemTime| {
             rows.add(&bt_sink::Row {
+                labels: None,
                 kind: Kind::Custom,
                 end,
                 name: "LCP",
@@ -2306,6 +2373,7 @@ mod tests {
     /// A failed transaction "Checkout", inside "Shop", with `detail`.
     fn failed_transaction(rows: &mut Rows, end: SystemTime, detail: Option<&ErrorDetail>) {
         rows.add(&bt_sink::Row {
+            labels: None,
             kind: Kind::Transaction,
             end,
             name: "Checkout",

@@ -201,9 +201,17 @@ impl ErrorDetail<'_> {
     }
 }
 
+/// Immutable sorted request dimensions. A context can be shared across many samples.
+#[derive(Debug, Default)]
+pub struct Labels {
+    pub tags: Vec<(String, String)>,
+    pub metadata: Vec<(String, String)>,
+}
+
 /// One finished request, transaction or custom sample.
 #[derive(Clone, Copy, Debug)]
 pub struct Row<'a> {
+    pub labels: Option<&'a Arc<Labels>>,
     pub kind: Kind,
     /// When it ended.
     pub end: SystemTime,
@@ -283,6 +291,8 @@ struct StoredDetail {
 /// most 4 GiB of text; text beyond that is left out.
 #[derive(Default)]
 pub struct Batch {
+    labels: Vec<(usize, Arc<Labels>)>,
+    label_bytes: usize,
     rows: Vec<Stored>,
     details: Vec<StoredDetail>,
     text: String,
@@ -324,6 +334,21 @@ impl Batch {
     /// Copies a result into the batch.
     #[inline]
     pub fn push(&mut self, row: &Row<'_>) {
+        if let Some(labels) = row.labels {
+            if self
+                .labels
+                .last()
+                .is_none_or(|(_, last)| !Arc::ptr_eq(last, labels))
+            {
+                self.label_bytes += labels
+                    .tags
+                    .iter()
+                    .chain(&labels.metadata)
+                    .map(|(k, v)| std::mem::size_of::<(String, String)>() + k.len() + v.len())
+                    .sum::<usize>();
+            }
+            self.labels.push((self.rows.len(), Arc::clone(labels)));
+        }
         let name = self.span(row.name);
         let transaction = self.optional(row.transaction);
         let error = self.optional(row.error);
@@ -364,6 +389,10 @@ impl Batch {
         });
     }
 
+    pub fn label_bytes(&self) -> usize {
+        self.label_bytes
+    }
+
     pub fn len(&self) -> usize {
         self.rows.len()
     }
@@ -374,6 +403,8 @@ impl Batch {
 
     /// Empties the batch and keeps its buffers.
     pub fn clear(&mut self) {
+        self.label_bytes = 0;
+        self.labels.clear();
         self.rows.clear();
         self.details.clear();
         self.text.clear();
@@ -385,7 +416,8 @@ impl Batch {
         &self,
         mut visit: impl FnMut(&Row<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
-        for row in &self.rows {
+        let mut labels = self.labels.iter().peekable();
+        for (index, row) in self.rows.iter().enumerate() {
             let detail;
             let detail = if row.detail == NONE {
                 None
@@ -408,6 +440,7 @@ impl Batch {
                 Some(&detail)
             };
             visit(&Row {
+                labels: labels.next_if(|(i, _)| *i == index).map(|(_, l)| l),
                 kind: row.kind,
                 end: row.end,
                 name: self.text(row.name),
@@ -557,6 +590,7 @@ mod tests {
         let mut batch = Batch::default();
         fn row<'a>(name: &'a str, detail: Option<&'a ErrorDetail<'a>>) -> Row<'a> {
             Row {
+                labels: None,
                 kind: Kind::Request,
                 end: SystemTime::UNIX_EPOCH,
                 name,
@@ -619,6 +653,7 @@ mod tests {
             ..Default::default()
         };
         shots.push(&Row {
+            labels: None,
             kind: Kind::Transaction,
             ..row("Checkout", Some(&shot))
         });
