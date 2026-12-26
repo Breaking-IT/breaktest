@@ -136,9 +136,17 @@ pub fn migration_markers(source: &str) -> Vec<(usize, &str)> {
         .iter()
         .filter_map(|comment| {
             let span = comment.content_span();
-            let text = source[span.start as usize..span.end as usize].trim();
-            (text.starts_with("TODO(bt import)") || text.starts_with("REVIEW(bt import)"))
-                .then(|| (line_column(source, &starts, span.start as usize).0, text))
+            let content = &source[span.start as usize..span.end as usize];
+            let marker = content.trim_start_matches(|c: char| c.is_whitespace() || c == '*');
+            let text = marker.trim_end();
+            (text.starts_with("TODO(bt import)") || text.starts_with("REVIEW(bt import)")).then(
+                || {
+                    (
+                        line_column(source, &starts, span.end as usize - marker.len()).0,
+                        text,
+                    )
+                },
+            )
         })
         .collect()
 }

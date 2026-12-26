@@ -97,6 +97,18 @@ impl Builder<'_> {
                 depth + 1,
             );
         };
+        // A trailing throttle or chained population changes the load. Only
+        // accept suffixes known to leave the injection schedule unchanged.
+        let mut suffix = &body[i + 3..];
+        while let [dot, method, params, rest @ ..] = suffix {
+            if dot.word != "." || method.word != "protocols" || params.word != "(" {
+                return None;
+            }
+            suffix = rest;
+        }
+        if !suffix.is_empty() {
+            return None;
+        }
         let mut elapsed = Duration::ZERO;
         let mut workloads = vec![];
         let mut stages = vec![];

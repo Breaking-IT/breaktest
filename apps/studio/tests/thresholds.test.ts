@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { testThresholds } from "../src/lib/test-thresholds.ts";
-import { evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, failedRules, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
+import { changeScope, evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, failedRules, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
 import type { Backend, RunDetail, RunRecord, Summary } from "../src/lib/backend.ts";
 
 test("older results retain per-name observations without guessing pooled percentiles", () => {
@@ -134,4 +134,15 @@ test("sample warnings use successful timings and leave verdicts unchanged", () =
       assert.equal(errors.passed,false);
     }
   }
+});
+
+test("switching sample kinds preserves individual gates until crossing test scope", () => {
+  const request = {scope:"request",metric:"p95Ms",limit:200,aggregation:"individual"} as const;
+  const transaction = {...request,...changeScope(request,"transaction")};
+  assert.equal(transaction.aggregation,"individual");
+  assert.equal(({...transaction,...changeScope(transaction,"request")}).aggregation,"individual");
+  const whole = {...transaction,...changeScope(transaction,"test")};
+  assert.equal(whole.aggregation,undefined);
+  assert.equal(whole.metric,"droppedArrivals");
+  assert.equal(changeScope(whole,"request").metric,"p95Ms");
 });

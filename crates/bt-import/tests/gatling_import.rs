@@ -393,6 +393,9 @@ fn separate_populations_keep_their_own_injection_and_flag_unknown_schedules() {
         setUp(first.inject(atOnceUsers(7)), pop)
         setUp(first.inject(atOnceUsers(10), unsupportedStep(20)))
         setUp(second.inject(atOnceUsers(config.users)))
+        setUp(first.inject(constantUsersPerSec(500).during(60)).throttle(reachRps(10).in(5), holdFor(60)))
+        setUp(first.inject(atOnceUsers(7)).andThen(second.inject(atOnceUsers(3))))
+        setUp(first.inject(atOnceUsers(7)).protocols(httpProtocol))
     "#,
     )
     .unwrap();
@@ -404,7 +407,9 @@ fn separate_populations_keep_their_own_injection_and_flag_unknown_schedules() {
         tests["sim"]["flows"][1]["stages"][0],
         serde_json::json!({"users":20,"ramp":"2m"})
     );
-    for id in ["sim_2", "sim_3"] {
+    assert_eq!(tests["sim_6"]["flows"][0]["stages"][0]["users"], 7);
+    for id in ["sim_2", "sim_3", "sim_4", "sim_5"] {
+        assert_eq!(tests[id]["flows"][0]["loops"], 1);
         assert!(tests[id]["flows"][0].get("stages").is_none());
     }
     assert_eq!(
@@ -414,7 +419,7 @@ fn separate_populations_keep_their_own_injection_and_flag_unknown_schedules() {
             .iter()
             .filter(|n| n.reason.contains("Unsupported injection"))
             .count(),
-        2
+        4
     );
 }
 

@@ -365,11 +365,7 @@ impl Run {
                         .unwrap_or(bt_plan::model::HttpVersion::Auto)
                 );
                 m["keepAlive"] = json!(plan.http.keep_alive.unwrap_or(true));
-                m["verifyTls"] = json!(if plan.http.verify_certificates.unwrap_or(false) {
-                    "enabled"
-                } else {
-                    "disabled"
-                });
+                m["verifyTls"] = json!(plan.verify_tls);
                 m["connectionsPerHost"] = json!(plan.http.max_connections_per_host.unwrap_or(6));
                 m
             },

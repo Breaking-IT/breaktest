@@ -17,7 +17,7 @@ fn input_digest(dir: &Path) -> Option<[u8; 32]> {
         .into_iter()
         .find(|path| path.is_file())?;
     let mut hash = Sha256::new();
-    hash.update(b"studio-dashboard-projection-7");
+    hash.update(b"studio-dashboard-projection-8");
     for path in [bundle, dir.join("run.json")] {
         if path.is_symlink() {
             return None;
@@ -95,4 +95,21 @@ pub(super) fn remove_external(root: &Path, id: &str) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+#[test]
+fn rejects_cached_projection_without_run_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut previous = Sha256::new();
+    previous.update(b"studio-dashboard-projection-7");
+    for name in ["bundle.json", "run.json"] {
+        fs::write(dir.path().join(name), b"{}").unwrap();
+        previous.update(2u64.to_le_bytes());
+        previous.update(b"{}");
+    }
+    let path = dir.path().join(NAME);
+    let digest = previous.finalize().into();
+    store(&path, &digest, b"{}").unwrap();
+    assert!(cached(&path, &digest).is_some());
+    assert!(cached(&path, &input_digest(dir.path()).unwrap()).is_none());
 }

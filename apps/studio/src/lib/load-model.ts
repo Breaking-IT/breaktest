@@ -392,7 +392,10 @@ export function loadSeries(test: any, flowName: (id: string) => string = (id) =>
     if (model === "open") {
       const open = openPoints(written ? stages : [], start);
       points = open.points; endless = open.last > 0; end = open.end;
-      if (endless && duration > end) points.push([duration, open.last]);
+      if (endless && duration > end) {
+        if (entry?.maxIterations != null) tail = [[end, open.last], [duration, open.last]];
+        else points.push([duration, open.last]);
+      }
     } else {
       const loops = entry?.loops !== undefined && entry?.loops !== null;
       const own = parseDuration(entry?.duration);
@@ -401,7 +404,7 @@ export function loadSeries(test: any, flowName: (id: string) => string = (id) =>
       points = rampPoints(closed.ramps, start);
       endless = closed.endless; end = closed.end;
       if (endless && duration > (points.at(-1)?.[0] ?? 0)) points.push([duration, points.at(-1)![1]]);
-      if (loops && hasTasks) {
+      if ((loops || entry?.maxIterations != null) && hasTasks) {
         // The users leave after their loops: nobody knows when. What is certain runs to the
         // end of the stages; after it, the most it can be.
         const cut = Math.max(start, closed.stagesEnd);

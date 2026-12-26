@@ -1,5 +1,6 @@
 //! The logo and summary `bt run` prints on standard error before the load starts.
 use bt_engine::{Program, Shape};
+use bt_plan::duration::format as duration;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -166,45 +167,151 @@ impl Banner<'_> {
     }
 }
 
-/// Capture the effective schedule before the engine consumes the program.
-/// Existing runs must never pick up settings from a subsequently edited project.
-pub(super) fn scenario(program: &Program, name: &str) -> Option<bt_report::Scenario> {
-    use bt_engine::Delay;
-    let test = program.tests.get(name)?;
-    Some(bt_report::Scenario {
-        profile: program.profile.clone().or_else(|| test.profile.clone()),
-        duration_seconds: test.duration.as_secs_f64(),
+/// Record the selected test before splitting it across generators. Use the
+/// original stage boundaries as compiled slots lose holds and single-user ramps.
+pub(super) fn snapshot(
+    plan: &bt_plan::model::Plan,
+    test: &bt_plan::model::LoadTest,
+    profile_override: Option<&str>,
+    force_tls: bool,
+    overrides: &bt_engine::Overrides,
+) -> (bt_report::Scenario, &'static str) {
+    use bt_plan::model::{Order, Rate, ShapedDelay, Stage};
+    let profile = profile_override
+        .or(test.profile.as_deref())
+        .or_else(|| plan.default_profile());
+    // Only selected entries and lifecycle flows contribute. A CLI profile
+    // replaces entry profiles, and setup/teardown run under the test profile.
+    let verify = |id: &str, entry: Option<&str>| {
+        force_tls
+            || plan
+                .effective(profile_override.or(entry).or(profile), plan.flows.get(id))
+                .http
+                .verify_certificates
+                == Some(true)
+    };
+    let mut policies = test
+        .flows
+        .iter()
+        .map(|w| verify(&w.flow, w.profile.as_deref()))
+        .chain(
+            test.setup
+                .iter()
+                .chain(&test.teardown)
+                .map(|id| verify(id, None)),
+        );
+    let policy = match policies.next() {
+        Some(first) if policies.any(|v| v != first) => "mixed",
+        Some(true) => "enabled",
+        _ => "disabled",
+    };
+    let scenario = bt_report::Scenario {
+        profile: profile.map(str::to_owned),
+        duration_seconds: overrides.duration.unwrap_or(test.duration.0).as_secs_f64(),
         max_users: test.max_users,
-        sequence: test.sequence,
+        sequence: test.order == Some(Order::Sequence),
         setup: test.setup.clone(),
         teardown: test.teardown.clone(),
         workloads: test
-            .workloads
+            .flows
             .iter()
             .map(|w| {
-                let pacing = match &w.shape {
-                    Shape::Closed { pacing, .. } => pacing.map(|p| match p {
-                        Delay::Fixed(t) => duration(t),
-                        Delay::Random(a, b) => format!("random {}–{}", duration(a), duration(b)),
-                        Delay::Gaussian(a, b) => {
-                            format!("Gaussian {}–{}", duration(a), duration(b))
+                let flow = plan.flows.get(&w.flow);
+                let name = w
+                    .name
+                    .as_ref()
+                    .or_else(|| flow?.name.as_ref())
+                    .unwrap_or(&w.flow);
+                let mut effective = w.clone();
+                if overrides
+                    .workload
+                    .as_ref()
+                    .is_none_or(|selected| selected == name)
+                {
+                    if w.is_open() {
+                        if let Some(rate) = overrides.rate {
+                            effective.stages = vec![Stage {
+                                rate: Some(Rate::PerSecond(rate)),
+                                ..Default::default()
+                            }];
                         }
-                    }),
-                    Shape::Open { .. } => None,
-                };
+                    } else if let Some(stage) = overrides.closed_stage(&w.stages) {
+                        effective.stages = vec![stage];
+                    }
+                }
+                let pacing = w.pacing.as_ref().map(|p| match p.shape() {
+                    ShapedDelay::Fixed(t) => duration(t.0),
+                    ShapedDelay::Random(r) => {
+                        format!("random {}–{}", duration(r.min.0), duration(r.max.0))
+                    }
+                    ShapedDelay::Gaussian(r) => {
+                        format!("Gaussian {}–{}", duration(r.min.0), duration(r.max.0))
+                    }
+                });
                 bt_report::Workload {
-                    name: w.name.clone(),
+                    name: name.clone(),
                     flow: w.flow.clone(),
-                    browser: program.flows.get(&w.flow).is_some_and(|f| f.browser),
-                    open: matches!(w.shape, Shape::Open { .. }),
-                    load: describe(w),
+                    browser: flow.and_then(|f| f.browser).unwrap_or(false),
+                    open: w.is_open(),
+                    load: describe_schedule(&effective),
                     pacing,
                     max_users: w.max_users,
-                    new_user_each_iteration: w.new_user_each_iteration,
+                    new_user_each_iteration: !w.is_open()
+                        && w.new_user_each_iteration
+                            .or_else(|| flow?.new_user_each_iteration)
+                            .unwrap_or(true),
                 }
             })
             .collect(),
-    })
+    };
+    (scenario, policy)
+}
+
+fn describe_schedule(w: &bt_plan::model::Workload) -> String {
+    use bt_plan::model::{Arrivals, Rate};
+    let rate = |r: &Rate| match r {
+        Rate::Text(s) => s.clone(),
+        Rate::PerSecond(n) => format!("{n}/s"),
+    };
+    let mut stages = Vec::new();
+    for stage in &w.stages {
+        let mut text = match stage.users {
+            Some(1) => "1 user".to_owned(),
+            Some(n) => format!("{n} users"),
+            None => stage.rate.as_ref().map(rate).unwrap_or_default(),
+        };
+        if let Some(to) = &stage.ramp_to {
+            let _ = write!(text, " to {}", rate(to));
+        }
+        for (label, time) in [("ramp", stage.ramp), ("hold", stage.hold)] {
+            if let Some(d) = time.filter(|t| !t.0.is_zero()) {
+                let _ = write!(text, ", {label} {}", duration(d.0));
+            }
+        }
+        stages.push(text.trim_start_matches([',', ' ']).to_owned());
+    }
+    let mut text = if stages.is_empty() {
+        "1 user".into()
+    } else {
+        stages.join(" → ")
+    };
+    if w.arrivals == Some(Arrivals::Random) {
+        text.push_str(", random arrivals");
+    }
+    if let Some(n) = w.loops {
+        let _ = write!(
+            text,
+            ", {n} iteration{} each",
+            if n == 1 { "" } else { "s" }
+        );
+    }
+    if let Some(d) = w.duration {
+        let _ = write!(text, ", {} each", duration(d.0));
+    }
+    if let Some(n) = w.max_iterations {
+        let _ = write!(text, ", max {n} iterations total");
+    }
+    text
 }
 
 /// Most users of a workload at once; an open workload counts its cap, if any.
@@ -276,38 +383,15 @@ fn describe_shape(shape: &Shape) -> String {
     }
 }
 
-/// `1h2m3s`, `2m`, `1.5s`.
-fn duration(d: Duration) -> String {
-    let total = d.as_secs();
-    if total == 0 {
-        let ms = d.as_millis();
-        return if ms == 0 {
-            "0s".into()
-        } else {
-            format!("{ms}ms")
-        };
-    }
-    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
-    let mut text = String::new();
-    if h > 0 {
-        let _ = write!(text, "{h}h");
-    }
-    if m > 0 {
-        let _ = write!(text, "{m}m");
-    }
-    if s > 0 || text.is_empty() {
-        let _ = write!(text, "{s}s");
-    }
-    text
-}
-
 /// Snapshot before the test starts. Only record a commit hash, never remote URLs,
 /// author data, local paths, command arguments or configuration values.
 pub(super) fn metadata(path: &std::path::Path, generators: usize) -> serde_json::Value {
     let dir = if path.is_dir() {
         path
     } else {
-        path.parent().unwrap_or(path)
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
     };
     let git = (path.extension().is_none_or(|ext| ext != "btz"))
         .then(|| {

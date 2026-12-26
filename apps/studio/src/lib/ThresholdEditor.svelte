@@ -8,7 +8,7 @@
   import { monitoredProject, settingsSaved, testMachines, type LimitMachine, type MonitoredProject } from "./server-limits";
   import type { OutlineNode } from "./backend";
   import ThresholdGrid from "./ThresholdGrid.svelte";
-  import { scriptSampleNames, type RecentRun, comparisonOf, writeRule, type SourceRule, metricLabels, recentThresholdRuns, type Metric, type RecentRuns, type Rule } from "./thresholds";
+  import { changeScope, scriptSampleNames, type RecentRun, comparisonOf, writeRule, type SourceRule, metricLabels, recentThresholdRuns, type Metric, type RecentRuns, type Rule } from "./thresholds";
   type ServerLimitList = { machines: LimitMachine[]; limits: Limit[]; change: (limits: Limit[]) => void };
   let { outline, rules, test, change, reference, servers: given }: { reference?: RecentRun; servers?: ServerLimitList; outline: OutlineNode[]; rules: SourceRule[]; test: string; change: (rules: SourceRule[]) => void } = $props();
   const recent = getContext<RecentRuns>(recentThresholdRuns);
@@ -84,8 +84,7 @@
     <div class="rule">
       <Dropdown aria-label="Sample type" value={rule.scope} onchange={value => {
           customIndex = -1;
-          patch(i, {scope:value as Rule["scope"], name:undefined, transaction:undefined, aggregation:undefined,
-            ...(value === "test" ? {metric:"droppedArrivals", condition:"<=", limit:0} : rule.scope === "test" ? {metric:"p95Ms", condition:"<=", limit:500} : {})});
+          patch(i, changeScope(rule, value as Rule["scope"]));
         }}
         options={[{value:"request", label:"Requests"}, {value:"transaction", label:"Transactions"}, {value:"test", label:"Test"}]} />
       {#if rule.scope === "test"}<span>Entire test</span>{:else}

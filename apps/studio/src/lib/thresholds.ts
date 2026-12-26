@@ -20,6 +20,13 @@ export function comparisonOf(source: SourceRule): Rule {
   return source as Rule;
 }
 
+export function changeScope(rule: Rule, scope: Rule["scope"]): Partial<Rule> {
+  const target = { scope, name: undefined, transaction: undefined };
+  if (scope === "test") return {...target, aggregation: undefined, metric: "droppedArrivals", condition: "<=", limit: 0};
+  if (rule.scope === "test") return {...target, aggregation: undefined, metric: "p95Ms", condition: "<=", limit: 500};
+  return target;
+}
+
 export function writeRule(rule: Rule): SourceRule {
   const key = keys.find(k => comparisons[k] === (rule.condition ?? "<="))!;
   return { scope: rule.scope, ...(rule.transaction ? {transaction:rule.transaction} : {}), ...(rule.aggregation === "individual" ? {aggregation: "individual"} : {}), ...(rule.name ? {name: rule.name} : {}), metric: rule.metric, [key]: rule.limit } as SourceRule;

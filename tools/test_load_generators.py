@@ -161,6 +161,66 @@ class DistributedCli(Harness):
         self.assertEqual(summary["status"], status)
         return summary
 
+    def test_bare_config_records_git_commit(self):
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.test",
+                 "-c", "commit.gpgSign=false", *args], cwd=self.root, text=True
+            ).strip()
+
+        git("init", "-q")
+        git("add", "breaktest.config.ts", "step.ts")
+        git("commit", "-qm", "Fixture")
+        report = self.root / "bare.json"
+        subprocess.run(
+            [BT, "run", "breaktest.config.ts", "--test", "five", "--report", report],
+            cwd=self.root, check=True, capture_output=True, timeout=20,
+        )
+        self.assertEqual(json.loads(report.read_text())["run"]["metadata"]["gitCommit"], git("rev-parse", "HEAD"))
+
+    def test_local_and_distributed_snapshots(self):
+        config = self.root / "breaktest.config.ts"
+        config.write_text("""
+import {defineProject, flow} from "breaktest";
+export const step = flow({name:"Step"}, async vu => {vu.sample("ok", 1)});
+export const secure = flow({name:"Secure"}, async vu => {vu.sample("ok", 1)});
+export default defineProject({
+ name:"Snapshots", profiles:{base:{default:true},strict:{http:{verifyCertificates:true}}},
+ tests:{
+  scoped:{duration:"5s",flows:[{flow:step,profile:"strict",loops:2,duration:"2s",pacing:"20ms",
+    stages:[{users:2,ramp:"100ms",hold:"150ms"},{users:4}]}]},
+  mixed:{duration:"5s",setup:[step],flows:[{flow:secure,profile:"strict",loops:1}]},
+  plain:{duration:"5s",flows:[{flow:step,loops:1}]},
+  override:{duration:"5s",flows:[{flow:secure,profile:"strict",loops:1}]}
+ }
+});
+""")
+        def report(test, *args):
+            path = self.root / "snapshot.json"
+            result = self.cli(*args, "--report", path, test=test)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout[-800:])
+            return json.loads(path.read_text())
+
+        local = report("scoped")
+        self.assertEqual(local["run"]["metadata"]["verifyTls"], "enabled")
+        workload = local["scenario"]["workloads"][0]
+        self.assertEqual(workload["pacing"], "20ms")
+        for text in ("ramp 100ms", "hold 150ms", "2 iterations each", "2s each"):
+            self.assertIn(text, workload["load"])
+        addr = address()
+        self.process("load-generator", "--id", "A", "--listen", addr, BT_LOAD_GENERATOR_TOKEN="test")
+        remote = self.cli("--lg", "local," + addr, "--report", self.root / "remote.json",
+                          test="scoped", BT_LOAD_GENERATOR_TOKEN="test")
+        self.finished(remote)
+        distributed = json.loads((self.root / "remote.json").read_text())
+        self.assertEqual(distributed["scenario"], local["scenario"])
+        self.assertEqual(distributed["run"]["metadata"]["verifyTls"], "enabled")
+        for args in [(), ("--lg", "local")]:
+            for test, policy in [("mixed","mixed"), ("plain","disabled"), ("override","enabled")]:
+                self.assertEqual(report(test, *args)["run"]["metadata"]["verifyTls"], policy)
+            self.assertEqual(report("plain", *args, "--verify-tls")["run"]["metadata"]["verifyTls"], "enabled")
+            self.assertEqual(report("scoped", *args, "--profile", "base")["run"]["metadata"]["verifyTls"], "disabled")
+
     def test_cli_mixed_endpoints_and_artifacts(self):
         a, b = address(), address()
         for name, addr in (("A", a), ("B", b)):

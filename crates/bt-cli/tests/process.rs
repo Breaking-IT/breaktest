@@ -3755,6 +3755,16 @@ fn migration_strict_checks_comments_and_merged_reports_without_changing_normal_c
     };
     assert_eq!(check(false)["errors"], 0);
     assert_eq!(check(true)["diagnostics"][0]["code"], "migration-marker");
+    write_flow(
+        &plan,
+        "/** REVIEW(bt import): approximated counter */\n/**\n * TODO(bt import): repair\n */",
+    );
+    assert_eq!(check(true)["errors"], 2);
+    write_flow(
+        &plan,
+        "const body = '/** REVIEW(bt import): recorded text */';",
+    );
+    assert_eq!(check(true)["errors"], 0);
     write_flow(&plan, VISIT);
     let nested = dir.join("imports/shop");
     std::fs::create_dir_all(&nested).unwrap();

@@ -22,6 +22,7 @@ pub(super) struct Plan {
     pub stages: Vec<String>,
     pub original: Value,
     pub scenario: Value,
+    pub verify_tls: &'static str,
     pub http: bt_plan::model::HttpSettings,
     pub preview: Vec<Value>,
 }
@@ -483,14 +484,17 @@ pub(super) fn build(
         let id = &targets[j].id;
         check_capabilities(id, &peers[id], request)?;
     }
-    let profiles: bt_plan::model::Map<bt_plan::model::Profile> =
-        serde_json::from_value(value["profiles"].clone()).unwrap_or_default();
-    let default = profiles
-        .iter()
-        .find(|(_, p)| p.default)
-        .or_else(|| profiles.first())
-        .map(|(name, _)| name.as_str());
-    let test_profile = t.profile.as_deref().or(default);
+    let model: bt_plan::model::Plan =
+        serde_json::from_slice(p.get(&p.manifest.entry).ok_or("Missing plan")?)?;
+    let profiles = &model.profiles;
+    let test_profile = t.profile.as_deref().or_else(|| model.default_profile());
+    let (scenario, verify_tls) = crate::commands::banner::snapshot(
+        &model,
+        &t,
+        None,
+        request["workerOptions"]["verify-tls"] == true,
+        &Default::default(),
+    );
     phase("data");
     let mut files = vec![BTreeMap::new(); parts.len()];
     let copy = json!({"split":false});
@@ -623,22 +627,13 @@ pub(super) fn build(
             packet,
         });
     }
-    let workloads = t.flows.iter().map(|w| json!({
-        "name":w.name.as_ref().unwrap_or(&w.flow), "flow":w.flow, "open":w.is_open(),
-        "browser":value["flows"][&w.flow]["browser"]==true, "load":describe_load(w),
-        "maxUsers":w.max_users,"newUserEachIteration":!w.is_open() && w.new_user_each_iteration
-            .or_else(||value["flows"][&w.flow]["newUserEachIteration"].as_bool()).unwrap_or(true)
-    })).collect::<Vec<_>>();
-    let scenario = json!({
-        "profile":test_profile,"durationSeconds":t.duration.0.as_secs_f64(),"maxUsers":t.max_users,
-        "sequence":sequence,"setup":t.setup,"teardown":t.teardown,"workloads":workloads
-    });
     Ok(Plan {
         preview,
         assignments,
         stages,
         original: serde_json::to_value(&t)?,
-        scenario,
+        scenario: json!(scenario),
+        verify_tls,
         http: test_profile
             .and_then(|id| profiles.get(id))
             .map(|p| p.http.clone())
