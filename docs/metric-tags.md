@@ -55,6 +55,14 @@ batch has at least 128 distinct tag sets and at least one dictionary entry
 per two requests. Repeated entries from different workers do not count as
 distinct sets. Use metadata for request IDs and similar values.
 
+## Recovering from a database restart
+
+To keep a replayable copy of outstanding batches, set `BT_DB_CHECKPOINT_REPLAY_BYTES=67108864` on each generator before starting a new run. Upgrade the server, controller and writers together. This example budgets 64 MiB per lane in addition to the queue and encoding buffers. Unset the variable or set it to zero for the default behavior. Reserve enough space for the busiest interval between checkpoints. Small budgets force extra checkpoints and a frame too large to retain stops the writer.
+
+Keep the producer alive and let it reconnect using the same source token. The journal lives in memory. An outage that exhausts the shared 60-second retry window for a delivery can end the run. The writer verifies the recovered history, sends the missing suffix and waits for durable finish on each lane. Check `BREAKTEST_DB_REPLAY` in the logs for verified request rows and resend attempts. A successful replay can still leave unknown coverage gaps. Inspect the run snapshot before interpreting performance results. Keep independent source records if the producer can also crash.
+
+The paired DB checkout documents the protocol, failure cases and benchmark in `docs/producer-replay.md` and `docs/producer-replay-bench.md`. The real producer harness is built with `cargo build --locked --release -p bt-writer-db --example checkpoint_replay`.
+
 ## Development and verification
 
 This branch uses local Cargo patches for the matching `breaktest-db` and `bt-ingest` crates. Check out the `codex/metric-tags` DB branch next to this checkout as `../breaktest-db-tags`. Before release, publish compatible versions and replace the local patches with those dependencies.

@@ -510,7 +510,7 @@ impl Lane {
             }
             let seq = self.sequence + 1;
             let barrier = if i + 1 == count { watermark } else { None };
-            if !self.config.uses_wire() {
+            if !self.config.uses_wire() && self.replay.is_none() {
                 self.deliver(
                     "/ingest/batch",
                     b"",
@@ -518,6 +518,7 @@ impl Lane {
                     seq,
                     barrier,
                     Some(&batch),
+                    0,
                 )?;
             } else {
                 let body = if self.native_plain {
@@ -525,7 +526,15 @@ impl Lane {
                 } else {
                     encoder.encode(&batch)?
                 };
-                self.post("/ingest/batch", body, batch.content_type(), seq, barrier)?;
+                self.deliver(
+                    "/ingest/batch",
+                    body,
+                    batch.content_type(),
+                    seq,
+                    barrier,
+                    None,
+                    batch.requests.len() as u64,
+                )?;
                 self.totals.wire_bytes += body.len() as u64;
             }
             self.totals.batches += 1;

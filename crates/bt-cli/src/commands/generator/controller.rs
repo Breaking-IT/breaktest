@@ -410,7 +410,7 @@ impl Run {
             .ok_or("Wrong run")?;
         if !matches!(
             suffix,
-            "/hello" | "/watermark" | "/ingest/batch" | "/finish"
+            "/hello" | "/watermark" | "/ingest/batch" | "/checkpoint-replay" | "/finish"
         ) {
             return Err("Invalid producer route".into());
         }
@@ -421,6 +421,7 @@ impl Run {
                 k.as_str(),
                 "content-type"
                     | "content-encoding"
+                    | "x-checkpoint-replay"
                     | "x-incarnation"
                     | "x-sequence"
                     | "x-watermark-us"
@@ -1113,6 +1114,41 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_forwards_the_checkpoint_barrier_only_for_the_assigned_run_and_lane() {
+        #[derive(Debug)]
+        struct Probe;
+        impl bt_writer_db::LocalEndpoint for Probe {
+            fn post(
+                &self,
+                path: &str,
+                headers: &HashMap<String, String>,
+                _body: &[u8],
+            ) -> std::result::Result<Value, String> {
+                assert_eq!(path, "/runs/r/checkpoint-replay");
+                assert_eq!(headers["x-checkpoint-replay"], "1");
+                assert_eq!(headers["x-sequence"], "42");
+                assert_eq!(headers["authorization"], "Bearer assigned");
+                assert_eq!(headers["x-run-id"], "r");
+                assert!(!headers.contains_key("x-other"));
+                Ok(json!({"checkpoint_sequence":42}))
+            }
+        }
+        let mut packet = Packet::from(json!({
+            "path":"/runs/r/checkpoint-replay",
+            "headers":{
+                "x-checkpoint-replay":"1", "x-sequence":"42",
+                "authorization":"Bearer other", "x-run-id":"other", "x-other":"ignored"
+            }
+        }));
+        let ack = Run::ingest(&Probe, "r", "assigned", &packet).unwrap();
+        assert_eq!(ack["checkpoint_sequence"], 42);
+        for path in ["/runs/other/checkpoint-replay", "/runs/r/checkpoint"] {
+            packet.meta["path"] = json!(path);
+            assert!(Run::ingest(&Probe, "r", "assigned", &packet).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn panic_settles_only_the_failing_ingest_lane() {

@@ -1,7 +1,14 @@
 //! Production writer. Negotiate typed embedded or native binary ingestion
 //! before worker handoff. Older services use the binary COPY transport.
+//!
+//! A positive `BT_DB_CHECKPOINT_REPLAY_BYTES` enables a bounded per-lane
+//! journal for a fresh source. This includes encoded embedded batches and
+//! requires server support. The journal only survives **server** restarts.
+//! An absent or zero setting keeps the default delivery policy.
 mod feedback;
 mod native;
+mod reconcile;
+mod replay;
 pub use bt_ingest::Batch as TypedBatch;
 use bt_live::eprintln;
 use native::{Cell, Fields, Pending};
@@ -682,6 +689,18 @@ pub struct Totals {
     pub request_rows: u64,
     pub wire_bytes: u64,
     pub retries: u64,
+    /// Replayed transmissions count each resend after a server restart, including repeated restarts.
+    pub replayed_batches: u64,
+    pub replayed_bytes: u64,
+    pub replayed_request_rows: u64,
+    /// Producer rows verified against durable server receipts. Zero when replay is disabled.
+    pub verified_request_rows: u64,
+    /// Successful server incarnation changes verified by prefix receipts.
+    pub reconciliations: u64,
+    /// Checkpoint requests due to a full replay window.
+    pub replay_checkpoints: u64,
+    /// Sum of the peak retained frame charges on each lane.
+    pub replay_peak_bytes: usize,
     /// Native flushes by number of lanes actually carrying data, excluding barriers.
     /// Index zero counts one payload lane, index three counts four.
     pub lane_flushes: [u64; 4],
@@ -760,6 +779,7 @@ fn agent() -> ureq::Agent {
 
 /// The connection to the store for one source of one run.
 struct Lane {
+    replay: Option<reconcile::Replay>,
     native: bool,
     native_v2: bool,
     native_plain: bool,
@@ -774,6 +794,21 @@ struct Lane {
     state: Arc<State>,
 }
 
+#[derive(Clone, Copy)]
+struct Delivery<'a> {
+    path: &'a str,
+    body: &'a [u8],
+    content_type: &'a str,
+    sequence: u64,
+    watermark: Option<i64>,
+    typed: Option<&'a TypedBatch>,
+}
+
+enum Reply {
+    Ack(serde_json::Value),
+    Conflict(String),
+}
+
 impl Lane {
     fn request(
         &self,
@@ -783,6 +818,9 @@ impl Lane {
         typed: Option<&TypedBatch>,
     ) -> Result<(u16, String), String> {
         let route = format!("/runs/{}{path}", self.config.run_id);
+        if self.replay.is_some() {
+            headers.insert("x-checkpoint-replay".into(), "1".into());
+        }
         headers.insert(
             "authorization".into(),
             format!("Bearer {}", self.config.token),
@@ -820,13 +858,20 @@ impl Lane {
         ))
     }
 
+    fn hello_body(&self) -> String {
+        let mut body = serde_json::json!({ "source_clock_us": self.precision.time(SystemTime::now()).max(self.watermark), "clock_contract": "sample-end-monotonic-v1" });
+        if self.replay.is_some() {
+            body["checkpoint_replay"] = true.into();
+        }
+        body.to_string()
+    }
+
     /// Registers with the store. Returns the highest sequence its last checkpoint covers.
     fn hello(&mut self) -> Result<u64, String> {
-        let body = serde_json::json!({ "source_clock_us": self.precision.time(SystemTime::now()).max(self.watermark), "clock_contract": "sample-end-monotonic-v1" });
         let (status, text) = self
             .request(
                 "/hello",
-                body.to_string().as_bytes(),
+                self.hello_body().as_bytes(),
                 [("content-type".into(), "application/json".into())].into(),
                 None,
             )
@@ -839,14 +884,32 @@ impl Lane {
         }
         let reply: serde_json::Value = serde_json::from_str(&text)
             .map_err(|_| "BreakTest DB sent an unreadable reply to hello".to_owned())?;
+        self.register(&reply, false)
+    }
+
+    fn register(&mut self, reply: &serde_json::Value, finishing: bool) -> Result<u64, String> {
         if reply["sealed"]
             .as_bool()
             .ok_or("invalid sealed flag in BreakTest DB hello")?
+            && !(finishing && reply["finished"] == true)
         {
             return Err(format!(
                 "run `{}` is already finished in BreakTest DB",
                 self.config.run_id
             ));
+        }
+        let incarnation = reply["incarnation"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing incarnation in BreakTest DB hello")?;
+        let sequence = reply["accepted_sequence"]
+            .as_u64()
+            .ok_or("missing accepted sequence in BreakTest DB hello")?;
+        let checkpoint = reply["checkpoint_sequence"]
+            .as_u64()
+            .ok_or("missing checkpoint sequence in BreakTest DB hello")?;
+        if let Some(replay) = &mut self.replay {
+            self.watermark = replay.hello(reply, sequence, finishing)?;
         }
         self.native_v2 = reply["native_v2"] == true;
         self.native = reply["native_v1"] == true
@@ -857,52 +920,39 @@ impl Lane {
                 .is_none_or(|x| x.supports_typed() || x.forwards_native());
         // Old native servers only accept Zstd. Never send plain data to one.
         self.native_plain &= self.native && reply["native_v1_plain"] == true;
-        self.incarnation = reply["incarnation"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or("missing incarnation in BreakTest DB hello")?
-            .to_owned();
-        self.sequence = reply["accepted_sequence"]
-            .as_u64()
-            .ok_or("missing accepted sequence in BreakTest DB hello")?;
-        reply["checkpoint_sequence"]
-            .as_u64()
-            .ok_or_else(|| "missing checkpoint sequence in BreakTest DB hello".into())
+        self.incarnation = incarnation.to_owned();
+        self.sequence = sequence;
+        Ok(checkpoint)
     }
 
-    /// Sends one request until the store acknowledges `sequence`. The same bytes and the same
-    /// sequence are sent on every attempt, so a retry can never be counted twice.
-    fn post(
-        &mut self,
-        path: &str,
-        body: &[u8],
-        content_type: &str,
-        sequence: u64,
-        watermark: Option<i64>,
-    ) -> Result<(), String> {
-        self.deliver(path, body, content_type, sequence, watermark, None)
-    }
-    fn deliver(
-        &mut self,
-        path: &str,
-        body: &[u8],
-        content_type: &str,
-        mut sequence: u64,
-        watermark: Option<i64>,
-        typed: Option<&TypedBatch>,
-    ) -> Result<(), String> {
-        let deadline = Instant::now() + Duration::from_secs(60);
+    /// Retry an ambiguous exchange with identical bytes and sequence. A 409
+    /// requires the caller to reconcile the lane before sending more data.
+    fn exchange(&mut self, request: Delivery<'_>, deadline: Instant) -> Result<Reply, String> {
+        let Delivery {
+            path,
+            body,
+            content_type,
+            sequence,
+            watermark,
+            typed,
+        } = request;
         let mut attempt = 0u32;
         let mut last = String::new();
         while Instant::now() < deadline {
-            let mut headers = std::collections::HashMap::from([
-                ("x-incarnation".into(), self.incarnation.clone()),
-                ("x-sequence".into(), sequence.to_string()),
-                ("x-run-id".into(), self.config.run_id.clone()),
-                ("content-type".into(), content_type.to_owned()),
-            ]);
+            let mut headers = std::collections::HashMap::with_capacity(7);
+            headers.insert("content-type".into(), content_type.to_owned());
+            if path != "/hello" {
+                headers.insert("x-incarnation".into(), self.incarnation.clone());
+                headers.insert("x-sequence".into(), sequence.to_string());
+                headers.insert("x-run-id".into(), self.config.run_id.clone());
+            }
             if path == "/ingest/batch" {
-                if content_type != bt_ingest::CONTENT_TYPE {
+                // Both native encodings self-describe compression. Only COPY
+                // relies on the transport's Content-Encoding.
+                if !matches!(
+                    content_type,
+                    bt_ingest::CONTENT_TYPE | bt_ingest::CONTENT_TYPE_V2
+                ) {
                     headers.insert("content-encoding".into(), "zstd".into());
                 }
                 if let Some(watermark) = watermark {
@@ -914,89 +964,28 @@ impl Lane {
             {
                 local.retrying();
             }
-            let response = self.request(path, body, headers, typed);
-            match response {
-                // A connection lost while reading the acknowledgement is ambiguous too.
-                Err(e) => last = e.to_string(),
-                Ok((status, text)) => {
-                    match status {
-                        200 => {
-                            let reply: serde_json::Value =
-                                serde_json::from_str(&text).unwrap_or_default();
-                            let accepted = reply["accepted"]
-                                .as_u64()
-                                .or_else(|| reply["accepted_sequence"].as_u64());
-                            if accepted != Some(sequence) {
-                                return Err(format!(
-                                    "BreakTest DB acknowledged sequence {accepted:?}, expected {sequence}"
-                                ));
-                            }
-                            if let Some(wanted) = watermark {
-                                if reply["watermark_us"].as_i64().unwrap_or(i64::MIN) < wanted {
-                                    return Err(
-                                        "BreakTest DB did not acknowledge the watermark".into()
-                                    );
-                                }
-                                self.watermark = wanted;
-                            }
-                            if path == "/finish" && reply["finished"] != true {
-                                return Err(
-                                    "BreakTest DB did not acknowledge the finish barrier".into()
-                                );
-                            }
-                            if path == "/ingest/batch" {
-                                self.state.feedback.observe(&reply);
-                            }
-                            self.sequence = sequence;
-                            self.state.progress(if path == "/finish" {
-                                "finish_ack"
-                            } else {
-                                "batch_ack"
-                            });
-                            return Ok(());
-                        }
-                        409 => {
-                            // The store restarted or lost track of this source: register again
-                            // and continue from what it has.
-                            let before = self.incarnation.clone();
-                            let checkpoint = self.hello()?;
-                            let changed = before != self.incarnation;
-                            // A new incarnation only keeps what its checkpoint covers. The same
-                            // one may already hold this batch whose ack we lost (duplicate).
-                            let covered = if changed { checkpoint } else { self.sequence };
-                            if path == "/ingest/batch" && sequence <= covered {
-                                // Sequence coverage proves the rows survived. Re-acknowledge
-                                // the separate watermark promise.
-                                if let Some(wanted) = watermark {
-                                    self.advance(wanted)?;
-                                }
-                                return Ok(());
-                            }
-                            if !changed {
-                                return Err(format!(
-                                    "BreakTest DB rejected sequence {sequence}: 409 {}",
-                                    text.trim()
-                                ));
-                            }
-                            sequence = if path == "/ingest/batch" {
-                                self.sequence + 1
-                            } else {
-                                self.sequence
-                            };
-                        }
-                        429 | 500..=599 => {
-                            if status == 429 && path == "/ingest/batch" {
-                                self.state.feedback.busy();
-                            }
-                            last = format!("{status} {}", text.trim());
-                        }
-                        _ => {
-                            return Err(format!(
-                                "BreakTest DB rejected sequence {sequence}: {status} {}",
-                                text.chars().take(256).collect::<String>()
-                            ));
-                        }
+            match self.request(path, body, headers, typed) {
+                Err(e) => last = e,
+                Ok((200, text)) => {
+                    let reply = serde_json::from_str(&text)
+                        .map_err(|_| format!("invalid BreakTest DB reply to {path}"))?;
+                    return Ok(Reply::Ack(reply));
+                }
+                Ok((409, text)) => {
+                    self.totals.retries += 1;
+                    return Ok(Reply::Conflict(text.chars().take(256).collect()));
+                }
+                Ok((status @ (429 | 500..=599), text)) => {
+                    if status == 429 && path == "/ingest/batch" {
+                        self.state.feedback.busy();
                     }
+                    last = format!("{status} {}", text.trim());
+                }
+                Ok((status, text)) => {
+                    return Err(format!(
+                        "BreakTest DB rejected sequence {sequence}: {status} {}",
+                        text.chars().take(256).collect::<String>()
+                    ));
                 }
             }
             self.totals.retries += 1;
@@ -1006,6 +995,113 @@ impl Lane {
         Err(format!(
             "BreakTest DB did not accept sequence {sequence} within 60 s: {last}"
         ))
+    }
+
+    fn acknowledge(
+        &mut self,
+        request: Delivery<'_>,
+        reply: &serde_json::Value,
+    ) -> Result<(), String> {
+        let Delivery {
+            sequence,
+            path,
+            watermark,
+            ..
+        } = request;
+        let accepted = reply["accepted"]
+            .as_u64()
+            .or_else(|| reply["accepted_sequence"].as_u64());
+        if accepted != Some(sequence) {
+            return Err(format!(
+                "BreakTest DB acknowledged sequence {accepted:?}, expected {sequence}"
+            ));
+        }
+        if let Some(wanted) = watermark
+            && reply["watermark_us"].as_i64().unwrap_or(i64::MIN) < wanted
+        {
+            return Err("BreakTest DB did not acknowledge the watermark".into());
+        }
+        if path == "/finish" && reply["finished"] != true {
+            return Err("BreakTest DB did not acknowledge the finish barrier".into());
+        }
+        if let Some(replay) = &mut self.replay {
+            replay.ack(request, reply)?;
+        }
+        if let Some(wanted) = watermark {
+            self.watermark = wanted;
+        }
+        if path == "/ingest/batch" {
+            self.state.feedback.observe(reply);
+        }
+        self.sequence = sequence;
+        self.state.progress(if path == "/finish" {
+            "finish_ack"
+        } else {
+            "batch_ack"
+        });
+        Ok(())
+    }
+
+    fn post(
+        &mut self,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
+        sequence: u64,
+        watermark: Option<i64>,
+    ) -> Result<(), String> {
+        self.deliver(path, body, content_type, sequence, watermark, None, 0)
+    }
+
+    fn deliver(
+        &mut self,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
+        sequence: u64,
+        watermark: Option<i64>,
+        typed: Option<&TypedBatch>,
+        request_rows: u64,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut request = Delivery {
+            path,
+            body,
+            content_type,
+            sequence,
+            watermark,
+            typed,
+        };
+        if self.replay.is_some() {
+            return self.deliver_replay(request, request_rows, deadline);
+        }
+        // Compatibility mode only: no retained payloads, keep the legacy
+        // rebasing policy after a restart.
+        loop {
+            let text = match self.exchange(request, deadline)? {
+                Reply::Ack(reply) => return self.acknowledge(request, &reply),
+                Reply::Conflict(text) => text,
+            };
+            let before = self.incarnation.clone();
+            let checkpoint = self.hello()?;
+            let changed = before != self.incarnation;
+            let covered = if changed { checkpoint } else { self.sequence };
+            if path == "/ingest/batch" && request.sequence <= covered {
+                if let Some(wanted) = watermark {
+                    self.advance(wanted)?;
+                }
+                return Ok(());
+            }
+            if !changed {
+                return Err(format!(
+                    "BreakTest DB rejected sequence {}: 409 {}",
+                    request.sequence,
+                    text.trim()
+                ));
+            }
+            request.sequence = self.sequence + u64::from(path == "/ingest/batch");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn advance(&mut self, watermark: i64) -> Result<(), String> {
@@ -1056,12 +1152,23 @@ impl Lane {
             let body = compress(&raw)?;
             let barrier = if index + 1 == count { watermark } else { None };
             let sequence = self.sequence + 1;
-            self.post(
+            let request_rows = if self.replay.is_some() {
+                group
+                    .iter()
+                    .filter(|(table, _)| *table == "requests_raw")
+                    .map(|(_, rows)| count_rows(rows))
+                    .sum()
+            } else {
+                0
+            };
+            self.deliver(
                 "/ingest/batch",
                 &body,
                 &format!("multipart/mixed; boundary={boundary}"),
                 sequence,
                 barrier,
+                None,
+                request_rows,
             )?;
             self.totals.batches += 1;
             self.totals.wire_bytes += body.len() as u64;
@@ -1370,7 +1477,9 @@ impl Writer {
         } else {
             None
         };
-        let native_plain = negotiate && config.uses_wire() && native::plain_requested()?;
+        let replay_limit = replay::limit()?;
+        let native_plain =
+            negotiate && (config.uses_wire() || replay_limit > 0) && native::plain_requested()?;
         let mut lanes = Vec::new();
         for token in lane_tokens(&config.token)? {
             let config = Config {
@@ -1378,6 +1487,7 @@ impl Writer {
                 ..config.clone()
             };
             let mut lane = Lane {
+                replay: (replay_limit > 0).then(|| reconcile::Replay::new(replay_limit)),
                 native: false,
                 native_v2: false,
                 native_plain,
@@ -1391,6 +1501,9 @@ impl Writer {
                 state: state.clone(),
             };
             lane.hello()?;
+            if let Some(replay) = &lane.replay {
+                replay.check_lane(&lanes)?;
+            }
             lanes.push(lane);
         }
         let native = negotiate && lanes.iter().all(|l| l.native);
@@ -1878,7 +1991,8 @@ fn pump(
         stream(lanes, None)?
     };
     state.progress("finish");
-    for lane in lanes {
+    let replay_enabled = lanes[0].replay.is_some();
+    for lane in lanes.iter_mut() {
         lane.post(
             "/finish",
             b"",
@@ -1886,9 +2000,37 @@ fn pump(
             lane.sequence,
             None,
         )?;
+        if let Some(replay) = &lane.replay {
+            totals.verified_request_rows += replay.verified_request_rows;
+        }
         totals.batches += lane.totals.batches;
         totals.wire_bytes += lane.totals.wire_bytes;
         totals.retries += lane.totals.retries;
+        totals.replayed_batches += lane.totals.replayed_batches;
+        totals.replayed_request_rows += lane.totals.replayed_request_rows;
+        totals.replayed_bytes += lane.totals.replayed_bytes;
+        totals.reconciliations += lane.totals.reconciliations;
+        totals.replay_peak_bytes += lane.totals.replay_peak_bytes;
+        totals.replay_checkpoints += lane.totals.replay_checkpoints;
+    }
+    if replay_enabled {
+        if totals.verified_request_rows != totals.request_rows {
+            return Err(format!(
+                "checkpoint replay verified {} request rows, expected {}",
+                totals.verified_request_rows, totals.request_rows
+            ));
+        }
+        eprintln!(
+            "BREAKTEST_DB_REPLAY sequences={:?} verified_request_rows={} reconciliations={} replayed_batches={} replayed_request_rows={} replayed_bytes={} replay_peak_bytes={} replay_checkpoints={}",
+            lanes.iter().map(|lane| lane.sequence).collect::<Vec<_>>(),
+            totals.verified_request_rows,
+            totals.reconciliations,
+            totals.replayed_batches,
+            totals.replayed_request_rows,
+            totals.replayed_bytes,
+            totals.replay_peak_bytes,
+            totals.replay_checkpoints
+        );
     }
     state.progress("complete");
     Ok(totals)
