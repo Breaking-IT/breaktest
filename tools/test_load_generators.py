@@ -115,10 +115,12 @@ import step from "./step";
 export default defineProject({
  name: "Distributed", profiles: {local:{default:true,http:{baseUrl:"http://127.0.0.1:%s"}}},
  tests:{
-  smoke:{duration:"10s",thresholds:[{scope:"request",metric:"failedCount",limit:0}],
+  smoke:{duration:"10s",thresholds:[{scope:"request",metric:"failedCount",limit:0},
+    {scope:"request",metric:"p95Ms",gte:0},{scope:"test",metric:"droppedArrivals",lte:0}],
     flows:[{flow:step,loops:3,stages:[{users:4}]}]},
   sequence:{duration:"10s",order:"sequence",setup:[step],teardown:[step],
     flows:[{flow:step,loops:1,stages:[{users:4}]},{flow:step,name:"next",loops:1,stages:[{users:2}]}]},
+  shared:{duration:"10s",flows:[{flow:step,maxIterations:11,stages:[{users:4}]}]},
   control:{duration:"60s",flows:[{flow:step,stages:[{users:4}]}]},
   replay:{duration:"12s",flows:[{flow:step,loops:35,stages:[{users:4}]}]},
   five:{duration:"5s",flows:[{flow:step,loops:1,stages:[{users:5}]}]},
@@ -229,7 +231,13 @@ export default flow({name:"Step"},async(vu)=>{await vu.get("/");await vu.sleep("
         self.start("smoke")
         summary = self.wait("finished")["summary"]
         self.assertEqual(summary["totals"]["requests"]["count"], 12)
-        self.assertTrue(summary["thresholds"][0]["passed"])
+        self.assertTrue(all(rule["passed"] for rule in summary["thresholds"]))
+        rules = {t["metric"]: t["observed"] for t in summary["thresholds"]}
+        self.assertEqual(rules["droppedArrivals"], 0)
+        self.assertEqual(summary["runMetadata"]["generators"], 2)
+        self.assertAlmostEqual(
+            rules["p95Ms"], summary["totals"]["requests"]["p95"]
+        )
         self.assertEqual(
             {g["id"]: g["requests"] for g in summary["generators"]}, {"A": 9, "B": 3}
         )
@@ -264,6 +272,15 @@ export default flow({name:"Step"},async(vu)=>{await vu.get("/");await vu.sleep("
             self.wait("finished")["summary"]["totals"]["requests"]["count"], 8
         )
         self.assertEqual(len(self.http.calls), 20)
+
+    def test_shared_iterations(self):
+        for name in "AB":
+            self.listen(name)
+        self.start("shared")
+        result = self.wait("finished")["summary"]
+        self.assertEqual(result["totals"]["requests"]["count"], 11)
+        self.assertEqual(len(self.http.calls), 11)
+        self.assertEqual({g["id"]: g["requests"] for g in result["generators"]}, {"A": 8, "B": 3})
 
     def test_more_than_four_sources_including_local(self):
         for name in "ABCD":

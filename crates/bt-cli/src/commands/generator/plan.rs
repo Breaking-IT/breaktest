@@ -22,6 +22,7 @@ pub(super) struct Plan {
     pub stages: Vec<String>,
     pub original: Value,
     pub scenario: Value,
+    pub http: bt_plan::model::HttpSettings,
     pub preview: Vec<Value>,
 }
 fn package(path: &Path, request: &Value) -> Result<Archive> {
@@ -173,6 +174,13 @@ fn csv_parts(
         .collect()
 }
 fn describe_load(w: &bt_plan::model::Workload) -> String {
+    let stages = describe_stages(w);
+    match w.max_iterations {
+        Some(n) => format!("{stages}, max {n} iterations total"),
+        None => stages,
+    }
+}
+fn describe_stages(w: &bt_plan::model::Workload) -> String {
     if w.stages.is_empty() {
         return "1 user".to_string();
     }
@@ -282,6 +290,40 @@ pub(super) fn build(
                 }
             })
             .collect();
+        // Divide only among generators that actually receive users. A one-user
+        // flow can land entirely on one generator, even with many targets.
+        let mut effective = effective;
+        let budgets = flow.max_iterations.map(|limit| {
+            let allocation = if flow.is_open() {
+                effective.clone()
+            } else {
+                let mut slots = vec![0.0; effective.len()];
+                let mut previous = vec![0; effective.len()];
+                let counts = flow
+                    .stages
+                    .iter()
+                    .filter_map(|s| s.users)
+                    .chain(flow.stages.is_empty().then_some(1));
+                for count in counts {
+                    let current = shares(count as usize, &effective);
+                    for (i, &users) in current.iter().enumerate() {
+                        slots[i] += users.saturating_sub(previous[i]) as f64;
+                    }
+                    previous = current;
+                }
+                slots
+            };
+            let budgets = shares(limit as usize, &allocation);
+            // Preserve the full open rate when there are fewer iterations than generators.
+            if flow.is_open() {
+                for (weight, &budget) in effective.iter_mut().zip(&budgets) {
+                    if budget == 0 {
+                        *weight = 0.;
+                    }
+                }
+            }
+            budgets
+        });
         let total: f64 = effective.iter().sum();
         let mut any = false;
         for (k, &j) in selected.iter().enumerate() {
@@ -289,6 +331,12 @@ pub(super) fn build(
                 continue;
             }
             let mut w = flow.clone();
+            if let Some(budgets) = &budgets {
+                if budgets[k] == 0 {
+                    continue;
+                }
+                w.max_iterations = Some(budgets[k] as u32);
+            }
             let mut active = w.stages.is_empty() && shares(1, &effective)[k] > 0;
             if let Some(c) = &caps {
                 w.max_users = Some(c[k] as u32)
@@ -471,7 +519,8 @@ pub(super) fn build(
     let workloads = t.flows.iter().map(|w| json!({
         "name":w.name.as_ref().unwrap_or(&w.flow), "flow":w.flow, "open":w.is_open(),
         "browser":value["flows"][&w.flow]["browser"]==true, "load":describe_load(w),
-        "maxUsers":w.max_users,"newUserEachIteration":w.new_user_each_iteration.unwrap_or(false)
+        "maxUsers":w.max_users,"newUserEachIteration":!w.is_open() && w.new_user_each_iteration
+            .or_else(||value["flows"][&w.flow]["newUserEachIteration"].as_bool()).unwrap_or(true)
     })).collect::<Vec<_>>();
     let scenario = json!({
         "profile":test_profile,"durationSeconds":t.duration.0.as_secs_f64(),"maxUsers":t.max_users,
@@ -481,8 +530,12 @@ pub(super) fn build(
         preview,
         assignments,
         stages,
-        original: serde_json::to_value(t)?,
+        original: serde_json::to_value(&t)?,
         scenario,
+        http: test_profile
+            .and_then(|id| profiles.get(id))
+            .map(|p| p.http.clone())
+            .unwrap_or_default(),
     })
 }
 

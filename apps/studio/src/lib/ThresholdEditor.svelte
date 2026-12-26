@@ -48,8 +48,13 @@
   {#each rules as source, i}
     {@const rule = comparisonOf(source)}
     <div class="rule">
-      <Dropdown aria-label="Sample type" value={rule.scope} onchange={value => patch(i, {scope:value as Rule["scope"], name:undefined, transaction:undefined})}
-        options={[{value:"request", label:"Requests"}, {value:"transaction", label:"Transactions"}]} />
+      <Dropdown aria-label="Sample type" value={rule.scope} onchange={value => {
+          customIndex = -1;
+          patch(i, {scope:value as Rule["scope"], name:undefined, transaction:undefined, aggregation:undefined,
+            ...(value === "test" ? {metric:"droppedArrivals", condition:"<=", limit:0} : rule.scope === "test" ? {metric:"p95Ms", condition:"<=", limit:500} : {})});
+        }}
+        options={[{value:"request", label:"Requests"}, {value:"transaction", label:"Transactions"}, {value:"test", label:"Test"}]} />
+      {#if rule.scope === "test"}<span>Entire test</span>{:else}
       {#if rule.transaction}<span>{rule.transaction} ›</span>{/if}
       <Dropdown aria-label="Threshold target" value={customIndex === i ? "custom" : rule.name != null ? "name:" + rule.name : rule.aggregation ?? "combined"}
         options={[{value:"combined", label:"All Combined"}, {value:"individual", label:"All Individual"},
@@ -64,7 +69,8 @@
           if (e.currentTarget.value.trim()) { patch(i, {name: e.currentTarget.value, aggregation: undefined}); customIndex = -1; }
         }} />
       {/if}
-      <Dropdown aria-label="Metric" value={rule.metric} options={metrics.map(value => ({value, label:metricLabels[value]}))}
+      {/if}
+      <Dropdown aria-label="Metric" value={rule.metric} options={metrics.filter(value => (value === "droppedArrivals") === (rule.scope === "test")).map(value => ({value, label:metricLabels[value]}))}
         onchange={value => patch(i, {metric:value as Metric, condition:value === "peakRpm" ? ">=" : rule.metric === "peakRpm" ? "<=" : rule.condition})} />
       <Dropdown aria-label="Condition" value={rule.condition ?? "<="} options={conditions.map(value => ({value, label:value}))}
         onchange={value => patch(i, {condition:value as Rule["condition"]})} />

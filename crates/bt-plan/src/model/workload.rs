@@ -25,7 +25,7 @@ pub struct LoadTest {
     pub metrics_precision: MetricsPrecision,
     /// `together` (default): every flow entry starts with the run. `sequence`: each starts
     /// when the one before it has finished (JMeter: "Run Thread Groups consecutively"), so
-    /// every entry but the last must end on its own: `loops`, a per-user `duration`, or
+    /// every entry but the last must end on its own: `maxIterations`, `loops`, a per-user `duration`, or
     /// stages that end on 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<Order>,
@@ -63,6 +63,7 @@ pub struct Threshold {
 pub enum ThresholdScope {
     Request,
     Transaction,
+    Test,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -88,6 +89,7 @@ pub enum ThresholdMetric {
     FailedCount,
     ErrorPct,
     PeakRpm,
+    DroppedArrivals,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, JsonSchema)]
@@ -168,6 +170,10 @@ pub struct Workload {
     /// Closed model: a user leaves after this many iterations. Default: no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loops: Option<u64>,
+    /// Maximum iterations shared by all users of this flow entry. Dropped arrivals do not count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_iterations: Option<u32>,
     /// Closed model: a user starts no new iteration once it has run this long, counted from
     /// its own start. Default: no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -182,13 +182,10 @@ impl Stats {
     pub fn max_ms(&self) -> f64 {
         self.ms(self.times.max() as f64)
     }
-    pub(crate) fn percentile_ms(&self, q: f64) -> f64 {
-        self.ms(self.times.value_at_quantile(q) as f64)
-    }
-    pub(crate) fn reported_percentiles(&self) -> [Option<f64>; 3] {
+    pub(crate) fn percentile_ms(&self, q: f64) -> Option<f64> {
         let n = self.count - self.errors;
         if n == 0 {
-            return [None; 3];
+            return None;
         }
         // percentile_cont over the ordered successful samples, including ties.
         let at = |rank: u64| {
@@ -201,11 +198,13 @@ impl Stats {
             }
             unreachable!("rank exceeds successful sample count")
         };
-        [0.50, 0.95, 0.99].map(|q| {
-            let position = q * (n - 1) as f64;
-            let low = at(position.floor() as u64);
-            Some((at(position.ceil() as u64) - low).mul_add(position.fract(), low))
-        })
+        let position = q * (n - 1) as f64;
+        let low = at(position.floor() as u64);
+        Some((at(position.ceil() as u64) - low).mul_add(position.fract(), low))
+    }
+
+    pub(crate) fn reported_percentiles(&self) -> [Option<f64>; 3] {
+        [0.50, 0.95, 0.99].map(|q| self.percentile_ms(q))
     }
 
     pub(crate) fn latency_bins(&self) -> Vec<(f64, u64)> {

@@ -36,13 +36,13 @@ test("a run that only failed thresholds is not reported as an engine failure", (
 test("a completed run with a missing threshold target can suggest limits for the samples it recorded", async () => {
   const measured = { scope: "request", name: "Login", count: 2, values: { peakRpm: 2 } };
   const api = {
-    history: async () => ["no matching samples", "run stopped early"].map(reason => ({
+    history: async () => ["no matching samples", "no successful samples", "run stopped early"].map(reason => ({
       id: reason, test: "load", status: "failed", thresholds: [{ passed: false, reason }],
     })),
     runDetail: async () => ({ summary: { thresholdBaseline: [measured] } }),
   } as unknown as Backend;
   const runs = await savedThresholdRuns(api, ".", "load");
-  assert.deepEqual(runs.map(r => r.id), ["no matching samples"]);
+  assert.deepEqual(runs.map(r => r.id), ["no matching samples", "no successful samples"]);
   assert.deepEqual(runs[0].observations, [measured]);
 });
 
@@ -102,4 +102,16 @@ test("named rules override individual limits only for the same bound, and can be
   ]);
   assert.deepEqual(results.map(r=>[r.name,r.passed]), [["B",false],["C",true],["A",true],["B",true]]);
   assert.deepEqual(savedRules(results),rules);
+});
+
+test("reevaluation keeps no-success verdicts distinct and includes whole-test drops", () => {
+  const observations = storedObservations({} as RunRecord, {summary:{droppedArrivals:3, thresholdBaseline:[
+    {scope:"request",name:null,count:2,values:{failedCount:2}}
+  ]}} as unknown as RunDetail);
+  const rules = testThresholds('export default defineProject({tests:{load:{thresholds:[{scope:"test",metric:"droppedArrivals",lte:0},{scope:"request",metric:"p95Ms",lte:100}]}}})',"load")!;
+  const results = evaluateThresholds(rules, observations);
+  assert.equal(results[0].observed,3);
+  assert.equal(results[0].passed,false);
+  assert.equal(results[1].reason,"no successful samples");
+  assert.equal(evaluateThresholds(rules,[])[0].reason,unavailableMetric);
 });

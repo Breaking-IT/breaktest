@@ -254,3 +254,11 @@ test('planned peak combines concurrent entries in each unit and clips at the tes
   assert.deepEqual(plannedPeaks({duration:"10s", flows}), [{model:"closed",peak:60},{model:"open",peak:11}]);
   assert.deepEqual(plannedPeaks({flows:[{stages:[{users:"${peak}"}]}]}), []);
 });
+
+test('shared iteration caps survive model changes and make sequence timing uncertain', () => {
+  const capped = setValue(plan, [...entry, 'maxIterations'], 101);
+  assert.equal(at(setModel(capped, entry, 'open')).maxIterations, 101);
+  const { series } = loadSeries({duration:'1m', order:'sequence', flows:[at(capped), {flow:'next'}]});
+  assert.match(series[0].note ?? '', /101 iterations total/);
+  assert.equal(series[1].uncertain, true);
+});

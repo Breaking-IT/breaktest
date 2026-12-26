@@ -32,18 +32,18 @@ export const recentThresholdRuns = Symbol("recent threshold runs");
 export const metricLabels: Record<Metric, string> = {
   minMs: "Minimum (ms)", avgMs: "Average (ms)", p50Ms: "p50 (ms)", p75Ms: "p75 (ms)",
   p90Ms: "p90 (ms)", p95Ms: "p95 (ms)", p99Ms: "p99 (ms)", maxMs: "Maximum (ms)",
-  failedCount: "Failed count", errorPct: "Failed (%)", peakRpm: "Peak RPM",
+  droppedArrivals: "Dropped arrivals", failedCount: "Failed count", errorPct: "Failed (%)", peakRpm: "Peak RPM",
 };
 
 export function suggestedLimit(metric: Metric, observed: number, headroom: number): number {
   if (metric === "peakRpm") return Math.ceil(observed * Math.max(0, 1 - headroom / 100));
   const adjusted = observed * (1 + headroom / 100);
-  if (metric === "failedCount") return Math.ceil(adjusted);
+  if (metric === "failedCount" || metric === "droppedArrivals") return Math.ceil(adjusted);
   return metric === "errorPct" ? Math.min(100, Math.ceil(adjusted * 100) / 100) : Math.ceil(adjusted);
 }
 
 export function scriptSampleNames(outline: OutlineNode[]) {
-  const names = { request: new Set<string>(), transaction: new Set<string>() };
+  const names = { test: new Set<string>(), request: new Set<string>(), transaction: new Set<string>() };
   const children = new Map<string, Set<string>>();
   const standalone = new Set<string>();
   function visit(nodes: OutlineNode[], parent?: string) {
@@ -72,26 +72,28 @@ function legacyObservation(scope: Rule["scope"], name: string | null, rows: RunS
   const errors = rows.reduce((n, row) => n + row.errors, 0);
   const values: Observation["values"] = { failedCount: errors, errorPct: 100 * errors / count };
   if (peak != null) values.peakRpm = peak;
-  // Historic final timing statistics represent successful samples. Only reuse them
-  // when that is the full population used by the threshold engine.
+  // Legacy averages and extrema exclude failures. Reuse those only for clean runs.
   if (errors === 0) {
     if (rows.every(r => r.avg != null)) values.avgMs = rows.reduce((n, r) => n + r.avg! * r.count, 0) / count;
     if (rows.every(r => r.min != null)) values.minMs = rows.reduce((n, r) => Math.min(n, r.min!), Infinity);
     if (rows.every(r => r.max != null)) values.maxMs = rows.reduce((n, r) => Math.max(n, r.max!), -Infinity);
-    if (rows.length === 1) {
+  }
+  if (rows.length === 1 && count > errors) {
       for (const p of ["p50","p75","p90","p95","p99"] as const) {
         const value = rows[0][p];
         if (value != null) values[`${p}Ms`] = value;
       }
-    }
   }
   return { scope, name, count, values };
 }
 
 export function storedObservations(record: RunRecord, detail: RunDetail): Observation[] {
+  const drops = detail.summary.droppedArrivals ?? record.droppedArrivals;
+  const test: Observation[] = !record.trimOriginUs && drops != null
+    ? [{scope:"test", name:null, count:1, values:{droppedArrivals:drops}}] : [];
   const baseline = record.trimOriginUs ? undefined : detail.summary.thresholdBaseline;
-  if (baseline?.length && (!detail.finalStatistics || baseline.some(row => row.transaction))) return baseline;
-  const result: Observation[] = [];
+  if (baseline?.length && (!detail.finalStatistics || baseline.some(row => row.transaction))) return [...baseline, ...test];
+  const result: Observation[] = [...test];
   for (const scope of ["request", "transaction"] as const) {
     const group = scope === "request" ? "requests" : "transactions";
     const custom = new Set(detail.summary.rows.filter(r => r.kind === "custom").map(r => JSON.stringify([r.name, r.parent ?? null])));
@@ -116,14 +118,14 @@ export function storedObservations(record: RunRecord, detail: RunDetail): Observ
     const row = result.find(r => r.scope === rule.scope && r.transaction === (rule.transaction ?? undefined) && r.name === (rule.name ?? null));
     if (row && rule.observed != null) row.values[rule.metric] = rule.observed;
   }
-  if (baseline?.length) return [...baseline, ...result.filter(row => row.transaction && !baseline.some(b => b.transaction === row.transaction && b.name === row.name))];
+  if (baseline?.length) return [...baseline, ...test, ...result.filter(row => row.transaction && !baseline.some(b => b.transaction === row.transaction && b.name === row.name))];
   return result;
 }
 
 export function canEvaluate(run: RunRecord): boolean {
   if (run.error || run.scriptErrors || run.recovered) return false;
   return run.status === "finished" || run.status === "stopped" ||
-    (run.status === "failed" && !!run.thresholds?.some(t => !t.passed && (!t.reason || t.reason === "no matching samples")));
+    (run.status === "failed" && !!run.thresholds?.some(t => !t.passed && (!t.reason || t.reason === "no matching samples" || t.reason === "no successful samples")));
 }
 
 export async function savedThresholdRuns(api: Backend, project: string, test: string): Promise<RecentRun[]> {
@@ -208,7 +210,11 @@ export function evaluateThresholds(sources: SourceRule[], observations: Observat
   const results: Verdict[] = [];
   function evaluate(rule: Rule, row?: Observation) {
     const value = row?.values[rule.metric];
-    if (row && (value == null || !Number.isFinite(value))) {
+    if (!row && rule.scope === "test") {
+      results.push({...rule, observed:null, passed:false, reason:unavailableMetric});
+    } else if (row && value == null && /^p\d+Ms$/.test(rule.metric) && row.values.failedCount === row.count) {
+      results.push({...rule, observed:null, passed:false, reason:"no successful samples"});
+    } else if (row && (value == null || !Number.isFinite(value))) {
       results.push({...rule, observed:null, passed:false, reason:unavailableMetric});
     } else results.push(verdict(rule, value ?? null));
   }

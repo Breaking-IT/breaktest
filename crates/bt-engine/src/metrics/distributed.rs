@@ -10,6 +10,7 @@ pub struct SeriesSnapshot {
     transaction: bool,
     parent: Option<String>,
     seconds: BTreeMap<u64, u64>,
+    successful_ms: BTreeMap<i32, u64>,
     buckets: Vec<(u64, u64)>,
     errors: u64,
     ticks: u128,
@@ -24,6 +25,7 @@ pub(crate) fn snapshot(entries: &SeriesEntries) -> Vec<SeriesSnapshot> {
             transaction: *kind == Kind::Transaction,
             parent: parent.clone(),
             seconds: s.successful_by_second.clone(),
+            successful_ms: s.successful_ms.clone(),
             buckets: s
                 .times
                 .iter_recorded()
@@ -39,6 +41,7 @@ pub fn distributed_thresholds(
     snapshots: Vec<SeriesSnapshot>,
     precision: MetricsPrecision,
     rules: &[Threshold],
+    dropped_arrivals: u64,
     incomplete: bool,
 ) -> Result<crate::thresholds::ThresholdReport, String> {
     let mut data = SeriesEntries::new();
@@ -57,6 +60,12 @@ pub fn distributed_thresholds(
             .ok_or("invalid histogram")?;
         if count > 1_000_000_000_000
             || row.errors > count
+            || row.successful_ms.keys().any(|&ms| ms < 0)
+            || row
+                .successful_ms
+                .values()
+                .try_fold(0u64, |sum, n| sum.checked_add(*n))
+                != Some(count - row.errors)
             || row.ticks > u128::from(count) * u128::from(u64::MAX)
             || row
                 .seconds
@@ -69,6 +78,7 @@ pub fn distributed_thresholds(
         for (value, n) in row.buckets {
             s.times.record_n(value, n).map_err(|e| e.to_string())?;
         }
+        s.successful_ms = row.successful_ms;
         s.count = count;
         s.errors = row.errors;
         s.total_ticks = row.ticks;
@@ -86,8 +96,88 @@ pub fn distributed_thresholds(
             .or_insert_with(|| Stats::new(precision))
             .merge_timings(&s);
     }
-    let mut report = crate::thresholds::evaluate(&entries, precision, rules, !incomplete, reason);
+    let mut report = crate::thresholds::evaluate(
+        &entries,
+        precision,
+        rules,
+        dropped_arrivals,
+        !incomplete,
+        reason,
+    );
     report.results.extend(scoped.results);
     report.baseline.extend(scoped.baseline);
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bt_plan::model::{ThresholdCondition, ThresholdMetric, ThresholdScope};
+
+    #[test]
+    fn percentile_gates_match_successful_timings_locally_and_across_generators() {
+        for precision in [
+            MetricsPrecision::Milliseconds,
+            MetricsPrecision::Microseconds,
+        ] {
+            let mut snapshots = Vec::new();
+            let mut pooled = Stats::new(precision);
+            for (us, ok) in [(10_300, true), (20_400, true), (900_000, false)] {
+                let mut recorder = Recorder::new(Default::default(), false, precision);
+                recorder.record(&Sample {
+                    elapsed: Duration::from_micros(us),
+                    ok,
+                    ..Sample::new(Kind::Request, "GET")
+                });
+                pooled.merge_timings(recorder.entries.values().next().unwrap());
+                let bytes = serde_json::to_vec(&snapshot(&recorder.entries)).unwrap();
+                snapshots.extend(serde_json::from_slice::<Vec<SeriesSnapshot>>(&bytes).unwrap());
+            }
+            assert_eq!(
+                pooled.reported_percentiles(),
+                [Some(15.), Some(19.5), Some(19.9)]
+            );
+            use ThresholdMetric::*;
+            let rules = [
+                (P50Ms, 15.),
+                (P75Ms, 17.5),
+                (P90Ms, 19.),
+                (P95Ms, 19.5),
+                (P99Ms, 19.9),
+                (FailedCount, 1.),
+            ]
+            .map(|(metric, limit)| Threshold {
+                scope: ThresholdScope::Request,
+                name: None,
+                transaction: None,
+                aggregation: None,
+                metric,
+                condition: ThresholdCondition::Equal,
+                limit,
+            });
+            let failed = snapshots.pop().unwrap();
+            let only_errors =
+                distributed_thresholds(vec![failed], precision, &rules, 0, false).unwrap();
+            assert_eq!(only_errors.results[3].reason, Some("no successful samples"));
+            assert!(!only_errors.results[3].passed);
+            assert!(only_errors.results[5].passed);
+            assert!(
+                serde_json::to_value(&only_errors.baseline).unwrap()[0]["values"]
+                    .get("p95Ms")
+                    .is_none()
+            );
+            let entries = Entries::from([((Kind::Request, "GET".into()), pooled)]);
+            let local = crate::thresholds::evaluate(&entries, precision, &rules, 0, true, None);
+            let mut failures = Recorder::new(Default::default(), false, precision);
+            failures.record(&Sample::failed_request("GET", "error"));
+            snapshots.extend(snapshot(&failures.entries));
+            let remote = distributed_thresholds(snapshots, precision, &rules, 0, false).unwrap();
+            for report in [local, remote] {
+                for result in report.results {
+                    assert_eq!(result.observed, Some(result.rule.limit));
+                    assert!(result.passed);
+                }
+            }
+        }
+    }
 }

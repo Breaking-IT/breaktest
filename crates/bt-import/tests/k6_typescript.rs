@@ -394,3 +394,44 @@ export default function() {
         "{flow}"
     );
 }
+
+#[test]
+fn shared_iterations_keep_the_exact_total_in_literal_and_computed_options() {
+    for options in [
+        "{vus:10,iterations:101}",
+        "{scenarios:{default:{executor:'shared-iterations',vus:10,iterations:101,maxDuration:'10m'}}}",
+        "{vus:5+5,iterations:100+1}",
+        "{scenarios:{default:{executor:'shared-iterations',vus:5+5,iterations:101}}}",
+    ] {
+        let source = format!(
+            "import http from 'k6/http'; export const options={options}; export default function(){{http.get('http://localhost/');}}"
+        );
+        let out = k6::convert(&source).unwrap().source;
+        let dir = bt_test_support::TestDir::new("k6-shared");
+        let path = dir.join("flow.ts");
+        std::fs::write(&path, &out).unwrap();
+        let project = bt_plan::typescript::prepare(&path).unwrap();
+        let script = format!(
+            "process.stdout.write(eval({}));",
+            serde_json::to_string(&project.evaluation_script()).unwrap()
+        );
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(script)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{out}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let loaded = project
+            .resolve(&String::from_utf8(output.stdout).unwrap())
+            .unwrap();
+        assert!(!loaded.has_errors(), "{out}");
+        let entry = &loaded.plan.as_ref().unwrap().tests["default"].flows[0];
+        assert_eq!(entry.max_iterations, Some(101));
+        assert_eq!(entry.loops, None);
+        assert_eq!(entry.stages[0].users, Some(10));
+    }
+}

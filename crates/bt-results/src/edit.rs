@@ -373,7 +373,11 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             let threshold_failure = row["thresholds"].as_array().is_some_and(|rules| {
                 rules.iter().any(|r| {
                     r["passed"] == false
-                        && (r["reason"].is_null() || r["reason"] == "no matching samples")
+                        && (r["reason"].is_null()
+                            || matches!(
+                                r["reason"].as_str(),
+                                Some("no matching samples" | "no successful samples")
+                            ))
                 })
             });
             let stopped = row["status"] == "stopped";
@@ -402,9 +406,16 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                     !r["passed"].is_boolean()
                         || !r["limit"].is_number()
                         || !r["metric"].is_string()
-                        || !matches!(r["scope"].as_str(), Some("transaction" | "request"))
+                        || !matches!(
+                            r["scope"].as_str(),
+                            Some("transaction" | "request" | "test")
+                        )
                         || !(r["observed"].is_number()
-                            || (r["passed"] == false && r["reason"] == "no matching samples"))
+                            || (r["passed"] == false
+                                && matches!(
+                                    r["reason"].as_str(),
+                                    Some("no matching samples" | "no successful samples")
+                                )))
                 })
             {
                 return Err("Invalid threshold results".into());
@@ -982,6 +993,14 @@ mod tests {
         };
         let before = dashboard();
         assert!(before["summary"]["thresholds"].is_null());
+        act(
+            root,
+            json!({"action":"thresholds","id":id,"seconds":1.0,
+            "results":[{"scope":"request","metric":"p95Ms","condition":"<=",
+                "limit":2,"observed":null,"passed":false,"reason":"no successful samples"}]}),
+        )
+        .unwrap();
+        assert_eq!(stored_record(root, &id).unwrap()["status"], "failed");
         for (limit, status) in [(1, "failed"), (3, "finished")] {
             evaluate(limit).unwrap();
             let after = dashboard();

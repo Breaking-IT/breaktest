@@ -466,3 +466,13 @@ test("a function and a call of it show as the transaction or request they consis
   assert.equal(lookOf({ kind: "call", children: [] }), "code");
   assert.equal(lookOf({ kind: "flow", children: [step("request")] }), "flow");
 });
+
+test("toggle flow leaves requests and function exports intact", () => {
+  for (const original of [source, source.replace("export default flow", "export const shop = flow")]) {
+    const off = toggleTypeScriptStep(original, original, pick(original, "Shop")).text;
+    assert.equal(pick(off, "Shop").disabled, "step");
+    assert.equal(toggleTypeScriptStep(off, off, pick(off,"Shop")).text, original);
+  }
+  const off = toggleTypeScriptStep(source, source, pick(source, "X")).text;
+  assert.equal(toggleTypeScriptStep(off, off, pick(off, "X")).text, source);
+});

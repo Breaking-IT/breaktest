@@ -124,6 +124,7 @@ JSON schema version 1 includes:
 | --- | --- |
 | `schemaVersion` | Numeric version of the report format |
 | `run` | ID, name, test, status, UTC start in Unix milliseconds, duration in seconds and available execution metadata |
+| `run.metadata` | When recorded, BreakTest version, controller OS, architecture, CPU count and memory, generator count, project Git commit and default HTTP/TLS settings. These settings describe configuration, not negotiated connections. |
 | `scenario` | Saved workload summaries, order, profile name and duration limit. Null on older runs without this snapshot |
 | `totals` | Final request/sample and transaction aggregates, including available percentiles in milliseconds |
 | `thresholds` | Recorded rules with condition, limit, observed value, verdict and optional reason |
@@ -140,7 +141,7 @@ can remove error breakdowns. Available charts depend on the workload and recorde
 metrics.
 
 As in Studio, `totals.requests` includes custom samples, such as browser page
-timings. Request thresholds exclude custom samples. Thresholds use the recorded
-engine verdict and can differ from displayed statistics because the engine
-includes failed samples and uses the configured histogram precision. See
+timings. Request thresholds exclude custom samples. Percentile thresholds use the same
+successful timings and interpolation as the table for the same scope. A pooled threshold
+can differ from an individual row. Older saved runs retain their original verdicts and baselines. See
 [threshold evaluation](TYPESCRIPT.md#end-of-run-thresholds).

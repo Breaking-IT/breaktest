@@ -199,11 +199,26 @@ A **test** has a `duration` and a list of workloads, each a flow with a load mod
   (the shortest time of an iteration, so each user starts one every 5 s), or `loops: 1`;
 - open (arrivals): `model: "open", stages: [{ rate: "6/min", ramp: "10m" }], arrivals: "random",
   maxUsers: 20`;
+- optional `maxIterations` caps the total across all users of one flow entry. It works with
+  both closed and open workloads. Each entry has its own cap, even when entries reuse a flow.
 - optional `maxUsers` on the test caps concurrent users across all entries. Each entry can also
   set its own `maxUsers`. Closed users wait for capacity within their scheduled window. If the window ends first, the user never starts. Open
   arrivals are dropped and counted when either limit is full. Omit either limit for no cap at that scope;
 - also `name`; a test can run its flows `order: "sequence"` and has
   `setup` and `teardown` flows.
+
+For example, ten users share up to 101 iterations of checkout. Faster users can take
+more iterations. With `loops: 101` alone, each user could run 101 iterations.
+
+```ts
+flows: [{ flow: checkout, stages: [{ users: 10 }], maxIterations: 101 }]
+```
+
+A place is taken before user setup or the next returning-user iteration. Failures count.
+Dropped arrivals do not. At the cap, waiting users leave and admitted work can finish
+within the test deadline. Per-user `loops`, duration, stage limits and the test deadline
+still apply, so fewer iterations can complete. In Studio, set **Max iterations** beside
+**Max users** or clear it for unlimited iterations.
 
 Each closed-model iteration starts with a fresh virtual user by default. Set
 `newUserEachIteration: false` on the flow to reuse the user across iterations.
@@ -338,6 +353,10 @@ every row, and reads `undefined`.
 A file the code builds a path to at run time is declared with `assets: ["data/file.json"]`
 in `defineProject` so `bt pack` includes it, or added when packing with
 `bt pack --include 'data/*.json'` (a glob relative to the project folder; repeat for more).
+
+Set `disabled: true` alongside `name` in a flow’s options to skip it during validation,
+setup, load and teardown. Remove the flag or set it to `false` to restore the flow.
+If all workload flows are disabled, BreakTest skips that test with a warning.
 
 ## Requests
 
@@ -981,7 +1000,7 @@ calls pass through to the user's Playwright `Page`.
 | `page.waitForFunction(fn, options, arg)` | `page.waitForFunction(fn, arg, options)` |
 | `screenshot({ path })` | `screenshot()`: bt writes no files (reported) |
 | `context.cookies(a, b)` | `context.cookies([a, b])` |
-| `options.scenarios` | one test in `breaktest.config.ts` with a workload per scenario: `per-vu-iterations` → `loops` and users, `constant-vus` → users for the duration, `ramping-vus` → stages, `shared-iterations` (several users: iterations per user, reported), `constant-arrival-rate` / `ramping-arrival-rate` → open model; `startTime` → a first stage without users |
+| `options.scenarios` | one test in `breaktest.config.ts` with a workload per scenario: `per-vu-iterations` → `loops` and users, `constant-vus` → users for the duration, `ramping-vus` → stages, `shared-iterations` → `maxIterations` across multiple users (or `loops` for one user), `constant-arrival-rate` / `ramping-arrival-rate` → open model; `startTime` → a first stage without users |
 | `page.throttleNetwork({ latency, download, upload })`, `page.throttleNetwork(networkProfiles['Slow 3G' \| 'Fast 3G' \| 'No Throttling'])` | `await vu.browserNetwork(…)` (see [Network throttling](#network-throttling)): `{ latency: "<ms>ms", downloadKbps, uploadKbps }` with bytes/s × 8 / 1000, a 0 or -1 left out; the profiles as `"3g"`, `"slow4g"` (k6's "Fast 3G" is DevTools' Slow 4G) and `"none"`. It throttles all the user's pages, not one; a computed argument is a TODO |
 | `options.blockHostnames` | `overrides.browser.block`: `*.name` as it is; a name without `*`, which k6 matches as that host only, as the URL globs `*://name/**` and `*://name:*/**` (a bt host pattern would match its subdomains too) |
 | `thresholds` on `http_req_duration`, `browser_http_req_duration`, `*_req_failed`, `group_duration{group:::name}` | the test's `thresholds` (they cover every request sample, the browser's too) |
@@ -996,7 +1015,7 @@ cookie hand-over in a shape the converter does not recognise. The report (stderr
 in `--format json`; Studio lists it after the import) gives each construct with its line in the
 script: `info` for what converted with a note, `warning` for what is a TODO or behaves
 differently (a screenshot no longer saved, an async condition the k6 check did not wait for,
-shared iterations counted per user, module state that bt's users share). Helpers that send
+module state that bt's users share). Helpers that send
 requests or sleep take the user as their first parameter (`vu: VU`), and the few annotations
 TypeScript needs (`: any` on parameters, `json<any>()`) are counted in the report; a script
 with no TODOs passes `bt check` and `bt check --typecheck`.
@@ -2218,7 +2237,12 @@ tests: {
 }
 ```
 
-Use `request` or `transaction`. Omitting `name` pools all completed samples
+For open workloads, add `{ scope: "test", metric: "droppedArrivals", lte: 0 }`
+to fail if the user limit prevents any scheduled arrival. This count covers the
+whole test across all generators. Omit `name`, `transaction` and `aggregation`.
+When reevaluating a trimmed run or a run without this counter, the value is unavailable.
+
+For sample metrics, use `request` or `transaction`. Omitting `name` pools all completed samples
 of that kind (**All Combined**), including samples from setup and teardown. An exact name pools
 that name across flows and parents. For **All Individual**, omit the name and
 set `aggregation: "individual"`. Each observed name gets its own measurement
@@ -2227,8 +2251,12 @@ and verdict, and any failed member fails the test. For example,
 checks each named request independently. A threshold with an exact name
 replaces the All Individual limit for that name when it checks the same metric
 in the same direction, so a strict generic limit can sit beside looser limits for
-known slow names. Percentiles use the merged histogram in the
-test's configured precision. Response-time metrics (milliseconds) are `minMs`,
+known slow names. Percentiles pool successful timings at the same whole-millisecond resolution as the results table.
+For a fraction `p` and `n` successes, BreakTest interpolates between the adjacent sorted timings
+at zero-based rank `p × (n − 1)`. For example, successes of 10 and 20 ms and a failure of 900 ms
+give a P95 of 19.5 ms and one failed sample. With no successes a percentile rule fails
+and has no observed value. Use `errorPct` or `failedCount` alongside latency rules.
+Minimum, average and maximum still cover all completed samples. Response-time metrics (milliseconds) are `minMs`,
 `avgMs`, `p50Ms`, `p75Ms`, `p90Ms`, `p95Ms`, `p99Ms` and `maxMs`.
 A named request threshold can also specify its enclosing transaction. For example,
 `{ scope: "request", transaction: "Checkout", name: "Submit", metric: "p95Ms", lte: 300 }`

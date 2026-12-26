@@ -24,6 +24,23 @@ pub struct Report {
     pub ticks: Vec<Tick>,
 }
 
+/// Explicit allowlist for portable run metadata, including imported results.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RunMetadata {
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub cpus: Option<u64>,
+    pub memory_bytes: Option<u64>,
+    pub generators: Option<u64>,
+    pub git_commit: Option<String>,
+    pub http_version: Option<String>,
+    pub verify_tls: Option<String>,
+    pub connections_per_host: Option<u64>,
+    pub keep_alive: Option<bool>,
+}
+
 /// Only the public counters from the run record belong in an export.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -39,6 +56,8 @@ pub struct Generator {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<RunMetadata>,
     pub id: String,
     pub name: String,
     pub test: Option<String>,
@@ -205,6 +224,9 @@ fn project(record: &RunRecord, dashboard: &str) -> Result<Report, String> {
             .get("scenario")
             .and_then(|v| Scenario::deserialize(v).ok()),
         run: Run {
+            metadata: record
+                .get("runMetadata")
+                .and_then(|v| RunMetadata::deserialize(v).ok()),
             id: record.id().to_owned(),
             name: record.name().to_owned(),
             test: record.test().map(str::to_owned),

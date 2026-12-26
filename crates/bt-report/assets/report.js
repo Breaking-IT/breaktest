@@ -201,6 +201,16 @@ function summary() {
     ["Started", started],
     ["Duration", duration(run.seconds)],
     ["Metrics precision", run.metricsPrecision],
+    ["BreakTest", run.metadata?.version],
+    ["Controller", run.metadata && [run.metadata.os, run.metadata.arch].join(" ")],
+    ["Controller CPUs", run.metadata?.cpus],
+    ["Controller memory (GiB)", run.metadata?.memoryBytes ? (run.metadata.memoryBytes/1073741824).toFixed(1) : null],
+    ["Generators", run.metadata?.generators],
+    ["Git HEAD", run.metadata?.gitCommit],
+    ["Default HTTP keep-alive", run.metadata?.keepAlive == null ? null : run.metadata.keepAlive ? "Enabled" : "Disabled"],
+    ["Default HTTP version", run.metadata?.httpVersion],
+    ["TLS verification policy", run.metadata?.verifyTls],
+    ["Default connections per host", run.metadata?.connectionsPerHost],
     ["Samples", samples.count],
     ["Failed samples", samples.errors],
     ["Transactions", totals.transactions.count],
@@ -241,6 +251,7 @@ function thresholdTable() {
       avgMs: "Average",
       failedCount: "Failed count",
       errorPct: "Error rate",
+      droppedArrivals: "Dropped arrivals",
       peakRpm: "Peak RPM",
     }),
   );
@@ -248,7 +259,7 @@ function thresholdTable() {
     const c = t.passed ? "good" : "bad";
     const label = metrics.get(t.metric) ?? t.metric.replace(/Ms$/, "").toUpperCase();
     const unit = t.metric.endsWith("Ms") ? " ms" : t.metric === "errorPct" ? "%" : "";
-    const scope = t.transaction ? [t.transaction, t.name].join(" › ") : t.name || "All " + t.scope + "s";
+    const scope = t.transaction ? [t.transaction, t.name].join(" › ") : t.name || (t.scope === "test" ? "Entire test" : "All " + t.scope + "s");
     const observed = t.observed == null ? "—" : esc(observedValue(t, report)) + unit;
     const relative = t.limit > 0 && t.observed != null ? Math.max(0, t.observed / t.limit) * 100 : null;
     const bar =

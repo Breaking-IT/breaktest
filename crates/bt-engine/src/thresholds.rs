@@ -1,4 +1,4 @@
-//! End-of-run rules use pooled histograms so each sample has equal weight.
+//! End-of-run rules use pooled sample counts so each sample has equal weight.
 use crate::metrics::{Kind, Stats};
 use bt_plan::model::{
     MetricsPrecision, Threshold, ThresholdAggregation, ThresholdCondition, ThresholdMetric,
@@ -34,21 +34,22 @@ pub struct ThresholdReport {
     pub baseline: Vec<Baseline>,
 }
 
-fn measure(stats: &Stats, metric: ThresholdMetric) -> f64 {
+fn measure(stats: &Stats, metric: ThresholdMetric) -> Option<f64> {
     use ThresholdMetric::*;
-    match metric {
+    Some(match metric {
         MinMs => stats.min_ms(),
         AvgMs => stats.mean_ms(),
-        P50Ms => stats.percentile_ms(0.50),
-        P75Ms => stats.percentile_ms(0.75),
-        P90Ms => stats.percentile_ms(0.90),
-        P95Ms => stats.percentile_ms(0.95),
-        P99Ms => stats.percentile_ms(0.99),
+        P50Ms => return stats.percentile_ms(0.50),
+        P75Ms => return stats.percentile_ms(0.75),
+        P90Ms => return stats.percentile_ms(0.90),
+        P95Ms => return stats.percentile_ms(0.95),
+        P99Ms => return stats.percentile_ms(0.99),
         MaxMs => stats.max_ms(),
         FailedCount => stats.errors as f64,
+        DroppedArrivals => return None,
         PeakRpm => stats.peak_rpm() as f64,
         ErrorPct => stats.errors as f64 * 100.0 / stats.count as f64,
-    }
+    })
 }
 
 fn baseline(scope: ThresholdScope, name: Option<String>, stats: &Stats) -> Baseline {
@@ -67,7 +68,7 @@ fn baseline(scope: ThresholdScope, name: Option<String>, stats: &Stats) -> Basel
         PeakRpm,
     ]
     .into_iter()
-    .map(|metric| (metric, measure(stats, metric)))
+    .filter_map(|metric| Some((metric, measure(stats, metric)?)))
     .collect();
     Baseline {
         scope,
@@ -112,10 +113,21 @@ pub(crate) fn evaluate(
     entries: &IndexMap<(Kind, String), Stats>,
     precision: MetricsPrecision,
     rules: &[Threshold],
+    dropped_arrivals: u64,
     include_baseline: bool,
     incomplete: Option<&'static str>,
 ) -> ThresholdReport {
     let mut report = ThresholdReport::default();
+    for rule in rules
+        .iter()
+        .filter(|rule| rule.scope == ThresholdScope::Test)
+    {
+        report.results.push(verdict(
+            rule.clone(),
+            Some(dropped_arrivals as f64),
+            incomplete,
+        ));
+    }
     for (scope, kind) in [
         (ThresholdScope::Request, Kind::Request),
         (ThresholdScope::Transaction, Kind::Transaction),
@@ -204,10 +216,21 @@ fn evaluate_one(
     stats: Option<&Stats>,
     incomplete: Option<&'static str>,
 ) -> ThresholdResult {
-    let observed = stats
-        .filter(|s| s.count > 0)
-        .map(|s| measure(s, rule.metric));
-    let reason = incomplete.or_else(|| observed.is_none().then_some("no matching samples"));
+    let stats = stats.filter(|s| s.count > 0);
+    let observed = stats.and_then(|s| measure(s, rule.metric));
+    let reason = incomplete.or(match (stats, observed) {
+        (None, _) => Some("no matching samples"),
+        (Some(_), None) => Some("no successful samples"),
+        _ => None,
+    });
+    verdict(rule, observed, reason)
+}
+
+fn verdict(
+    rule: Threshold,
+    observed: Option<f64>,
+    reason: Option<&'static str>,
+) -> ThresholdResult {
     let passed = reason.is_none()
         && observed.is_some_and(|value| match rule.condition {
             ThresholdCondition::AtMost => value <= rule.limit,
@@ -271,6 +294,7 @@ mod tests {
             &entries,
             MetricsPrecision::Milliseconds,
             &rules,
+            0,
             false,
             None,
         );

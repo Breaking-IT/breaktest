@@ -43,7 +43,7 @@ declare module "breaktest/native" {
         "profile"?: string | null;
         /** Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds. */
         "metricsPrecision"?: MetricsPrecision;
-        /** `together` (default): every flow entry starts with the run. `sequence`: each starts when the one before it has finished (JMeter: "Run Thread Groups consecutively"), so every entry but the last must end on its own: `loops`, a per-user `duration`, or stages that end on 0. */
+        /** `together` (default): every flow entry starts with the run. `sequence`: each starts when the one before it has finished (JMeter: "Run Thread Groups consecutively"), so every entry but the last must end on its own: `maxIterations`, `loops`, a per-user `duration`, or stages that end on 0. */
         "order"?: (Order) | (null);
         /** Flows run sequentially with one user before the load starts. */
         "setup"?: ReadonlyArray<string>;
@@ -64,9 +64,9 @@ declare module "breaktest/native" {
         "condition"?: ThresholdCondition;
         "limit": number
     };
-    export type ThresholdScope = "request" | "transaction";
+    export type ThresholdScope = "request" | "transaction" | "test";
     export type ThresholdAggregation = "combined" | "individual";
-    export type ThresholdMetric = "minMs" | "avgMs" | "p50Ms" | "p75Ms" | "p90Ms" | "p95Ms" | "p99Ms" | "maxMs" | "failedCount" | "errorPct" | "peakRpm";
+    export type ThresholdMetric = "minMs" | "avgMs" | "p50Ms" | "p75Ms" | "p90Ms" | "p95Ms" | "p99Ms" | "maxMs" | "failedCount" | "errorPct" | "peakRpm" | "droppedArrivals";
     export type ThresholdCondition = "<=" | "<" | ">=" | ">" | "==" | "!=";
     export type Duration = string;
     export type MetricsPrecision = "milliseconds" | "microseconds";
@@ -84,6 +84,8 @@ declare module "breaktest/native" {
         "stages"?: ReadonlyArray<Stage>;
         /** Closed model: a user leaves after this many iterations. Default: no limit. */
         "loops"?: number | null;
+        /** Maximum iterations shared by all users of this flow entry. Dropped arrivals do not count. */
+        "maxIterations"?: number | null;
         /** Closed model: a user starts no new iteration once it has run this long, counted from its own start. Default: no limit. */
         "duration"?: (Duration) | (null);
         /** Closed model: time from the start of one iteration to the start of the next: `"15s"`, or `{ min: "10s", max: "20s", distribution: "random" }`. */

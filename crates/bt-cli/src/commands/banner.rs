@@ -138,7 +138,7 @@ impl Banner<'_> {
             {
                 let _ = write!(line, " ({})", flow.name);
             }
-            let _ = write!(line, ": {}", describe(&workload.shape));
+            let _ = write!(line, ": {}", describe(workload));
             if let Some(max) = workload.max_users {
                 let _ = write!(line, ", at most {max} users");
             }
@@ -197,7 +197,7 @@ pub(super) fn scenario(program: &Program, name: &str) -> Option<bt_report::Scena
                     flow: w.flow.clone(),
                     browser: program.flows.get(&w.flow).is_some_and(|f| f.browser),
                     open: matches!(w.shape, Shape::Open { .. }),
-                    load: describe(&w.shape),
+                    load: describe(w),
                     pacing,
                     max_users: w.max_users,
                     new_user_each_iteration: w.new_user_each_iteration,
@@ -216,7 +216,15 @@ fn users(workload: &bt_engine::Workload) -> u32 {
 }
 
 /// A workload's load in a few words.
-fn describe(shape: &Shape) -> String {
+fn describe(w: &bt_engine::Workload) -> String {
+    let shape = describe_shape(&w.shape);
+    match w.max_iterations {
+        Some(n) => format!("{shape}, max {n} iterations total"),
+        None => shape,
+    }
+}
+
+fn describe_shape(shape: &Shape) -> String {
     match shape {
         Shape::Closed {
             users,
@@ -312,4 +320,35 @@ mod tests {
             assert_eq!(line.len(), parts.len(), "{line}");
         }
     }
+}
+
+/// Snapshot before the test starts. Only record a commit hash, never remote URLs,
+/// author data, local paths, command arguments or configuration values.
+pub(super) fn metadata(path: &std::path::Path, generators: usize) -> serde_json::Value {
+    let dir = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let git = (path.extension().is_none_or(|ext| ext != "btz"))
+        .then(|| {
+            std::process::Command::new("git")
+                .current_dir(dir)
+                .args(["rev-parse", "--verify", "HEAD"])
+                .output()
+                .ok()
+        })
+        .flatten()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit()));
+    let memory = sysinfo::System::new().ok().map(|mut system| {
+        let _ = system.refresh_memory();
+        system.total_memory()
+    });
+    serde_json::json!({
+        "version":bt_plan::VERSION, "os":std::env::consts::OS, "arch":std::env::consts::ARCH,
+        "gitCommit":git, "generators":generators, "cpus":std::thread::available_parallelism().ok(),
+        "memoryBytes":memory
+    })
 }

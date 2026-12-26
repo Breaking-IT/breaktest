@@ -139,6 +139,10 @@ in source control.
   shares. A generator receiving no work for a flow skips it. Only generators
   running workloads share the test's `maxUsers` cap. A generator assigned
   exclusively to setup or teardown takes no workload slots.
+- `maxIterations` is one total per flow entry. The controller splits it into whole
+  shares before the run, using scheduled user slots for closed workloads and rate
+  weights for open workloads. Faster users on the same generator can take more
+  iterations. Unused shares stay on their assigned generator, including after a disconnect.
 - In **Configure → Test settings**, select **Choose** beside a flow to search by IP or name, filter by location and assign matching generators. **Reset to default** restores automatic assignment. This includes repeated flows and test-level setup and teardown.
   Automatic lifecycle entries run once on the first eligible generator.
   Explicit lifecycle entries execute once on each selected machine. Per-user
@@ -169,7 +173,9 @@ or reports. The controller stores one run in the project's `results/` directory.
 The existing database location column carries the generator ID. Run metadata
 maps each ID to its display location and hardware. Results and the HTML report
 can filter the generator statistics table by ID or location. Request charts and
-thresholds use pooled observations. See [reports](REPORTS.md) for export commands.
+thresholds use pooled observations. For percentile thresholds, each generator sends counts
+of successful timings by millisecond. Upgrade the controller and generators together.
+A missing timing distribution from an older generator makes threshold evaluation incomplete. See [reports](REPORTS.md) for export commands.
 
 Studio shows startup progress through script compilation, data preparation,
 packaging, generator readiness and the first metric. During a run the time axis

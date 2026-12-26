@@ -1082,6 +1082,47 @@ fn execute(
             None,
         )
     });
+    let scenario = if events && !validate && !distributed {
+        options
+            .test
+            .as_deref()
+            .or_else(|| program.tests.keys().next().map(String::as_str))
+            .and_then(|test| super::banner::scenario(&program, test))
+    } else {
+        None
+    };
+    let mut metadata = if validate || distributed {
+        serde_json::Value::Null
+    } else {
+        super::banner::metadata(plan, 1)
+    };
+    if metadata.is_object() {
+        let profile = program
+            .profile
+            .as_ref()
+            .or(program.default_profile.as_ref());
+        let http = loaded
+            .plan
+            .as_ref()
+            .and_then(|p| p.profiles.get(profile?))
+            .map(|p| &p.http);
+        metadata["keepAlive"] = serde_json::json!(http.and_then(|h| h.keep_alive).unwrap_or(true));
+        metadata["httpVersion"] = serde_json::json!(program.http_version);
+        metadata["connectionsPerHost"] = serde_json::json!(program.http.max_connections_per_host);
+        let mut policies = program
+            .flows
+            .values()
+            .map(|f| target.verify_tls || f.tls.verify_certificates);
+        if let Some(first) = policies.next() {
+            metadata["verifyTls"] = serde_json::json!(if policies.any(|v| v != first) {
+                "mixed"
+            } else if first {
+                "enabled"
+            } else {
+                "disabled"
+            });
+        }
+    }
     let outcome = bt_engine::run_controlled(
         program,
         &options,
@@ -1155,7 +1196,11 @@ fn execute(
         );
         let recorded = outcome
             .as_ref()
-            .map(recorded_outcome)
+            .map(|summary| {
+                let mut out = recorded_outcome(summary);
+                out.fields.push(("runMetadata", metadata.clone()));
+                out
+            })
             .map_err(ToString::to_string);
         if let Err(message) = run.finish(&recorded, stop.load(std::sync::atomic::Ordering::Relaxed))
         {
@@ -1197,7 +1242,12 @@ fn execute(
                     serde_json::json!({"type":"counters","delivery":delivery.as_ref().map(|d| d.snapshot()),"failure":failure,"requests":summary.requests(),"errors":summary.errors(),"peak":summary.max_users,"scriptErrors":summary.script_errors,"droppedArrivals":summary.dropped_arrivals,"interrupted":summary.interrupted})
                 );
             } else if events {
-                println!("{}", summary.to_json());
+                let mut event = summary.to_json();
+                if metadata.is_object() {
+                    event["runMetadata"] = metadata;
+                    event["scenario"] = serde_json::json!(scenario);
+                }
+                println!("{event}");
             } else if csv_stdout {
                 eprint!("{summary}");
             } else {

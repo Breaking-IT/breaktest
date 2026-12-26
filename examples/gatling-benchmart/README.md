@@ -24,12 +24,21 @@ fixed repeats, pauses, status checks, and common `saveAs` extractors. Simple
 
 Each `scenario()` becomes a flow. Groups become transactions inside those flows.
 Each resolved `setUp()` becomes one test named after its simulation file. A setup
-with several injected populations runs them together, with one user and one
-iteration per population and a one-minute limit. A scenario without a setup
+with several injected populations runs them together. Supported injection steps include
+`atOnceUsers`, `rampUsers`, `nothingFor`, `constantUsersPerSec`, `rampUsersPerSec`,
+`constantConcurrentUsers` and `rampConcurrentUsers`. You can combine steps in a
+population and use numeric literals or statically resolved numeric variables.
+Durations accept seconds, Scala units such as `2.minutes` and Java calls such as
+`Duration.ofSeconds(30)`. The test limit allows one extra minute after the last
+step. Increase it for longer journeys.
+
+If any step cannot be translated, the importer flags the population in the report
+and substitutes one user running one iteration. Run `bt check . --migration-strict`
+on the imported project to find unresolved items. A scenario without a setup
 remains available as a flow. Unlinked requests appear only in the report.
 
 If a Scala match selects a scenario at runtime, the first resolved alternative
-is a placeholder. Review that selection and recreate injection schedules,
+is a placeholder. Review that selection and recreate unsupported injection schedules,
 protocol settings and global assertions before running. The parser cannot
 evaluate arbitrary JVM code and may miss actions in custom helpers.
 

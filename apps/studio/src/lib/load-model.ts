@@ -415,6 +415,10 @@ export function loadSeries(test: any, flowName: (id: string) => string = (id) =>
         if (sequence) waitsFor = name;
       }
     }
+    if (entry?.maxIterations != null && hasTasks) {
+      note = [before, `up to ${entry.maxIterations} iterations total`].filter(Boolean).join("; ");
+      if (sequence) waitsFor = name;
+    }
     // In a sequence the next entry waits for this one; one without users is skipped.
     if (hasTasks) previousEnd = end;
     return { name, model, points: clip(points, duration), endless, note, tail: clip(tail, duration), uncertain };

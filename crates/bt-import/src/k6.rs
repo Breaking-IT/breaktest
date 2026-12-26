@@ -844,13 +844,24 @@ function __tests(options,flow) {
   if(options.thresholds&&Object.keys(options.thresholds).length)throw new Error('k6 thresholds require explicit native threshold configuration before this project can run');
   if(options.batchPerHost && options.batchPerHost < (options.batch || 20))throw new Error('k6 batchPerHost requires explicit per-host policy review');
   const tests={};
+  function shared(users=1,iterations=1,duration='10m') {
+    if(!Number.isSafeInteger(users) || users<1 || !Number.isSafeInteger(iterations) || iterations<1)
+      throw new Error('Shared iterations require positive integer user and iteration counts');
+    const limit=users===1?{loops:iterations}:{maxIterations:iterations};
+    return {duration,flows:[{flow,...limit,stages:[{users}]}]};
+  }
   if(options.iterations !== undefined) {
-    if(options.scenarios || options.duration || (options.vus ?? 1) !== 1 || !Number.isSafeInteger(options.iterations) || options.iterations < 1)
-      throw new Error('The k6 iterations shortcut requires one user and a positive iteration count; shared iterations across users require manual conversion');
-    return {default:{duration:'10m',flows:[{flow,loops:options.iterations,stages:[{users:1}]}]}};
+    if(options.scenarios || options.duration !== undefined)
+      throw new Error('Cannot combine the k6 iterations shortcut with scenarios or duration');
+    return {default:shared(options.vus,options.iterations)};
   }
   const scenarios=options.scenarios||{default:{executor:'constant-vus',vus:options.vus||1,duration:options.duration||'30s'}};
   for(const [name,s]of Object.entries(scenarios)){
+    if(s.executor==='shared-iterations'){
+      for(const key of Object.keys(s))if(!['executor','vus','iterations','maxDuration'].includes(key))throw new Error('Unsupported k6 scenario option: '+key);
+      tests[name]=shared(s.vus,s.iterations,s.maxDuration);
+      continue;
+    }
     for(const key of Object.keys(s))if(!['executor','vus','duration'].includes(key))throw new Error('Unsupported k6 scenario option: '+key);
     if(s.executor!=='constant-vus')throw new Error('Unsupported k6 executor: '+s.executor);
     tests[name]={duration:s.duration,flows:[{flow,stages:[{users:s.vus}]}]};

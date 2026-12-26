@@ -160,6 +160,39 @@ pub fn markdown(report: &Report) -> Result<String, String> {
     if let Some(test) = &run.test {
         writeln!(out, "| Test | {} |", label(test)).unwrap();
     }
+    if let Some(m) = &run.metadata {
+        writeln!(out, "| BreakTest | {} |", label(&m.version)).unwrap();
+        writeln!(out, "| Controller | {} {} |", label(&m.os), label(&m.arch)).unwrap();
+        if let Some(n) = m.cpus {
+            writeln!(out, "| Controller CPUs | {n} |").unwrap();
+        }
+        if let Some(n) = m.memory_bytes {
+            writeln!(
+                out,
+                "| Controller memory | {:.1} GiB |",
+                n as f64 / 1073741824.
+            )
+            .unwrap();
+        }
+        if let Some(n) = m.generators {
+            writeln!(out, "| Generators | {n} |").unwrap();
+        }
+        if let Some(keep) = m.keep_alive {
+            writeln!(out, "| Default HTTP keep-alive | {keep} |").unwrap();
+        }
+        if let Some(n) = m.connections_per_host {
+            writeln!(out, "| Default connections per host | {n} |").unwrap();
+        }
+        for (title, v) in [
+            ("Git HEAD", &m.git_commit),
+            ("Default HTTP version", &m.http_version),
+            ("TLS verification policy", &m.verify_tls),
+        ] {
+            if let Some(v) = v {
+                writeln!(out, "| {title} | {} |", label(v)).unwrap();
+            }
+        }
+    }
     if !run.description.is_empty() {
         writeln!(
             out,
@@ -231,6 +264,7 @@ pub fn markdown(report: &Report) -> Result<String, String> {
             let (metric, unit) = match rule.metric.as_str() {
                 "errorPct" => ("Error rate".to_owned(), "%"),
                 "failedCount" => ("Failed count".to_owned(), ""),
+                "droppedArrivals" => ("Dropped arrivals".to_owned(), ""),
                 "peakRpm" => ("Peak RPM".to_owned(), ""),
                 other => match other.strip_suffix("Ms") {
                     Some(name) => (label(&name.to_uppercase()), " ms"),

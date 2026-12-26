@@ -10,6 +10,15 @@ impl Checker<'_> {
             let base = at(&here, &["flows"]);
             for (i, rule) in test.thresholds.iter().enumerate() {
                 let path = at(&here, &["thresholds", &i.to_string()]);
+                if (rule.scope == ThresholdScope::Test)
+                    != (rule.metric == ThresholdMetric::DroppedArrivals)
+                    || (rule.scope == ThresholdScope::Test
+                        && (rule.name.is_some()
+                            || rule.transaction.is_some()
+                            || rule.aggregation.is_some()))
+                {
+                    self.error(0, &path, "invalid-threshold", "use test scope only for droppedArrivals, without name, transaction or aggregation");
+                }
                 if !rule.limit.is_finite()
                     || rule.limit < 0.0
                     || (rule.metric == ThresholdMetric::ErrorPct && rule.limit > 100.0)
@@ -156,7 +165,7 @@ impl Checker<'_> {
                     } else {
                         "give it `loops`, a `duration`, or a last stage with `users: 0`"
                     };
-                    self.error(0, &here, "sequence-never-ends", format!("with `order: sequence` the next flow starts when this one has finished, and `{name}` only ends when the test stops; {how}"));
+                    self.error(0, &here, "sequence-never-ends", format!("with `order: sequence` the next flow starts when this one has finished, and `{name}` only ends when the test stops; set `maxIterations` or {how}"));
                 }
             }
         }
@@ -179,6 +188,14 @@ impl Checker<'_> {
             w.stages.iter().rev().skip(1).map(Stage::length).sum();
         if !test_duration.is_zero() && w.stages.len() > 1 && before_last >= test_duration {
             self.warning(0, &stages, "stages-beyond-duration", format!("the stages before the last take {}, and the test stops after {}; the last stage is never reached", crate::duration::format(before_last), crate::duration::format(test_duration)));
+        }
+        if w.max_iterations == Some(0) {
+            self.error(
+                0,
+                &at(here, &["maxIterations"]),
+                "out-of-range",
+                "`maxIterations` must be at least 1",
+            );
         }
         if w.max_users == Some(0) {
             self.error(
@@ -356,9 +373,12 @@ impl Checker<'_> {
 }
 
 /// Whether the users of a flow entry all finish without the test's hard stop: a closed entry
-/// through `loops`, a per-user `duration` or a last stage of 0 users, an open one when its
+/// through a shared cap, `loops`, a per-user `duration` or a last stage of 0 users, an open one when its
 /// stages end on a rate of 0. Stages that are wrong in themselves are reported elsewhere.
 fn ends_on_its_own(w: &Workload) -> bool {
+    if w.max_iterations.is_some() {
+        return true;
+    }
     if !w.is_open() {
         return w.loops.is_some()
             || w.duration.is_some()

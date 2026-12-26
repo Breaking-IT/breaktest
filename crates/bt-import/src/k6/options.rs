@@ -306,7 +306,7 @@ impl Reader<'_> {
                         Duration::from_secs(600),
                     ))
                 } else {
-                    Some(self.shared(vus, iterations, span))
+                    Some((Self::shared(vus, iterations), Duration::from_secs(600)))
                 }
             };
             match fields {
@@ -429,7 +429,7 @@ impl Reader<'_> {
                 "shared-iterations" if vus == 1 => {
                     Some((vec![format!("loops: {iterations}")], max))
                 }
-                "shared-iterations" => Some((self.shared(vus, iterations, *at).0, max)),
+                "shared-iterations" => Some((Self::shared(vus, iterations), max)),
                 "constant-vus" => scenario
                     .get("duration")
                     .and_then(duration)
@@ -525,21 +525,11 @@ impl Reader<'_> {
         }
     }
 
-    /// `shared-iterations` with several users: bt counts iterations per user.
-    fn shared(&mut self, vus: u64, iterations: u64, at: Span) -> (Vec<String>, Duration) {
-        let loops = iterations.div_ceil(vus);
-        self.report(
-            Level::Warning,
-            at,
-            format!("{iterations} iterations shared by {vus} users become {loops} for each user: bt counts iterations per user, so a fast user no longer takes over a slow one's (changed)"),
-        );
-        (
-            vec![
-                format!("loops: {loops}"),
-                format!("stages: [{{ users: {vus} }}]"),
-            ],
-            Duration::from_secs(600),
-        )
+    fn shared(vus: u64, iterations: u64) -> Vec<String> {
+        vec![
+            format!("maxIterations: {iterations}"),
+            format!("stages: [{{ users: {vus} }}]"),
+        ]
     }
 
     /// `ramping-vus` stages: each ramps to its target over its duration.

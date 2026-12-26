@@ -763,6 +763,8 @@ declare module "breaktest" {
         stop(scope: "iteration" | "user" | "test"): never;
     }
     export interface FlowOptions<S extends object> {
+        /** Skip this flow in tests, setup, teardown and validation. */
+        disabled?: boolean;
         /** Name of the flow in reports. */
         name: string;
         /** Action after failure. Defaults to "stop", ending the iteration. */

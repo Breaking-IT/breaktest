@@ -2465,8 +2465,8 @@ fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
         &plan,
         r#"await vu.transaction('Visit', async () => {
         await vu.get('/', { name: 'Good' });
-        await vu.get('/', { name: 'Bad', check: {status: 404} });
-    });"#,
+    });
+    await vu.get('/', { name: 'Bad', check: {status: 404} });"#,
     );
     let run = |command: &str| {
         Command::new(env!("CARGO_BIN_EXE_bt"))
@@ -2494,6 +2494,21 @@ fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
     assert_eq!(all["count"], 2);
     assert_eq!(all["values"]["errorPct"], 50.0);
     assert_eq!(all["values"]["peakRpm"], 1.0);
+    let bad = summary["thresholdBaseline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Bad")
+        .unwrap();
+    assert!(bad["values"].get("p95Ms").is_none());
+    let good = summary["thresholdBaseline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Good")
+        .unwrap();
+    assert!(good["values"]["p95Ms"].is_number());
+    assert_eq!(all["values"]["p95Ms"], good["values"]["p95Ms"]);
     let combined = "{ scope: 'request', metric: 'errorPct', lte: 50 }";
     let individual = "{ scope: 'request', aggregation: 'individual', metric: 'errorPct', lte: 50 }";
     edit_config(&plan, combined, &format!("{combined}, {individual}"));
@@ -3559,4 +3574,126 @@ fn report_output_failures_do_not_suppress_other_artifacts() {
     let data: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.path().join("other.json")).unwrap()).unwrap();
     assert_eq!(data["run"]["status"], "finished");
+}
+
+#[test]
+fn dropped_arrivals_gate_the_whole_test_and_disabled_flows_are_never_scheduled() {
+    let dir = TestDir::new("drops");
+    let plan = dir.join("breaktest.config.ts");
+    std::fs::write(&plan, r#"import {defineProject, flow} from 'breaktest';
+export const off=flow({name:'Off',disabled:true},async vu=>{throw Error("disabled executed")});
+export const ok=flow({name:'Working'},async vu=>{await vu.sleep('70ms');vu.sample('good',1)});
+export default defineProject({name:'probe',tests:{load:{duration:'500ms',setup:[off],teardown:[off],flows:[{flow:off},{flow:ok,model:'open',stages:[{rate:100}],maxUsers:1}],thresholds:[{scope:'test',metric:'droppedArrivals',lte:0}]}}});"#).unwrap();
+    let report = dir.join("report.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--events", "--report"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let summary = events(result.stdout).pop().unwrap();
+    assert_eq!(summary["scriptErrors"], 0);
+    assert!(summary["droppedArrivals"].as_u64().unwrap() > 0);
+    assert_eq!(
+        summary["thresholds"][0]["observed"].as_f64(),
+        summary["droppedArrivals"].as_f64()
+    );
+    assert_eq!(summary["thresholds"][0]["passed"], false);
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+    assert_eq!(doc["run"]["metadata"], summary["runMetadata"]);
+    assert_eq!(doc["run"]["metadata"]["version"], bt_plan::VERSION);
+    assert_eq!(doc["scenario"]["workloads"].as_array().unwrap().len(), 1);
+    edit_config(&plan, "scope:'test'", "scope:'request'");
+    assert!(
+        !Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("check")
+            .arg(&plan)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn migration_strict_checks_comments_and_merged_reports_without_changing_normal_check() {
+    let dir = TestDir::new("migration");
+    let plan = project(
+        &dir,
+        "localhost",
+        "// TODO(bt import): fix the assertion",
+        "{flow:main,loops:1}",
+    );
+    let check = |strict| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bt"));
+        cmd.arg("check").arg(&plan).args(["--format", "json"]);
+        if strict {
+            cmd.arg("--migration-strict");
+        }
+        let result = cmd.output().unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(result.status.success(), data["errors"] == 0);
+        data
+    };
+    assert_eq!(check(false)["errors"], 0);
+    assert_eq!(check(true)["diagnostics"][0]["code"], "migration-marker");
+    write_flow(&plan, VISIT);
+    let nested = dir.join("imports/shop");
+    std::fs::create_dir_all(&nested).unwrap();
+    let file = nested.join("import-report.json");
+    std::fs::write(
+        &file,
+        r#"{"unsupported":[{"reason":"unsupported schedule"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(check(true)["errors"], 1);
+    std::fs::write(&file, r#"{"unsupported":[{"resolved":true}]}"#).unwrap();
+    assert_eq!(check(true)["errors"], 0);
+}
+
+#[test]
+fn shared_iterations_are_per_entry_and_wake_waiting_users() {
+    let dir = TestDir::new("shared-iterations");
+    let plan = dir.join("breaktest.config.ts");
+    std::fs::write(
+        &plan,
+        r#"import {defineProject, flow} from 'breaktest';
+export const main=flow({name:'Task'},async vu=>{vu.sample('good',1)});
+export default defineProject({name:'shared',tests:{load:{duration:'10s',order:'sequence',flows:[
+ {flow:main,maxIterations:101,stages:[{users:10}],newUserEachIteration:false},
+ {flow:main,name:'Fresh',maxIterations:101,stages:[{users:10}],maxUsers:4},
+ {flow:main,name:'Limited',loops:2,maxIterations:10,stages:[{users:3}]},
+ {flow:main,name:'Delayed',maxIterations:1,stages:[{users:5,ramp:'8s'}],pacing:'8s'},
+ {flow:main,name:'Open',maxIterations:7,model:'open',stages:[{rate:100}]}
+]}}});"#,
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("run")
+        .arg(&plan)
+        .args(["--test", "load", "--events"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let summary = events(result.stdout).pop().unwrap();
+    assert_eq!(summary["rows"][0]["count"], 216, "{summary}");
+    assert!(summary["seconds"].as_f64().unwrap() < 5.0, "{summary}");
+    edit_config(&plan, "maxIterations:1,stages", "maxIterations:0,stages");
+    let invalid = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .arg("check")
+        .arg(&plan)
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
 }

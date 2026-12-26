@@ -1,5 +1,6 @@
 //! Static import of the Gatling JVM DSL. No build files or simulation code are run.
 mod http;
+mod injection;
 mod setup;
 mod syntax;
 

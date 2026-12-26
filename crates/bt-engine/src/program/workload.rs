@@ -20,6 +20,7 @@ pub struct LoadTest {
 
 /// One flow of a test with its load.
 pub struct Workload {
+    pub max_iterations: Option<u32>,
     pub max_users: Option<u32>,
     pub name: String,
     pub flow: String,
@@ -408,6 +409,7 @@ impl Compiler<'_> {
             .unwrap_or_else(|| w.flow.clone());
         Workload {
             max_users: w.max_users,
+            max_iterations: w.max_iterations,
             name: w.name.clone().unwrap_or(flow_name),
             flow: w.flow.clone(),
             shape,
