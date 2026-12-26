@@ -60,7 +60,9 @@ New local runs use compact columns by default. Older readers such as CLI 0.3.0
 cannot open compact v4/v5 archives. During a rolling upgrade, set
 `BT_DB_COMPACT_REQUEST_COLUMNS=0` before starting an **untagged local run** if you
 need to reopen it with an older reader. Unset the variable or set it to `1` to
-use compact columns again. This setting does not convert saved runs or add tag
+use compact columns again. Setting the variable explicitly makes local storage
+required for local result runs. A bad value stops the run before load starts.
+This setting does not convert saved runs or add tag
 support to older readers.
 
 ## Metric tags

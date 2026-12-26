@@ -112,12 +112,12 @@ def check_server(cli):
             ]
         )
     )
-    (manifest,) = [
-        Path(p["manifest_path"])
-        for p in metadata["packages"]
-        if p["name"] == "breaktest-db"
-    ]
-    target = Path(metadata["target_directory"]) / "db-test-server"
+    (db,) = [p for p in metadata["packages"] if p["name"] == "breaktest-db"]
+    manifest = Path(db["manifest_path"])
+    # Standalone builds use the DB manifest as a workspace root. Two Git
+    # revisions can share a package name/version and stale build artifacts.
+    source = hashlib.sha256(db["id"].encode()).hexdigest()[:16]
+    target = Path(metadata["target_directory"]) / "db-test-server" / source
     subprocess.run(
         [
             "cargo",
