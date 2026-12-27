@@ -25,7 +25,7 @@ http-body-util.workspace = true
 hyper-util = { workspace = true, features = ["tokio"] }
 yawc.workspace = true
 serde = { workspace = true, features = ["derive"] }
-sysinfo = { version = "0.40", default-features = false, features=["system"] }
+sysinfo = { version = "0.40", default-features = false, features=["system","network"] }
 csv.workspace = true
 fastrand.workspace = true
 

@@ -108,6 +108,10 @@ function duration(seconds) {
     (ms % 1000 ? "." + String(ms % 1000).padStart(3, "0") : "")
   );
 }
+function warmupNote(run) {
+  const seconds = run.thresholdWarmupSeconds;
+  return seconds ? " · first " + duration(seconds) + " of the load left out" : "";
+}
 const start = run.startedMs != null && !isNaN(new Date(run.startedMs)) ? new Date(run.startedMs) : null;
 // Keep the exporter’s offset at the run date even when the file travels.
 const offset = pair ? payload[1][side] : Number(document.body.dataset.offset);
@@ -277,7 +281,8 @@ function thresholdText(t) {
     t.scope === "server" ? t.metric : thresholdMetrics.get(t.metric) ?? t.metric.replace(/Ms$/, "").toUpperCase();
   const unit = t.metric.endsWith("Ms") ? " ms" : t.metric === "errorPct" ? "%" : "";
   const scope = t.transaction ? [t.transaction, t.name].join(" › ") : t.name || (t.scope === "test" ? "Entire test" : "All " + t.scope + "s");
-  return { label, unit, scope };
+  const tags = Object.entries(t.tags ?? {}).map(([k,v]) => k+"="+v);
+  return { label, unit, scope: [scope,...tags].join(" · ") };
 }
 function verdict(t) {
   return (
@@ -369,7 +374,7 @@ function thresholdTable() {
     return;
   }
   const passed = thresholds.length - failed;
-  $("#thresholds .sub").textContent = passed + " of " + thresholds.length + " passed";
+  $("#thresholds .sub").textContent = passed + " of " + thresholds.length + " passed" + (comparing ? "" : warmupNote(run));
   const filters = [
     ["All", [...thresholds].sort((a, b) => a.passed - b.passed)],
     ["Failed", thresholds.filter((t) => !t.passed)],
@@ -1538,6 +1543,7 @@ function navigation() {
       "Report",
       ["overview", "Overview", "overview"],
       ["performance", "Performance", "pulse"],
+      ["metric-tags", "Metric tags", "bars"],
       ["thresholds", "Thresholds", "thresholds"],
     ],
     [
@@ -1690,6 +1696,7 @@ else {
   resourceGraphs();
   errorGraphs();
 }
+mountTagExplorer($("#metric-tags"), (comparing ? pair : [report]).map(r=>r.tagBreakdown));
 navigation();
 function theme(light) {
   document.documentElement.dataset.theme = light ? "light" : "dark";

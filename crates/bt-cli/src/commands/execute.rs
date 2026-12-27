@@ -50,6 +50,7 @@ impl Validate {
         execute(
             &project,
             target,
+            Default::default(),
             None,
             true,
             Progress {
@@ -84,6 +85,8 @@ pub struct Run {
     load: Load,
     #[command(flatten)]
     fleet: super::generator::cli::Fleet,
+    #[command(flatten)]
+    sources: super::network::Sources,
 }
 
 #[derive(clap::Args)]
@@ -118,7 +121,11 @@ impl Run {
             mut store,
             load,
             fleet,
+            sources,
         } = self;
+        if !sources.ips.is_empty() {
+            return Err("Use sourceIps on each generator in --lg-file or --lg-config instead of --source-ip for distributed runs".into());
+        }
         let test = target
             .test
             .as_deref()
@@ -157,7 +164,7 @@ impl Run {
             .unwrap_or_else(|| bt_results::directory(&project));
         let mut request = serde_json::json!({
             "type":"start","path":project,"test":test,"name":store.run_name,"description":store.description,"resultsDir":root,
-            "params":params,"profile":target.profile,
+            "params":params,"profile":target.profile,"strictSourceIps":sources.strict,
             "monitoringSecretsFile":target.monitoring_secrets_file,
             "load":{"duration":load.duration.map(bt_plan::duration::Dur),"users":load.users,"ramp":load.ramp_up.map(bt_plan::duration::Dur),"rate":load.rate,"workload":load.workload},
             "workerOptions":{"workers":workers,"on-error":target.on_error,"verify-tls":target.verify_tls,"base-url":target.base_url,
@@ -202,6 +209,7 @@ impl Run {
             progress,
             store,
             fleet: _,
+            sources,
             load,
         } = self;
         target.events |= matches!(format, Format::Json);
@@ -215,6 +223,7 @@ impl Run {
         execute(
             &project,
             target,
+            sources,
             workers,
             false,
             progress,
@@ -575,6 +584,7 @@ fn writer(
         // Storage the user asked for, or that Studio reads back (--events), must work. The
         // implicit default must not stop a run, for example from a read-only CI checkout.
         let required = require_local
+            || std::env::var_os("BT_DB_COMPACT_REQUEST_COLUMNS").is_some()
             || store.results_dir.is_some()
             || store.run_name.is_some()
             || !store.description.is_empty();
@@ -674,6 +684,7 @@ fn browser_flow<'p>(
 fn execute(
     plan: &Path,
     mut target: Target,
+    sources: super::network::Sources,
     workers: Option<usize>,
     validate: bool,
     progress: Progress,
@@ -684,17 +695,22 @@ fn execute(
     flow: Option<String>,
     parallel: bool,
 ) -> ExitCode {
+    let csv_stdout = target.csv.as_deref() == Some(Path::new("-"));
+    if target.events && csv_stdout {
+        return super::failed(
+            "--csv - cannot be combined with --events: stdout must contain only CSV",
+        );
+    }
+    let source_ips = match sources.resolve(target.events, progress.quiet) {
+        Ok(ips) => ips,
+        Err(e) => return super::failed(format!("error: {e}")),
+    };
     let mut outputs = store
         .as_mut()
         .map(|s| std::mem::take(&mut s.outputs))
         .unwrap_or_default();
     if let Err(e) = outputs.prepare(target.csv.as_deref()) {
         return super::failed(e);
-    }
-    let csv_stdout = target.csv.as_deref() == Some(std::path::Path::new("-"));
-    if csv_stdout && target.events {
-        eprintln!("--csv - cannot be combined with --events: stdout must contain only CSV");
-        return ExitCode::FAILURE;
     }
     if target.events {
         println!(
@@ -798,6 +814,7 @@ fn execute(
         },
     ) {
         Ok(mut program) => {
+            program.source_ips = source_ips;
             program.params = inputs.clone();
             program.params.extend(
                 secrets
@@ -1451,11 +1468,16 @@ fn recorded_outcome(summary: &bt_engine::Summary) -> bt_results::Outcome {
         ("maxVus", json!(summary.max_users)),
         ("scriptErrors", json!(summary.script_errors)),
     ];
-    if !summary.thresholds.baseline.is_empty() {
+    // An empty warm-up baseline means no eligible samples. Missing baselines
+    // let Studio fall back to whole-run statistics for older or trimmed runs.
+    if summary.threshold_warmup.is_some() || !summary.thresholds.baseline.is_empty() {
         fields.push(("thresholdBaseline", json!(summary.thresholds.baseline)));
     }
     if !summary.thresholds.results.is_empty() {
         fields.push(("thresholds", json!(summary.thresholds.results)));
+    }
+    if let Some(warmup) = summary.threshold_warmup {
+        fields.push(("thresholdWarmupSeconds", json!(warmup.as_secs_f64())));
     }
     if let Some(custom) = summary.custom_series() {
         fields.push(("customSeries", json!(custom)));

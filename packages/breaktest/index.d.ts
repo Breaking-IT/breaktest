@@ -102,6 +102,10 @@ declare module "breaktest" {
         gaussian: DelayRange;
     };
     export interface SampleOptions {
+        /** Group by these tags, overriding inherited values. */
+        tags?: Record<string, string>;
+        /** Fields excluded from grouping and reports, such as trace IDs. */
+        metadata?: Record<string, string>;
         /** Completion time as a Date or whole Unix milliseconds. Defaults to now. */
         timestamp?: Date | number;
         /** Optional HTTP-style status code from 100 to 599. */
@@ -294,9 +298,13 @@ declare module "breaktest" {
         };
     }
     export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body"> {
+        /** Group by these tags, overriding inherited values. */
+        tags?: Record<string, string>;
+        /** Fields excluded from grouping and reports, such as trace IDs. */
+        metadata?: Record<string, string>;
         /** Label in request results. Defaults to the request path without the query. */
         name?: string;
-        /** A stable identity of this request, unique in the project, optional. It links the request to its recording (`recorded/<id>.json`) and lets tools find it; it never changes what is sent. */
+        /** Optional stable ID, unique in the project. Links the request to its recording (`recorded/<id>.json`) and lets tools find it; never changes what is sent. */
         id?: string;
         /** Append query parameters. An undefined value fails the request. */
         query?: Readonly<Record<string, string>>;
@@ -504,7 +512,7 @@ declare module "breaktest" {
         /** Record a failed sample on timeout. Defaults to false (successful no-content sample). */
         failOnTimeout?: boolean;
     }
-    /** Which browser requests' errors are expected. A URL alone allows every request error at the URLs it matches. */
+    /** Which browser requests' errors are expected. A URL alone allows every error at the URLs it matches. */
     export type BrowserErrorRule = {
         /** An absolute HTTP(S) URL without `*` matches that URL exactly, query included. Anything
          * else is a URL pattern, as in `browser.block`: a host (`cdn.example.com` with its
@@ -527,7 +535,9 @@ declare module "breaktest" {
         networkError?: string;
     });
     export interface TransactionOptions {
-        /** Measure elapsed wall time (default), add child sample durations, or subtract merged timer pauses from wall time. */
+        /** Tags on this transaction and its children. */
+        tags?: Record<string, string>;
+        /** Measure wall time (default), add child sample durations, or subtract merged timer pauses from wall time. */
         timing?: "elapsed" | "sumSamples" | "excludeTimers";
     }
 
@@ -684,7 +694,7 @@ declare module "breaktest" {
          * Discards nonmatches and consumes the matching datagram once. */
         udpReceive(options: UdpReceiveOptions): Promise<Response>;
         /** Record a response time in milliseconds under the current transaction, if any.
-         * Millisecond precision rounds elapsed time to the nearest millisecond, with ties rounded up. Completion time defaults to now.
+         * Millisecond precision rounds elapsed time to the nearest millisecond, ties up. Completion time defaults to now.
          * Success defaults to true, regardless of the supplied status or error. */
         sample(name: string, responseTimeMs: number, successful?: boolean, options?: SampleOptions): void;
         /** Omit the success flag to record a successful sample with options or a completion time. */
@@ -693,7 +703,7 @@ declare module "breaktest" {
          * @example await vu.sleep({ random: { min: "1s", max: "3s" } });
          */
         sleep(duration: SleepDelay): Promise<void>;
-        /** Expected HTTP statuses and network errors for this user's browser requests. Each request uses the rules registered when it starts. */
+        /** Expected HTTP statuses and network errors for this user's browser requests. A request uses the rules set when it starts. */
         readonly allowedBrowserErrors: {
             /** Register a rule. Returns true if added. */
             add(rule: BrowserErrorRule): boolean;
@@ -765,11 +775,13 @@ declare module "breaktest" {
     export interface FlowOptions<S extends object> {
         /** Skip this flow in tests, setup, teardown and validation. */
         disabled?: boolean;
+        /** Metric tags that override test defaults. */
+        tags?: Record<string, string>;
         /** Name of the flow in reports. */
         name: string;
         /** Action after failure. Defaults to "stop", ending the iteration. */
         onError?: OnError;
-        /** Create a fresh virtual user for each closed-model iteration (default true). A test entry can override this setting. */
+        /** Create a fresh virtual user for each closed-model iteration (default true). Test entries can override it. */
         newUserEachIteration?: boolean;
         /** The flow drives a real browser with `vu.page()`, so its runs need a Playwright browser
          * server (`--browser-endpoint`). Found from the code when the flow, or a module it imports,
@@ -825,6 +837,8 @@ declare module "breaktest" {
     };
     export type Profile = Native.Profile;
     export interface Project {
+        /** Default metric tags for all tests. */
+        tags?: Record<string, string>;
         /** Required runtime bindings. Values are supplied separately and never packed. */
         secrets?: readonly string[];
         /** Additional project-relative files needed by dynamic runtime code. */
@@ -839,6 +853,8 @@ declare module "breaktest" {
         profiles?: Readonly<Record<string, Profile>>;
         /** Named tests available to bt run --test. */
         tests: Readonly<Record<string, {
+            /** Metric tags that override project defaults. */
+            tags?: Record<string, string>;
             /** Time to run the workload. */
             duration: Duration;
             /** Maximum concurrent users across all flow entries. */
@@ -852,6 +868,8 @@ declare module "breaktest" {
             saveFailedResponseBodies?: boolean;
             /** Evaluated once after a load run; every threshold must pass. */
             thresholds?: readonly Threshold[];
+            /** Leave setup and this first part of the load out of the thresholds: "1m". */
+            thresholdWarmup?: Duration;
             /** Workloads and load models for this test. */
             flows: readonly Workload[];
             /** Run these flows before the workloads. */

@@ -1,4 +1,5 @@
 //! Reconstruct Studio's reporting intervals from a sealed Enterprise bundle.
+pub(super) mod tags;
 use super::{Result, Scatter, ScatterPoint, Series as ScatterSeries, read, run as native};
 use bt_local_db::Embedded;
 use serde_json::{Value, json};
@@ -337,6 +338,9 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
     let errors = latest_errors(&db, id, w.origin / 1000 * 1000, w.end, &[])?;
     let mut dashboard = json!({"startMs":w.origin/1000+PG_EPOCH_MS,"intervalSeconds":w.width/SECOND,"runErrors":errors,
         "summary":{"type":"summary","metricsPrecision":metadata["metricsPrecision"],"droppedArrivals":metadata["droppedArrivals"],"interrupted":metadata["interrupted"],"scriptErrors":metadata["scriptErrors"],"runMetadata":metadata["runMetadata"],"scenario":metadata["scenario"],"thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
+    if metadata["thresholdWarmupSeconds"].is_number() {
+        dashboard["summary"]["thresholdWarmupSeconds"] = metadata["thresholdWarmupSeconds"].clone();
+    }
     if metadata["serverLimits"].is_array() {
         dashboard["summary"]["serverLimits"] = metadata["serverLimits"].clone();
     }
@@ -351,6 +355,20 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
     }
     if let Some(state) = metadata["browserResources"].as_str() {
         dashboard["summary"]["browserResources"] = state.into();
+    }
+    // Keep an old or very large bundle readable when the optional breakdown
+    // exceeds its independent budget. Never expose a partial matrix.
+    match tags::project(&db, id, &w) {
+        Ok(Some(tags)) => dashboard["summary"]["tagBreakdown"] = json!(tags),
+        Ok(None) => (),
+        Err(_) => {
+            dashboard["summary"]["tagBreakdown"] = json!(tags::TagBreakdown {
+                warning: Some(
+                    "Tag breakdown unavailable. Check retention and tag cardinality.".into()
+                ),
+                ..Default::default()
+            })
+        }
     }
     dashboard["ticks"] = Value::Array(ticks);
     dashboard["finalStatistics"] = detail;

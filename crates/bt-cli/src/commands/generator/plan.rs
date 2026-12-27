@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::network;
 use bt_plan::{
     archive::{self, Archive},
     model::{LoadTest, Rate},
@@ -11,6 +12,8 @@ pub(super) struct Target {
     pub weight: f64,
     #[serde(default)]
     pub location: String,
+    #[serde(default, rename = "sourceIps")]
+    pub source_ips: Vec<std::net::IpAddr>,
 }
 pub(super) struct Assignment {
     pub target: Target,
@@ -293,6 +296,23 @@ fn check_capabilities(id: &str, peer: &Value, request: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Refuse an older generator before the run. It would reject the setting itself, or leave the
+/// thresholds without a verdict after the whole load has run.
+fn check_test(id: &str, peer: &Value, test: &LoadTest) -> Result<()> {
+    for (needed, capability) in [
+        (!test.thresholds.is_empty(), "successfulTimings"),
+        (
+            test.flows.iter().any(|w| w.max_iterations.is_some()),
+            "maxIterations",
+        ),
+    ] {
+        if needed && peer["capabilities"][capability] != true {
+            return Err(format!("Generator {id} lacks {capability} support. Upgrade its bt binary before running this test.").into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn build(
     request: &Value,
     peers: &HashMap<String, Value>,
@@ -303,18 +323,66 @@ pub(super) fn build(
     phase("scripts");
     let p = package(path, request)?;
     let (mut value, mut t) = selected(&p, name)?;
+    let configured_duration = t.duration;
     apply_run_options(&value, &mut t, request)?;
-    let targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
+    // Other tests can use settings that a generator's older bt would refuse.
+    if let Some(tests) = value["tests"].as_object_mut() {
+        tests.retain(|id, _| id == name);
+    }
+    let warmup = t.threshold_warmup.filter(|_| !t.thresholds.is_empty());
+    // A runtime override can shorten the load below the warm-up. Like a local
+    // run, validate the original duration and apply --duration after compilation.
+    let covered = warmup.filter(|w| *w >= t.duration && configured_duration > *w);
+    let mut targets: Vec<Target> = serde_json::from_value(request["targets"].clone())?;
+    let strict = request["strictSourceIps"] == true;
+    if strict && targets.iter().all(|t| t.source_ips.is_empty()) {
+        return Err("--strict-source-ips requires sourceIps on at least one generator".into());
+    }
     let mut ids = HashSet::new();
-    for target in &targets {
+    for target in &mut targets {
         if !ids.insert(&target.id) || !target.weight.is_finite() || target.weight <= 0. {
             return Err("Select distinct generators with positive weights".into());
         }
         let peer = peers
             .get(&target.id)
             .ok_or_else(|| format!("{} is offline", target.id))?;
+        if !target.source_ips.is_empty() {
+            let interfaces = serde_json::from_value(peer["interfaces"].clone()).map_err(|_| {
+                format!(
+                    "{} did not report interfaces. Update the generator and reconnect.",
+                    target.id
+                )
+            })?;
+            let supports_strict = peer["capabilities"]["strictSourceIps"] == true;
+            if strict && !supports_strict {
+                return Err(format!(
+                    "{} cannot enforce --strict-source-ips. Update the generator.",
+                    target.id
+                )
+                .into());
+            }
+            // Fail before reserving any workers. New workers repeat this check against
+            // their live interfaces and report the effective selection at startup.
+            let selection = network::select(&target.source_ips, &interfaces);
+            if let Err(message) = selection.check(strict) {
+                let mut event = selection.event(strict);
+                event["generator"] = json!(target.id);
+                controller::emit(event);
+                return Err(format!("{}: {message}", target.id).into());
+            }
+            if !supports_strict {
+                target.source_ips = selection.accepted;
+            }
+        }
         if peer["busy"] == true {
             return Err(format!("{} is busy", target.id).into());
+        }
+        if covered.is_some() && peer["capabilities"]["durationOverride"] != true {
+            return Err(format!("Generator {} cannot apply --duration after validation. Upgrade its bt binary before running this test.", target.id).into());
+        }
+        check_test(&target.id, peer, &t)?;
+        if warmup.is_some() && peer["capabilities"]["thresholdWarmup"] != true {
+            return Err(format!("Generator {} lacks thresholdWarmup support. Upgrade its bt binary before running this test.", target.id).into());
         }
     }
     if targets.is_empty() || !targets.iter().map(|t| t.weight).sum::<f64>().is_finite() {
@@ -357,6 +425,10 @@ pub(super) fn build(
         part.teardown.clear();
         part.flows.clear();
         part.thresholds.clear();
+        part.threshold_warmup = warmup;
+        if covered.is_some() {
+            part.duration = configured_duration;
+        }
     }
     for (i, id) in t.setup.iter().enumerate() {
         let key = format!("setup:{i}");
@@ -616,6 +688,8 @@ pub(super) fn build(
         let packet = Packet {
             meta: json!({
                 "type":"prepare", "test":name, "workerOptions":request["workerOptions"],
+                "durationOverride":covered.map(|_| t.duration),
+                "sourceIps":targets[j].source_ips, "strictSourceIps":strict,
                 "paramBytes":bytes.len()-archive_len, "lifecycleOnly":lifecycle,
                 "statistics":!t.thresholds.is_empty(), "sha":archive::sha256(&bytes)
             }),
@@ -626,6 +700,15 @@ pub(super) fn build(
             steps: std::mem::take(&mut maps[j]),
             packet,
         });
+    }
+    if request["type"] == "start"
+        && let Some(w) = covered
+    {
+        eprintln!(
+            "warning: the thresholds leave out the first {} of the load, and this run lasts {}: no sample is left for them",
+            bt_plan::duration::format(w.0),
+            bt_plan::duration::format(t.duration.0)
+        );
     }
     Ok(Plan {
         preview,
@@ -645,6 +728,32 @@ pub(super) fn build(
 mod tests {
     use super::*;
     #[test]
+    fn source_selection_deduplicates_and_reports_missing_addresses() {
+        let interfaces = serde_json::from_value(json!({
+            "en0": ["192.0.2.1", "192.0.2.2"], "en1": ["2001:db8::1"]
+        }))
+        .unwrap();
+        let target: Target = serde_json::from_value(json!({
+            "id":"a","weight":1,"sourceIps":["192.0.2.2", "2001:db8::1"]
+        }))
+        .unwrap();
+        let mut selected = target.source_ips.clone();
+        selected.push("192.0.2.99".parse().unwrap());
+        selected.push(selected[0]);
+        let result = network::select(&selected, &interfaces);
+        assert_eq!(result.accepted, target.source_ips);
+        assert_eq!(result.rejected, [selected[2]]);
+        assert!(result.check(false).is_ok());
+        assert!(result.check(true).unwrap_err().contains("192.0.2.99"));
+        assert!(
+            network::select(&selected, &network::Interfaces::new())
+                .accepted
+                .is_empty()
+        );
+        let default: Target = serde_json::from_value(json!({"id":"a","weight":1})).unwrap();
+        assert!(default.source_ips.is_empty());
+    }
+    #[test]
     fn capabilities_are_required_only_for_requested_features() {
         let legacy = json!({"version":bt_plan::VERSION});
         let compatible = json!({"version":"older","capabilities":{"workerOptions":true,"runtimeParameters":true}});
@@ -657,6 +766,32 @@ mod tests {
         ] {
             assert!(check_capabilities("A", &legacy, &request).is_err());
             assert!(check_capabilities("A", &compatible, &request).is_ok());
+        }
+    }
+
+    #[test]
+    fn older_generators_are_refused_only_for_tests_that_need_newer_support() {
+        let older = json!({"capabilities":{"workerOptions":true,"runtimeParameters":true}});
+        let current = agent::describe("A", "");
+        let rule = json!([{"scope":"request","metric":"errorPct","condition":"<=","limit":1}]);
+        for (test, missing) in [
+            (json!({"duration":"1s","flows":[{"flow":"a"}]}), None),
+            (
+                json!({"duration":"1s","flows":[{"flow":"a"}],"thresholds":rule}),
+                Some("successfulTimings"),
+            ),
+            (
+                json!({"duration":"1s","flows":[{"flow":"a","maxIterations":5}]}),
+                Some("maxIterations"),
+            ),
+        ] {
+            let test: LoadTest = serde_json::from_value(test).unwrap();
+            assert!(check_test("A", &current, &test).is_ok());
+            let refused = check_test("A", &older, &test).err().map(|e| e.to_string());
+            assert_eq!(refused.is_some(), missing.is_some());
+            if let Some(name) = missing {
+                assert!(refused.unwrap().contains(name));
+            }
         }
     }
 

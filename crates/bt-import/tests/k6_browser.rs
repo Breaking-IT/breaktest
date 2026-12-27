@@ -707,8 +707,7 @@ fn browser_shared_iteration_bounds() {
             format!("{{{fields}}}")
         };
         let error = convert(&options)
-            .err()
-            .expect("invalid shared iterations")
+            .expect_err("invalid shared iterations")
             .join(" ");
         assert!(
             error.contains("iterations") && error.contains(count) && error.contains('3'),

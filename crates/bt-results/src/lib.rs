@@ -14,6 +14,7 @@ mod record;
 mod run;
 mod stores;
 
+pub use dashboard::tags::TagBreakdown;
 pub use edit::Edit;
 pub use record::{
     Aggregate, ChartWindow, Dashboard, RunRecord, RunStatus, Scatter, ScatterPoint, Series,

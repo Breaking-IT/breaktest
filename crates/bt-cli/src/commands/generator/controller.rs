@@ -68,13 +68,16 @@ struct Run {
     current: usize,
     started: Instant,
     chart_start: Option<Instant>,
-    paused: bool,
+    /// When the load began, after setup, on the clock that stands still during a pause.
+    load_start: Option<Instant>,
+    load_end: Option<Instant>,
+    pause: bt_engine::Pause,
     stopped: bool,
     failed: bool,
     original: Value,
     metadata: Value,
 }
-fn emit(v: Value) {
+pub(super) fn emit(v: Value) {
     println!("{v}")
 }
 fn report(e: impl std::fmt::Display) {
@@ -222,6 +225,7 @@ impl Registry {
             "id",
             "version",
             "capabilities",
+            "interfaces",
             "protocol",
             "writerLanes",
             "archive",
@@ -291,6 +295,11 @@ impl Run {
             let mut info = reg.info[&id].clone();
             info.as_object_mut().unwrap().remove("connection");
             info.as_object_mut().unwrap().remove("listenAddress");
+            // Keep the selected sources in results, without publishing the full interface list.
+            info.as_object_mut().unwrap().remove("interfaces");
+            if !a.target.source_ips.is_empty() {
+                info["sourceIps"] = json!(a.target.source_ips);
+            }
             if !a.target.location.is_empty() {
                 info["location"] = json!(a.target.location)
             }
@@ -351,7 +360,9 @@ impl Run {
             current: 0,
             started: Instant::now(),
             chart_start: None,
-            paused: false,
+            load_start: None,
+            load_end: None,
+            pause: Default::default(),
             stopped: false,
             failed: false,
             metadata: {
@@ -381,8 +392,9 @@ impl Run {
         if self.stopped {
             return;
         }
-        self.paused = action == "pause";
+        self.pause.set(action == "pause");
         if action == "stop" {
+            self.load_end.get_or_insert(self.pause.schedule_now());
             self.stopped = true;
             for source in self.workers.values_mut() {
                 if source
@@ -411,7 +423,7 @@ impl Run {
             self.send(
                 reg,
                 id,
-                json!({"type":if self.stopped{"stop"}else if self.paused{"pause"}else{"resume"}}),
+                json!({"type":if self.stopped{"stop"}else if self.pause.is_paused(){"pause"}else{"resume"}}),
             );
         }
     }
@@ -427,7 +439,7 @@ impl Run {
             .ok_or("Wrong run")?;
         if !matches!(
             suffix,
-            "/hello" | "/watermark" | "/ingest/batch" | "/finish"
+            "/hello" | "/watermark" | "/ingest/batch" | "/checkpoint-replay" | "/finish"
         ) {
             return Err("Invalid producer route".into());
         }
@@ -438,6 +450,7 @@ impl Run {
                 k.as_str(),
                 "content-type"
                     | "content-encoding"
+                    | "x-checkpoint-replay"
                     | "x-incarnation"
                     | "x-sequence"
                     | "x-watermark-us"
@@ -465,6 +478,11 @@ impl Run {
             return;
         }
         match p.kind() {
+            "sourceIps" => {
+                s.info["sourceIps"] = p.meta["accepted"].clone();
+                emit(json!({"type":"sourceIps","generator":id,"run":self.db.id(),
+                    "accepted":p.meta["accepted"],"rejected":p.meta["rejected"],"strict":p.meta["strict"]}));
+            }
             "rawPoints" => {
                 if self.selected_series.is_some()
                     && let Ok(rows) = serde_json::from_slice::<Value>(&p.data)
@@ -487,7 +505,13 @@ impl Run {
                     emit(json!({"type":"ready","generator":id}));
                 }
                 if s.released.as_ref() == Some(&key) {
-                    self.send(reg, id, json!({"type":"start","step":key}));
+                    // The release was lost with the connection. The load went on meanwhile.
+                    let load_elapsed = self.load_elapsed();
+                    self.send(
+                        reg,
+                        id,
+                        json!({"type":"start","step":key,"loadElapsed":load_elapsed}),
+                    );
                 } else {
                     s.waiting = Some(key);
                 }
@@ -676,7 +700,7 @@ impl Run {
                 self.stages[self.current]
             ));
         }
-        if self.paused
+        if self.pause.is_paused()
             || self
                 .workers
                 .values()
@@ -714,17 +738,39 @@ impl Run {
                 .get_or_insert_with(Instant::now)
                 .elapsed()
                 .as_secs_f64();
+            // A generator whose first flow starts later still leaves out the same warm-up.
+            let now = self.pause.schedule_now();
+            if stage.starts_with("flows") {
+                self.load_start.get_or_insert(now);
+            } else if stage.starts_with("teardown:") {
+                // All teardown steps see the same load duration, including after a stop.
+                self.load_end.get_or_insert(now);
+            }
+            let load_elapsed = self.load_elapsed();
             emit(json!({"type":"stage","stage":stage,"generators":active}));
             for id in active {
                 let s = self.workers.get_mut(&id).unwrap();
                 let step = s.waiting.take().unwrap();
                 s.released = Some(step.clone());
                 s.first_release.get_or_insert(elapsed);
-                self.send(reg, &id, json!({"type":"start","step":step}));
+                self.send(
+                    reg,
+                    &id,
+                    json!({"type":"start","step":step,"loadElapsed":load_elapsed}),
+                );
             }
             self.current += 1;
             break;
         }
+    }
+    /// Seconds of load so far, without pauses. It stops counting when teardown begins.
+    fn load_elapsed(&self) -> f64 {
+        self.load_start.map_or(0., |start| {
+            self.load_end
+                .unwrap_or_else(|| self.pause.schedule_now())
+                .duration_since(start)
+                .as_secs_f64()
+        })
     }
     fn finish(self) -> Result<Value> {
         let limits = self
@@ -799,6 +845,11 @@ impl Run {
                     outcome
                         .fields
                         .push(("thresholdBaseline", json!(t.baseline)));
+                    if let Some(warmup) = test.threshold_warmup.filter(|w| !w.0.is_zero()) {
+                        outcome
+                            .fields
+                            .push(("thresholdWarmupSeconds", json!(warmup.0.as_secs_f64())));
+                    }
                 }
                 Err(e) => {
                     outcome.failed = true;
@@ -835,8 +886,12 @@ async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -
         "status" => {
             reg.status();
             emit(
-                json!({"type":"state","action":match run{None=>"idle",Some(r) if r.paused=>"pause",Some(r) if r.stopped=>"stop",_=>"resume"}}),
+                json!({"type":"state","action":match run{None=>"idle",Some(r) if r.pause.is_paused()=>"pause",Some(r) if r.stopped=>"stop",_=>"resume"}}),
             )
+        }
+        "refreshInterfaces" => {
+            let id = v["id"].as_str().ok_or("Missing generator ID")?;
+            reg.send(id, json!({"type":"refreshInterfaces"}).into())?;
         }
         "inspect" => emit(plan::inspect(&v)?),
         "scatter" => {
@@ -1084,11 +1139,15 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
             }
             Some(Event::Offline(n)) => disconnected(&mut reg, &mut run, n),
             Some(Event::Message(n, p)) if reg.links.contains_key(&n) => {
-                if p.kind() == "busy" {
+                if matches!(p.kind(), "busy" | "interfaces") {
                     if let Some((id, _)) = reg.sockets.iter().find(|(_, s)| **s == n)
                         && let Some(info) = reg.info.get_mut(id)
                     {
-                        info["busy"] = json!(p.meta["busy"] == true);
+                        if p.kind() == "interfaces" {
+                            info["interfaces"] = p.meta["interfaces"].clone();
+                        } else {
+                            info["busy"] = json!(p.meta["busy"] == true);
+                        }
                         reg.status();
                     }
                 } else if p.kind() == "hello" {
@@ -1132,6 +1191,41 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_forwards_the_checkpoint_barrier_only_for_the_assigned_run_and_lane() {
+        #[derive(Debug)]
+        struct Probe;
+        impl bt_writer_db::LocalEndpoint for Probe {
+            fn post(
+                &self,
+                path: &str,
+                headers: &HashMap<String, String>,
+                _body: &[u8],
+            ) -> std::result::Result<Value, String> {
+                assert_eq!(path, "/runs/r/checkpoint-replay");
+                assert_eq!(headers["x-checkpoint-replay"], "1");
+                assert_eq!(headers["x-sequence"], "42");
+                assert_eq!(headers["authorization"], "Bearer assigned");
+                assert_eq!(headers["x-run-id"], "r");
+                assert!(!headers.contains_key("x-other"));
+                Ok(json!({"checkpoint_sequence":42}))
+            }
+        }
+        let mut packet = Packet::from(json!({
+            "path":"/runs/r/checkpoint-replay",
+            "headers":{
+                "x-checkpoint-replay":"1", "x-sequence":"42",
+                "authorization":"Bearer other", "x-run-id":"other", "x-other":"ignored"
+            }
+        }));
+        let ack = Run::ingest(&Probe, "r", "assigned", &packet).unwrap();
+        assert_eq!(ack["checkpoint_sequence"], 42);
+        for path in ["/runs/other/checkpoint-replay", "/runs/r/checkpoint"] {
+            packet.meta["path"] = json!(path);
+            assert!(Run::ingest(&Probe, "r", "assigned", &packet).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn panic_settles_only_the_failing_ingest_lane() {

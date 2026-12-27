@@ -4,6 +4,13 @@
   "description": "A test plan: how many users do what (tests), against what (profiles), and what they do\n(flows).",
   "type": "object",
   "properties": {
+    "tags": {
+      "description": "Request tag defaults. Inner scopes override outer scopes by key.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "version": {
       "description": "Format version. This is version 3.",
       "type": "integer",
@@ -91,12 +98,30 @@
       "description": "A load test: flows run by users for `duration`.",
       "type": "object",
       "properties": {
+        "tags": {
+          "description": "Request tag defaults. Inner scopes override outer scopes by key.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "thresholds": {
           "description": "End-of-run criteria for completed requests or transactions.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Threshold"
           }
+        },
+        "thresholdWarmup": {
+          "description": "Leave samples out of the thresholds when they complete in setup or in this first part\nof the load, for example `1m`. Charts and statistics still show the whole run.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "duration": {
           "description": "The hard stop of the run: users still busy then stop where they are. The run ends\nearlier when every user has finished.",
@@ -168,6 +193,13 @@
     "Threshold": {
       "type": "object",
       "properties": {
+        "tags": {
+          "description": "Match all of these request tags.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "scope": {
           "$ref": "#/$defs/ThresholdScope"
         },
@@ -317,15 +349,6 @@
             "$ref": "#/$defs/Stage"
           }
         },
-        "maxIterations": {
-          "description": "Maximum iterations shared by all users of this flow entry. Dropped arrivals do not count.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 1
-        },
         "loops": {
           "description": "Closed model: a user leaves after this many iterations. Default: no limit.",
           "type": [
@@ -334,6 +357,15 @@
           ],
           "format": "uint64",
           "minimum": 0
+        },
+        "maxIterations": {
+          "description": "Maximum iterations shared by all users of this flow entry. Dropped arrivals do not count.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
         },
         "duration": {
           "description": "Closed model: a user starts no new iteration once it has run this long, counted from\nits own start. Default: no limit.",
@@ -1604,6 +1636,13 @@
       "description": "A virtual-user flow as it runs: a TypeScript flow compiled to one `\"use flow\"` script. The\nscript's `main(vu)` is an iteration; the flow's `setup` and `teardown` options, when it has\nthem, are functions of the same script.",
       "type": "object",
       "properties": {
+        "tags": {
+          "description": "Request tag defaults. Inner scopes override outer scopes by key.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "name": {
           "description": "Display name; the id is used when absent.",
           "type": [
@@ -2716,6 +2755,23 @@
         "min",
         "max"
       ]
+    }
+  },
+  "x-breaktest": {
+    "capabilities": {
+      "network": {
+        "list": true,
+        "sourceIps": true,
+        "strictSourceIps": true,
+        "selection": "randomPerVirtualUser",
+        "protocols": [
+          "http",
+          "ws",
+          "sse",
+          "udp"
+        ],
+        "startupEvent": "sourceIps"
+      }
     }
   }
 }

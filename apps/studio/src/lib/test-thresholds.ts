@@ -24,7 +24,9 @@ export function testThresholds(config: string | undefined, test: string): Source
       || !Object.values(comparisons).includes(rule.condition ?? "<=")
       || !Number.isFinite(rule.limit) || rule.limit < 0 || (rule.metric === "errorPct" && rule.limit > 100)
       || !["combined", "individual"].includes(rule.aggregation ?? "combined")
-      || (rule.aggregation === "individual" && rule.name != null)
+      || (rule.tags != null && (Array.isArray(rule.tags) || typeof rule.tags !== "object"
+        || Object.values(rule.tags).some(v => typeof v !== "string" || v.includes("${"))))
+      || (rule.aggregation === "individual" && (rule.name != null || Object.keys(rule.tags ?? {}).length > 0))
       || (rule.transaction != null && (!rule.name || rule.scope !== "request"))
       || [rule.transaction, rule.name].some(v => v != null && (typeof v !== "string" || !v.trim() || v.includes("${")))) return null;
   }

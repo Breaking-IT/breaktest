@@ -77,6 +77,7 @@ fn aggregate_report_survives_clearing_raw_samples_and_errors() {
         fields: vec![
             ("seconds", json!(1.0)),
             ("browserResources", json!("external")),
+            ("thresholdWarmupSeconds", json!(60.0)),
             (
                 "thresholds",
                 json!([{"scope":"request","transaction":"Checkout","name":name,
@@ -104,6 +105,7 @@ fn aggregate_report_survives_clearing_raw_samples_and_errors() {
     let summary = bt_report::markdown(&before).unwrap();
     assert!(summary.contains("| Description | private description |"));
     assert!(summary.contains("| HTTP 503 | 1 |"));
+    assert!(summary.contains("Without the warm-up: the first 60 s of the load."));
     assert!(
         !bt_report::html(&before, None)
             .unwrap()
@@ -115,6 +117,7 @@ fn aggregate_report_survives_clearing_raw_samples_and_errors() {
     assert_eq!(data["schemaVersion"], 1);
     assert_eq!(data["run"]["browserResources"], "external");
     assert_eq!(data["run"]["status"], "failed");
+    assert_eq!(data["run"]["thresholdWarmupSeconds"], 60.0);
     assert_eq!(data["totals"]["requests"]["count"], 3);
     assert_eq!(data["totals"]["requests"]["errors"], 1);
     assert_eq!(data["totals"]["transactions"]["count"], 1);
@@ -217,4 +220,116 @@ fn server_metrics_and_limits_are_part_of_every_format() {
     assert!(!summary.contains("<b>"));
     assert!(summary.contains("0 of 1 passed"));
     bt_report::comparison_html(&report, &report, None).unwrap();
+}
+
+#[test]
+fn dynamic_tag_aggregates_survive_native_delivery_and_archive_round_trip() {
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut config = Config {
+        url: String::new(),
+        local: None,
+        run_id: String::new(),
+        token: String::new(),
+        location: "test".into(),
+        node_name: "worker".into(),
+        error_details: false,
+        response_bodies: false,
+        queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES,
+    };
+    let run = Run::start(root.into(), "load", "Inventory", "", &mut config).unwrap();
+    let id = run.id().to_owned();
+    let writer = Writer::negotiated(
+        config.clone(),
+        1,
+        Default::default(),
+        Default::default(),
+        false,
+    )
+    .unwrap();
+    let mut rows = writer.worker_rows(&config, Default::default());
+    let end = SystemTime::now();
+    for (device, time) in [("mobile", 20), ("mobile", 40), ("desktop", 10)] {
+        let labels = Arc::new(bt_sink::Labels {
+            tags: vec![
+                ("device".into(), device.into()),
+                ("service".into(), "api".into()),
+            ],
+            metadata: vec![("trace".into(), "private-identifier".into())],
+        });
+        rows.add(&bt_sink::Row {
+            labels: Some(&labels),
+            kind: bt_sink::Kind::Request,
+            end,
+            name: "Products",
+            transaction: None,
+            ok: true,
+            status: 200,
+            elapsed: Duration::from_millis(time),
+            latency: Duration::ZERO,
+            connect: None,
+            sent: 1,
+            received: 2,
+            error: None,
+            attempt: None,
+            detail: None,
+        });
+    }
+    writer
+        .sender()
+        .send(Message::Rows {
+            worker: 0,
+            chunk: rows.take(),
+            last: true,
+        })
+        .unwrap();
+    writer.finish().unwrap();
+    let outcome = Outcome {
+        delivered: Ok(()),
+        failed: false,
+        thresholds_failed: false,
+        fields: vec![
+            ("seconds", json!(1.)),
+            (
+                "thresholds",
+                json!([{"scope":"request","metric":"avgMs",
+            "tags":{"device":"mobile"},"observed":30,"limit":35,"passed":true}]),
+            ),
+        ],
+    };
+    run.finish(&Ok(outcome), false).unwrap();
+    drop(config);
+    let report = bt_report::load(root, &id).unwrap();
+    let text = bt_report::json(&report).unwrap();
+    assert!(!text.contains("private-identifier"));
+    assert!(
+        bt_report::markdown(&report)
+            .unwrap()
+            .contains("device=mobile")
+    );
+    let tags = report.tag_breakdown.as_ref().unwrap();
+    assert_eq!(tags.keys, ["device", "service"]);
+    assert_eq!(tags.cardinality["device"], 2);
+    assert_eq!(tags.buckets.iter().map(|b| b.2).sum::<u64>(), 3);
+    let mobile = tags
+        .buckets
+        .iter()
+        .find(|b| tags.sets[b.1][0].as_deref() == Some("mobile"))
+        .unwrap();
+    assert_eq!((mobile.2, mobile.4), (2, Some(30.)));
+    let file = root.join("export.btresult");
+    bt_results::export(root, &id, &file).unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let imported = bt_results::import(second.path(), &file).unwrap();
+    let copy = bt_report::load(second.path(), imported.id()).unwrap();
+    assert_eq!(
+        serde_json::to_value(report.tag_breakdown.as_ref()).unwrap(),
+        serde_json::to_value(copy.tag_breakdown.as_ref()).unwrap()
+    );
+    assert!(
+        bt_report::comparison_html(&report, &copy, None)
+            .unwrap()
+            .contains("metric-tags")
+    );
 }

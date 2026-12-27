@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::network::interfaces;
 use std::process::Stdio;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -36,7 +37,7 @@ pub(super) fn describe(id: &str, location: &str) -> Value {
         "os":std::env::consts::OS, "browser":browser,
         "capabilities":{
             "workerOptions":true, "runtimeParameters":true,
-            "liveScatter":true, "browser":browser
+            "strictSourceIps":true, "liveScatter":true, "thresholdWarmup":true, "successfulTimings":true, "maxIterations":true, "durationOverride":true, "browser":browser
         }
     })
 }
@@ -175,7 +176,9 @@ fn worker_packet(line: &str, run: &str) -> Result<Option<Packet>> {
             meta = json!({"type":"tick","users":meta["users"],"requests":meta["requests"],"errors":meta["errors"],"seconds":meta["seconds"]});
             data
         }
-        Some("controlled" | "delivery" | "counters" | "waiting" | "rawPoints") => Vec::new(),
+        Some("sourceIps" | "controlled" | "delivery" | "counters" | "waiting" | "rawPoints") => {
+            Vec::new()
+        }
         _ => return Ok(None),
     };
     meta["run"] = json!(run);
@@ -223,6 +226,15 @@ async fn worker(
     if let Some(file) = &params {
         std::fs::write(file, parameters)?;
     }
+    let duration: Option<bt_plan::duration::Dur> =
+        serde_json::from_value(p.meta["durationOverride"].clone())?;
+    let sources: Vec<std::net::IpAddr> = serde_json::from_value(
+        p.meta
+            .get("sourceIps")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    )?;
+    let strict = p.meta["strictSourceIps"] == true;
     let options = p.meta["workerOptions"].clone();
     drop(package);
     drop(p);
@@ -245,6 +257,15 @@ async fn worker(
         .env_remove("BT_STUDIO_PROXY")
         .env_remove("BT_STUDIO_RUN_DETAILS")
         .env_remove("BT_GENERATOR_LIFECYCLE_ONLY");
+    // Run the same discovery and validation as a standalone platform worker.
+    if !sources.is_empty() {
+        for ip in sources {
+            cmd.arg(format!("--source-ip={ip}"));
+        }
+        if strict {
+            cmd.arg("--strict-source-ips");
+        }
+    }
     if let Some(file) = params {
         cmd.arg("--param-file").arg(file);
     }
@@ -267,6 +288,12 @@ async fn worker(
                 .unwrap_or_else(|| v.to_string());
             cmd.arg(format!("--{key}={val}"));
         }
+    }
+    if let Some(duration) = duration {
+        cmd.arg(format!(
+            "--duration={}",
+            bt_plan::duration::format(duration.0)
+        ));
     }
     if options["verify-tls"] == true {
         cmd.arg("--verify-tls");
@@ -371,6 +398,9 @@ pub(super) async fn supervise(
                     );
                 }
                 let mut hello = info.clone();
+                if hello["protocol"] == 1 {
+                    hello["interfaces"] = json!(interfaces().ok());
+                }
                 hello["ip"] = json!(addresses.local);
                 hello["busy"] = json!(active.is_some());
                 if tx.send(hello.into()).await.is_ok() {
@@ -395,6 +425,12 @@ pub(super) async fn supervise(
                     continue;
                 }
                 if info["protocol"] == "monitoring-v1" {
+                    continue;
+                }
+                if p.kind() == "refreshInterfaces" {
+                    let _ = tx
+                        .send(json!({"type":"interfaces", "interfaces":interfaces().ok()}).into())
+                        .await;
                     continue;
                 }
                 let run = p.meta["run"].as_str().unwrap_or_default().to_owned();
@@ -490,6 +526,17 @@ pub(super) async fn supervise(
             Event::Worker(run, p) => {
                 if let Some(j) = active.as_mut().filter(|j| j.run == run) {
                     match p.kind() {
+                        "sourceIps"
+                            if p.meta["rejected"]
+                                .as_array()
+                                .is_some_and(|ips| !ips.is_empty()) =>
+                        {
+                            if let Some(tx) = links.get(&j.owner) {
+                                let update =
+                                    json!({"type":"interfaces","interfaces":interfaces().ok()});
+                                let _ = tx.send(update.into()).await;
+                            }
+                        }
                         "rawPoints" => {
                             // A worker can produce more than the 64 KiB header limit.
                             // Send rows in the compressed body. Under backpressure

@@ -53,6 +53,8 @@ pub struct Program {
     pub compiled_for: Option<String>,
     pub tests: IndexMap<String, LoadTest>,
     pub connect_timeout: Duration,
+    /// Generator addresses to choose from once per virtual user.
+    pub source_ips: Vec<std::net::IpAddr>,
     pub response_timeout: Duration,
     pub http_version: m::HttpVersion,
     /// Number of CSV sources, for per-user cursors.
@@ -215,6 +217,7 @@ impl Tpl {
 }
 
 struct Compiler<'a> {
+    run_tags: m::Map<String>,
     /// Settings per flow; `contexts[0]` is the run's profile without overrides.
     contexts: Vec<Context>,
     /// The context of the flow being compiled.
@@ -292,7 +295,23 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
             return Err(none_chosen(&format!("flow `{id}`")));
         }
     }
+    if !target.validate
+        && target.test.is_none()
+        && plan.tests.len() > 1
+        && plan.tests.values().any(|t| !t.tags.is_empty())
+    {
+        return Err(vec![
+            "select a test when compiling multiple tests with per-test tags".into(),
+        ]);
+    }
+    let mut run_tags = plan.tags.clone();
+    if let Some(test) = target.test.and_then(|id| plan.tests.get(id)).or_else(|| {
+        (target.test.is_none() && !target.validate && plan.tests.len() == 1).then(|| &plan.tests[0])
+    }) {
+        run_tags.extend(test.tags.clone());
+    }
     let mut c = Compiler {
+        run_tags,
         contexts: Vec::new(),
         context: 0,
         loaded,
@@ -374,6 +393,10 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
             LoadTest {
                 max_users: test.max_users,
                 thresholds: test.thresholds.clone(),
+                threshold_warmup: test
+                    .threshold_warmup
+                    .map(|warmup| warmup.0)
+                    .filter(|warmup| !warmup.is_zero()),
                 duration: test.duration.0,
                 profile: test.profile.clone(),
                 metrics_precision: test.metrics_precision,
@@ -428,6 +451,7 @@ fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>
             Some(target.test.unwrap_or_default().to_owned())
         },
         tests,
+        source_ips: Vec::new(),
         connect_timeout: http.connect_timeout.map(|d| d.0).unwrap_or(CONNECT_TIMEOUT),
         response_timeout: http
             .response_timeout

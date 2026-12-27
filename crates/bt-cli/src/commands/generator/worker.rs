@@ -178,15 +178,16 @@ pub(crate) fn configure(
     let stop = options.stop.clone();
     options.step_barrier = Some(Arc::new(move |group, index| {
         if group != "teardown" && stop.as_ref().is_some_and(|s| s.load(Ordering::Acquire)) {
-            return;
+            return Duration::ZERO;
         }
         let key = format!("{group}:{index}");
         println!("{}", json!({"type":"waiting","step":key}));
-        while let Ok(next) = steps.lock().unwrap().recv() {
+        while let Ok((next, load_elapsed)) = steps.lock().unwrap().recv() {
             if next == key || next == "stop" && group != "teardown" {
-                break;
+                return load_elapsed;
             }
         }
+        Duration::ZERO
     }));
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(|r| r.ok()) {
@@ -206,13 +207,15 @@ pub(crate) fn configure(
                 }
                 "start" => {
                     if let Some(step) = v["step"].as_str() {
-                        let _ = step_tx.send(step.to_owned());
+                        let elapsed = v["loadElapsed"].as_f64().unwrap_or_default();
+                        let elapsed = Duration::try_from_secs_f64(elapsed).unwrap_or_default();
+                        let _ = step_tx.send((step.to_owned(), elapsed));
                     }
                 }
                 action @ ("stop" | "pause" | "resume") => {
                     let _ = switch.apply(action, false);
                     if action == "stop" {
-                        let _ = step_tx.send("stop".into());
+                        let _ = step_tx.send(("stop".into(), Duration::ZERO));
                     }
                     println!(
                         "{}",

@@ -59,6 +59,51 @@ archive for reopening in Studio. Studio and the CLI use the same HTML renderer.
 JSON and Markdown exports are available through the CLI. Exporting a run you imported into
 Studio works even if you don't have the original project.
 
+### Rolling upgrades
+
+New local runs record the embedded DB version that created the run in
+`run.json` as `breaktestDbVersion`. Export preserves it in `result.json` under
+`run`. Older results can omit it. Import preserves the original metadata.
+Archive compatibility depends on the bundle format in `data/bundle.json`.
+
+BreakTest DB 0.5.2 writes new local runs with canonical columns (v2).
+It can still read compact v4/v5 archives created by 0.5.0. Keep a compatible
+reader for those archives and upgrade readers before using tagged runs.
+Opening an archive does not convert it.
+
+The deprecated `BT_DB_COMPACT_REQUEST_COLUMNS` setting accepts `0` or `1`
+for compatibility. Neither value changes the v2 layout. Setting it still
+requires local storage for local result runs. Invalid values stop the run
+before load starts.
+
+## Metric tags
+
+Saved runs with [request tags](metric-tags.md) include a **Metric tags** panel
+in Studio and in exported HTML. Select **Group by** to split requests and custom
+samples by a dimension such as device. **Filter tag** and **Value** narrow the
+selection. Add another filter to combine exact matches. Missing and empty values
+are distinct. **Compare with** sets one group as the baseline within a run.
+In a two-run comparison, A is the baseline and B is the comparison. The table
+shows sample and error counts for B. Missing measurements stay blank (—).
+The panel always covers the entire saved run, independent of dashboard zoom.
+
+Bars share one scale across groups. Trend lines show the shape of each group's
+metric over the run, scaled to that row's peak. Averages weight each time
+bucket by its sample count. Failure rates include all failed samples. The
+regression marker uses an editable relative increase in mean duration or
+an absolute increase in failure rate, measured in percentage points.
+The default is 10% or 10 percentage points. Changing this visual guide leaves
+the recorded test verdict unchanged. A change from zero duration has no
+defined percentage change.
+
+The panel warns at 128 distinct values per key. It includes up to 16 user
+dimensions with up to 512 distinct values each, favoring varying dimensions
+with fewer values. Other dimensions are pooled and listed in the panel.
+At most 24,000 occupied group/time combinations are included. An oversized
+or unavailable breakdown shows a warning. A request-only panel does not
+describe transaction timing or re-estimate percentiles. Use a configured
+tagged threshold for an exact recorded percentile verdict.
+
 ## CLI
 
 ```bash
@@ -144,7 +189,7 @@ These formats omit individual samples, recorded request and response details,
 logs and screenshots. Markdown and GitHub job summaries include the first
 500 characters of the saved run description (`--description`). HTML and JSON
 omit it. Avoid secrets in run descriptions, names, metric labels, paths and
-threshold names.
+threshold names. User tag values and threshold filters appear in reports. Per-sample metadata is excluded.
 A `.btresult` archive includes the underlying saved data and can contain sensitive
 diagnostics. Restrict its distribution and retention accordingly.
 
@@ -157,7 +202,9 @@ JSON schema version 1 includes:
 | `run.metadata` | When recorded, BreakTest version, controller OS, architecture, CPU count and memory, generator count, project Git commit and default HTTP/TLS settings. These settings describe configuration, not negotiated connections. |
 | `scenario` | Saved workload summaries, order, profile name and duration limit. Null on older runs without this snapshot |
 | `totals` | Final request/sample and transaction aggregates, including available percentiles in milliseconds |
-| `thresholds` | Recorded rules with condition, limit, observed value, verdict and optional reason, `sampleCount` and `limitedBelow` |
+| `thresholds` | Recorded rules with condition, limit, observed value, verdict, optional tag filters, reason, `sampleCount` and `limitedBelow` |
+| `tagBreakdown` | Optional key cardinalities, keys, indexed tag sets and buckets of [elapsed seconds, set index, samples, errors, mean ms] |
+| `run.thresholdWarmupSeconds` | The first part of the load that the request and transaction thresholds leave out. Absent without a [warm-up](TYPESCRIPT.md#warm-up) |
 | `servers` | Server metrics with machine, metric, label, unit, optional device, `min`, `avg`, `p50`, `p75`, `p90`, `p95`, `p99`, `max`, reading interval in seconds and `points` as `[seconds, value]`. Absent without monitoring |
 | `finalStatistics` | Requests and transactions by name, with optional parent transaction |
 | `intervalSeconds` | Nominal saved chart interval, adapted to run length and series count |
@@ -174,5 +221,6 @@ metrics.
 As in Studio, `totals.requests` includes custom samples, such as browser page
 timings. Request thresholds exclude custom samples. Percentile thresholds use the same
 successful timings and interpolation as the table for the same scope. A pooled threshold
-can differ from an individual row. Older saved runs retain their original verdicts and baselines. See
+can differ from an individual row, and thresholds leave out
+the test's `thresholdWarmup`. Older saved runs retain their original verdicts and baselines. See
 [threshold evaluation](TYPESCRIPT.md#end-of-run-thresholds).

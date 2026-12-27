@@ -40,7 +40,7 @@ pub struct Operation {
     socket_id: Option<String>,
     host: Option<String>,
     port: Option<u16>,
-    bind_address: Option<IpAddr>,
+    pub(crate) bind_address: Option<IpAddr>,
     bind_port: Option<u16>,
     receive_buffer_size: Option<usize>,
     timeout: Option<Duration>,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { testThresholds } from "../src/lib/test-thresholds.ts";
-import { changeScope, evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, failedRules, savedThresholdRuns, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
+import { changeScope, evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, failedRules, savedThresholdRuns, leftOutSeconds, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
 import type { Backend, RunDetail, RunRecord, Summary } from "../src/lib/backend.ts";
 
 test("older results retain per-name observations without guessing pooled percentiles", () => {
@@ -145,4 +145,61 @@ test("switching sample kinds preserves individual gates until crossing test scop
   assert.equal(whole.aggregation,undefined);
   assert.equal(whole.metric,"droppedArrivals");
   assert.equal(changeScope(whole,"request").metric,"p95Ms");
+});
+
+test("re-evaluated tag rules keep the sample count of their own selection", () => {
+  const base = {scope:"request" as const, limit:30, passed:true, tags:{service:"shop"}};
+  const record = {thresholds:[{...base,metric:"p95Ms",observed:20,sampleCount:7},{...base,metric:"avgMs",observed:12}]} as unknown as RunRecord;
+  const observed = storedObservations(record,{summary:{rows:[],thresholdBaseline:[]}, finalStatistics:{requests:[],transactions:[]}} as unknown as RunDetail);
+  const [p95,avg] = evaluateThresholds([{scope:"request",metric:"p95Ms",lte:10,tags:base.tags},{scope:"request",metric:"avgMs",lte:10,tags:base.tags}],observed);
+  assert.deepEqual([p95.passed,p95.sampleCount,p95.limitedBelow],[false,7,20]);
+  // Runs recorded without a count must not claim zero samples.
+  assert.equal(avg.sampleCount,undefined);
+});
+
+test("a run's own measurements without its warm-up are never mixed with whole-run statistics", () => {
+  const measured = { scope: "request", name: "Home", count: 5, values: { p95Ms: 20 } };
+  const detail = {
+    summary: { rows: [], thresholdBaseline: [measured] },
+    finalStatistics: { transactions: [], requests: [{ name: "Cold", parent: "Start", count: 1, errors: 0, p95: 900 }] },
+  } as unknown as RunDetail;
+  const run = { thresholdWarmupSeconds: 60 } as RunRecord;
+  assert.equal(leftOutSeconds(run, detail), 60);
+  assert.deepEqual(storedObservations(run, detail), [measured]);
+  const tagged = { ...run, thresholds: [{ scope: "request", metric: "p95Ms", lte: 30, tags: { service: "shop" }, observed: 10, passed: true }] } as unknown as RunRecord;
+  assert.deepEqual(storedObservations(tagged, detail).map(row => [row.tags?.service, row.values.p95Ms]), [[undefined, 20], ["shop", 10]]);
+  // Only whole statistics are left after a trim or when the baseline is missing.
+  assert.equal(leftOutSeconds({ ...run, trimOriginUs: 1 }, detail), undefined);
+  assert.equal(leftOutSeconds(run, { ...detail, summary: { ...detail.summary, thresholdBaseline: undefined } }), undefined);
+});
+
+test("re-evaluation keeps no matching samples when the entire load was warm-up", () => {
+  const run = { thresholdWarmupSeconds: 60 } as RunRecord;
+  const detail = {
+    summary: { rows: [], thresholdBaseline: [] },
+    finalStatistics: { transactions: [], requests: [{ name: "Cold", count: 1, errors: 0 }] },
+  } as unknown as RunDetail;
+  assert.equal(leftOutSeconds(run, detail), 60);
+  const rows = storedObservations(run, detail);
+  assert.deepEqual(rows, []);
+  const [result] = evaluateThresholds([{ scope: "request", metric: "errorPct", lte: 0 }], rows);
+  assert.equal(result.passed, false);
+  assert.equal(result.reason, "no matching samples");
+});
+
+test("tag-specific verdicts survive edits without replacing pooled measurements", () => {
+  const rule = {scope:"request" as const, metric:"p95Ms" as const, passed:true,limit:30,observed:20,
+    tags:{service:"shop",device:"phone"}};
+  const record={thresholds:[rule]} as RunRecord;
+  const detail = {summary:{thresholdBaseline:[{scope:"request",name:null,count:10,values:{p95Ms:80}}]}} as unknown as RunDetail;
+  const observed=storedObservations(record,detail);
+  const saved=savedRules([rule]);
+  assert.deepEqual(saved[0].tags,rule.tags);
+  const results=evaluateThresholds([...saved,
+    {scope:"request",metric:"p95Ms",lte:20,tags:{device:"phone",service:"shop"}},
+    {scope:"request",metric:"p95Ms",lte:20,tags:{device:"unknown"}},
+    {scope:"request",metric:"p95Ms",lte:20}],observed);
+  assert.deepEqual(results.map(r=>r.observed),[20,20,null,80]);
+  assert.equal(results[2].reason,unavailableMetric);
+  assert.equal(suggestionSamples(observed,"request").length,1);
 });

@@ -317,6 +317,7 @@ pub struct Client {
     use_cookies: bool,
     connect_timeout: Duration,
     pub(crate) settings: Arc<HttpSettings>,
+    pub(crate) generator_source: Option<std::net::IpAddr>,
     /// Digest challenges this user has seen, by server.
     challenges: RefCell<HashMap<String, Challenge>>,
     /// Credentials the user registered (`vu.auth.add`), in order, one per URL prefix.
@@ -573,6 +574,7 @@ impl Client {
             tls,
             sessions: UserSessions::default(),
             net: dns,
+            generator_source: None,
             private_dns: DnsCache::default(),
             idle: RefCell::new(Vec::new()),
             dedicated: RefCell::new(HashSet::new()),

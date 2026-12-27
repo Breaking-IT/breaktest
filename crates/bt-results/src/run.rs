@@ -152,6 +152,16 @@ impl Run {
         if count == 0 {
             return Err("no result sources".to_string().into());
         }
+        // DB 0.5.1 always writes canonical columns. Keep validating the old
+        // setting for scripts that rely on a bad value failing before load.
+        if !matches!(
+            std::env::var("BT_DB_COMPACT_REQUEST_COLUMNS").as_deref(),
+            Err(std::env::VarError::NotPresent) | Ok("0" | "1")
+        ) {
+            return Err("BT_DB_COMPACT_REQUEST_COLUMNS must be 0 or 1"
+                .to_string()
+                .into());
+        }
         let db = Arc::new(Database {
             store: bt_local_db::Embedded::open(&root, key()?, false)?,
             committed_through_us: Default::default(),
@@ -162,6 +172,7 @@ impl Run {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let token = tokens[0].clone();
         let mut entry = json!({"id":id,"test":test,"name":name,"description":description,"startedMs":started_ms.unwrap_or_else(||millis() as i64),"status":"unfinalized"});
+        entry["breaktestDbVersion"] = json!(bt_local_db::VERSION);
         if let Some(settings) = scenario {
             entry["scenario"] = settings;
         }

@@ -17,7 +17,7 @@ fn input_digest(dir: &Path) -> Option<[u8; 32]> {
         .into_iter()
         .find(|path| path.is_file())?;
     let mut hash = Sha256::new();
-    hash.update(b"studio-dashboard-projection-8");
+    hash.update(b"studio-dashboard-projection-9");
     for path in [bundle, dir.join("run.json")] {
         if path.is_symlink() {
             return None;
@@ -101,7 +101,7 @@ pub(super) fn remove_external(root: &Path, id: &str) -> Result<()> {
 fn rejects_cached_projection_without_run_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let mut previous = Sha256::new();
-    previous.update(b"studio-dashboard-projection-7");
+    previous.update(b"studio-dashboard-projection-8");
     for name in ["bundle.json", "run.json"] {
         fs::write(dir.path().join(name), b"{}").unwrap();
         previous.update(2u64.to_le_bytes());

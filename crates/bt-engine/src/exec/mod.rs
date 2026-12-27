@@ -43,6 +43,7 @@ pub enum Abort {
 
 /// A running transaction: what its steps add up to.
 struct Tx {
+    labels: Option<std::sync::Arc<bt_sink::Labels>>,
     sum_samples: bool,
     sample_time: Cell<Duration>,
     exclude_timers: bool,

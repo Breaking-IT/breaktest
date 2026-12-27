@@ -102,7 +102,10 @@ pub(crate) fn scoped_requests(
             }
         }
     }
-    for rule in rules.iter().filter(|r| r.transaction.is_some()) {
+    for rule in rules
+        .iter()
+        .filter(|r| r.tags.is_empty() && r.transaction.is_some())
+    {
         let stats = rule
             .name
             .as_ref()
@@ -162,7 +165,7 @@ pub(crate) fn evaluate(
         }
         for rule in rules
             .iter()
-            .filter(|r| r.scope == scope && r.transaction.is_none())
+            .filter(|r| r.tags.is_empty() && r.scope == scope && r.transaction.is_none())
         {
             if rule.aggregation == Some(ThresholdAggregation::Individual) {
                 let mut matches = entries.iter().filter(|((k, _), _)| *k == kind).peekable();
@@ -208,12 +211,25 @@ fn bound(condition: ThresholdCondition) -> u8 {
 /// A rule for one name replaces an individual rule's limit for that name, so a
 /// strict generic limit can coexist with looser limits for known slow names.
 fn overrides(specific: &Threshold, individual: &Threshold, name: &str) -> bool {
-    specific.name.as_deref() == Some(name)
+    specific.tags.is_empty()
+        && specific.name.as_deref() == Some(name)
         && specific.transaction.is_none()
         && specific.aggregation != Some(ThresholdAggregation::Individual)
         && specific.scope == individual.scope
         && specific.metric == individual.metric
         && bound(specific.condition) == bound(individual.condition)
+}
+
+pub(crate) fn tagged<'a>(
+    rules: &'a [Threshold],
+    stats: &'a BTreeMap<usize, Stats>,
+    incomplete: Option<&'static str>,
+) -> impl Iterator<Item = ThresholdResult> + 'a {
+    rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.tags.is_empty())
+        .map(move |(i, rule)| evaluate_one(rule.clone(), stats.get(&i), incomplete))
 }
 
 fn evaluate_one(
@@ -279,6 +295,7 @@ mod tests {
         limit: f64,
     ) -> Threshold {
         Threshold {
+            tags: Default::default(),
             scope: ThresholdScope::Transaction,
             aggregation,
             name: name.map(str::to_owned),

@@ -135,6 +135,7 @@ browserless.
 | `bt check [project]` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
 | `bt list [project]` | Lists flow IDs, display names, tests, durations and the flows each test uses. Filter with `bt list flows [project]` or `bt list tests [project]`. Supports `--format json`, `--param` and `--param-file` |
 | `bt validate [project]` | Runs every flow once (with `--flow <name-or-id>`, one flow, or with `--test <name>`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing applies only to load runs |
+| `bt network list --json` | Lists selectable source IPs by interface. Use [`bt run --source-ip` and `--strict-source-ips`](docs/LOAD-GENERATORS.md#standalone-runs-and-platform-integration) for standalone workers. |
 | `bt load-generator` | Starts a [load generator for Studio or distributed `bt run`](docs/LOAD-GENERATORS.md). Use `--connect` for outbound-only connections. |
 | `bt run [project] --test <name>` | Runs the test and prints the results. Use `--report FILE` for HTML, JSON or Markdown, `--github-summary` for GitHub Actions and `--export-result FILE.btresult` for Studio. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
 | `bt browser install` | Installs the browser of browser flows into `~/.bt/browser` (`--system`: the machine-wide folder, for all users): Chromium through Playwright's installer, and the pinned `playwright-core` (checksum verified) unless the installation ships it. Node is `BT_NODE`, else the one shipped beside `bt`, else `node` on `PATH`. `--headless-only` skips full Chromium. `bt browser status` shows the install and starts a browser once; `bt browser serve` runs browser servers for `--browser-endpoint` on another machine (`--host`, `--port`, `--count`, `--headed`). Delete the folder to remove it |
@@ -313,7 +314,7 @@ fewer than 1% failed requests. Add
 `{ scope: "test", metric: "droppedArrivals", lte: 0 }` to fail when the generator
 cannot start every scheduled arrival. Studio can suggest a limit from a recent run of
 the same test. At the end of `bt run`, the summary shows each threshold and the
-command exits with code 1 if any failed. See [End-of-run thresholds](docs/TYPESCRIPT.md#end-of-run-thresholds).
+command exits with code 1 if any failed. `thresholdWarmup: "1m"` leaves the first minute out. See [End-of-run thresholds](docs/TYPESCRIPT.md#end-of-run-thresholds).
 
 ### Reports and GitHub Actions
 
@@ -462,10 +463,10 @@ publish it under its original storage ID into the project's `results/` and open 
 or run `bt results my-test`. A bundle without RS metadata uses its storage ID as its name.
 
 Studio and the CLI embed [BreakTest DB](https://github.com/Breaking-IT/breaktest-db)
-through `bt-local-db`. The [manifest](crates/bt-local-db/Cargo.toml) pins
-[0.4.0](https://crates.io/crates/breaktest-db/0.4.0) with server features disabled for local runs.
-The [writer](crates/bt-writer-db/Cargo.toml) and the store share the same
-[`bt-ingest` codec](https://crates.io/crates/bt-ingest/0.1.0) for typed batches.
+through `bt-local-db`, with server features disabled for local runs.
+The [workspace manifest](Cargo.toml) pins [breaktest-db 0.5.2](https://crates.io/crates/breaktest-db/0.5.2)
+and [bt-ingest 0.2.0](https://crates.io/crates/bt-ingest/0.2.0) from crates.io.
+The writer and embedded store share the same codec for typed batches.
 Cargo fetches the source during the first build. Running a local test or opening
 a saved result works offline without a separate DB service.
 
@@ -476,21 +477,12 @@ existing binary batches carry the samples. A legacy server's `404 route` respons
 allows the original profile to use `/runs/create`. Profile validation failures
 stop provisioning. Enterprise provisions managed runs with its own profile.
 
-To update the database, set `version` in the manifest to the BreakTest DB release
-used by Enterprise and check the writer's `bt-ingest` pin against that release.
-Run `cargo update -p breaktest-db`, verify that `cargo tree -i bt-ingest` shows
-one shared version, and commit `Cargo.lock`.
-Test archive import and rollback with the previous CLI. On Linux or macOS,
-verify remote delivery with a temporary server built from the same release.
-The `--server` check uses Git to fetch the matching test fixtures from GitHub.
-
-```sh
-cargo test --locked -p bt-results -p bt-writer-db
-cargo build --locked --release -p bt-cli --bin bt
-python3 tools/check_result_compatibility.py target/release/bt --previous /path/to/previous/bt
-python3 tools/check_result_compatibility.py target/release/bt --server --server-path-file target/db-server
-BREAKTEST_DB_BIN="$(cat target/db-server)" cargo test --locked -p bt-engine --test breaktest_db
-```
+When upgrading, update the exact database and codec versions together,
+keeping `default-features = false` on the database.
+Regenerate `Cargo.lock`, verify a single codec with `cargo tree -i bt-ingest` and
+keep the recorded writer version in `bt-local-db` in sync. See the
+[upgrade checks and benchmark](docs/db-upgrade.md) for performance comparisons,
+archive rollback and standalone server tests.
 
 For a managed run, the launcher sets `BT_DB_URL`, `BT_DB_RUN_ID`, and `BT_DB_TOKEN`.
 Use the producer token assigned to this generator, or its comma-separated list of up to four

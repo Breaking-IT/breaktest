@@ -36,13 +36,19 @@ fn portable_name(name: &str) -> bool {
 }
 
 fn inventory<'a>(marker: &'a Value, id: &str) -> Result<Vec<(&'a str, u64, &'a str)>> {
-    if marker["run_id"] != id
-        || marker["sealed"] != true
-        || !matches!(
-            marker["format"].as_str(),
-            Some("breaktest-run-bundle-v1" | "breaktest-run-bundle-v2" | "breaktest-run-bundle-v3")
-        )
-    {
+    // Match the database reader. Only historical v1 markers can omit the number.
+    let version = match marker["format"].as_str() {
+        Some("breaktest-run-bundle-v1") => 1,
+        Some("breaktest-run-bundle-v2") => 2,
+        Some("breaktest-run-bundle-v3") => 3,
+        Some("breaktest-run-bundle-v4") => 4,
+        Some("breaktest-run-bundle-v5") => 5,
+        _ => return Err("Invalid sealed result bundle".into()),
+    };
+    let supported = marker
+        .get("storage_format_version")
+        .map_or(version == 1, |v| v == version);
+    if marker["run_id"] != id || marker["sealed"] != true || !supported {
         return Err("Invalid sealed result bundle".into());
     }
     let mut names = HashSet::new();
@@ -437,5 +443,25 @@ mod archive_name_tests {
         assert!(check_run_list(&["run-A", "run-a"]).is_err());
         assert!(check_run_list(&["con"]).is_err());
         assert!(check_run_list(&vec!["run"; MAX_RUNS + 1]).is_err());
+    }
+}
+
+#[test]
+fn archives_require_matching_versions() {
+    for version in 1..=6 {
+        let mut marker = json!({
+            "format": format!("breaktest-run-bundle-v{version}"),
+            "sealed":true, "run_id":"demo",
+            "files":[{"name":"manifest.json","bytes":12,"sha256":"test"}]
+        });
+        assert_eq!(inventory(&marker, "demo").is_ok(), version == 1);
+        marker["storage_format_version"] = json!(version);
+        assert_eq!(inventory(&marker, "demo").is_ok(), version <= 5);
+        if version <= 5 {
+            marker["storage_format_version"] = json!(version.to_string());
+            assert!(inventory(&marker, "demo").is_err());
+            marker["storage_format_version"] = json!(version % 5 + 1);
+            assert!(inventory(&marker, "demo").is_err());
+        }
     }
 }

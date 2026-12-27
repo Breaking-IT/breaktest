@@ -1,10 +1,34 @@
-type Target = { weight: number; location: string };
+type Target = { weight: number; location: string; sourceIps?: string[] };
 export type RunOptions = {
   targets: Record<string, Target>;
   inactive: Record<string, Target>;
   assign: Record<string, string[]>;
   csv: Record<string, { split: boolean; shuffle: boolean }>;
 };
+
+type Interfaces = Record<string, string[]>;
+
+export function availableSources(ips: string[], interfaces?: Interfaces) {
+  // A disconnected generator has no current inventory. Keep its saved choices.
+  if (!interfaces || !ips.length) return ips;
+  const available = new Set(Object.values(interfaces).flat());
+  return ips.filter(ip => available.has(ip));
+}
+
+export function pruneSources(options: RunOptions, peers: Record<string, { interfaces?: Interfaces }>) {
+  let changed = false;
+  for (const group of [options.targets, options.inactive]) {
+    for (const [id, target] of Object.entries(group)) {
+      if (!target.sourceIps?.length) continue;
+      const kept = availableSources(target.sourceIps, peers[id]?.interfaces);
+      if (kept.length === target.sourceIps.length) continue;
+      if (kept.length) target.sourceIps = kept;
+      else delete target.sourceIps;
+      changed = true;
+    }
+  }
+  return changed;
+}
 
 export function parseWeight(input: string): number | undefined {
   const text = input.trim().replace(",", ".");
@@ -53,10 +77,10 @@ export function ensureRunTarget(options: RunOptions) {
   if (!Object.keys(options.targets).length) selectTarget(options, "local", true);
 }
 
-/** Whether a run needs the generator controller. This computer alone runs the test the
+/** Whether a run needs the generator controller. Without explicit source IPs, this computer alone runs the test the
  * ordinary way, which also applies Studio's proxy, error policy and response body options. */
 export function needsController(options: RunOptions): boolean {
-  return Object.keys(options.targets).some(id => id !== "local");
+  return !!options.targets.local?.sourceIps?.length || Object.keys(options.targets).some(id => id !== "local");
 }
 
 export function toggleRunTargets(
@@ -217,4 +241,21 @@ export function generatorAddresses(input: string, tls: boolean, proxy = "", list
     }
   }
   return { urls: [...unique.values()], problem: unique.size ? "" : "Enter at least one address." };
+}
+
+// The interface name comes from a remote peer. Only put literal, validated
+// tokens into a command that the user may run with administrator privileges.
+export function aliasRange(device: string, start: string, count: number | undefined) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(device) ||
+      !count || !Number.isInteger(count) || count < 1 || count > 1024) return;
+  const octets = start.split(".");
+  if (octets.length !== 4 || octets.some(o => !/^(0|[1-9]\d{0,2})$/.test(o) || +o > 255)) return;
+  const first = octets.reduce((n, o) => n * 256 + Number(o), 0);
+  if (first < 2 ** 24 || first + count > 224 * 2 ** 24) return;
+  const ips = Array.from({length: count}, (_, i) =>
+    [24, 16, 8, 0].map(shift => ((first + i) >>> shift) & 255).join("."));
+  return {
+    ips,
+    command: `sudo bt network-helper --interface ${device} --start ${start} --count ${count} --apply`,
+  };
 }

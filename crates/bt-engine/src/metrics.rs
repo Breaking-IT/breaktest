@@ -20,6 +20,7 @@ const MAX_BATCH_ROWS: usize = 16 * 1024;
 
 #[derive(Clone, Copy)]
 pub struct Sample<'a> {
+    pub labels: Option<&'a std::sync::Arc<bt_sink::Labels>>,
     pub sse_opening: Option<u64>,
     pub sse_source: Option<u64>,
     pub recording_id: Option<&'a str>,
@@ -68,6 +69,7 @@ impl<'a> Sample<'a> {
     /// what differs with struct update syntax.
     pub(crate) fn new(kind: Kind, name: &'a str) -> Self {
         Sample {
+            labels: None,
             sse_opening: None,
             sse_source: None,
             recording_id: None,
@@ -119,6 +121,7 @@ impl<'a> Sample<'a> {
 
 /// A result held until its attempt is known to count (`retry` with `report: last`).
 pub struct Kept {
+    labels: Option<std::sync::Arc<bt_sink::Labels>>,
     recording_id: Option<String>,
     transaction_id: Option<String>,
     transaction_started: Option<std::time::Instant>,
@@ -234,6 +237,23 @@ impl Stats {
         }
     }
 
+    /// One sample, successful in `second` when peak RPM is wanted.
+    fn add_timing(&mut self, ticks: u64, ok: bool, second: Option<u64>) {
+        if let Some(second) = second {
+            *self.successful_by_second.entry(second).or_default() += 1;
+        }
+        self.count += 1;
+        self.total_ticks += u128::from(ticks);
+        let _ = self.times.record(ticks);
+        if ok {
+            // Match the whole-millisecond response time written to BreakTest DB.
+            let ms = (ticks * self.micros_per_tick / 1000).min(i32::MAX as u64) as i32;
+            *self.successful_ms.entry(ms).or_default() += 1;
+        } else {
+            self.errors += 1;
+        }
+    }
+
     pub(crate) fn merge_timings(&mut self, other: &Stats) {
         for (&second, &count) in &other.successful_by_second {
             *self.successful_by_second.entry(second).or_default() += count;
@@ -247,6 +267,33 @@ impl Stats {
         self.times
             .add(&other.times)
             .expect("compatible run histograms");
+    }
+
+    /// What was recorded besides `part`, whose samples are all in these statistics too.
+    /// Covers what `merge_timings` does. `None` when nothing is left.
+    fn without_timings(&self, part: &Stats, precision: MetricsPrecision) -> Option<Stats> {
+        if self.count == part.count {
+            return None;
+        }
+        let mut rest = Stats::new(precision);
+        rest.merge_timings(self);
+        fn subtract<K: Ord>(from: &mut BTreeMap<K, u64>, part: &BTreeMap<K, u64>) {
+            for (key, count) in part {
+                if let Some(n) = from.get_mut(key) {
+                    *n -= count;
+                }
+            }
+            from.retain(|_, n| *n > 0);
+        }
+        subtract(&mut rest.successful_by_second, &part.successful_by_second);
+        subtract(&mut rest.successful_ms, &part.successful_ms);
+        rest.total_ticks -= part.total_ticks;
+        rest.count -= part.count;
+        rest.errors -= part.errors;
+        rest.times
+            .subtract(&part.times)
+            .expect("samples of the same histogram");
+        Some(rest)
     }
 
     pub(crate) fn peak_rpm(&self) -> u64 {
@@ -345,6 +392,49 @@ pub(crate) fn merge_series(target: &mut SeriesEntries, source: SeriesEntries) {
             }
         }
     }
+}
+
+/// The series of `all` without the samples of `warmup`, for the thresholds.
+pub(crate) fn without_warmup(
+    all: &SeriesEntries,
+    warmup: &SeriesEntries,
+    precision: MetricsPrecision,
+) -> SeriesEntries {
+    all.iter()
+        // Thresholds have no use for the counts of messages.
+        .filter(|((kind, ..), _)| *kind != Kind::Message)
+        .filter_map(|(key, stats)| {
+            let rest = match warmup.get(key) {
+                Some(part) => stats.without_timings(part, precision)?,
+                None => {
+                    let mut copy = Stats::new(precision);
+                    copy.merge_timings(stats);
+                    copy
+                }
+            };
+            Some((key.clone(), rest))
+        })
+        .collect()
+}
+
+/// The timings of each name, over every transaction it ran in.
+pub(crate) fn pool_names(series: SeriesEntries, precision: MetricsPrecision) -> Entries {
+    let mut entries = Entries::new();
+    for ((kind, name, _), stats) in series {
+        entries
+            .entry((kind, name))
+            .or_insert_with(|| Stats::new(precision))
+            .merge_timings(&stats);
+    }
+    entries
+}
+
+/// The samples the thresholds leave out: a second record of them, next to the run's own,
+/// which the live view and the final statistics need whole.
+pub(crate) struct Warmup {
+    /// When the warm-up ended; not set while it lasts.
+    pub ended: std::sync::Arc<std::sync::OnceLock<std::time::SystemTime>>,
+    pub entries: SeriesEntries,
 }
 
 /// Completed requests for the CLI progress table. Each recorder owns one counter
@@ -453,7 +543,10 @@ pub struct Recorder {
     precision: MetricsPrecision,
     pub(crate) retain_summary: bool,
     pub(crate) track_rpm: bool,
+    pub(crate) tag_rules: Vec<(usize, bt_plan::model::Threshold)>,
+    pub(crate) tag_stats: BTreeMap<usize, Stats>,
     pub(crate) entries: SeriesEntries,
+    pub(crate) warmup: Option<Warmup>,
     pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
@@ -569,7 +662,10 @@ impl Recorder {
             precision,
             retain_summary: true,
             track_rpm: false,
+            tag_rules: Vec::new(),
+            tag_stats: BTreeMap::new(),
             entries: IndexMap::new(),
+            warmup: None,
             request_bytes: (0, 0),
             script_errors: 0,
             interrupted: 0,
@@ -776,6 +872,7 @@ impl Recorder {
     /// An owned copy of a result whose attempt may still be dropped (`report: last`).
     fn keep(&self, sample: &Sample, attempt: u32, end: std::time::SystemTime) -> Kept {
         Kept {
+            labels: sample.labels.cloned(),
             recording_id: sample.recording_id.map(str::to_owned),
             transaction_id: sample.transaction_id.map(str::to_owned),
             transaction_started: sample.transaction_started,
@@ -830,6 +927,7 @@ impl Recorder {
         });
         // The retained event already carries the flow identity.
         let sample = Sample {
+            labels: kept.labels.as_ref(),
             recording_id: kept.recording_id.as_deref(),
             transaction_id: kept.transaction_id.as_deref(),
             transaction_started: kept.transaction_started,
@@ -903,6 +1001,15 @@ impl Recorder {
             "attemptedIp": sample.attempted_ip,
             "responseStats": sample.response_stats,
         });
+        if let Some(labels) = sample.labels {
+            event["tags"] = serde_json::json!(
+                labels
+                    .tags
+                    .iter()
+                    .map(|(k, v)| (k, v))
+                    .collect::<BTreeMap<_, _>>()
+            );
+        }
         if let Some(id) = sample.sse_opening {
             event["sseOpening"] = id.into();
         }
@@ -985,6 +1092,7 @@ impl Recorder {
                 _ => None,
             };
             batch.push(&bt_sink::Row {
+                labels: sample.labels,
                 kind: sample.kind,
                 end,
                 name: sample.name,
@@ -1000,7 +1108,7 @@ impl Recorder {
                 attempt,
                 detail,
             });
-            if batch.len() >= MAX_BATCH_ROWS {
+            if batch.len() >= MAX_BATCH_ROWS || batch.label_bytes() >= 4 << 20 {
                 self.hand_over(Handover::Capacity);
             }
         }
@@ -1051,6 +1159,43 @@ impl Recorder {
                 self.recent_errors.pop_front();
             }
             self.recent_errors.push_back(error);
+        }
+        let in_warmup = self
+            .warmup
+            .as_ref()
+            .is_some_and(|w| w.ended.get().is_none_or(|ended| end < *ended));
+        // Keep a histogram per configured rule, never per tag combination. Only thresholds
+        // use these, so they never see the warm-up.
+        if !in_warmup
+            && !self.tag_rules.is_empty()
+            && matches!(sample.kind, Kind::Request | Kind::Transaction)
+            && let Some(labels) = sample.labels
+        {
+            for (index, rule) in &self.tag_rules {
+                if (rule.scope == bt_plan::model::ThresholdScope::Request)
+                    != (sample.kind == Kind::Request)
+                    || rule.name.as_deref().is_some_and(|n| n != sample.name)
+                    || rule
+                        .transaction
+                        .as_deref()
+                        .is_some_and(|n| Some(n) != sample.parent)
+                    || !rule.tags.iter().all(|(k, v)| {
+                        labels
+                            .tags
+                            .iter()
+                            .any(|(key, value)| k == key && v == value)
+                    })
+                {
+                    continue;
+                }
+                let s = self
+                    .tag_stats
+                    .entry(*index)
+                    .or_insert_with(|| Stats::new(self.precision));
+                let second = (sample.ok && rule.metric == bt_plan::model::ThresholdMetric::PeakRpm)
+                    .then(|| end_ms() / 1000);
+                s.add_timing(ticks, sample.ok, second);
+            }
         }
         let series = SeriesRef(sample.kind, sample.name, sample.parent);
         if let Some(window) = &mut self.window {
@@ -1133,27 +1278,17 @@ impl Recorder {
                 stats.received += sample.received;
                 return;
             }
-            if self.track_rpm && sample.ok && sample.kind != Kind::Custom {
-                *stats
-                    .successful_by_second
-                    .entry(end_ms() / 1000)
-                    .or_default() += 1;
-            }
-            stats.count += 1;
+            let second = (self.track_rpm && sample.ok && sample.kind != Kind::Custom)
+                .then(|| end_ms() / 1000);
+            stats.add_timing(ticks, sample.ok, second);
             stats.sent += sample.sent;
             stats.received += sample.received;
-            stats.total_ticks += u128::from(ticks);
-            let _ = stats.times.record(ticks);
-            if sample.ok {
-                // Match the whole-millisecond response time written to BreakTest DB.
-                let ms = match self.precision {
-                    MetricsPrecision::Milliseconds => ticks,
-                    MetricsPrecision::Microseconds => ticks / 1000,
-                }
-                .min(i32::MAX as u64) as i32;
-                *stats.successful_ms.entry(ms).or_default() += 1;
-            } else {
-                stats.errors += 1;
+            if in_warmup && let Some(warmup) = &mut self.warmup {
+                series
+                    .get_or_insert(&mut warmup.entries, || Stats::new(self.precision))
+                    .add_timing(ticks, sample.ok, second);
+            }
+            if !sample.ok {
                 let reason = sample.error.unwrap_or("failed");
                 let reason = reason.split('\n').next().unwrap_or(reason);
                 *stats.reasons.entry(reason.to_owned()).or_insert(0) += 1;
@@ -1219,7 +1354,19 @@ impl Recorder {
         self.interrupted += other.interrupted;
         self.request_bytes.0 += other.request_bytes.0;
         self.request_bytes.1 += other.request_bytes.1;
+        for (i, stats) in other.tag_stats {
+            self.tag_stats
+                .entry(i)
+                .or_insert_with(|| Stats::new(self.precision))
+                .merge_timings(&stats);
+        }
         merge_series(&mut self.entries, other.entries);
+        if let Some(warmup) = other.warmup {
+            match &mut self.warmup {
+                Some(merged) => merge_series(&mut merged.entries, warmup.entries),
+                None => self.warmup = Some(warmup),
+            }
+        }
     }
 
     pub(crate) fn finish_entries(
@@ -1252,6 +1399,8 @@ impl Recorder {
 pub struct Summary {
     pub(crate) validation: bool,
     pub thresholds: crate::thresholds::ThresholdReport,
+    /// The first part of the load that the thresholds left out, with the setup before it.
+    pub threshold_warmup: Option<Duration>,
     pub metrics_precision: MetricsPrecision,
     /// Per-series statistics. Database-only runs retain these when thresholds are configured.
     pub entries: IndexMap<(Kind, String), Stats>,
@@ -1338,6 +1487,9 @@ impl Summary {
         });
         if let Some(failure) = &self.failure {
             summary["failure"] = failure.as_str().into();
+        }
+        if let Some(warmup) = self.threshold_warmup {
+            summary["thresholdWarmupSeconds"] = warmup.as_secs_f64().into();
         }
         if let Some(state) = self.browser_resources {
             summary["browserResources"] = state.into();
@@ -1541,6 +1693,15 @@ impl fmt::Display for Summary {
         if let Some(failure) = &self.failure {
             writeln!(f, "Run FAILED, results are incomplete: {failure}")?;
         }
+        if let Some(warmup) = self.threshold_warmup
+            && !self.thresholds.results.is_empty()
+        {
+            writeln!(
+                f,
+                "Thresholds leave out the warm-up: the first {} of the load",
+                bt_plan::duration::format(warmup)
+            )?;
+        }
         for result in &self.thresholds.results {
             let rule = &result.rule;
             let mut measured = result
@@ -1563,9 +1724,16 @@ impl fmt::Display for Summary {
                     measured.push_str(&format!(", warning: limited samples (below {minimum})"));
                 }
             }
+            // Quote values and escape control characters so filters remain unambiguous
+            // and cannot create extra verdict lines in the terminal.
+            let tags = if rule.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" tags={:?}", rule.tags)
+            };
             writeln!(
                 f,
-                "Threshold {}: {:?} {} {:?} (observed {}, required {} {})",
+                "Threshold {}: {:?} {}{tags} {:?} (observed {}, required {} {})",
                 if result.passed { "PASS" } else { "FAIL" },
                 rule.scope,
                 rule.transaction.as_ref().map_or_else(
@@ -1748,6 +1916,7 @@ mod timing_tests {
             validation: false,
             max_users: 0,
             thresholds: Default::default(),
+            threshold_warmup: None,
             metrics_precision: precision,
             script_errors: 0,
             interrupted: 0,
@@ -1807,6 +1976,102 @@ mod attempt_tests {
             let window = &recorder.window.as_ref().unwrap()[&(kind, "pay".into(), None)];
             assert_eq!(window.points.front(), Some(&(1234, 40_000, true)));
         }
+    }
+
+    #[test]
+    fn thresholds_measure_only_what_completed_after_the_warmup() {
+        for precision in [
+            MetricsPrecision::Milliseconds,
+            MetricsPrecision::Microseconds,
+        ] {
+            let ended = std::sync::Arc::new(std::sync::OnceLock::new());
+            let at = |s| std::time::UNIX_EPOCH + Duration::from_secs(s);
+            let mut recorder = Recorder::new(Default::default(), false, precision);
+            recorder.track_rpm = true;
+            recorder.warmup = Some(Warmup {
+                ended: ended.clone(),
+                entries: Default::default(),
+            });
+            let mut expected = Recorder::new(Default::default(), false, precision);
+            expected.track_rpm = true;
+            let sample = |name, ok, ms| Sample {
+                ok,
+                elapsed: Duration::from_millis(ms),
+                ..Sample::new(Kind::Request, name)
+            };
+            // The slowest and fastest samples, failures, and a name of its own.
+            for (name, ok, ms) in [
+                ("pay", true, 9_000),
+                ("pay", true, 1),
+                ("pay", false, 5_000),
+                ("cold", true, 20),
+            ] {
+                recorder.write(&sample(name, ok, ms), at(10), None, None);
+            }
+            ended.set(at(60)).unwrap();
+            // Written late, but completed during the warm-up.
+            recorder.write(&sample("pay", true, 8_000), at(59), None, None);
+            for (second, ok, ms) in [(60, true, 30), (61, true, 45), (62, false, 700)] {
+                recorder.write(&sample("pay", ok, ms), at(second), None, None);
+                expected.write(&sample("pay", ok, ms), at(second), None, None);
+            }
+            let warmup = recorder.warmup.take().unwrap();
+            let measured = without_warmup(&recorder.entries, &warmup.entries, precision);
+            assert_eq!(measured.len(), 1);
+            let key = (Kind::Request, "pay".to_owned(), None);
+            let (left, right) = (&measured[&key], &expected.entries[&key]);
+            assert_eq!((left.count, left.errors), (3, 1));
+            assert_eq!(left.mean_us(), right.mean_us());
+            assert_eq!(left.min_ms(), right.min_ms());
+            assert_eq!(left.max_ms(), right.max_ms());
+            assert_eq!(left.percentile_ms(0.95), right.percentile_ms(0.95));
+            assert_eq!(left.reported_percentiles(), right.reported_percentiles());
+            assert_eq!(left.peak_rpm(), 2);
+            // The run's own statistics keep every sample.
+            assert_eq!(recorder.entries[&key].count, 7);
+        }
+    }
+
+    #[test]
+    fn tagged_thresholds_leave_out_the_warmup() {
+        let ended = std::sync::Arc::new(std::sync::OnceLock::new());
+        let at = |s| std::time::UNIX_EPOCH + Duration::from_secs(s);
+        let mut recorder = Recorder::new(Default::default(), false, MetricsPrecision::Milliseconds);
+        recorder.tag_rules = vec![(
+            0,
+            serde_json::from_value(serde_json::json!({
+                "scope": "request", "metric": "peakRpm", "condition": ">=", "limit": 1,
+                "tags": {"service": "shop"}
+            }))
+            .unwrap(),
+        )];
+        recorder.warmup = Some(Warmup {
+            ended: ended.clone(),
+            entries: Default::default(),
+        });
+        let labels = std::sync::Arc::new(bt_sink::Labels {
+            tags: vec![("service".into(), "shop".into())],
+            metadata: vec![],
+        });
+        let sample = |ok, ms| Sample {
+            ok,
+            elapsed: Duration::from_millis(ms),
+            labels: Some(&labels),
+            ..Sample::new(Kind::Request, "pay")
+        };
+        recorder.write(&sample(false, 9_000), at(10), None, None);
+        assert!(recorder.tag_stats.is_empty());
+        ended.set(at(60)).unwrap();
+        // Written late, but completed during the warm-up.
+        recorder.write(&sample(true, 8_000), at(59), None, None);
+        recorder.write(&sample(true, 30), at(60), None, None);
+        let stats = &recorder.tag_stats[&0];
+        assert_eq!((stats.count, stats.errors, stats.peak_rpm()), (1, 0, 1));
+        assert_eq!(stats.max_ms(), 30.0);
+        assert_eq!(
+            recorder.entries[&(Kind::Request, "pay".into(), None)].count,
+            3
+        );
     }
 
     #[test]

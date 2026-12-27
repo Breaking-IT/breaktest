@@ -19,7 +19,7 @@
 <div class="scroll"><table>
   <thead><tr><th>Scope / metric</th><th>Required</th><th>Observed</th><th>Samples</th><th>Result</th></tr></thead>
   <tbody>{#each verdicts as rule}
-    <tr>{#if rule.scope === "server"}<th scope="row">{rule.name}<small>server · {rule.metric}</small></th>{:else}<th scope="row">{rule.transaction ? rule.transaction + " › " : ""}{rule.name ?? (rule.scope === "test" ? "Entire test" : rule.scope === "request" ? "All requests" : "All transactions")}<small>{rule.aggregation === "individual" ? "All Individual · " : !rule.name && rule.scope !== "test" ? "All Combined · " : ""}{rule.name ? rule.scope + " · " : ""}{metricLabels[rule.metric]}</small></th>{/if}
+    <tr>{#if rule.scope === "server"}<th scope="row">{rule.name}<small>server · {rule.metric}</small></th>{:else}<th scope="row">{rule.transaction ? rule.transaction + " › " : ""}{rule.name ?? (rule.scope === "test" ? "Entire test" : rule.scope === "request" ? "All requests" : "All transactions")}<small>{rule.aggregation === "individual" ? "All Individual · " : !rule.name && rule.scope !== "test" ? "All Combined · " : ""}{rule.name ? rule.scope + " · " : ""}{metricLabels[rule.metric]}</small>{#each Object.entries(rule.tags ?? {}) as [key,value]}<small>{key}={value}</small>{/each}</th>{/if}
       <td>{rule.condition ?? "<="} {rule.limit}</td><td>{observed(rule)}</td>
       <td>
         {#if rule.scope === "server" || rule.scope === "test"}—

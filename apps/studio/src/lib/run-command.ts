@@ -40,7 +40,7 @@ function distributedArgs(fleet: Distribution, quote: (s: string) => string) {
           ? "studio:" + label : saved;
       }
     }
-    return { id, url, weight: t.weight, location: t.location?.trim() || undefined };
+    return { id, url, weight: t.weight, sourceIps: t.sourceIps, location: t.location?.trim() || undefined };
   });
   const args = ["--lg-config=" + quote(JSON.stringify({ generators, assign, csv }))];
   if (remote) args.push("--lg-studio");
