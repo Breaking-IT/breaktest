@@ -4,6 +4,7 @@
 import ts from "typescript";
 import { getIn, isObject, plain, type Json } from "./form-value.ts";
 import type { OutlineNode } from "./backend.ts";
+import type { InheritedTag, UsedTag } from "./tags.ts";
 import { HTTP_METHODS, RESERVED, camelCase, headerSet, nativeCall, requestOptions, spanOf, typescriptOutline } from "./typescript-plan.ts";
 
 /** A step as the form inspector reads it. */
@@ -23,6 +24,8 @@ export type FormModel = {
   /** Settings of a flow, test or profile the form cannot read (a spread, a computed object):
    *  their source text, by key. The form shows them and leaves them to the code. */
   computed?: Record<string, string>;
+  /** The tags a flow, transaction or request gets from what is around it, outermost first. */
+  inheritedTags?: InheritedTag[];
 };
 type Value = string | number | boolean | null | Value[] | { [key: string]: Value };
 type Fields = Record<string, Value>;
@@ -151,7 +154,7 @@ function expression(value: Value, indent: string, codes: Map<string, string>): s
   return !items.length ? "{}" : line.length <= 100 && !line.includes("\n") ? line : `{\n${items.map((i) => inner + i).join(",\n")},\n${indent}}`;
 }
 
-type Read = { computedBody?: string; fields: Fields; codes: Map<string, string>; notes: string[]; textJson?: string; singleCheck?: boolean };
+type Read = { computedBody?: string; computedTags?: string; fields: Fields; codes: Map<string, string>; notes: string[]; textJson?: string; singleCheck?: boolean };
 /** Whether a content type is JSON, as the recorder decides: `application/json`, `text/json` or `application/….+json`. */
 const jsonType = (type: string) => /^(application\/json|text\/json|application\/[^;\s]+\+json)\s*(;|$)/i.test(type.trim());
 /** The `content-type` a request sends from what is written in the file: its own headers, else the
@@ -271,12 +274,13 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
   } catch { return null; }
   if (options && options !== call.arguments[at + 1] && ts.isCallExpression(options.parent))
     notes.push("Editing the inline options in mergeOptions. Other arguments may override these values.");
-  let computedBody: string | undefined;
+  let computedBody: string | undefined, computedTags: string | undefined;
   let singleCheck = false;
   for (const p of options?.properties ?? []) {
     const key = p.name && keyOf(p.name);
     if (ts.isSpreadAssignment(p)) { notes.push(`Options from \`${p.expression.getText(root)}\` are in the code.`); continue; }
     if ((key === "json" || key === "body") && ts.isShorthandPropertyAssignment(p)) computedBody = p.getText(root);
+    if (key === "tags" && !ts.isPropertyAssignment(p)) computedTags = p.getText(root);
     if (key == null || !ts.isPropertyAssignment(p)) { notes.push(key === "after" ? "The code that runs after the response is edited as code." : `\`${key ?? p.getText(root).slice(0, 30)}\` is edited as code.`); continue; }
     try {
       // `headers: common`: one shared header set, as `{ ...common }` is.
@@ -307,6 +311,7 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
     } catch (error) {
       if (!(error instanceof Code)) throw error;
       if (key === "json" || key === "body") computedBody = p.getText(root);
+      if (key === "tags") computedTags = p.initializer.getText(root);
       notes.push(`\`${key}\` is computed and edited as code.`);
     }
   }
@@ -316,7 +321,7 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
     const parsed = jsonOfText(fields.body);
     if (parsed !== undefined) { textJson = fields.body; fields.body = { json: parsed }; }
   }
-  return { fields, codes, notes, textJson, singleCheck, computedBody };
+  return { fields, codes, notes, textJson, singleCheck, computedBody, computedTags };
 }
 
 function read(text: string, node: OutlineNode, project: FormProject = {}): { kind: FormModel["kind"]; call: ts.CallExpression; method: string; root: ts.SourceFile } & Read | null {
@@ -328,7 +333,19 @@ function read(text: string, node: OutlineNode, project: FormProject = {}): { kin
   try {
     if (method === "request" || HTTP_METHODS.includes(method)) { const fields = requestFields(root, call, method, project.headerSets); return fields && { kind: "request", call, method, root, ...fields }; }
     if (method === "sleep" && call.arguments.length === 1) return done("think", { think: toValue(root, call.arguments[0], codes) });
-    if (method === "transaction" && (call.arguments.length === 2 || call.arguments.length === 3)) { const name = toValue(root, call.arguments[0], codes); return typeof name === "string" && !codes.has(name) ? done("transaction", { name }) : null; }
+    if (method === "transaction" && (call.arguments.length === 2 || call.arguments.length === 3)) {
+      const name = toValue(root, call.arguments[0], codes), options = call.arguments[2];
+      if (typeof name !== "string" || codes.has(name)) return null;
+      const fields: Fields = { name };
+      if (!options) return done("transaction", fields);
+      if (!ts.isObjectLiteralExpression(options)) return { ...done("transaction", fields), computedTags: options.getText(root) };
+      const tags = options.properties.find((p) => p.name && keyOf(p.name) === "tags");
+      if (!tags) return done("transaction", fields);
+      if (!ts.isPropertyAssignment(tags)) return { ...done("transaction", fields), computedTags: tags.getText(root) };
+      try { fields.tags = toValue(root, tags.initializer, codes); }
+      catch (error) { if (!(error instanceof Code)) throw error; return { ...done("transaction", fields), computedTags: tags.initializer.getText(root) }; }
+      return done("transaction", fields);
+    }
     if (method === "parallel") {
       const options = call.arguments[1];
       const fields = options ? toValue(root, options, codes) : {};
@@ -665,19 +682,83 @@ function requestDefaults(call: ts.CallExpression, root: ts.SourceFile, config: s
   return defaults;
 }
 
+/** Whether an object holds options with metric `tags`: those of a flow, step or project, of a test,
+ *  or a threshold's filter. Data that has a `tags` of its own (a JSON body) is not one. */
+function takesTags(object: ts.ObjectLiteralExpression): boolean {
+  const parent = object.parent;
+  if (ts.isCallExpression(parent)) {
+    const called = parent.expression;
+    if (ts.isIdentifier(called)) return ["flow", "defineProject", "mergeOptions"].includes(called.text);
+    return ts.isPropertyAccessExpression(called) && [...HTTP_METHODS, "request", "transaction", "sample"].includes(called.name.text);
+  }
+  const list = ts.isPropertyAssignment(parent) ? parent.parent.parent : ts.isArrayLiteralExpression(parent) ? parent.parent : undefined;
+  return !!list && ts.isPropertyAssignment(list) && keyOf(list.name) === (ts.isArrayLiteralExpression(parent) ? "thresholds" : "tests");
+}
+/** The metric tags written in a file, once for each place, to suggest where a tag is added. */
+export function usedTags(text: string): UsedTag[] {
+  if (!/\btags\b/.test(text)) return [];
+  const root = source(text), used: UsedTag[] = [];
+  // Only text and the user's own values can be used in another place, not a local variable.
+  const reusable = (value: Value) => typeof value === "string" && templateParts(value)?.every((part) => part.code === undefined || /^\s*vu\./.test(part.code));
+  const visit = (node: ts.Node) => {
+    if (ts.isPropertyAssignment(node) && keyOf(node.name) === "tags" && ts.isObjectLiteralExpression(node.initializer) && takesTags(node.parent)) {
+      for (const p of node.initializer.properties) {
+        const key = p.name && keyOf(p.name);
+        if (key == null) continue;
+        let value: Value = null;
+        if (ts.isPropertyAssignment(p)) try { value = toValue(root, p.initializer, new Map()); } catch (error) { if (!(error instanceof Code)) throw error; }
+        used.push(reusable(value) ? { key, value: value as string } : { key });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return used;
+}
+
+/** The tags written around a node, outermost first: the project's, its flow's and those of the
+ *  transactions it is in. A test's are not among them: any test can run the flow. */
+function inheritedTags(node: ts.Node, root: ts.SourceFile, config: string | undefined): InheritedTag[] {
+  const rows: InheritedTag[] = [];
+  const collect = (file: ts.SourceFile, options: ts.Node | undefined, source: string) => {
+    if (!options || !ts.isObjectLiteralExpression(options)) return;
+    const tags = options.properties.find((p) => p.name && keyOf(p.name) === "tags");
+    if (!tags || !ts.isPropertyAssignment(tags) || !ts.isObjectLiteralExpression(tags.initializer)) return;
+    rows.unshift(...tags.initializer.properties.flatMap((p) => {
+      const key = p.name && keyOf(p.name);
+      if (key == null) return [];
+      return [{ key, source, value: !ts.isPropertyAssignment(p) ? key : ts.isStringLiteralLike(p.initializer) ? p.initializer.text : p.initializer.getText(file) }];
+    }));
+  };
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (!ts.isCallExpression(parent)) continue;
+    // Only what runs inside the callback gets the tags.
+    const inBody = parent.arguments[1] && parent.arguments[1].pos <= node.pos && node.end <= parent.arguments[1].end;
+    if (!inBody) continue;
+    if (ts.isPropertyAccessExpression(parent.expression) && parent.expression.name.text === "transaction") {
+      const name = parent.arguments[0];
+      collect(root, parent.arguments[2], `Transaction ${ts.isStringLiteralLike(name) ? name.text : name.getText(root)}`);
+    } else if (ts.isIdentifier(parent.expression) && parent.expression.text === "flow") collect(root, parent.arguments[0], "Flow");
+  }
+  const project = config === undefined ? root : source(config);
+  collect(project, definition(project), "Project");
+  return rows;
+}
+
 /** The item as a form model for the form inspector, or null when it is edited as code. */
 export function formModel(text: string, node: OutlineNode, project: FormProject = {}): FormModel | null {
   const named = namedAt(text, node);
   if (named) {
     const read = namedFields(named);
     // The profiles are the config's, whichever file the flow is in.
-    return { kind: named.kind, data: model({ [named.collection]: { [named.id]: read.shown } }), path: [named.collection, named.id], notes: read.notes, plan: profilesPlan(project.config !== undefined ? source(project.config) : named.root), ...(Object.keys(read.computed).length ? { computed: read.computed } : {}) };
+    return { kind: named.kind, data: model({ [named.collection]: { [named.id]: read.shown } }), path: [named.collection, named.id], notes: read.notes, plan: profilesPlan(project.config !== undefined ? source(project.config) : named.root), ...(Object.keys(read.computed).length ? { computed: read.computed } : {}), ...(named.kind === "flow" ? { inheritedTags: inheritedTags(named.object, named.root, project.config) } : {}) };
   }
   const set = headerSetAt(text, node);
   if (set) return { kind: "headerProfile", data: model({ shared: { headers: { [set.name]: set.own } } }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
   const step = read(text, node, project);
   if (!step) return null;
-  return { kind: step.kind, data: model(step.kind === "think" ? step.fields : { [step.kind]: step.fields }), path: [step.kind], ...(step.computedBody ? { computed: { body: step.computedBody } } : {}), ...(step.kind === "request" ? {textJson:step.textJson, requestDefaults: requestDefaults(step.call, step.root, project.config)} : {}), notes: step.notes };
+  const computed = { ...(step.computedBody ? { body: step.computedBody } : {}), ...(step.computedTags ? { tags: step.computedTags } : {}) };
+  return { kind: step.kind, data: model(step.kind === "think" ? step.fields : { [step.kind]: step.fields }), path: [step.kind], ...(Object.keys(computed).length ? { computed } : {}), ...(step.kind === "request" || step.kind === "transaction" ? { inheritedTags: inheritedTags(step.call, step.root, project.config) } : {}), ...(step.kind === "request" ? {textJson:step.textJson, requestDefaults: requestDefaults(step.call, step.root, project.config)} : {}), notes: step.notes };
 }
 
 type Edit = { start: number; end: number; text: string };
@@ -815,6 +896,14 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
   else if (kind === "transaction") {
     if (next.delay !== undefined || next.pacing !== undefined) throw new Error("A transaction has no delay or pacing in TypeScript. Add a pause step before it.");
     if (!same(before.name, next.name)) replace(call.arguments[0], String(next.name ?? ""));
+    if (!same(before.tags, next.tags)) {
+      const body = call.arguments[1], options = call.arguments[2];
+      if (step.computedTags) throw new Error("The tags of this transaction are set by code. Edit them in the code view.");
+      if (!options) edits.push({ start: body.end, end: body.end, text: `, { tags: ${expression(next.tags, indent, codes)} }` });
+      // Options that held only the tags go with them.
+      else if (next.tags === undefined && (options as ts.ObjectLiteralExpression).properties.length === 1) edits.push({ start: body.end, end: options.end, text: "" });
+      else diffMembers(ctx, options as ts.ObjectLiteralExpression, before.tags === undefined ? {} : { tags: before.tags }, next.tags === undefined ? {} : { tags: next.tags });
+    }
   } else if (kind === "parallel") {
     const unknown = Object.keys(next).find((k) => k !== "maxConcurrency");
     if (unknown) throw new Error(`\`${unknown}\` is not available for parallel steps in TypeScript.`);
@@ -871,6 +960,11 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
           const order = headerOrderEdits(root, property.initializer, before.headers, next.headers);
           if (order) { edits.push(...order); continue; }
         }
+      }
+      if (key === "tags") {
+        if (step.computedTags) throw new Error("The tags of this request are set by code. Edit them in the code view.");
+        // Only the tag that changed, so that comments on the others stay.
+        if (isObject(was.tags) && isObject(now.tags)) { diffMembers(ctx, options!, { tags: was.tags }, { tags: now.tags }); continue; }
       }
       setOption(options!, key, now[key], text, true);
     }

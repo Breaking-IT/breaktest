@@ -42,6 +42,22 @@ The tag API covers scripted HTTP, custom samples and transactions. Browser netwo
 
 ## Editing and reviewing tags
 
+In Studio, select a flow, transaction or request in the explorer. Flows and
+requests have a **Tags** tab. A transaction shows its tags below its name.
+Enter a name and a value, then select **Add tag**. Change a field to update a
+tag, or select **✕** to remove it. While you type, Studio suggests the names
+used elsewhere in the project, and then the values used with that name, the
+most used first. You can still enter a new one. Studio writes each change to the script and
+leaves the other options as they are.
+
+The list also shows the tags already set on the project, the flow and
+enclosing transactions, and which of them are overridden. Tests can set tags
+too. Those are not listed, because several tests can run the same flow. A
+value can use a variable, such as `${vu.vars.region}`. This does not work on
+a flow, whose tags are set before any user starts. Tags that the script
+builds with code, such as `{ ...common }`, are shown but edited in the code
+view.
+
 In the Studio threshold editor, expand **Filter by tags** under a combined
 or named rule. Enter a key and an exact value, then select **Add filter**.
 All filters must match. A tagged measurement can be re-evaluated on a

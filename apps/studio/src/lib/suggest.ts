@@ -139,7 +139,10 @@ export function suggest(input: HTMLInputElement, names: readonly string[] | unde
     } else if (list && key === "Tab" && active >= 0) choose(active);
   }
   const typed = (event: Event) => {
-    if (event.isTrusted) open(input.value.trim());
+    if (!event.isTrusted) return;
+    // In a `${…}` the field completes variables (input-complete.ts) instead.
+    if (input.value.includes("${")) close();
+    else open(input.value.trim());
   };
   const clicked = () => {
     if (!list) open("");

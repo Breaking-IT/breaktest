@@ -12,6 +12,8 @@
   import type { Backend } from "./backend";
   import DelayEditor from "./DelayEditor.svelte";
   import HeaderTable from "./HeaderTable.svelte";
+  import TagEditor from "./TagEditor.svelte";
+  import type { InheritedTag, Tags, UsedTag } from "./tags";
   import { requestHeaders } from "./header-edit";
   import HeaderGroups from "./HeaderGroups.svelte";
   import type { OutlineNode } from "./backend";
@@ -25,7 +27,7 @@
   import type { LiteralAccess } from "./literal-use";
   import type { PickedPart } from "./rule-builder";
 
-  let { browserUse, computed, onShowCode, onRenameTest, onRenameProfile, node, data, inherited = {}, textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
+  let { browserUse, computed, onShowCode, onRenameTest, onRenameProfile, node, data, inherited = {}, inheritedTags = [], usedTags = [], textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
     /** The results of the last validation run: a request's last response is tested against too. */
     validationSamples?: readonly unknown[];
     /** The request's last validation response, when the caller found it. */
@@ -37,6 +39,10 @@
     api: Backend; planPath: string; node: OutlineNode | null;
     textJson?: string;
     inherited?: Record<string,[string,string][]>;
+    /** The tags set around the item: the project's, its flow's and its transactions'. */
+    inheritedTags?: InheritedTag[];
+    /** The tags written in the project, to suggest. */
+    usedTags?: readonly UsedTag[];
     requestDefaults?: Record<string,Json>;
     /** The form model, and where an edited copy of it goes. */
     data: Json; onEdit: (data: Json) => void;
@@ -93,7 +99,7 @@
     recorded = { id: key, read: null, error: "" };
     api.recordedRead(plan, id).then((read) => { if (untrack(() => recorded?.id) === key) recorded = { id: key, read, error: "" }; }, (problem) => { if (untrack(() => recorded?.id) === key) recorded = { id: key, read: null, error: String(problem) }; });
   });
-  const requestTabs = $derived(["Parameters", "Body", "Headers", "Assertions", "Extractors", "Advanced", ...(rec ? RECORDED_TABS : [])]);
+  const requestTabs = $derived(["Parameters", "Body", "Headers", "Assertions", "Extractors", "Tags", "Advanced", ...(rec ? RECORDED_TABS : [])]);
   const tabDisabled = (tab: string) => RECORDED_TABS.includes(tab) && !recorded?.read;
   const tabId = (tab: string) => tab.replace(/\s+/g, "-");
   let requestTab = $state("Parameters");
@@ -177,6 +183,7 @@
     if (tab === "Headers") return headers.count;
     if (tab === "Assertions") return count("assert");
     if (tab === "Extractors") return entries("extract").length;
+    if (tab === "Tags") return computed?.tags || typeof get("tags") === "string" ? 1 : entries("tags").length;
     return 0;
   }
 
@@ -222,6 +229,10 @@
       if ((raw.trim() === "" && more.length) || (key in defaults && typed(raw) === defaults[key])) return deleteIn(next, [...base, ...more]);
       return setIn(next, [...base, ...more], typed(raw));
     });
+  }
+
+  function setTags(tags: Tags | undefined) {
+    edit((next) => tags ? setIn(next, [...base, "tags"], tags) : deleteIn(next, [...base, "tags"]));
   }
 
   function remove(...more: Key[]) {
@@ -326,6 +337,10 @@
       </div>
     {/each}
   </section>
+{/snippet}
+
+{#snippet tagEditor()}
+  {#key shownKeyOf(node)}<TagEditor tags={get("tags")} code={computed?.tags} inherited={inheritedTags} used={usedTags} onChange={setTags} {onShowCode} />{/key}
 {/snippet}
 
 <div class="inspector" bind:this={pane} use:inputCompletions={variables}>
@@ -437,8 +452,11 @@
         <ResponseRules kind="extract" {checks} extractors={entries("extract")} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} {literals} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Extractors = true)} />
       {/if}
       </div>
+      <div class="tab-panel" role="tabpanel" id="request-panel-Tags" aria-labelledby="request-tab-Tags" hidden={requestTab !== "Tags"}>
+        {@render tagEditor()}
+      </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>
-      <SchemaForm tooltips {data} path={base} {onEdit} inherited={requestDefaults} only={["report", "timeout", "connectTimeout", "version", "followRedirects", "preflight", ...(get("preflight") ? ["preflightSuffix", "preflightCors"] : [])]}/>
+      <SchemaForm tooltips {data} path={base} {onEdit} inherited={requestDefaults} exclude={["tags"]} only={["report", "timeout", "connectTimeout", "version", "followRedirects", "preflight", ...(get("preflight") ? ["preflightSuffix", "preflightCors"] : [])]}/>
 
       </div>
       {#if recorded?.read && RECORDED_TABS.includes(requestTab)}
@@ -455,11 +473,13 @@
     {:else if node.kind === "profile"}
       <ProfileEditor {data} path={base} {onEdit} {api} {folder} {files} {onOpenFile} {onFilesChanged} browserProject={!!browserUse?.flows.length} {computed} {onShowCode}/>
     {:else if node.kind === "flow"}
-      <FlowEditor {data} path={base} {onEdit} id={node.detail} {profiles} browserFlows={browserUse?.flows} check={api.browserPatternCheck} {computed} {onShowCode}/>
+      <FlowEditor {data} path={base} {onEdit} id={node.detail} {profiles} {inheritedTags} {usedTags} browserFlows={browserUse?.flows} check={api.browserPatternCheck} {computed} {onShowCode}/>
     {:else if node.kind === "test"}
       <TestEditor {onRenameTest} {outline} {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles}/>
     {:else if node.kind === "transaction"}
       <!-- A transaction's name is edited in the title; its steps in the explorer. -->
+      <h4>Tags</h4>
+      {@render tagEditor()}
     {:else if node.kind === "think"}
       <DelayEditor {data} path={base} label="Think time" {onEdit}/>
     {:else if node.kind === "parallel"}

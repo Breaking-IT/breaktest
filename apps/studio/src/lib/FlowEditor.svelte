@@ -7,8 +7,14 @@
   import { placeKey } from './key-order';
   import SettingHelp from './SettingHelp.svelte';
   import BrowserSettings from './BrowserSettings.svelte';
+  import TagEditor from './TagEditor.svelte';
+  import type { InheritedTag, UsedTag } from './tags';
 
-  let { data, path, onEdit, id, profiles, browserFlows, check, computed, onShowCode }: {
+  let { data, path, onEdit, id, profiles, browserFlows, check, computed, onShowCode, inheritedTags = [], usedTags = [] }: {
+    /** The project's tags, which the flow's own override. */
+    inheritedTags?: InheritedTag[];
+    /** The tags written in the project, to suggest. */
+    usedTags?: readonly UsedTag[];
     data: Json; path: (string | number)[]; onEdit: (data: Json) => void; id: string; profiles: { id: string; isDefault: boolean; data: any }[];
     /** The flows the engine's check found to drive a browser; undefined without the engine. */
     browserFlows?: string[];
@@ -27,10 +33,11 @@
   const browserSet = $derived(flow.overrides?.browser !== undefined);
   let tab = $state<string>('General');
   // The tab stays while it is open, also when its last setting goes.
-  const tabs = $derived(['General', ...(browser || browserSet || tab === 'Browser' ? ['Browser'] : []), 'Overrides']);
+  const tabs = $derived(['General', 'Tags', ...(browser || browserSet || tab === 'Browser' ? ['Browser'] : []), 'Overrides']);
   // The profile the flow's browser settings are shown over: its validation profile.
   const runsWith = $derived(profiles.find(p => p.id === flow.profile) ?? defaultProfile);
   const detectedText = $derived(detected === undefined ? 'As the check finds it' : detected ? 'Yes, found in its code' : 'No, none found in its code');
+  const tagCount = $derived(computed?.tags || typeof flow.tags === 'string' ? 1 : Object.keys(flow.tags ?? {}).length);
   let error = $state('');
   function set(key: string[], value: unknown) {
     try {
@@ -49,7 +56,7 @@
 
 <div class="flow-editor">
   <nav aria-label="Flow settings">
-    {#each tabs as item}<button class:active={tab === item} aria-pressed={tab === item} onclick={() => tab = item}>{item}</button>{/each}
+    {#each tabs as item}<button class:active={tab === item} aria-pressed={tab === item} onclick={() => tab = item}>{item}{#if item === 'Tags' && tagCount}<span class="dim"> {tagCount}</span>{/if}</button>{/each}
   </nav>
   {#if tab === 'General'}
   <label class="row"><span>Name</span><input value={flow.name ?? ''} placeholder={id} title="Shown in the explorer and the results; the id when empty" onchange={e => set(['name'], e.currentTarget.value.trim())} /></label>
@@ -77,6 +84,8 @@
       { value: 'false', label: 'No browser' },
     ]} />
   </div>
+  {:else if tab === 'Tags'}
+    {#key id}<TagEditor tags={flow.tags} code={computed?.tags} inherited={inheritedTags} used={usedTags} fixed onChange={tags => set(['tags'], tags)} {onShowCode} />{/key}
   {:else if tab === 'Browser'}
     <p class="hint browser-note">
       Changes apply to this flow with any profile. {#if runsWith}Inherited values shown here come from “{runsWith.id}”, the validation profile.{:else}No default profile is selected.{/if}
