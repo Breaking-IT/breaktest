@@ -93,6 +93,9 @@ impl Run {
         settings["overrides"] = overrides;
         settings["metricsPrecision"] = json!(plan.metrics_precision);
         settings["thresholds"] = json!(plan.thresholds);
+        if let Some(warmup) = plan.threshold_warmup {
+            settings["thresholdWarmupSeconds"] = json!(warmup.as_secs_f64());
+        }
         let input = json!({
             "project":source.cloud_project,"scenario":source.cloud_scenario.as_deref().unwrap_or(test),
             "scenarioId":source.scenario_id,"version":source.version,"test":test,

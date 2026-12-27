@@ -185,6 +185,7 @@ JSON schema version 1 includes:
 | `totals` | Final request/sample and transaction aggregates, including available percentiles in milliseconds |
 | `thresholds` | Recorded rules with condition, limit, observed value, verdict, optional tag filters and reason |
 | `tagBreakdown` | Optional key cardinalities, keys, indexed tag sets and buckets of [elapsed seconds, set index, samples, errors, mean ms] |
+| `run.thresholdWarmupSeconds` | The first part of the load that the request and transaction thresholds leave out. Absent without a [warm-up](TYPESCRIPT.md#warm-up) |
 | `servers` | Server metrics with machine, metric, label, unit, optional device, `min`, `avg`, `p50`, `p75`, `p90`, `p95`, `p99`, `max`, reading interval in seconds and `points` as `[seconds, value]`. Absent without monitoring |
 | `finalStatistics` | Requests and transactions by name, with optional parent transaction |
 | `intervalSeconds` | Nominal saved chart interval, adapted to run length and series count |
@@ -201,5 +202,6 @@ metrics.
 As in Studio, `totals.requests` includes custom samples, such as browser page
 timings. Request thresholds exclude custom samples. Thresholds use the recorded
 engine verdict and can differ from displayed statistics because the engine
-includes failed samples and uses the configured histogram precision. See
+includes failed samples, uses the configured histogram precision and leaves out
+the test's `thresholdWarmup`. See
 [threshold evaluation](TYPESCRIPT.md#end-of-run-thresholds).
