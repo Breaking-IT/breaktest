@@ -53,7 +53,7 @@ pub fn distributed_thresholds(
     snapshots: Vec<SeriesSnapshot>,
     precision: MetricsPrecision,
     rules: &[Threshold],
-    dropped_arrivals: u64,
+    dropped_arrivals: Option<u64>,
     incomplete: bool,
 ) -> Result<crate::thresholds::ThresholdReport, String> {
     let mut tag_stats = BTreeMap::new();
@@ -179,7 +179,7 @@ mod tests {
             });
             let failed = snapshots.pop().unwrap();
             let only_errors =
-                distributed_thresholds(vec![failed], precision, &rules, 0, false).unwrap();
+                distributed_thresholds(vec![failed], precision, &rules, Some(0), false).unwrap();
             assert_eq!(only_errors.results[3].reason, Some("no successful samples"));
             assert!(!only_errors.results[3].passed);
             assert_eq!(only_errors.results[3].sample_count, Some(0));
@@ -191,11 +191,13 @@ mod tests {
                     .is_none()
             );
             let entries = Entries::from([((Kind::Request, "GET".into()), pooled)]);
-            let local = crate::thresholds::evaluate(&entries, precision, &rules, 0, true, None);
+            let local =
+                crate::thresholds::evaluate(&entries, precision, &rules, Some(0), true, None);
             let mut failures = Recorder::new(Default::default(), false, precision);
             failures.record(&Sample::failed_request("GET", "error"));
             snapshots.extend(snapshot(&failures.entries, &BTreeMap::new()));
-            let remote = distributed_thresholds(snapshots, precision, &rules, 0, false).unwrap();
+            let remote =
+                distributed_thresholds(snapshots, precision, &rules, Some(0), false).unwrap();
             for report in [local, remote] {
                 assert_eq!(report.results[3].sample_count, Some(2));
                 assert_eq!(report.results[3].limited_below, Some(20));
@@ -227,7 +229,7 @@ fn pooled_tag_rules_do_not_change_baselines() {
                 .unwrap(),
         );
     }
-    let report = distributed_thresholds(all, precision, &[rule], 0, false).unwrap();
+    let report = distributed_thresholds(all, precision, &[rule], Some(0), false).unwrap();
     assert!(report.baseline.is_empty());
     assert_eq!(report.results.len(), 1);
     assert_eq!(report.results[0].observed, Some(25.));
@@ -271,7 +273,7 @@ fn tagged_percentiles_use_successful_timings_locally_and_across_generators() {
                 .unwrap(),
         );
     }
-    let remote = distributed_thresholds(rows, precision, rules, 0, false)
+    let remote = distributed_thresholds(rows, precision, rules, Some(0), false)
         .unwrap()
         .results;
     for results in [local, remote] {

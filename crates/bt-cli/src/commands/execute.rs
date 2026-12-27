@@ -1424,7 +1424,7 @@ fn execute(
                     .or(summary.failure.as_ref());
                 println!(
                     "{}",
-                    serde_json::json!({"type":"counters","delivery":delivery.as_ref().map(|d| d.snapshot()),"failure":failure,"requests":summary.requests(),"errors":summary.errors(),"peak":summary.max_users,"scriptErrors":summary.script_errors,"droppedArrivals":summary.dropped_arrivals,"interrupted":summary.interrupted})
+                    serde_json::json!({"type":"counters","delivery":delivery.as_ref().map(|d| d.snapshot()),"failure":failure,"requests":summary.requests(),"errors":summary.errors(),"peak":summary.max_users,"scriptErrors":summary.script_errors,"droppedArrivals":summary.dropped_arrivals,"thresholdDroppedArrivals":summary.threshold_dropped_arrivals,"interrupted":summary.interrupted})
                 );
             } else if events {
                 bt_live::event(&finished);
@@ -1478,6 +1478,10 @@ fn recorded_outcome(summary: &bt_engine::Summary) -> bt_results::Outcome {
     }
     if let Some(warmup) = summary.threshold_warmup {
         fields.push(("thresholdWarmupSeconds", json!(warmup.as_secs_f64())));
+        fields.push((
+            "thresholdDroppedArrivals",
+            json!(summary.threshold_dropped_arrivals),
+        ));
     }
     if let Some(custom) = summary.custom_series() {
         fields.push(("customSeries", json!(custom)));

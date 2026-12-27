@@ -579,6 +579,7 @@ impl Run {
                     "peak",
                     "scriptErrors",
                     "droppedArrivals",
+                    "thresholdDroppedArrivals",
                     "interrupted",
                 ] {
                     if let Some(value) = p.meta[key].as_u64() {
@@ -811,6 +812,15 @@ impl Run {
                 .filter_map(|s| s[key].as_u64())
                 .fold(0u64, u64::saturating_add)
         };
+        // Generators that never got past the warm-up have no measured part to add.
+        let warmup = test.threshold_warmup.filter(|w| !w.0.is_zero());
+        let judged_drops = match warmup {
+            None => Some(sum("droppedArrivals")),
+            Some(_) => generators
+                .iter()
+                .filter_map(|s| s["thresholdDroppedArrivals"].as_u64())
+                .reduce(u64::saturating_add),
+        };
         let seconds = self.started.elapsed().as_secs_f64();
         let mut outcome = bt_results::Outcome {
             fields: vec![
@@ -836,7 +846,7 @@ impl Run {
                 snapshots,
                 test.metrics_precision,
                 &test.thresholds,
-                sum("droppedArrivals"),
+                judged_drops,
                 degraded || self.failed || missing,
             ) {
                 Ok(t) => {
@@ -845,10 +855,13 @@ impl Run {
                     outcome
                         .fields
                         .push(("thresholdBaseline", json!(t.baseline)));
-                    if let Some(warmup) = test.threshold_warmup.filter(|w| !w.0.is_zero()) {
+                    if let Some(warmup) = warmup {
                         outcome
                             .fields
                             .push(("thresholdWarmupSeconds", json!(warmup.0.as_secs_f64())));
+                        outcome
+                            .fields
+                            .push(("thresholdDroppedArrivals", json!(judged_drops)));
                     }
                 }
                 Err(e) => {

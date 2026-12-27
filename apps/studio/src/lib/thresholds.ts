@@ -109,9 +109,11 @@ function target(rule: Rule | Observation) {
 }
 
 export function storedObservations(record: RunRecord, detail: RunDetail): Observation[] {
-  const drops = detail.summary.droppedArrivals ?? record.droppedArrivals;
-  const test: Observation[] = !record.trimOriginUs && drops != null
-    ? [{scope:"test", name:null, count:1, values:{droppedArrivals:drops}}] : [];
+  const drops = leftOutSeconds(record, detail) ? detail.summary.thresholdDroppedArrivals
+    : detail.summary.droppedArrivals ?? record.droppedArrivals;
+  // Null: the run ended during its warm-up, so there is nothing to judge.
+  const test: Observation[] = !record.trimOriginUs && drops !== undefined
+    ? [{scope:"test", name:null, count:drops === null ? 0 : 1, values:drops === null ? {} : {droppedArrivals:drops}}] : [];
   const baseline = record.trimOriginUs ? undefined : detail.summary.thresholdBaseline;
   // Only reuse a tagged measurement for the identical pool. Dashboard averages
   // include custom samples, while engine threshold rules exclude them.
@@ -239,13 +241,15 @@ export const unavailableMetric = "metric unavailable in this run";
 /** Evaluate the saved measurements without pooling percentiles or substituting zeros. */
 export function evaluateThresholds(sources: SourceRule[], observations: Observation[]): Verdict[] {
   const rules = sources.map(comparisonOf);
-  const measured = new Map(observations.filter(row => row.count > 0 || row.tags).map(row => [target(row), row]));
+  const measured = new Map(observations.filter(row => row.count > 0 || row.tags || row.scope === "test").map(row => [target(row), row]));
   const overrides = new Set(rules.filter(rule => rule.name && !rule.transaction && !Object.keys(rule.tags ?? {}).length)
     .map(rule => JSON.stringify([rule.scope, rule.name, rule.metric, bound(rule)])));
   const results: Verdict[] = [];
   function evaluate(rule: Rule, row?: Observation) {
     const value = row?.values[rule.metric];
-    if (!row && rule.scope === "test") {
+    if (row?.scope === "test" && !row.count) {
+      results.push(verdict(rule, null));
+    } else if (!row && rule.scope === "test") {
       results.push({...rule, observed:null, passed:false, reason:unavailableMetric});
     } else if (row && value == null && /^p\d+Ms$/.test(rule.metric) && row.values.failedCount === row.count) {
       results.push({...rule, observed:null, passed:false, reason:"no successful samples"});

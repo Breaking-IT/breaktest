@@ -467,10 +467,41 @@ pub struct Progress {
     pub users_started: AtomicU64,
     pub users_finished: AtomicU64,
     pub dropped_arrivals: AtomicU64,
+    /// Of `dropped_arrivals`, those the thresholds leave out.
+    pub(crate) warmup_drops: AtomicU64,
+    /// When the threshold warm-up ended, in a run with one: see [`Warmup::ended`].
+    pub(crate) warmup_ended: Option<std::sync::Arc<std::sync::OnceLock<std::time::SystemTime>>>,
     pub(crate) sse_arrival_types: crate::sse::ArrivalTypes,
 }
 
 impl Progress {
+    pub(crate) fn drop_arrival(&self) {
+        self.dropped_arrivals.fetch_add(1, Ordering::Relaxed);
+        if self
+            .warmup_ended
+            .as_ref()
+            .is_some_and(|w| w.get().is_none())
+        {
+            self.warmup_drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The dropped arrivals the thresholds judge. None when the run never got past its warm-up,
+    /// so that a run without a measured part cannot pass.
+    pub(crate) fn measured_drops(&self) -> Option<u64> {
+        if self
+            .warmup_ended
+            .as_ref()
+            .is_some_and(|w| w.get().is_none())
+        {
+            return None;
+        }
+        Some(
+            self.dropped_arrivals.load(Ordering::Relaxed)
+                - self.warmup_drops.load(Ordering::Relaxed),
+        )
+    }
+
     pub(crate) fn start_user(&self) {
         if self.first_user.get().is_none() {
             let mut first = false;
@@ -1416,6 +1447,8 @@ pub struct Summary {
     pub elapsed: Duration,
     pub max_users: i64,
     pub dropped_arrivals: u64,
+    /// Those the thresholds judge: without the warm-up, and none if the run ended during it.
+    pub threshold_dropped_arrivals: Option<u64>,
     /// Requests sent but cut off because the test was ending (its duration, or Stop): not
     /// samples, not in the errors, the CSV or BreakTest DB.
     pub interrupted: u64,
@@ -1490,6 +1523,7 @@ impl Summary {
         }
         if let Some(warmup) = self.threshold_warmup {
             summary["thresholdWarmupSeconds"] = warmup.as_secs_f64().into();
+            summary["thresholdDroppedArrivals"] = self.threshold_dropped_arrivals.into();
         }
         if let Some(state) = self.browser_resources {
             summary["browserResources"] = state.into();
@@ -1928,6 +1962,7 @@ mod timing_tests {
             request_bytes: first.request_bytes,
             elapsed,
             dropped_arrivals: 7,
+            threshold_dropped_arrivals: Some(7),
             time_to_first_byte: None,
             startup_phases: vec![],
             written: None,
@@ -1976,6 +2011,27 @@ mod attempt_tests {
             let window = &recorder.window.as_ref().unwrap()[&(kind, "pay".into(), None)];
             assert_eq!(window.points.front(), Some(&(1234, 40_000, true)));
         }
+    }
+
+    #[test]
+    fn dropped_arrivals_during_the_warmup_are_counted_but_not_judged() {
+        let whole = Progress::default();
+        whole.drop_arrival();
+        assert_eq!(whole.measured_drops(), Some(1));
+
+        let ended = std::sync::Arc::new(std::sync::OnceLock::new());
+        let run = Progress {
+            warmup_ended: Some(ended.clone()),
+            ..Default::default()
+        };
+        run.drop_arrival();
+        run.drop_arrival();
+        assert_eq!(run.measured_drops(), None);
+        ended.set(std::time::SystemTime::now()).unwrap();
+        assert_eq!(run.measured_drops(), Some(0));
+        run.drop_arrival();
+        assert_eq!(run.measured_drops(), Some(1));
+        assert_eq!(run.dropped_arrivals.load(Ordering::Relaxed), 3);
     }
 
     #[test]

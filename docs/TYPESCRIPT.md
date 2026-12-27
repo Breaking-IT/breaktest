@@ -2254,7 +2254,7 @@ tests: {
 
 For open workloads, add `{ scope: "test", metric: "droppedArrivals", lte: 0 }`
 to fail if the user limit prevents any scheduled arrival. This count covers the
-whole test across all generators, including any [warm-up](#warm-up). Omit `name`, `transaction` and `aggregation`.
+whole test across all generators, without its [warm-up](#warm-up). Omit `name`, `transaction` and `aggregation`.
 When reevaluating a trimmed run or a run without this counter, the value is unavailable.
 
 For sample metrics, use `request` or `transaction`. Omitting `name` pools all completed samples
@@ -2310,7 +2310,7 @@ load: {
   samples of `setup` flows. `teardown` samples still count.
 - The time runs from the start of the load, after setup. It stands still while the run is
   paused, and starts once for all flows and generators, also with `order: "sequence"`.
-- It covers every metric of the thresholds, `failedCount` and `peakRpm` too, and thresholds
+- It covers every metric of the thresholds, `failedCount`, `peakRpm` and `droppedArrivals` too, and thresholds
   with [tag filters](metric-tags.md). Charts, summaries
   and the saved results keep the whole run, so their numbers can differ from a threshold's.
 - It must be shorter than `duration`. A run that ends during the warm-up, for example with

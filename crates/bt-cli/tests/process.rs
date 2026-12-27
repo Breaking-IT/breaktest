@@ -3829,6 +3829,53 @@ fn report_output_failures_do_not_suppress_other_artifacts() {
 }
 
 #[test]
+fn dropped_arrivals_during_the_warmup_do_not_fail_the_threshold() {
+    let dir = TestDir::new("warm-drops");
+    let plan = dir.join("breaktest.config.ts");
+    // Arrivals find the only user busy. A user of its own keeps the run going past the warm-up.
+    std::fs::write(&plan, r#"import {defineProject, flow} from 'breaktest';
+export const ok=flow({name:'Working'},async vu=>{await vu.sleep('70ms');vu.sample('good',1)});
+export const stay=flow({name:'Stay'},async vu=>{await vu.sleep('1800ms')});
+const thresholds=[{scope:'test',metric:'droppedArrivals',lte:0}];
+const test=(stages)=>({duration:'2500ms',thresholdWarmup:'1200ms',flows:[{flow:ok,model:'open',stages,maxUsers:1},{flow:stay,loops:1}],thresholds});
+export default defineProject({name:'probe',tests:{
+ early:test([{rate:50,hold:'500ms'},{rate:0}]),
+ late:test([{rate:50}]),
+}});"#).unwrap();
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_bt"))
+            .arg("run")
+            .arg(&plan)
+            .args(["--events", "--test"])
+            .args(args)
+            .output()
+            .unwrap();
+        let summary = events(result.stdout).pop().unwrap();
+        assert!(
+            summary["droppedArrivals"].as_u64().unwrap() > 0,
+            "{summary}"
+        );
+        (result.status.code(), summary)
+    };
+    let (code, early) = run(&["early"]);
+    assert_eq!(code, Some(0), "{early}");
+    assert_eq!(early["thresholds"][0]["observed"], 0.0);
+    assert_eq!(early["thresholdDroppedArrivals"], 0);
+
+    let (code, late) = run(&["late"]);
+    assert_eq!(code, Some(1), "{late}");
+    let judged = late["thresholdDroppedArrivals"].as_u64().unwrap();
+    assert!(judged > 0 && judged < late["droppedArrivals"].as_u64().unwrap());
+    assert_eq!(late["thresholds"][0]["observed"], judged as f64);
+
+    // A run that ends during its warm-up has judged nothing, which is not a pass.
+    let (code, short) = run(&["early", "--duration", "800ms"]);
+    assert_eq!(code, Some(1), "{short}");
+    assert!(short["thresholds"][0]["observed"].is_null());
+    assert_eq!(short["thresholds"][0]["reason"], "no matching samples");
+}
+
+#[test]
 fn dropped_arrivals_gate_the_whole_test_and_disabled_flows_are_never_scheduled() {
     let dir = TestDir::new("drops");
     let plan = dir.join("breaktest.config.ts");

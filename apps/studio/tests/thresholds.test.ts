@@ -120,6 +120,21 @@ test("reevaluation keeps no-success verdicts distinct and includes whole-test dr
   assert.equal(evaluateThresholds(rules,[])[0].reason,unavailableMetric);
 });
 
+test("dropped arrivals are re-evaluated without the warm-up, like the run's own verdict", () => {
+  const rules = [{scope:"test" as const,metric:"droppedArrivals" as const,lte:0}];
+  const judge = (summary: object, run: object = {thresholdWarmupSeconds:60}) =>
+    evaluateThresholds(rules, storedObservations(run as RunRecord, {summary:{rows:[],droppedArrivals:9,...summary},
+      finalStatistics:{requests:[],transactions:[]}} as unknown as RunDetail))[0];
+  assert.deepEqual([0,2].map(n => { const r = judge({thresholdBaseline:[],thresholdDroppedArrivals:n}); return [r.observed,r.passed]; }), [[0,true],[2,false]]);
+  // The run ended during its warm-up: there is nothing to judge, so it cannot pass.
+  const short = judge({thresholdBaseline:[],thresholdDroppedArrivals:null});
+  assert.deepEqual([short.observed,short.passed,short.reason],[null,false,"no matching samples"]);
+  assert.equal(judge({thresholdBaseline:[]}).reason,unavailableMetric);
+  // Without the measurements that leave out the warm-up, everything covers the whole run.
+  assert.equal(judge({thresholdDroppedArrivals:0}).observed,9);
+  assert.equal(judge({thresholdBaseline:[]},{}).observed,9);
+});
+
 test("sample warnings use successful timings and leave verdicts unchanged", () => {
   for (const [metric, minimum] of [["p90Ms",10],["p95Ms",20],["p99Ms",100]] as const) {
     for (const n of [minimum-1, minimum]) {

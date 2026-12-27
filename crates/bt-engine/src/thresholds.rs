@@ -121,7 +121,7 @@ pub(crate) fn evaluate(
     entries: &IndexMap<(Kind, String), Stats>,
     precision: MetricsPrecision,
     rules: &[Threshold],
-    dropped_arrivals: u64,
+    dropped_arrivals: Option<u64>,
     include_baseline: bool,
     incomplete: Option<&'static str>,
 ) -> ThresholdReport {
@@ -132,8 +132,8 @@ pub(crate) fn evaluate(
     {
         report.results.push(verdict(
             rule.clone(),
-            Some(dropped_arrivals as f64),
-            incomplete,
+            dropped_arrivals.map(|n| n as f64),
+            incomplete.or(dropped_arrivals.is_none().then_some("no matching samples")),
         ));
     }
     for (scope, kind) in [
@@ -332,7 +332,7 @@ mod tests {
             &entries,
             MetricsPrecision::Milliseconds,
             &rules,
-            0,
+            Some(0),
             false,
             None,
         );

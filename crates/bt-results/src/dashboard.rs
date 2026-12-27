@@ -340,6 +340,9 @@ pub(super) fn load(root: &Path, id: &str, range: Option<[f64; 2]>, compact: bool
         "summary":{"type":"summary","metricsPrecision":metadata["metricsPrecision"],"droppedArrivals":metadata["droppedArrivals"],"interrupted":metadata["interrupted"],"scriptErrors":metadata["scriptErrors"],"runMetadata":metadata["runMetadata"],"scenario":metadata["scenario"],"thresholds":metadata["thresholds"],"thresholdBaseline":metadata["thresholdBaseline"],"seconds":elapsed,"requests":http,"errors":failures,"rows":summary_rows,"startupMs":null}});
     if metadata["thresholdWarmupSeconds"].is_number() {
         dashboard["summary"]["thresholdWarmupSeconds"] = metadata["thresholdWarmupSeconds"].clone();
+        if let Some(drops) = metadata.get("thresholdDroppedArrivals") {
+            dashboard["summary"]["thresholdDroppedArrivals"] = drops.clone();
+        }
     }
     if metadata["serverLimits"].is_array() {
         dashboard["summary"]["serverLimits"] = metadata["serverLimits"].clone();

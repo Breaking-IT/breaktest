@@ -214,7 +214,7 @@ struct ArrivalSlot {
 impl ArrivalSlot {
     fn reserve(limits: &UserLimits, progress: Arc<Progress>) -> Option<Self> {
         let Some(permits) = limits.try_acquire() else {
-            progress.dropped_arrivals.fetch_add(1, Ordering::Relaxed);
+            progress.drop_arrival();
             return None;
         };
         if !limits.claim() {

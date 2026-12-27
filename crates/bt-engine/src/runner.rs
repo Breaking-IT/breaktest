@@ -914,6 +914,7 @@ pub fn run_controlled(
         } else {
             Default::default()
         },
+        warmup_ended: warmup.map(|_| warmup_ended.clone()),
         ..Progress::default()
     });
     if options.validate && !events && !csv_stdout {
@@ -1425,12 +1426,13 @@ pub fn run_controlled(
     );
     let (entries, event_rows) = merged.finish_entries(elapsed, final_tick);
     let dropped_arrivals = progress.dropped_arrivals.load(Ordering::Relaxed);
+    let threshold_dropped_arrivals = progress.measured_drops();
     let measured = measured.map(|series| crate::metrics::pool_names(series, precision));
     let mut thresholds = crate::thresholds::evaluate(
         measured.as_ref().unwrap_or(&entries),
         precision,
         rules,
-        dropped_arrivals,
+        threshold_dropped_arrivals,
         capture_baseline && incomplete.is_none(),
         incomplete,
     );
@@ -1461,6 +1463,7 @@ pub fn run_controlled(
         interrupted: merged.interrupted,
         elapsed,
         dropped_arrivals,
+        threshold_dropped_arrivals,
         time_to_first_byte: crate::startup::time_to_first_byte(),
         startup_phases: crate::startup::phases(),
         browser_resources: match (&browser, &managed) {

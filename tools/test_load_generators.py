@@ -855,6 +855,41 @@ class Distribution(Harness):
         self.assertEqual(len(self.http.calls), 11)
         self.assertEqual({g["id"]: g["requests"] for g in result["generators"]}, {"A": 8, "B": 3})
 
+    def test_threshold_warmup_leaves_out_dropped_arrivals_on_every_generator(self):
+        cfg = self.root / "breaktest.config.ts"
+        (self.root / "slow.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Slow"},async(vu)=>{await vu.sleep("70ms");vu.sample("ok",1)});
+""")
+        # Keeps every generator going past the warm-up when no arrivals are left.
+        (self.root / "stay.ts").write_text("""
+import {flow} from "breaktest";
+export default flow({name:"Stay"},async(vu)=>{await vu.sleep("2300ms")});
+""")
+        warm = """  %s:{duration:"%s",thresholdWarmup:"1500ms",thresholds:[{scope:"test",metric:"droppedArrivals",lte:0}],
+    flows:[{flow:slow,model:"open",maxUsers:4,stages:[%s]},{flow:stay,loops:1,stages:[{users:4}]}]},
+"""
+        burst = '{rate:200,hold:"500ms"},{rate:0}'
+        cfg.write_text(cfg.read_text().replace("import step", 'import slow from "./slow";\nimport stay from "./stay";\nimport step').replace(
+            "  control:",
+            warm % ("early", "3s", burst) + warm % ("late", "3s", "{rate:200}") + "  control:",
+        ))
+        self.listen("A")
+        self.listen("B")
+        for test, passed in [("early", True), ("late", False)]:
+            with self.subTest(test=test):
+                self.start(test)
+                summary = self.wait("finished")["summary"]
+                record = json.loads((self.root / "results" / summary["id"] / "run.json").read_text())
+                self.assertEqual([g["id"] for g in record["generators"]], ["A", "B"])
+                self.assertTrue(all(g["droppedArrivals"] > 0 for g in record["generators"]), record["generators"])
+                judged = record["thresholdDroppedArrivals"]
+                self.assertEqual(judged, sum(g["thresholdDroppedArrivals"] for g in record["generators"]))
+                self.assertLess(judged, record["droppedArrivals"])
+                rule = summary["thresholds"][0]
+                self.assertEqual(rule["observed"], judged)
+                self.assertEqual((rule["passed"], judged == 0), (passed, passed))
+
     def test_threshold_warmup_includes_teardown_on_a_separate_generator(self):
         cfg = self.root / "breaktest.config.ts"
         cfg.write_text(
