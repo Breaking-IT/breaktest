@@ -68,7 +68,10 @@ struct Run {
     current: usize,
     started: Instant,
     chart_start: Option<Instant>,
-    paused: bool,
+    /// When the load began, after setup, on the clock that stands still during a pause.
+    load_start: Option<Instant>,
+    load_end: Option<Instant>,
+    pause: bt_engine::Pause,
     stopped: bool,
     failed: bool,
     original: Value,
@@ -355,7 +358,9 @@ impl Run {
             current: 0,
             started: Instant::now(),
             chart_start: None,
-            paused: false,
+            load_start: None,
+            load_end: None,
+            pause: Default::default(),
             stopped: false,
             failed: false,
             original: plan.original,
@@ -370,8 +375,9 @@ impl Run {
         if self.stopped {
             return;
         }
-        self.paused = action == "pause";
+        self.pause.set(action == "pause");
         if action == "stop" {
+            self.load_end.get_or_insert(self.pause.schedule_now());
             self.stopped = true;
             for source in self.workers.values_mut() {
                 if source
@@ -400,7 +406,7 @@ impl Run {
             self.send(
                 reg,
                 id,
-                json!({"type":if self.stopped{"stop"}else if self.paused{"pause"}else{"resume"}}),
+                json!({"type":if self.stopped{"stop"}else if self.pause.is_paused(){"pause"}else{"resume"}}),
             );
         }
     }
@@ -482,7 +488,13 @@ impl Run {
                     emit(json!({"type":"ready","generator":id}));
                 }
                 if s.released.as_ref() == Some(&key) {
-                    self.send(reg, id, json!({"type":"start","step":key}));
+                    // The release was lost with the connection. The load went on meanwhile.
+                    let load_elapsed = self.load_elapsed();
+                    self.send(
+                        reg,
+                        id,
+                        json!({"type":"start","step":key,"loadElapsed":load_elapsed}),
+                    );
                 } else {
                     s.waiting = Some(key);
                 }
@@ -671,7 +683,7 @@ impl Run {
                 self.stages[self.current]
             ));
         }
-        if self.paused
+        if self.pause.is_paused()
             || self
                 .workers
                 .values()
@@ -709,17 +721,39 @@ impl Run {
                 .get_or_insert_with(Instant::now)
                 .elapsed()
                 .as_secs_f64();
+            // A generator whose first flow starts later still leaves out the same warm-up.
+            let now = self.pause.schedule_now();
+            if stage.starts_with("flows") {
+                self.load_start.get_or_insert(now);
+            } else if stage.starts_with("teardown:") {
+                // All teardown steps see the same load duration, including after a stop.
+                self.load_end.get_or_insert(now);
+            }
+            let load_elapsed = self.load_elapsed();
             emit(json!({"type":"stage","stage":stage,"generators":active}));
             for id in active {
                 let s = self.workers.get_mut(&id).unwrap();
                 let step = s.waiting.take().unwrap();
                 s.released = Some(step.clone());
                 s.first_release.get_or_insert(elapsed);
-                self.send(reg, &id, json!({"type":"start","step":step}));
+                self.send(
+                    reg,
+                    &id,
+                    json!({"type":"start","step":step,"loadElapsed":load_elapsed}),
+                );
             }
             self.current += 1;
             break;
         }
+    }
+    /// Seconds of load so far, without pauses. It stops counting when teardown begins.
+    fn load_elapsed(&self) -> f64 {
+        self.load_start.map_or(0., |start| {
+            self.load_end
+                .unwrap_or_else(|| self.pause.schedule_now())
+                .duration_since(start)
+                .as_secs_f64()
+        })
     }
     fn finish(self) -> Result<Value> {
         let limits = self
@@ -792,6 +826,11 @@ impl Run {
                     outcome
                         .fields
                         .push(("thresholdBaseline", json!(t.baseline)));
+                    if let Some(warmup) = test.threshold_warmup.filter(|w| !w.0.is_zero()) {
+                        outcome
+                            .fields
+                            .push(("thresholdWarmupSeconds", json!(warmup.0.as_secs_f64())));
+                    }
                 }
                 Err(e) => {
                     outcome.failed = true;
@@ -828,7 +867,7 @@ async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -
         "status" => {
             reg.status();
             emit(
-                json!({"type":"state","action":match run{None=>"idle",Some(r) if r.paused=>"pause",Some(r) if r.stopped=>"stop",_=>"resume"}}),
+                json!({"type":"state","action":match run{None=>"idle",Some(r) if r.pause.is_paused()=>"pause",Some(r) if r.stopped=>"stop",_=>"resume"}}),
             )
         }
         "refreshInterfaces" => {

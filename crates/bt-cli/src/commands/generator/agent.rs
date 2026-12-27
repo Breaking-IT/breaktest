@@ -37,7 +37,7 @@ pub(super) fn describe(id: &str, location: &str) -> Value {
         "os":std::env::consts::OS, "browser":browser,
         "capabilities":{
             "workerOptions":true, "runtimeParameters":true,
-            "strictSourceIps":true, "liveScatter":true, "browser":browser
+            "strictSourceIps":true, "liveScatter":true, "thresholdWarmup":true, "durationOverride":true, "browser":browser
         }
     })
 }
@@ -226,6 +226,8 @@ async fn worker(
     if let Some(file) = &params {
         std::fs::write(file, parameters)?;
     }
+    let duration: Option<bt_plan::duration::Dur> =
+        serde_json::from_value(p.meta["durationOverride"].clone())?;
     let sources: Vec<std::net::IpAddr> = serde_json::from_value(
         p.meta
             .get("sourceIps")
@@ -286,6 +288,12 @@ async fn worker(
                 .unwrap_or_else(|| v.to_string());
             cmd.arg(format!("--{key}={val}"));
         }
+    }
+    if let Some(duration) = duration {
+        cmd.arg(format!(
+            "--duration={}",
+            bt_plan::duration::format(duration.0)
+        ));
     }
     if options["verify-tls"] == true {
         cmd.arg("--verify-tls");

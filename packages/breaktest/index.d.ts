@@ -866,6 +866,8 @@ declare module "breaktest" {
             saveFailedResponseBodies?: boolean;
             /** Evaluated once after a load run; every threshold must pass. */
             thresholds?: readonly Threshold[];
+            /** Leave setup and this first part of the load out of the thresholds: "1m". */
+            thresholdWarmup?: Duration;
             /** Workloads and load models for this test. */
             flows: readonly Workload[];
             /** Run these flows before the workloads. */

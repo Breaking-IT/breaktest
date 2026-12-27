@@ -88,6 +88,12 @@ function legacyObservation(scope: Rule["scope"], name: string | null, rows: RunS
   return { scope, name, count, values };
 }
 
+/** Seconds of the load that the run's own measurements leave out. Final statistics, which
+ * stand in for them after a trim, cover everything. */
+export function leftOutSeconds(record: RunRecord, detail: RunDetail): number | undefined {
+  return !record.trimOriginUs && Array.isArray(detail.summary.thresholdBaseline) ? record.thresholdWarmupSeconds : undefined;
+}
+
 function tagIdentity(tags: Rule["tags"]) {
   return JSON.stringify(Object.entries(tags ?? {}).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0));
 }
@@ -109,6 +115,8 @@ export function storedObservations(record: RunRecord, detail: RunDetail): Observ
     row.values[rule.metric] = rule.observed;
     tagged.set(id,row);
   }
+  // A sample missing here completed during the warm-up: the final statistics still have it.
+  if (leftOutSeconds(record, detail)) return [...baseline!, ...tagged.values()];
   if (baseline?.length && (!detail.finalStatistics || baseline.some(row => row.transaction))) return [...baseline,...tagged.values()];
   const result: Observation[] = [];
   for (const scope of ["request", "transaction"] as const) {

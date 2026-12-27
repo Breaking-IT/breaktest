@@ -258,9 +258,14 @@ pub fn markdown(report: &Report) -> Result<String, String> {
     if n == 0 {
         out.push_str("No threshold results recorded.\n");
     } else {
+        let warmup = run
+            .threshold_warmup_seconds
+            .map_or_else(String::new, |seconds| {
+                format!("Without the warm-up: the first {seconds} s of the load.\n\n")
+            });
         writeln!(
             out,
-            "### Thresholds · {} of {n} passed\n\n\
+            "### Thresholds · {} of {n} passed\n\n{warmup}\
              | Result | Scope | Metric | Expected | Observed |\n\
              |---|---|---|---:|---:|",
             n - failed

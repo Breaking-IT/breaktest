@@ -942,6 +942,7 @@ mod failure_tests {
                 .unwrap()
                 .recv_timeout(Duration::from_secs(3))
                 .unwrap();
+            Duration::ZERO
         });
         tokio::join!(wait_for_step(&barrier, "flows", 1), async {
             started.await.unwrap();
