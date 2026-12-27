@@ -29,6 +29,23 @@ pub struct Report {
     pub servers: Vec<ServerSeries>,
 }
 
+/// Explicit allowlist for portable run metadata, including imported results.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RunMetadata {
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub cpus: Option<u64>,
+    pub memory_bytes: Option<u64>,
+    pub generators: Option<u64>,
+    pub git_commit: Option<String>,
+    pub http_version: Option<String>,
+    pub verify_tls: Option<String>,
+    pub connections_per_host: Option<u64>,
+    pub keep_alive: Option<bool>,
+}
+
 /// Only the public counters from the run record belong in an export.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -44,6 +61,8 @@ pub struct Generator {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<RunMetadata>,
     pub id: String,
     pub name: String,
     pub test: Option<String>,
@@ -73,6 +92,9 @@ pub struct Run {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scenario {
+    /// Absent in older snapshots whose load descriptions summarize only the peak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_format: Option<u32>,
     pub profile: Option<String>,
     pub duration_seconds: f64,
     pub max_users: Option<u32>,
@@ -87,6 +109,8 @@ pub struct Scenario {
 pub struct Workload {
     pub name: String,
     pub flow: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub browser: bool,
     pub open: bool,
     pub load: String,
@@ -109,6 +133,10 @@ pub struct Threshold {
     pub condition: String,
     pub limit: f64,
     pub observed: Option<f64>,
+    #[serde(rename = "sampleCount", skip_serializing_if = "Option::is_none")]
+    pub sample_count: Option<u64>,
+    #[serde(rename = "limitedBelow", skip_serializing_if = "Option::is_none")]
+    pub limited_below: Option<u64>,
     pub passed: bool,
     pub reason: Option<String>,
 }
@@ -256,6 +284,9 @@ fn project(record: &RunRecord, dashboard: &str) -> Result<Report, String> {
             .get("scenario")
             .and_then(|v| Scenario::deserialize(v).ok()),
         run: Run {
+            metadata: record
+                .get("runMetadata")
+                .and_then(|v| RunMetadata::deserialize(v).ok()),
             id: record.id().to_owned(),
             name: record.name().to_owned(),
             test: record.test().map(str::to_owned),
@@ -330,6 +361,9 @@ fn redact_labels(report: &mut Report) {
         }
         for w in &mut s.workloads {
             redact(&mut w.name);
+            if let Some(profile) = &mut w.profile {
+                redact(profile);
+            }
             // The compiled flow ID ends in a module export fragment.
             if let Some((module, _)) = w.flow.split_once('#') {
                 w.flow = module.to_owned();
@@ -434,6 +468,19 @@ mod tests {
     }
 
     #[test]
+    fn legacy_scenarios_round_trip_without_a_load_format() {
+        let old = json!({"durationSeconds":60,"profile":null,"maxUsers":null,"sequence":false,
+            "setup":[],"teardown":[],"workloads":[{"name":"A","flow":"a","browser":false,
+            "open":false,"load":"4 users, ramp-up 1s","pacing":null,"maxUsers":null,"newUserEachIteration":true}]});
+        let scenario: Scenario = serde_json::from_value(old).unwrap();
+        assert_eq!(scenario.load_format, None);
+        let saved = serde_json::to_value(scenario).unwrap();
+        assert!(saved.get("loadFormat").is_none());
+        assert!(saved["workloads"][0].get("profile").is_none());
+        assert_eq!(saved["workloads"][0]["load"], "4 users, ramp-up 1s");
+    }
+
+    #[test]
     fn stopped_run_has_independent_saved_threshold_verdicts() {
         let record = serde_json::from_value(json!({
             "id":"run","status":"stopped","totals":{"requests":{},"transactions":{}},
@@ -494,7 +541,17 @@ mod tests {
             .to_vec(),
             ..Default::default()
         };
+        report.scenario = Some(
+            serde_json::from_value(json!({"durationSeconds":60,"sequence":false,
+            "setup":[],"teardown":[],"workloads":[{"name":"A","flow":"a","browser":false,
+            "open":false,"load":"1 user","profile":"/path?a=1","newUserEachIteration":true}]}))
+            .unwrap(),
+        );
         redact_labels(&mut report);
+        assert_eq!(
+            report.scenario.unwrap().workloads[0].profile.as_deref(),
+            Some(report.series[0].1.as_str())
+        );
         assert_ne!(report.series[0], report.series[1]);
         assert_eq!(report.series[0], report.series[2]);
         assert!(!report.series[3].1.contains("pass"));

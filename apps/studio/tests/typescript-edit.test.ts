@@ -54,7 +54,7 @@ test("removing a step that declares a variable used later is refused with its na
   assert.throws(() => removeTypeScriptStep(source, source, typescriptOutline(source).outline[0]), /Only steps/);
 });
 
-test("a duplicate follows the original, without its recording id, and keeps layout", () => {
+test("a duplicate follows the original, with a fresh recording id, and keeps layout", () => {
   const { text, at } = duplicateTypeScriptStep(source, source, pick(source, "X"));
   clean(text);
   assert.equal(text.split('name: "X"').length, 3);
@@ -62,6 +62,7 @@ test("a duplicate follows the original, without its recording id, and keeps layo
   assert.ok(text.includes("// recorded"));
   const copy = nodeFrom(typescriptOutline(text).outline, "", at, "request")!;
   assert.equal(copy.label, "X");
+  assert.equal((copy as any).rec, "r9-copy");
   assert.ok((copy as any).source.start > pick(source, "X").source.end);
   const sleep = duplicateTypeScriptStep(source, source, pick(source, "Sleep"));
   clean(sleep.text);
@@ -316,7 +317,6 @@ test("disabled containers retain their children and enable byte-for-byte", () =>
   clean(disabled);
   assert.equal(toggleTypeScriptStep(disabled, disabled, row).text, original);
   assert.throws(() => toggleTypeScriptStep(source, source, pick(source, "Home")), /later step uses/);
-  assert.throws(() => toggleTypeScriptStep(source, source, pick(source, "GET \/a")), /expression/);
 });
 
 test("controller fields preserve code outside the header, validation rules use the request's quote and options",async()=>{
@@ -465,4 +465,14 @@ test("a function and a call of it show as the transaction or request they consis
   assert.equal(lookOf({ kind: "fragment", children: [step("think")] }), "code");
   assert.equal(lookOf({ kind: "call", children: [] }), "code");
   assert.equal(lookOf({ kind: "flow", children: [step("request")] }), "flow");
+});
+
+test("toggle flow leaves requests and function exports intact", () => {
+  for (const original of [source, source.replace("export default flow", "export const shop = flow")]) {
+    const off = toggleTypeScriptStep(original, original, pick(original, "Shop")).text;
+    assert.equal(pick(off, "Shop").disabled, "step");
+    assert.equal(toggleTypeScriptStep(off, off, pick(off,"Shop")).text, original);
+  }
+  const off = toggleTypeScriptStep(source, source, pick(source, "X")).text;
+  assert.equal(toggleTypeScriptStep(off, off, pick(off, "X")).text, source);
 });

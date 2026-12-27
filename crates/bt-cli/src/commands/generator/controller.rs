@@ -75,6 +75,7 @@ struct Run {
     stopped: bool,
     failed: bool,
     original: Value,
+    metadata: Value,
 }
 pub(super) fn emit(v: Value) {
     println!("{v}")
@@ -286,6 +287,7 @@ impl Run {
                 .sum(),
         )?;
         phase("transfer");
+        let generator_count = plan.assignments.len();
         let mut workers = HashMap::new();
         let mut tokens = tokens.into_iter();
         for a in plan.assignments {
@@ -363,6 +365,21 @@ impl Run {
             pause: Default::default(),
             stopped: false,
             failed: false,
+            metadata: {
+                let mut m = crate::commands::banner::metadata(
+                    Path::new(v["path"].as_str().unwrap()),
+                    generator_count,
+                );
+                m["httpVersion"] = json!(
+                    plan.http
+                        .version
+                        .unwrap_or(bt_plan::model::HttpVersion::Auto)
+                );
+                m["keepAlive"] = json!(plan.http.keep_alive.unwrap_or(true));
+                m["verifyTls"] = json!(plan.verify_tls);
+                m["connectionsPerHost"] = json!(plan.http.max_connections_per_host.unwrap_or(6));
+                m
+            },
             original: plan.original,
         })
     }
@@ -562,6 +579,7 @@ impl Run {
                     "peak",
                     "scriptErrors",
                     "droppedArrivals",
+                    "thresholdDroppedArrivals",
                     "interrupted",
                 ] {
                     if let Some(value) = p.meta[key].as_u64() {
@@ -794,9 +812,19 @@ impl Run {
                 .filter_map(|s| s[key].as_u64())
                 .fold(0u64, u64::saturating_add)
         };
+        // Generators that never got past the warm-up have no measured part to add.
+        let warmup = test.threshold_warmup.filter(|w| !w.0.is_zero());
+        let judged_drops = match warmup {
+            None => Some(sum("droppedArrivals")),
+            Some(_) => generators
+                .iter()
+                .filter_map(|s| s["thresholdDroppedArrivals"].as_u64())
+                .reduce(u64::saturating_add),
+        };
         let seconds = self.started.elapsed().as_secs_f64();
         let mut outcome = bt_results::Outcome {
             fields: vec![
+                ("runMetadata", self.metadata),
                 ("generators", json!(generators)),
                 ("degraded", json!(degraded)),
                 ("generatorHardware", hardware),
@@ -818,6 +846,7 @@ impl Run {
                 snapshots,
                 test.metrics_precision,
                 &test.thresholds,
+                judged_drops,
                 degraded || self.failed || missing,
             ) {
                 Ok(t) => {
@@ -826,10 +855,13 @@ impl Run {
                     outcome
                         .fields
                         .push(("thresholdBaseline", json!(t.baseline)));
-                    if let Some(warmup) = test.threshold_warmup.filter(|w| !w.0.is_zero()) {
+                    if let Some(warmup) = warmup {
                         outcome
                             .fields
                             .push(("thresholdWarmupSeconds", json!(warmup.0.as_secs_f64())));
+                        outcome
+                            .fields
+                            .push(("thresholdDroppedArrivals", json!(judged_drops)));
                     }
                 }
                 Err(e) => {

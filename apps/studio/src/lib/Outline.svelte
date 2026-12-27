@@ -14,7 +14,7 @@
   import { outlineView, hasSteps, CODE_ROW, type OutlineMode } from "./outline-view";
 
 
-  let { onAsk, manifestFile, onValidate, onFolder, onNewFile, onRename, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onAsk?:(node:OutlineNode,x:number,y:number)=>void; manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; /** New file in a folder of the project (relative to it, empty for its top). */ onNewFile?:(folder:string)=>void; /** Rename a file or folder of the Files section. */ onRename?:(node:OutlineNode)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { onAsk, onToggle, manifestFile, onValidate, onFolder, onNewFile, onRename, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onToggle?:(node:OutlineNode)=>void; onAsk?:(node:OutlineNode,x:number,y:number)=>void; manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; /** New file in a folder of the project (relative to it, empty for its top). */ onNewFile?:(folder:string)=>void; /** Rename a file or folder of the Files section. */ onRename?:(node:OutlineNode)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   // The steps view puts the samplers forward and keeps code quiet; the code view shows every
   // statement (outline-view.ts). The choice is kept for the next start.
   let mode = $state<OutlineMode>(readMode());
@@ -332,6 +332,16 @@
       if (!event.repeat && bounds) onAsk(node, bounds.left + 12, bounds.bottom);
       return;
     }
+    const shortcut = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (shortcut === "d" || shortcut === "t")) {
+      event.preventDefault();
+      event.stopPropagation();
+      const node = rows[rowAt.get(cursor) ?? -1]?.node;
+      if (!current || !node || event.repeat || dragging || pending || marked.length > 1) return;
+      if (shortcut === "d" && canDuplicate(node)) onDuplicate?.(node);
+      if (shortcut === "t" && node.path[0] === "@ts" && node.disabled !== "child") onToggle?.(node);
+      return;
+    }
     // Undo and redo of plan edits work here as in the editor.
     const history = undoKey(event);
     if (history) {
@@ -458,7 +468,12 @@
     {#if menu.node && scriptActions}{#each scriptActions(menu.node) as action (action.label)}<button disabled={!current} onclick={()=>{action.run();menu=null;}}>{action.label}</button>{/each}{/if}
     {#if menu.node?.kind === "transaction" && onExtract}<button disabled={!current} onclick={()=>{if(menu?.node)onExtract(menu.node);menu=null;}}>Extract to function</button>{/if}
     {#if markedNodes.length}<button class="danger" disabled={!current && !markedNodes.every(diskEntry)} onclick={()=>{menu=null;void deleteMarked();}}>Delete selected ({markedNodes.length})</button>{:else if removable(menu.node)}<button class="danger" disabled={!current && !diskEntry(menu.node)} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "folder" ? "Delete directory…" : menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
-    {#if onDuplicate && (canDuplicate(menu.node) || menu.node?.kind === "test" || menu.node?.kind === "flow")}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
+    {#if onToggle && menu.node?.path[0] === "@ts" && ["flow","request","transaction","udpSend","udpReceive"].includes(menu.node.kind)}
+      <button disabled={!current || menu.node.disabled === "child"} onclick={()=>{if(menu?.node) onToggle(menu.node);menu=null;}}>
+        {menu.node.disabled ? "Enable" : "Disable"} {menu.node.kind} <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}T</kbd>
+      </button>
+    {/if}
+    {#if onDuplicate && (canDuplicate(menu.node) || menu.node?.kind === "test" || menu.node?.kind === "flow")}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate{#if canDuplicate(menu.node)} <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}D</kbd>{/if}</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
     {#if menu.node && !menu.node.disabled}
       {@const kind = matchKindFor(menu.node.kind)}
@@ -632,7 +647,8 @@
   .drop-before { box-shadow: inset 0 2px var(--accent); }
   .drop-after { box-shadow: inset 0 -2px var(--accent); }
   .drop-inside { outline: 1px solid var(--accent); outline-offset: -1px; background: var(--select); }
-  .disabled-step .row { opacity: 0.55; }
+  .disabled-step .row { opacity: 0.55; text-decoration:line-through; }
+  .disabled-step .row::after { content:"Off"; font-size:.75em; margin-left:.4em; }
   .row { cursor: grab; touch-action: none; }
   .drag-preview { position: fixed; z-index: 100; pointer-events: none; padding: 6px 10px; background: var(--raised); border: 1px solid var(--accent); border-radius: 5px; box-shadow: 0 4px 16px #0005; max-width: 320px; }
   .item { display: flex; align-items: center; min-height: 29px; }

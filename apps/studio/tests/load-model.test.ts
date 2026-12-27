@@ -254,3 +254,43 @@ test('planned peak combines concurrent entries in each unit and clips at the tes
   assert.deepEqual(plannedPeaks({duration:"10s", flows}), [{model:"closed",peak:60},{model:"open",peak:11}]);
   assert.deepEqual(plannedPeaks({flows:[{stages:[{users:"${peak}"}]}]}), []);
 });
+
+test('shared iteration caps survive model changes and make sequence timing uncertain', () => {
+  const capped = setValue(plan, [...entry, 'maxIterations'], 101);
+  assert.equal(at(setModel(capped, entry, 'open')).maxIterations, 101);
+  const { series } = loadSeries({duration:'1m', order:'sequence', flows:[at(capped), {flow:'next'}]});
+  assert.match(series[0].note ?? '', /101 iterations total/);
+  assert.equal(series[1].uncertain, true);
+});
+
+test('shared iteration caps leave a finite start and a dashed tail in sequences', () => {
+  for (const model of ['open', 'closed']) {
+    const open = model === 'open';
+    const load = {duration:'10m', order:'sequence', flows:[
+      {flow:'first', model, stages:[open ? {rate:0, rampTo:10, ramp:'1m'} : {users:10, ramp:'1m'}], maxIterations:101},
+      {flow:'second', model, stages:[open ? {rate:5} : {users:5}]},
+    ]};
+    const [first, second] = loadSeries(load).series;
+    assert.deepEqual(first.tail, [[60,10],[600,10]]);
+    assert.equal(second.uncertain,true);
+    assert.deepEqual(second.points.at(-1),[600,5]);
+    assert.deepEqual(plannedPeaks(load),[{model,peak:15}]);
+  }
+});
+
+test('concurrent peaks include possible tails without stacking them in the chart', () => {
+  for (const limit of [{maxIterations:100000}, {loops:10000}]) {
+    const plan = {duration:'10m',flows:[
+      {flow:'first',stages:[{users:10}],...limit},
+      {flow:'second',stages:[{users:50,ramp:'5m'}]}
+    ]};
+    assert.deepEqual(plannedPeaks(plan),[{model:'closed',peak:60}]);
+    const {series} = loadSeries(plan);
+    assert.deepEqual(series[0].tail,[[0,10],[600,10]]);
+    assert.equal(stack(series).at(-1)!.top.at(-1)![1],50);
+  }
+  assert.deepEqual(plannedPeaks({duration:'10m',flows:[
+    {flow:'first',model:'open',stages:[{rate:10}],maxIterations:100000},
+    {flow:'second',model:'open',stages:[{rate:0,rampTo:50,ramp:'5m'}]}
+  ]}),[{model:'open',peak:60}]);
+});

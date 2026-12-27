@@ -77,6 +77,20 @@ def write_run(writer, project, *, legacy_columns=False, tagged=False):
     return root, record
 
 
+# Summary fields that breaktest 0.3.0 does not show. Everything else must match exactly.
+ADDED_SUMMARY_FIELDS = {"droppedArrivals", "interrupted", "runMetadata", "scenario", "scriptErrors"}
+
+
+def assert_same_dashboard(written, read):
+    """Allow an added field only where the other version does not know it."""
+    missing = ADDED_SUMMARY_FIELDS & (written["summary"].keys() ^ read["summary"].keys())
+    known = [
+        {**d, "summary": {k: v for k, v in d["summary"].items() if k not in missing}}
+        for d in (written, read)
+    ]
+    assert known[0] == known[1]
+
+
 def exercise(writer, reader, project, *, legacy_columns=False, tagged=False):
     root, record = write_run(writer, project, legacy_columns=legacy_columns, tagged=tagged)
     run = record["id"]
@@ -105,10 +119,10 @@ def exercise(writer, reader, project, *, legacy_columns=False, tagged=False):
     for store in (root, restored):
         assert results(reader, store, "list") == [record]
         assert results(reader, store, "show", run) == expected
-        assert results(reader, store, "dashboard", run) == dashboard
+        assert_same_dashboard(dashboard, results(reader, store, "dashboard", run))
         # Reconstruct from the bundle even when both binaries accept the cache.
         (store / run / "studio-dashboard-v1.zst").unlink(missing_ok=True)
-        assert results(reader, store, "dashboard", run) == dashboard
+        assert_same_dashboard(dashboard, results(reader, store, "dashboard", run))
     assert inventory(directory) == before
     print(f"{writer} -> {reader} ({marker['format']}, tagged={tagged}): catalog, statistics, dashboard and archive passed")
     return record.get("breaktestDbVersion")

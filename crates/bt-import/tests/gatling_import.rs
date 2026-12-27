@@ -355,3 +355,198 @@ fn scala_multiline_path_stops_before_the_next_declaration() {
         "/api/users"
     );
 }
+
+#[test]
+fn literal_injections_preserve_users_and_run_each_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("Sim.java"),
+        r#"
+        HttpProtocolBuilder protocol = http.baseUrl("http://localhost");
+        ScenarioBuilder shop = scenario("Shop").exec(http("browse").get("/"));
+        setUp(shop.injectOpen(atOnceUsers(50))).protocols(protocol);
+    "#,
+    )
+    .unwrap();
+    let out = root.join("out");
+    let result = bt_import::import_typescript(root, &out).unwrap();
+    assert!(result.report.unsupported.is_empty());
+    assert_eq!(
+        result.plan["tests"]["sim"]["flows"][0],
+        serde_json::json!({"flow":"shop", "loops":1, "stages":[{"users":50}]})
+    );
+    let config = fs::read_to_string(out.join("breaktest.config.ts")).unwrap();
+    assert!(config.contains("users: 50"), "{config}");
+}
+
+#[test]
+fn separate_populations_keep_their_own_injection_and_flag_unknown_schedules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("Sim.scala"),
+        r#"
+        val first = scenario("One").exec(http("one").get("/one"))
+        val second = scenario("Two").exec(http("two").get("/two"))
+        val pop = second.inject(rampUsers(20).during(2.minutes))
+        setUp(first.inject(atOnceUsers(7)), pop)
+        setUp(first.inject(atOnceUsers(10), unsupportedStep(20)))
+        setUp(second.inject(atOnceUsers(config.users)))
+        setUp(first.inject(constantUsersPerSec(500).during(60)).throttle(reachRps(10).in(5), holdFor(60)))
+        setUp(first.inject(atOnceUsers(7)).andThen(second.inject(atOnceUsers(3))))
+        setUp(first.inject(atOnceUsers(7)).protocols(httpProtocol))
+    "#,
+    )
+    .unwrap();
+    let result = bt_import::import_typescript(root, &root.join("out")).unwrap();
+    let tests = &result.plan["tests"];
+    assert_eq!(tests["sim"]["duration"], "3m");
+    assert_eq!(tests["sim"]["flows"][0]["stages"][0]["users"], 7);
+    assert_eq!(
+        tests["sim"]["flows"][1]["stages"][0],
+        serde_json::json!({"users":20,"ramp":"2m"})
+    );
+    assert_eq!(tests["sim_6"]["flows"][0]["stages"][0]["users"], 7);
+    for id in ["sim_2", "sim_3", "sim_4", "sim_5"] {
+        assert_eq!(tests[id]["flows"][0]["loops"], 1);
+        assert!(tests[id]["flows"][0].get("stages").is_none());
+    }
+    assert_eq!(
+        result
+            .report
+            .unsupported
+            .iter()
+            .filter(|n| n.reason.contains("Unsupported injection"))
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn rate_concurrency_and_burst_steps_have_explicit_boundaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("Sim.java"), r#"
+    HttpProtocolBuilder protocol = http.baseUrl("http://localhost");
+    ScenarioBuilder shop = scenario("Shop").exec(http("browse").get("/"));
+    final int users = 4;
+    setUp(shop.injectOpen(nothingFor(Duration.ofMillis(100)),constantUsersPerSec(users).during(1),rampUsersPerSec(4).to(8.5).during(1)));
+    setUp(shop.injectClosed(constantConcurrentUsers(2).during(1),rampConcurrentUsers(2).to(5).during(Duration.ofSeconds(2))));
+    setUp(shop.injectOpen(atOnceUsers(5),rampUsers(12).during(Duration.ofSeconds(1))));
+    "#).unwrap();
+    let result = bt_import::import_typescript(root, &root.join("out")).unwrap();
+    assert!(result.report.unsupported.is_empty());
+    let tests = &result.plan["tests"];
+    let open = &tests["sim"]["flows"][0];
+    assert_eq!(open["model"], "open");
+    assert_eq!(
+        open["stages"],
+        serde_json::json!([{"rate":0,"hold":"100ms"},{"rate":4.0,"hold":"1s"},{"rate":4.0,"rampTo":8.5,"ramp":"1s"},{"rate":0}])
+    );
+    assert_eq!(
+        tests["sim_2"]["flows"][0]["stages"],
+        serde_json::json!([{"users":2,"hold":"1s"},{"users":2},{"users":5,"ramp":"2s"},{"users":0}])
+    );
+    assert_eq!(tests["sim_3"]["flows"][1]["name"], "Shop (2)");
+    assert_eq!(tests["sim_3"]["flows"][1]["stages"][0]["users"], 12);
+}
+
+#[test]
+fn setup_limits_replace_the_whole_load_but_safe_chains_and_later_statements_do_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("Sim.scala"), r#"
+        val first = scenario("One").exec(http("one").get("/one"))
+        setUp(first.inject(constantUsersPerSec(500).during(60)))
+            .throttle(reachRps(10).in(5), holdFor(60)).protocols(httpProtocol)
+        setUp(first.inject(constantUsersPerSec(500).during(3600))).maxDuration(60)
+        setUp(first.inject(atOnceUsers(7))).protocols(httpProtocol)
+        setUp(first.inject(atOnceUsers(7))).assertions(global.successfulRequests.percent.is(100))
+        setUp(first.inject(atOnceUsers(7)))
+        val later = other.throttle(10)
+        setUp(first.inject(atOnceUsers(7)),first.inject(atOnceUsers(3))).protocols(httpProtocol).customLimit(5)
+    "#).unwrap();
+    let result = bt_import::import_typescript(root, &root.join("out")).unwrap();
+    let tests = &result.plan["tests"];
+    for id in ["sim", "sim_2", "sim_6"] {
+        assert_eq!(tests[id]["duration"], "1m");
+        let flows = tests[id]["flows"].as_array().unwrap();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0]["loops"], 1);
+        assert!(flows[0].get("stages").is_none());
+    }
+    for id in ["sim_3", "sim_4", "sim_5"] {
+        assert_eq!(tests[id]["flows"][0]["stages"][0]["users"], 7);
+    }
+    for method in ["throttle", "maxDuration", "customLimit"] {
+        assert!(result.report.unsupported.iter().any(|item| {
+            item.reason
+                .contains(&format!("Unsupported setUp modifier {method}"))
+        }));
+    }
+}
+
+#[test]
+fn limited_setup_keeps_distinct_populations_and_resolution_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("Sim.scala"), r#"
+        val first = scenario("One").exec(http("one").get("/one"))
+        val second = scenario("Two").exec(http("two").get("/two"))
+        val third = scenario("Three").exec(http("three").get("/three"))
+        val fourth = scenario("Four").exec(http("four").get("/four"))
+        val chosen = config.app match { case "a" => first case "b" => fourth }
+        setUp(first.inject(atOnceUsers(8)), second.inject(atOnceUsers(4)), third.inject(atOnceUsers(2)), missing, chosen.inject(atOnceUsers(1))).protocols(httpProtocol).maxDuration(600)
+    "#).unwrap();
+    let result = bt_import::import_typescript(root, &root.join("out")).unwrap();
+    let flows = result.plan["tests"]["sim"]["flows"].as_array().unwrap();
+    assert_eq!(flows.len(), 4);
+    for (entry, id) in flows.iter().zip(["one", "two", "three", "four"]) {
+        assert_eq!(entry["flow"], id);
+        assert_eq!(entry["loops"], 1);
+        assert!(entry.get("stages").is_none());
+    }
+    let notes = &result.report.unsupported;
+    for message in [
+        "Unsupported setUp modifier",
+        "Could not resolve",
+        "Runtime scenario choice",
+    ] {
+        assert_eq!(
+            notes.iter().filter(|n| n.reason.contains(message)).count(),
+            1,
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn trailing_setup_modifiers_without_parentheses_are_unsupported() {
+    for suffix in [
+        ".disablePauses",
+        ".disablePauses\nval later = other.foo()",
+        ".protocols(httpProtocol).disablePauses",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("Sim.scala"),
+            format!(
+                r#"class Sim extends Simulation {{
+            val first = scenario("One").exec(http("one").get("/one"))
+            setUp(first.inject(atOnceUsers(8))){suffix}
+        }}"#
+            ),
+        )
+        .unwrap();
+        let result = bt_import::import_typescript(root, &root.join("out")).unwrap();
+        assert!(
+            result.report.unsupported.iter().any(|n| n
+                .reason
+                .contains("Unsupported setUp modifier disablePauses")),
+            "{suffix}"
+        );
+        assert_eq!(result.plan["tests"]["sim"]["flows"][0]["loops"], 1);
+    }
+}

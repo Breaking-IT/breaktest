@@ -112,6 +112,19 @@ function comparisonView(pair) {
       ]),
     ],
   );
+  const settings = pair.map(r => ({ ...r.run, scenario: r.scenario }));
+  const warnings = comparisonWarnings(settings[0], settings[1]);
+  if (warnings.length) {
+    const details = document.createElement("details");
+    details.open = true;
+    details.innerHTML =
+      '<summary style="cursor:pointer">⚠ Check comparison settings (' + warnings.length + ')</summary>' +
+      '<p>These settings differ or were unavailable. Check whether the differences were intentional.</p>' +
+      '<div class="table"><table><thead><tr><th>Setting</th><th>A · Baseline</th><th>B · Comparison</th></tr></thead><tbody>' +
+      warnings.map(row => "<tr>" + row.map(value => "<td>" + esc(value) + "</td>").join("") + "</tr>").join("") +
+      "</tbody></table></div>";
+    $("#overview section").append(details);
+  }
   const rules = pair.flatMap((r, i) =>
     r.thresholds.map((t) => {
       const { label, unit, scope } = thresholdText(t);
@@ -122,7 +135,7 @@ function comparisonView(pair) {
         label,
         (t.condition ?? "<=") + " " + t.limit + unit,
         {
-          html: esc(observedValue(t, r)) + (t.observed == null ? "" : unit),
+          html: esc(observedValue(t, r)) + (t.observed == null ? "" : unit) + sampleNote(t),
           tone: t.passed ? "good" : "bad",
         },
       ];

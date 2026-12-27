@@ -377,7 +377,11 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             let threshold_failure = row["thresholds"].as_array().is_some_and(|rules| {
                 rules.iter().any(|r| {
                     r["passed"] == false
-                        && (r["reason"].is_null() || r["reason"] == "no matching samples")
+                        && (r["reason"].is_null()
+                            || matches!(
+                                r["reason"].as_str(),
+                                Some("no matching samples" | "no successful samples")
+                            ))
                 })
             });
             let limit_failed = |row: &Value| {
@@ -420,9 +424,16 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                     !r["passed"].is_boolean()
                         || !r["limit"].is_number()
                         || !r["metric"].is_string()
-                        || !matches!(r["scope"].as_str(), Some("transaction" | "request"))
+                        || !matches!(
+                            r["scope"].as_str(),
+                            Some("transaction" | "request" | "test")
+                        )
                         || !(r["observed"].is_number()
-                            || (r["passed"] == false && r["reason"] == "no matching samples"))
+                            || (r["passed"] == false
+                                && matches!(
+                                    r["reason"].as_str(),
+                                    Some("no matching samples" | "no successful samples")
+                                )))
                 })
             {
                 return Err("Invalid threshold results".into());
@@ -442,10 +453,11 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
                     };
             }
             row["thresholds"] = Value::Array(results);
-            // Only a nonempty baseline can back the edited measurements.
+            // Only measurements without the warm-up can back the edited verdicts.
+            let drops = row["thresholdDroppedArrivals"].is_number();
             if row["thresholdBaseline"]
                 .as_array()
-                .is_none_or(Vec::is_empty)
+                .is_none_or(|rows| rows.is_empty() && !drops)
             {
                 row.as_object_mut()
                     .unwrap()
@@ -591,8 +603,12 @@ fn rewrite(root: &Path, id: &str, trim: Option<(f64, f64, bool)>, streams: &[&st
             "sealed":true,"gaps":marker["gaps"],"unknown_coverage":marker["unknown"],
             "run_complete":row["status"] != "incomplete"
         });
-        // Both describe the whole run, not the part that is left.
-        for field in ["thresholdBaseline", "serverLimits"] {
+        // These describe the whole run, not the part that is left.
+        for field in [
+            "thresholdBaseline",
+            "thresholdDroppedArrivals",
+            "serverLimits",
+        ] {
             row.as_object_mut().unwrap().remove(field);
         }
         row["trimOriginUs"] = json!(from);
@@ -1019,6 +1035,14 @@ mod tests {
         };
         let before = dashboard();
         assert!(before["summary"]["thresholds"].is_null());
+        act(
+            root,
+            json!({"action":"thresholds","id":id,"seconds":1.0,
+            "results":[{"scope":"request","metric":"p95Ms","condition":"<=",
+                "limit":2,"observed":null,"passed":false,"reason":"no successful samples"}]}),
+        )
+        .unwrap();
+        assert_eq!(stored_record(root, &id).unwrap()["status"], "failed");
         for (limit, status) in [(1, "failed"), (3, "finished")] {
             evaluate(limit).unwrap();
             let after = dashboard();
@@ -1042,14 +1066,16 @@ mod tests {
         assert_eq!(stored_record(root, &id).unwrap()["status"], "failed");
         assert_eq!(dashboard()["summary"]["serverLimits"][0]["observed"], 91);
         // The warm-up describes the verdicts while the measurements without it are there.
-        for (baseline, retained) in [
-            (json!([{}]), true),
-            (json!([]), false),
-            (Value::Null, false),
+        for (baseline, drops, retained) in [
+            (json!([{}]), Value::Null, true),
+            (json!([]), Value::Null, false),
+            (json!([]), json!(0), true),
+            (Value::Null, json!(0), false),
         ] {
             let mut row = stored_record(root, &id).unwrap();
             row["thresholdWarmupSeconds"] = json!(60.0);
             row["thresholdBaseline"] = baseline;
+            row["thresholdDroppedArrivals"] = drops;
             atomic_json(&root.join(&id).join("run.json"), &row).unwrap();
             evaluate(3).unwrap();
             let after = dashboard();

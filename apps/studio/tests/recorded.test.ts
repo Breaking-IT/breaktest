@@ -88,7 +88,7 @@ const steps = (text: string) => typescriptOutline(text).outline[0].children;
 test('a duplicated request does not share its recording, and a duplicated block drops them all', () => {
   const request = steps(plan)[0].children[0];
   const copied = duplicateTypeScriptStep(plan, plan, request);
-  assert.deepEqual(requestIds(copied.text), ['k1f3', 'm2a7']);
+  assert.deepEqual(requestIds(copied.text), ['k1f3', 'k1f3-copy', 'm2a7']);
   assert.equal(steps(copied.text)[0].children.length, 3);
   // The original keeps its id and its comments.
   assert.match(copied.text, /\/\/ the home page\n\s+await vu\.get\("\/home", \{ id: "k1f3", check: \{ status: 200 \} \}\); \/\/ recorded/);

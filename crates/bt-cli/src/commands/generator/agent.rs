@@ -37,7 +37,7 @@ pub(super) fn describe(id: &str, location: &str) -> Value {
         "os":std::env::consts::OS, "browser":browser,
         "capabilities":{
             "workerOptions":true, "runtimeParameters":true,
-            "strictSourceIps":true, "liveScatter":true, "thresholdWarmup":true, "durationOverride":true, "browser":browser
+            "strictSourceIps":true, "liveScatter":true, "thresholdWarmup":true, "successfulTimings":true, "maxIterations":true, "durationOverride":true, "browser":browser
         }
     })
 }

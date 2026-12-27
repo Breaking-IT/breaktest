@@ -66,6 +66,7 @@ impl Run {
         source: &Source,
         program: &bt_engine::Program,
         test: &str,
+        scenario: Option<&bt_report::Scenario>,
         capture: &Capture,
         queue_mb: u64,
         overrides: Value,
@@ -88,7 +89,7 @@ impl Run {
                 users.saturating_add(count)
             };
         }
-        let mut settings = json!(super::banner::scenario(program, test));
+        let mut settings = json!(scenario);
         settings["duration"] = json!(plan.duration.as_secs());
         settings["overrides"] = overrides;
         settings["metricsPrecision"] = json!(plan.metrics_precision);

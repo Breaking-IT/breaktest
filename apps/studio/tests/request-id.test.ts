@@ -43,7 +43,7 @@ test("TypeScript: the form shows id as a field, in the recorder's place", () => 
   assert.equal(fields("New").id, "api-new");
 });
 
-test("TypeScript: a duplicate drops the id of the request, not ids inside its body", () => {
+test("TypeScript: a duplicate changes the id of the request, not ids inside its body", () => {
   const { text } = duplicateTypeScriptStep(TS, TS, pick(TS, "Both"));
   assert.equal(text.split('id: "wins"').length, 2);
   assert.equal(text.split('id: "body-id"').length, 3);
@@ -62,4 +62,12 @@ test("TypeScript: two call sites with one id are a warning naming both places", 
   assert.deepEqual([warnings[0].file, warnings[0].line], ["/p/home.ts", 1]);
   assert.match(warnings[0].message, /`home` is also used at flow\.ts:5/);
   assert.deepEqual(duplicateIds([], "/p/flow.ts", "/p"), []);
+});
+
+test("a request copy avoids existing file and project ids, including copies of copies", () => {
+  const first = duplicateTypeScriptStep(TS, TS, pick(TS, "Both"), ["wins-copy"]);
+  const copy = all(typescriptOutline(first.text).outline).find(n => n.rec === "wins-copy-2");
+  assert.ok(copy);
+  const next = duplicateTypeScriptStep(first.text, first.text, copy, ["wins-copy"]);
+  assert.deepEqual(requestIds(next.text), ["api-new", "wins", "wins-copy-2", "wins-copy-3"]);
 });

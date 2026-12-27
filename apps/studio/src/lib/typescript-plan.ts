@@ -269,25 +269,52 @@ export function resolveSleeps(nodes: OutlineNode[], variables: Readonly<Record<s
 }
 // An inert block gives a commented statement a real, movable syntax span even when
 // it is the last statement in its parent. The line prefix protects nested comments.
-function disabledCode(block:string):string | null {
+// An empty callback preserves parallel result indices without issuing a request.
+const branchOff = "() => { // bt:off-branch";
+function disabledCode(block:string, branch=false):string | null {
   const lines=block.split("\n");
-  if(!/^\{ \/\/ bt:off\r?$/.test(lines[0]) || !/^\s*\}$/.test(lines.at(-1)!))return null;
+  if(lines[0].replace(/\r$/, "") !== (branch ? branchOff : "{ // bt:off") || !/^\s*\}$/.test(lines.at(-1)!))return null;
   const body=lines.slice(1,-1);
   if(!body.length || body.some(line=>!/^\s*\/\/ /.test(line)))return null;
   return body.map(line=>line.replace(/^[ \t]*\/\/ /,"")).join("\n");
 }
+function disableCode(original: string, indent: string, branch: boolean) {
+  return (branch ? branchOff : "{ // bt:off")+"\n"+original.split("\n").map(line=>indent+"// "+line).join("\n")+"\n"+indent+"}";
+}
 export function toggleTypeScriptStep(current:string,expected:string,node:OutlineNode){
   if(current!==expected)throw new Error(STALE);
+  if (node.kind === "flow") {
+    const root = parse(current, "flow.ts"), at = (node as TypeScriptNode).source.start;
+    const statement = root.statements.find(s => s.getStart(root) === at);
+    const call = statement && callOf(ts.isExportAssignment(statement) ? statement.expression : statement);
+    const opts = call?.arguments[0];
+    if (!call || name(call.expression) !== "flow" || !opts || !ts.isObjectLiteralExpression(opts)
+      || opts.properties.some(p => ts.isSpreadAssignment(p) || (p.name && ts.isComputedPropertyName(p.name)))) {
+      throw new Error("Edit computed flow options in the code.");
+    }
+    const field = property(opts, "disabled"), flag = value(opts, "disabled");
+    if (field && (!flag || ![ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(flag.kind))) {
+      throw new Error("Edit the computed disabled setting in the code.");
+    }
+    const pos = opts.getStart(root) + 1;
+    const marker = "disabled: true, ";
+    let text: string;
+    if (!flag) text = current.slice(0,pos) + marker + current.slice(pos);
+    else if (current.startsWith(marker,pos)) text = current.slice(0,pos) + current.slice(pos+marker.length);
+    else text = current.slice(0,flag.getStart(root)) + (flag.kind === ts.SyntaxKind.TrueKeyword ? "false" : "true") + current.slice(flag.end);
+    if (invalid(text)) throw new Error(STALE);
+    return {text, at};
+  }
   assertStep(node,"disabled");
   if(node.disabled==="child")throw new Error("Enable the enclosing step first.");
   const root=parse(current,"flow.ts"), slot=slotOf(root,node), item=slot.list[slot.index];
-  if(slot.array || !ts.isStatement(item))throw new Error("An expression in this position cannot be commented out as a statement.");
-  const start=item.getStart(root), original=current.slice(start,item.end), restored=disabledCode(original);
+  if(!slot.array && !ts.isStatement(item))throw new Error("An expression in this position cannot be commented out as a statement.");
+  const start=item.getStart(root), original=current.slice(start,item.end), restored=disabledCode(original,slot.array);
   if(restored===null) for(const binding of declared(item)) {
     if(slot.list.slice(slot.index+1).some(later=>used(later).has(binding)))throw new Error(`A later step uses \`${binding}\` declared here.`);
   }
   const indent=lineIndent(current,start);
-  const code=restored ?? "{ // bt:off\n"+original.split("\n").map(line=>indent+"// "+line).join("\n")+"\n"+indent+"}";
+  const code=restored ?? disableCode(original, indent, slot.array);
   const text=current.slice(0,start)+code+current.slice(item.end);
   if(invalid(text))throw new Error("Toggling this statement would produce invalid TypeScript.");
   return {text,at:start};
@@ -304,15 +331,19 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
   const literal = (node: ts.Node | undefined): string => !node ? "" : ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node) ? node.getText(root).slice(1, -1) : node.getText(root);
   const body = (node: ts.Node | undefined): OutlineNode[] => !node ? [] : ts.isBlock(node) ? node.statements.map(statement) : [statement(node)];
   function statement(node: ts.Node): TypeScriptNode {
-    if(ts.isBlock(node) && !node.statements.length){
-      const original=disabledCode(node.getText(root));
+    const branch = ts.isArrowFunction(node) && ts.isBlock(node.body) && !node.body.statements.length;
+    if(branch || (ts.isBlock(node) && !node.statements.length)){
+      const original=disabledCode(node.getText(root),branch);
       if(original!==null){
         const prefix='export default flow({}, async vu => {\n';
-        const hidden=typescriptOutline(prefix+original+'\n});').outline[0]?.children;
+        const code = branch ? "await vu.parallel([" + original + "]);" : original;
+        const steps=typescriptOutline(prefix+code+'\n});').outline[0]?.children;
+        const hidden=branch ? steps?.[0]?.children : steps;
         if(hidden?.length===1){
           const copy=(n:OutlineNode,child:boolean):TypeScriptNode=>({
             ...make(node,n.kind,n.label,n.children.map(c=>copy(c,true)),n.detail),
             ...(n.hasAssertions && {hasAssertions:true}), ...(n.hasExtractors && {hasExtractors:true}),
+            rec:(n as TypeScriptNode).rec,
             disabled:child?"child":"step",
           });
           return copy(hidden[0],false);
@@ -389,7 +420,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
       return make(node, "parallel", "Parallel", branches && ts.isArrayLiteralExpression(branches)
         ? branches.elements.map((branch, i) => {
             // A request written in the array is a branch and a step at once.
-            if (isRequestCall(branch)) return statement(branch);
+            if (isRequestCall(branch) || (ts.isArrowFunction(branch) && branch.getText(root).startsWith(branchOff))) return statement(branch);
             // A branch of one step is shown as that step; the branch moves with it.
             const steps = body(callback(branch)) as TypeScriptNode[];
             if (steps.length !== 1) return make(branch, "group", `Branch ${i + 1}`, steps);
@@ -417,7 +448,8 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
       const exported = ts.isExportAssignment(node) ? "default" : ts.isVariableStatement(node) ? node.declarationList.declarations[0]?.name.getText(root) ?? "default" : "default";
       const sleepProfile = name(value(expr.arguments[0], "profile"));
       const sleepVariables = staticVariables(value(value(expr.arguments[0], "overrides"), "variables"));
-      outline.push({ ...(sleepProfile ? {sleepProfile} : {}), ...(Object.keys(sleepVariables).length ? {sleepVariables} : {}), ...make(node, "flow", name(value(expr.arguments[0], "name")) || "Flow", body(callback(expr.arguments[1])), exported), section: "flows" });
+      const off = value(expr.arguments[0], "disabled")?.kind === ts.SyntaxKind.TrueKeyword;
+      outline.push({ ...(off ? {disabled:"step" as const} : {}), ...(sleepProfile ? {sleepProfile} : {}), ...(Object.keys(sleepVariables).length ? {sleepVariables} : {}), ...make(node, "flow", name(value(expr.arguments[0], "name")) || "Flow", body(callback(expr.arguments[1])), exported), section: "flows" });
     } else if (expr && ts.isCallExpression(expr) && name(expr.expression) === "defineProject") {
       for (const [key, kind] of [["profiles", "profile"], ["tests", "test"]]) {
         const collection = value(expr.arguments[0], key);
@@ -609,6 +641,7 @@ export function moveTypeScriptStep(current: string, expected: string, source: Ou
     throw new Error("Move a match handler next to another handler of the same protocol.");
   const root = parse(current, "flow.ts"), from = slotOf(root, source);
   const to = placement === "inside" ? bodyOf(root, target) : slotOf(root, target);
+  if (source.disabled && from.array !== to.array) throw new Error("Enable this step before moving it into or out of a parallel block.");
   const item = from.list[from.index], same = from.list === to.list;
   const insertAt = placement === "inside" ? to.list.length : to.index + (placement === "after" ? 1 : 0);
   if (same && (insertAt === from.index || insertAt === from.index + 1)) return { text: current, at: spanOf(source).start };
@@ -667,9 +700,9 @@ function propertyRange(text: string, object: ts.ObjectLiteralExpression, index: 
   if (trailing?.length) end = trailing[trailing.length - 1].end;
   return { start: last && !hasComma && index > 0 ? props[index - 1].end : property.getFullStart(), end };
 }
-/** The text of a step as a copy of it: without the `id` of its requests, as a recording
+/** The text of a step as a copy of it: with fresh literal ids when reserved ids are supplied, otherwise without ids. A recording
  *  belongs to the request it was made from. */
-export function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node, edits: {start:number; end:number; text:string}[] = []): string {
+export function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node, edits: {start:number; end:number; text:string}[] = [], reserved?: Set<string>): string {
   const base = item.getStart(root), cuts: { start: number; end: number; text?: string }[] = [...edits];
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu") {
@@ -678,7 +711,14 @@ export function withoutRecordings(root: ts.SourceFile, text: string, item: ts.No
         : method === "wsConnect" || method === "sseConnect" ? n.arguments[0] : undefined;
       if (options && ts.isObjectLiteralExpression(options)) {
         options.properties.forEach((property, index) => {
-          if (property.name && name(property.name) === "id") cuts.push(propertyRange(text, options, index));
+          if (!property.name || name(property.name) !== "id") return;
+          if (reserved && ts.isPropertyAssignment(property) && ts.isStringLiteralLike(property.initializer)) {
+            const literal = property.initializer, base = literal.text.replace(/-copy(?:-\d+)?$/, "") + "-copy";
+            let id = base;
+            for (let i = 2; reserved.has(id); i++) id = base + "-" + i;
+            reserved.add(id);
+            cuts.push({start: literal.getStart(root), end: literal.end, text: JSON.stringify(id)});
+          } else cuts.push(propertyRange(text, options, index));
         });
       }
     }
@@ -751,13 +791,23 @@ export function removeTypeScriptStep(current: string, expected: string, node: Ou
 }
 /** Puts a copy of a step right after it. Refuses a step that declares a variable (the copy
  *  would declare it again). */
-export function duplicateTypeScriptStep(current: string, expected: string, node: OutlineNode): { text: string; at: number } {
+export function duplicateTypeScriptStep(current: string, expected: string, node: OutlineNode, projectIds: string[] = []): { text: string; at: number } {
   if (current !== expected) throw new Error(STALE);
   assertStep(node, "duplicated");
   const root = parse(current, "flow.ts"), from = slotOf(root, node), item = from.list[from.index];
   const variable = declared(item)[0];
   if (variable) throw new Error(`This step declares \`${variable}\`: a copy would declare it twice. Copy it in the code.`);
-  const indent = lineIndent(current, item.getStart(root)), code = withoutRecordings(root, current, item);
+  const reserved = node.kind === "request" ? new Set([...projectIds, ...requestIdProperties(root).map(r => r.id)]) : undefined;
+  const indent = lineIndent(current, item.getStart(root));
+  const hidden = reserved && disabledCode(item.getText(root), from.array);
+  let code: string;
+  if (hidden) {
+    // IDs in disabled source are inside comments, outside the active syntax tree.
+    const inner = parse(hidden, "flow.ts");
+    const id = (node as TypeScriptNode).rec;
+    if (id) reserved.add(id);
+    code = disableCode(withoutRecordings(inner, hidden, inner, [], reserved), indent, from.array);
+  } else code = withoutRecordings(root, current, item, [], reserved);
   let at = item.end, lead = `\n${indent}`, tail = "";
   if (from.array) {
     const comma = current.indexOf(",", item.end), nextStart = from.list[from.index + 1]?.getStart(root) ?? Infinity;

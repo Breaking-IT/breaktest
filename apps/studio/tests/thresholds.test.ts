@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { testThresholds } from "../src/lib/test-thresholds.ts";
-import { evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, failedRules, savedThresholdRuns, leftOutSeconds, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
+import { changeScope, evaluateThresholds, savedRules, unavailableMetric, savedVerdict, failedOnlyThresholds, failedRules, savedThresholdRuns, leftOutSeconds, storedObservations, suggestionSamples } from "../src/lib/thresholds.ts";
 import type { Backend, RunDetail, RunRecord, Summary } from "../src/lib/backend.ts";
 
 test("older results retain per-name observations without guessing pooled percentiles", () => {
@@ -40,13 +40,13 @@ test("a run that only failed thresholds is not reported as an engine failure", (
 test("a completed run with a missing threshold target can suggest limits for the samples it recorded", async () => {
   const measured = { scope: "request", name: "Login", count: 2, values: { peakRpm: 2 } };
   const api = {
-    history: async () => ["no matching samples", "run stopped early"].map(reason => ({
+    history: async () => ["no matching samples", "no successful samples", "run stopped early"].map(reason => ({
       id: reason, test: "load", status: "failed", thresholds: [{ passed: false, reason }],
     })),
     runDetail: async () => ({ summary: { thresholdBaseline: [measured] } }),
   } as unknown as Backend;
   const runs = await savedThresholdRuns(api, ".", "load");
-  assert.deepEqual(runs.map(r => r.id), ["no matching samples"]);
+  assert.deepEqual(runs.map(r => r.id), ["no matching samples", "no successful samples"]);
   assert.deepEqual(runs[0].observations, [measured]);
 });
 
@@ -106,6 +106,70 @@ test("named rules override individual limits only for the same bound, and can be
   ]);
   assert.deepEqual(results.map(r=>[r.name,r.passed]), [["B",false],["C",true],["A",true],["B",true]]);
   assert.deepEqual(savedRules(results),rules);
+});
+
+test("reevaluation keeps no-success verdicts distinct and includes whole-test drops", () => {
+  const observations = storedObservations({} as RunRecord, {summary:{droppedArrivals:3, thresholdBaseline:[
+    {scope:"request",name:null,count:2,values:{failedCount:2}}
+  ]}} as unknown as RunDetail);
+  const rules = testThresholds('export default defineProject({tests:{load:{thresholds:[{scope:"test",metric:"droppedArrivals",lte:0},{scope:"request",metric:"p95Ms",lte:100}]}}})',"load")!;
+  const results = evaluateThresholds(rules, observations);
+  assert.equal(results[0].observed,3);
+  assert.equal(results[0].passed,false);
+  assert.equal(results[1].reason,"no successful samples");
+  assert.equal(evaluateThresholds(rules,[])[0].reason,unavailableMetric);
+});
+
+test("dropped arrivals are re-evaluated without the warm-up, like the run's own verdict", () => {
+  const rules = [{scope:"test" as const,metric:"droppedArrivals" as const,lte:0}];
+  const judge = (summary: object, run: object = {thresholdWarmupSeconds:60}) =>
+    evaluateThresholds(rules, storedObservations(run as RunRecord, {summary:{rows:[],droppedArrivals:9,...summary},
+      finalStatistics:{requests:[],transactions:[]}} as unknown as RunDetail))[0];
+  assert.deepEqual([0,2].map(n => { const r = judge({thresholdBaseline:[],thresholdDroppedArrivals:n}); return [r.observed,r.passed]; }), [[0,true],[2,false]]);
+  // The run ended during its warm-up: there is nothing to judge, so it cannot pass.
+  const short = judge({thresholdBaseline:[],thresholdDroppedArrivals:null});
+  assert.deepEqual([short.observed,short.passed,short.reason],[null,false,"no matching samples"]);
+  assert.equal(judge({thresholdBaseline:[]}).reason,unavailableMetric);
+  // Without the measurements that leave out the warm-up, everything covers the whole run.
+  assert.equal(judge({thresholdDroppedArrivals:0}).observed,9);
+  assert.equal(judge({thresholdBaseline:[]},{}).observed,9);
+});
+
+test("sample warnings use successful timings and leave verdicts unchanged", () => {
+  for (const [metric, minimum] of [["p90Ms",10],["p95Ms",20],["p99Ms",100]] as const) {
+    for (const n of [minimum-1, minimum]) {
+      const [latency, errors] = evaluateThresholds([
+        {scope:"request",metric,lte:50}, {scope:"request",metric:"errorPct",lt:1}
+      ], [{scope:"request",name:null,count:n+5,values:{[metric]:50,failedCount:5,errorPct:500/(n+5)}}]);
+      assert.equal(latency.sampleCount,n);
+      assert.equal(latency.limitedBelow,n < minimum ? minimum : undefined);
+      assert.equal(latency.passed,true);
+      assert.equal(errors.sampleCount,n+5);
+      assert.equal(errors.limitedBelow,undefined);
+      assert.equal(errors.passed,false);
+    }
+  }
+});
+
+test("switching sample kinds preserves individual gates until crossing test scope", () => {
+  const request = {scope:"request",metric:"p95Ms",limit:200,aggregation:"individual"} as const;
+  const transaction = {...request,...changeScope(request,"transaction")};
+  assert.equal(transaction.aggregation,"individual");
+  assert.equal(({...transaction,...changeScope(transaction,"request")}).aggregation,"individual");
+  const whole = {...transaction,...changeScope(transaction,"test")};
+  assert.equal(whole.aggregation,undefined);
+  assert.equal(whole.metric,"droppedArrivals");
+  assert.equal(changeScope(whole,"request").metric,"p95Ms");
+});
+
+test("re-evaluated tag rules keep the sample count of their own selection", () => {
+  const base = {scope:"request" as const, limit:30, passed:true, tags:{service:"shop"}};
+  const record = {thresholds:[{...base,metric:"p95Ms",observed:20,sampleCount:7},{...base,metric:"avgMs",observed:12}]} as unknown as RunRecord;
+  const observed = storedObservations(record,{summary:{rows:[],thresholdBaseline:[]}, finalStatistics:{requests:[],transactions:[]}} as unknown as RunDetail);
+  const [p95,avg] = evaluateThresholds([{scope:"request",metric:"p95Ms",lte:10,tags:base.tags},{scope:"request",metric:"avgMs",lte:10,tags:base.tags}],observed);
+  assert.deepEqual([p95.passed,p95.sampleCount,p95.limitedBelow],[false,7,20]);
+  // Runs recorded without a count must not claim zero samples.
+  assert.equal(avg.sampleCount,undefined);
 });
 
 test("a run's own measurements without its warm-up are never mixed with whole-run statistics", () => {

@@ -1,7 +1,7 @@
 // The test screen's edits of a flow entry's load (closed and open model, stages, per-user
 // limits, pacing) and the load-over-time series its chart draws. Edits return a new form model
 // (form-value.ts) that changes only what they edit; defaults are left out of the file.
-import { addIn, deleteIn, getIn, setIn, type Json } from "./form-value.ts";
+import { addIn, deleteIn, getIn, isObject, setIn, type Json } from "./form-value.ts";
 import { placeKey } from "./key-order.ts";
 
 export type Path = (string | number)[];
@@ -392,7 +392,10 @@ export function loadSeries(test: any, flowName: (id: string) => string = (id) =>
     if (model === "open") {
       const open = openPoints(written ? stages : [], start);
       points = open.points; endless = open.last > 0; end = open.end;
-      if (endless && duration > end) points.push([duration, open.last]);
+      if (endless && duration > end) {
+        if (entry?.maxIterations != null) tail = [[end, open.last], [duration, open.last]];
+        else points.push([duration, open.last]);
+      }
     } else {
       const loops = entry?.loops !== undefined && entry?.loops !== null;
       const own = parseDuration(entry?.duration);
@@ -401,7 +404,7 @@ export function loadSeries(test: any, flowName: (id: string) => string = (id) =>
       points = rampPoints(closed.ramps, start);
       endless = closed.endless; end = closed.end;
       if (endless && duration > (points.at(-1)?.[0] ?? 0)) points.push([duration, points.at(-1)![1]]);
-      if (loops && hasTasks) {
+      if ((loops || entry?.maxIterations != null) && hasTasks) {
         // The users leave after their loops: nobody knows when. What is certain runs to the
         // end of the stages; after it, the most it can be.
         const cut = Math.max(start, closed.stagesEnd);
@@ -414,6 +417,10 @@ export function loadSeries(test: any, flowName: (id: string) => string = (id) =>
         note = before ? `${before}; ends when its users finish` : "ends when its users finish";
         if (sequence) waitsFor = name;
       }
+    }
+    if (entry?.maxIterations != null && hasTasks) {
+      note = [before, `up to ${entry.maxIterations} iterations total`].filter(Boolean).join("; ");
+      if (sequence) waitsFor = name;
     }
     // In a sequence the next entry waits for this one; one without users is skipped.
     if (hasTasks) previousEnd = end;
@@ -468,7 +475,11 @@ export function plannedPeaks(test: Json | undefined) {
   return (["closed", "open"] as const).flatMap(model => {
     const entries = series.filter(entry => entry.model === model);
     if (!entries.length) return [];
-    const top = stack(entries).at(-1)!.top;
+    // A concurrent entry may still be running when another reaches its
+    // peak. In a sequence the next entry waits until this one has finished.
+    const possible = isObject(test) && test.order === "sequence" ? entries : entries.map(entry =>
+      entry.tail.length ? {...entry, points: [...entry.points, ...entry.tail.slice(1)]} : entry);
+    const top = stack(possible).at(-1)!.top;
     return [{model, peak:top.reduce((max, [,value]) => Math.max(max, value), 0)}];
   });
 }
