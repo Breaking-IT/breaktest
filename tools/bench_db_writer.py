@@ -14,6 +14,8 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--previous-compact", action="store_true",
+                        help="expect a 0.5.0 baseline and also test it with v2 columns")
     parser.add_argument("--defaults-only", action="store_true", help="skip layout and lane controls")
     args = parser.parse_args()
     if args.rounds < 1 or args.previous.samefile(args.candidate):
@@ -21,9 +23,10 @@ def main():
     cases = [
         ("previous", args.previous, "auto", False),
         ("candidate", args.candidate, "auto", False),
-        ("previous-v2", args.previous, "auto", True),
         *((f"lanes-{n}", args.candidate, str(n), False) for n in (1, 2, 4)),
     ]
+    if args.previous_compact:
+        cases.insert(2, ("previous-v2", args.previous, "auto", True))
     if args.defaults_only:
         cases = cases[:2]
     samples = {name: [] for name, *_ in cases}
@@ -35,7 +38,7 @@ def main():
             if legacy:
                 env["BT_DB_COMPACT_REQUEST_COLUMNS"] = "0"
             result = json.loads(subprocess.check_output([binary.resolve()], env=env))
-            version = 4 if name == "previous" else 2
+            version = 4 if args.previous_compact and name == "previous" else 2
             if result["format"] != f"breaktest-run-bundle-v{version}":
                 raise ValueError(f"{name}: unexpected bundle format {result['format']}")
             if i:

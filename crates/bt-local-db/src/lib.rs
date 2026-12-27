@@ -5,7 +5,7 @@ pub use breaktest_db::{Embedded, RequestTiming};
 
 /// Version of the embedded writer recorded on new runs. The DB crate doesn't
 /// expose its package version through the embedded API.
-pub const VERSION: &str = "0.5.1";
+pub const VERSION: &str = "0.5.2";
 
 #[test]
 fn recorded_version_matches_locked_database() {

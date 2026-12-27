@@ -338,9 +338,9 @@ dependencies = [
 
 [[package]]
 name = "breaktest-db"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0132f609efe06f0e2a85ceac4e67482940149d4f7f02847358dac719a68889e6"
+checksum = "bf18631443f12a2e706e2b4590be187178876c4bfbb4fe7d754cfde9125cfd44"
 dependencies = [
  "base64 0.22.1",
  "bigdecimal",

@@ -1,6 +1,7 @@
 //! Compiled in isolated projects by bench_history.py. Times only the embedded calls.
 use breaktest_db::Embedded;
 use serde_json::{Value, json};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -11,6 +12,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let origin = marker["origin_us"].as_i64().unwrap();
     let db = Embedded::open(&path, "a".repeat(48), true)?;
     let trace = std::env::var_os("BT_TRACE_LOADERS").is_some();
+    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--pan")) {
+        // Load the run before timing the first histogram. Compare every bin,
+        // including after moving both window edges by thirty seconds.
+        db.admin("/runs/bench/query", &json!({"table": "summary_bounds"}))?;
+        for (kind, offset) in [("first", 0), ("repeat", 0), ("pan", 30)] {
+            let start = origin + offset * 1_000_000;
+            let t = Instant::now();
+            let bins = db.window_histograms("bench", start, start + 3_600_000_000)?;
+            let ms = t.elapsed().as_secs_f64() * 1000.;
+            let mut hash = DefaultHasher::new();
+            serde_json::to_vec(&bins)?.hash(&mut hash);
+            let count: u64 = bins.iter().map(|r| r["count"].as_u64().unwrap()).sum();
+            assert_eq!(count, 7_200_000);
+            println!(
+                "{}",
+                json!({"query":kind,"seconds":3600,"ms":ms,"check":[count,hash.finish()]})
+            );
+        }
+    }
     for seconds in [30i64, 60, 120, 240, 600, 7200] {
         let start = origin + (3600 - seconds / 2) * 1_000_000;
         let end = start + seconds * 1_000_000;

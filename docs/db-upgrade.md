@@ -1,11 +1,76 @@
-# BreakTest DB 0.5.1 upgrade checks
+# BreakTest DB 0.5.2 upgrade checks
+
+## 0.5.2 performance results
+
+The baseline is published 0.5.1. Both versions use canonical v2 columns,
+automatic writer lanes, the 128 KiB loader threshold and `bt-ingest` 0.2.0.
+These are alternating-order medians on an Apple M4 Pro. All measured trials
+passed their data checks. Tagged and untagged results also passed archive
+checks in both directions with 0.5.0 and 0.5.1.
+
+| Embedded writer, 24 pairs | 0.5.1 | 0.5.2 |
+| --- | ---: | ---: |
+| Million rows/s | 44.58 | 44.98 |
+| Live chart p95, ms | 0.576 | 0.582 |
+| Seal, ms | 73.03 | 73.01 |
+| Write plus seal, ms | 162.81 | 163.02 |
+| Sealed chart, ms | 0.977 | 0.982 |
+| Bundle, MB | 17.64 | 17.64 |
+
+Throughput was higher in 12 of 24 pairs. Combined write and seal time
+changed by 0.13%, calculated by adding both times within each trial.
+
+| CLI, ms | 500k, 0.5.1 | 500k, 0.5.2 | 2M, 0.5.1 | 2M, 0.5.2 |
+| --- | ---: | ---: | ---: | ---: |
+| Run through seal | 302.30 | 312.33 | 811.35 | 809.32 |
+| Statistics | 9.22 | 9.92 | 9.41 | 9.76 |
+| Dashboard rebuild | 15.48 | 15.88 | 31.40 | 32.10 |
+| Export | 14.90 | 15.24 | 18.38 | 18.52 |
+| Import | 71.80 | 72.50 | 70.19 | 71.21 |
+
+Each size used 12 pairs. The 500k run took 3.3% longer initially.
+In a further 24 pairs it took 305.58 vs 304.38 ms (−0.4%). Dashboard
+rebuilds remained slightly slower (15.64 vs 16.00 ms). CLI operations
+run in separate processes, so histogram reuse across calls is unavailable.
+
+### Historical queries on 14.4 million rows
+
+Each process loads the bounds of the same sealed 0.5.1 fixture. It reads
+a one-hour histogram, repeats it on the same handle, then moves both edges
+forward 30 seconds. The driver compares all three serialized histogram
+digests across versions and checks 7.2 million requests per window.
+The remaining 24 queries each run once to warm up and once for timing.
+These timings cover embedded DB calls and exclude Studio rendering.
+
+With BreakTest's release settings (thin LTO, one codegen unit), the medians
+over 24 pairs show a large gain for repeated and overlapping histograms.
+The first request changed by less than 1%. All six raw windows were faster.
+
+| Embedded query, ms | 0.5.1 | 0.5.2 | Change |
+| --- | ---: | ---: | ---: |
+| First histogram, 1 h | 28.500 | 28.681 | +0.6% |
+| Exact repeat, 1 h | 29.436 | 0.105 | −99.6% |
+| Shift by 30 s, 1 h | 18.051 | 1.836 | −89.8% |
+| Repeat, 2 h | 44.906 | 0.117 | −99.7% |
+| Scatter, 2 h | 14.305 | 14.271 | −0.2% |
+| One-second chart, 10 min | 1.654 | 1.692 | +2.3% |
+| One-second chart, 2 h | 20.980 | 20.829 | −0.7% |
+| Raw, 10 min | 8.861 | 5.932 | −33.1% |
+| Raw, 2 h | 128.969 | 106.756 | −17.2% |
+
+Raw scan results depend on compiler settings. With Cargo's default release
+profile, the ten-minute scan was slower in two runs (+11.6% over 12 pairs
+and +16.0% over 30 pairs). The two-hour scan changed by +4.0% and −0.9%.
+Remove the three profile overrides below to reproduce that comparison.
+Histogram repeat and pan gains held in both profiles. Studio uses raw
+timings for subsecond buckets or when including failed requests.
+
+## 0.5.1 performance results
 
 The comparison uses published DB 0.5.0 and 0.5.1 with the same `bt-ingest`
 0.2.0 codec. New 0.5.1 runs use canonical v2 columns. The benchmark also
 measures 0.5.0 with its optional v2 layout to separate the storage change
 from other changes in the patch.
-
-## 0.5.1 performance results
 
 These are medians on an Apple M4 Pro with Rust 1.98.1 and the release profile
 with thin LTO. Both binaries ran on the same host in alternating order after
@@ -89,19 +154,23 @@ depends on block layout, series selection and chart batching.
 ### Reproduce historical queries
 
 Use an unused output directory for the fixture. The example creates a sealed
-0.5.1 v2 bundle with 14.4 million requests over two simulated hours at 2,000
+v2 bundle with 14.4 million requests over two simulated hours at 2,000
 requests/s, 32 samplers and 1% errors. The same files are opened read-only by
 all readers. Worker scheduling can change block boundaries between fixtures.
 
 ```sh
 cargo run --locked -p bt-results --example bench_db -- "$PWD/target/history-store"
-python3 tools/bench_history.py target/history-store --rounds 18
-python3 tools/bench_history.py target/history-store --skip-build --rounds 12 \
+CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+  CARGO_PROFILE_RELEASE_STRIP=symbols \
+  python3 tools/bench_history.py target/history-store --rounds 24
+python3 tools/bench_history.py target/history-store --loader-control --rounds 18 --output target/loaders.json
+python3 tools/bench_history.py target/history-store --loader-control --skip-build --rounds 12 \
   --output target/history-repeat.json
 ```
 
 The Python driver builds isolated Cargo release projects under
-`target/history-readers` with server features disabled. All three use the
+`target/history-readers` with server features disabled. The default compares 0.5.1 and 0.5.2.
+With `--loader-control`, all three builds from the older experiment use the
 same optional tracing code. A separate diagnostic pass records range counts,
 compressed bytes and acquired loaders. An empty trace means the query bypassed
 the loader selector. The timed passes use all six reader orders, opening each
@@ -123,9 +192,9 @@ baseline=$(mktemp -d)
 git archive HEAD | tar -xf - -C "$baseline"
 (
   cd "$baseline"
-  sed -i.bak '/^breaktest-db =/s/=0.5.1/=0.5.0/' Cargo.toml
-  sed -i.bak '/^pub const VERSION:/s/0.5.1/0.5.0/' crates/bt-local-db/src/lib.rs
-  cargo update -p breaktest-db --precise 0.5.0
+  sed -i.bak '/^breaktest-db =/s/=0.5.2/=0.5.1/' Cargo.toml
+  sed -i.bak '/^pub const VERSION:/s/0.5.2/0.5.1/' crates/bt-local-db/src/lib.rs
+  cargo update -p breaktest-db --precise 0.5.1
 )
 cargo build --locked --release --manifest-path "$baseline/Cargo.toml" \
   --target-dir "$baseline/target" -p bt-cli --bin bt
@@ -144,8 +213,9 @@ python3 tools/bench_results.py "$previous" "$candidate" --pairs 12 \
 
 Use `--rows 2000000` for the larger CLI workload.
 
-The compatibility check reads a 0.5.0 compact v4 archive in 0.5.1 and
-a new v2 archive in 0.5.0. It verifies that the sealed files are unchanged,
+The compatibility check reads v2 archives in both directions between
+0.5.1 and 0.5.2. Use a 0.5.0 baseline to exercise compact v4 archives.
+The check verifies that the sealed files are unchanged,
 then checks that tagged results retain their device breakdown after import
 and dashboard reconstruction. See [rolling upgrades](REPORTS.md#rolling-upgrades).
 The server check uses the locked DB source and fetches matching fixtures if
@@ -181,7 +251,7 @@ cargo build --locked --release --manifest-path "$baseline/Cargo.toml" \
   --target-dir "$baseline/target" -p bt-results --example bench_db
 cargo build --locked --release -p bt-results --example bench_db
 python3 tools/bench_db_writer.py "$baseline/target/release/examples/bench_db" \
-  target/release/examples/bench_db --rounds 24 --output target/db-writer.json
+  target/release/examples/bench_db --rounds 24 --defaults-only --output target/db-writer.json
 ```
 
 Four worker threads generate four million synthetic HTTP request records with
@@ -195,8 +265,9 @@ nonempty responses. After sealing, the benchmark checks the counts and failures
 in every second of the full chart. It measures the sealed inventory in bytes.
 
 Each case uses a fresh temporary store. One warmup per case is discarded and
-rounds alternate forward and reverse order. The previous-v2 case runs 0.5.0
-with compact columns disabled. Fixed lane cases use the 0.5.1 defaults and
+rounds alternate forward and reverse order. Omit `--defaults-only` for lane controls.
+For a 0.5.0 baseline, pass `--previous-compact` to also test it with compact
+columns disabled. Fixed lane cases use the candidate defaults and
 vary only the writer lane limit. Output includes flush counts by active lane
 count. This exercises the embedded typed path. Network compression, JavaScript,
 error bodies and tagged traffic are outside this measurement.
