@@ -2745,5 +2745,22 @@
         "max"
       ]
     }
+  },
+  "x-breaktest": {
+    "capabilities": {
+      "network": {
+        "list": true,
+        "sourceIps": true,
+        "strictSourceIps": true,
+        "selection": "randomPerVirtualUser",
+        "protocols": [
+          "http",
+          "ws",
+          "sse",
+          "udp"
+        ],
+        "startupEvent": "sourceIps"
+      }
+    }
   }
 }

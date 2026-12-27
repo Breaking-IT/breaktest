@@ -10,6 +10,7 @@ import { generatorTicks, monotonic, RunFeed, type AttachedRun } from "./run-atta
 import {
   ensureRunTarget,
   needsController,
+  pruneSources,
   toggleRunTargets,
   projectError,
   readOptions,
@@ -21,6 +22,7 @@ import { listen } from "@tauri-apps/api/event";
 export type Generator = {
   id: string;
   ip?: string;
+  interfaces?: Record<string, string[]>;
   location: string;
   version: string;
   os: string;
@@ -325,6 +327,7 @@ export class GeneratorSession {
                 delete this.connectionErrors[g.connection];
                 this.known[g.id] = g;
               }
+            if (pruneSources(this.options, this.peers)) this.save();
             this.selectConnected();
             break;
           case "connectionError":
@@ -511,6 +514,7 @@ export class GeneratorSession {
     this.error = "";
     this.options = readOptions(localStorage.getItem(this.key));
     ensureRunTarget(this.options);
+    if (pruneSources(this.options, this.peers)) this.save();
     if (!this.busy) {
       if (this.enabled) void this.inspect();
       else if (!this.peers.local) void this.send({ type: "status" });
@@ -649,6 +653,7 @@ export class GeneratorSession {
         id,
         weight: t.weight,
         location: t.location?.trim() || "",
+        sourceIps: t.sourceIps,
       })),
       assign,
       csv,

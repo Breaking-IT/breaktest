@@ -1156,7 +1156,15 @@ impl<'p> User<'p> {
                             promote_single!(tmp);
                         }
                     }
-                    Op::UdpControl { resolver, action } => {
+                    Op::UdpControl {
+                        resolver,
+                        mut action,
+                    } => {
+                        if let Some(ip) = self.client.generator_source
+                            && let crate::udp::Control::Bind { bind_address, .. } = &mut action
+                        {
+                            *bind_address = Some(ip);
+                        }
                         // A finally block may still need to release media after a failed sample.
                         let stopped = stop.is_some();
                         promote_single!(single_op);
@@ -1213,10 +1221,15 @@ impl<'p> User<'p> {
                     }
                     Op::Socket {
                         resolver,
-                        operation,
+                        mut operation,
                         tx,
                         retry,
                     } => {
+                        if let Some(ip) = self.client.generator_source
+                            && let crate::script::SocketOperation::Udp(op) = &mut operation
+                        {
+                            op.bind_address = Some(ip);
+                        }
                         if stop.is_some() {
                             state = engine.borrow_mut().flow_resume(
                                 &promise,

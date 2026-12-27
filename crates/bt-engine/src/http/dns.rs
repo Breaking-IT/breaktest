@@ -26,7 +26,7 @@ impl Drop for ResolverSetup {
 }
 
 type ResolverKey = (Option<SocketAddr>, DnsFamily);
-type AddressKey = (ResolverKey, Box<str>, u16);
+pub(super) type AddressKey = (ResolverKey, Box<str>, u16);
 
 #[derive(Default)]
 pub(crate) struct DnsCache {

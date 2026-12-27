@@ -76,7 +76,7 @@ struct Run {
     failed: bool,
     original: Value,
 }
-fn emit(v: Value) {
+pub(super) fn emit(v: Value) {
     println!("{v}")
 }
 fn report(e: impl std::fmt::Display) {
@@ -224,6 +224,7 @@ impl Registry {
             "id",
             "version",
             "capabilities",
+            "interfaces",
             "protocol",
             "writerLanes",
             "archive",
@@ -292,6 +293,11 @@ impl Run {
             let mut info = reg.info[&id].clone();
             info.as_object_mut().unwrap().remove("connection");
             info.as_object_mut().unwrap().remove("listenAddress");
+            // Keep the selected sources in results, without publishing the full interface list.
+            info.as_object_mut().unwrap().remove("interfaces");
+            if !a.target.source_ips.is_empty() {
+                info["sourceIps"] = json!(a.target.source_ips);
+            }
             if !a.target.location.is_empty() {
                 info["location"] = json!(a.target.location)
             }
@@ -455,6 +461,11 @@ impl Run {
             return;
         }
         match p.kind() {
+            "sourceIps" => {
+                s.info["sourceIps"] = p.meta["accepted"].clone();
+                emit(json!({"type":"sourceIps","generator":id,"run":self.db.id(),
+                    "accepted":p.meta["accepted"],"rejected":p.meta["rejected"],"strict":p.meta["strict"]}));
+            }
             "rawPoints" => {
                 if self.selected_series.is_some()
                     && let Ok(rows) = serde_json::from_slice::<Value>(&p.data)
@@ -859,6 +870,10 @@ async fn input(v: Value, reg: &mut Registry, run: &mut Option<Run>, bus: &Bus) -
                 json!({"type":"state","action":match run{None=>"idle",Some(r) if r.pause.is_paused()=>"pause",Some(r) if r.stopped=>"stop",_=>"resume"}}),
             )
         }
+        "refreshInterfaces" => {
+            let id = v["id"].as_str().ok_or("Missing generator ID")?;
+            reg.send(id, json!({"type":"refreshInterfaces"}).into())?;
+        }
         "inspect" => emit(plan::inspect(&v)?),
         "scatter" => {
             let Some(r) = run.as_mut().filter(|r| v["run"] == r.db.id()) else {
@@ -1105,11 +1120,15 @@ pub(super) async fn serve(bus: Bus, mut rx: mpsc::Receiver<Event>) -> Result<()>
             }
             Some(Event::Offline(n)) => disconnected(&mut reg, &mut run, n),
             Some(Event::Message(n, p)) if reg.links.contains_key(&n) => {
-                if p.kind() == "busy" {
+                if matches!(p.kind(), "busy" | "interfaces") {
                     if let Some((id, _)) = reg.sockets.iter().find(|(_, s)| **s == n)
                         && let Some(info) = reg.info.get_mut(id)
                     {
-                        info["busy"] = json!(p.meta["busy"] == true);
+                        if p.kind() == "interfaces" {
+                            info["interfaces"] = p.meta["interfaces"].clone();
+                        } else {
+                            info["busy"] = json!(p.meta["busy"] == true);
+                        }
                         reg.status();
                     }
                 } else if p.kind() == "hello" {

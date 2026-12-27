@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ensureRunTarget,
+  aliasRange,
+  pruneSources,
   needsController,
   toggleRunTargets,
   loadShares,
@@ -238,4 +240,49 @@ test("only a generator besides this computer needs the controller", () => {
   toggleRunTargets(options, ["one"], false, {});
   assert.deepEqual(Object.keys(options.targets), ["local"]);
   assert.equal(needsController(options), false);
+});
+
+test("source IPs follow the generator through deselection and local runs", () => {
+  const options = readOptions(null);
+  ensureRunTarget(options);
+  assert.equal(needsController(options), false);
+  options.targets.local.sourceIps = ["127.0.0.1", "::1"];
+  assert.equal(needsController(options), true);
+  selectTarget(options, "local", false);
+  const restored = readOptions(JSON.stringify(options));
+  selectTarget(restored, "local", true);
+  assert.deepEqual(restored.targets.local.sourceIps, ["127.0.0.1", "::1"]);
+  restored.targets.local.sourceIps = [];
+  assert.equal(needsController(restored), false);
+});
+
+test("alias ranges produce only validated command arguments", () => {
+  const range = aliasRange("en0", "192.0.2.254", 3);
+  assert.deepEqual(range?.ips, ["192.0.2.254", "192.0.2.255", "192.0.3.0"]);
+  assert.equal(range?.command, "sudo bt network-helper --interface en0 --start 192.0.2.254 --count 3 --apply");
+  for (const name of ["-a", "en0; exit", "en0\nfoo", "$(id)"])
+    assert.equal(aliasRange(name, "192.0.2.1", 1), undefined);
+  for (const address of ["192.0.256.1", "192.0.2.01", "192.0.2.1; exit", "224.0.0.1"])
+    assert.equal(aliasRange("en0", address, 1), undefined);
+  for (const count of [0, -1, 0.5, 1025])
+    assert.equal(aliasRange("en0", "192.0.2.1", count), undefined);
+});
+
+test("refresh drops stale sources from active and inactive selections without clearing offline peers", () => {
+  const options = readOptions(null);
+  for (const id of ["local", "remote", "offline"]) {
+    selectTarget(options, id, true);
+    options.targets[id].sourceIps = ["192.0.2.1", "192.0.2.2"];
+  }
+  selectTarget(options, "remote", false);
+  selectTarget(options, "offline", false);
+  const peers = {local:{interfaces:{en0:["192.0.2.1"]}}, remote:{interfaces:{}}};
+  assert.equal(pruneSources(options, peers), true);
+  assert.deepEqual(options.targets.local.sourceIps, ["192.0.2.1"]);
+  assert.equal(options.inactive.remote.sourceIps, undefined);
+  assert.deepEqual(options.inactive.offline.sourceIps, ["192.0.2.1", "192.0.2.2"]);
+  assert.equal(pruneSources(options, peers), false);
+  assert.equal(pruneSources(options, {local:{interfaces:{}}}), true);
+  assert.equal(needsController(options), false);
+  assert.equal(pruneSources(options, peers), false);
 });

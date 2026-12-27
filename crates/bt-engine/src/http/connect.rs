@@ -3,6 +3,42 @@
 use super::*;
 
 impl Client {
+    // The last successful peer is shared across users, which can have different source families.
+    async fn connection_addresses(
+        &self,
+        key: &dns::AddressKey,
+        settings: &HttpSettings,
+        source: Option<std::net::IpAddr>,
+    ) -> Result<(Vec<SocketAddr>, Option<Instant>, Option<SocketAddr>), String> {
+        let host = key.1.as_ref();
+        let port = key.2;
+        let compatible = |addr: &SocketAddr| source.is_none_or(|ip| ip.is_ipv4() == addr.is_ipv4());
+        let cached = self
+            .dns(settings)
+            .names
+            .borrow()
+            .get(key)
+            .copied()
+            .filter(compatible);
+        let (mut candidates, dns_start) = match cached {
+            Some(address) => (vec![address], None),
+            None => self
+                .dns(settings)
+                .timed_lookup(host, port, settings)
+                .await
+                .map_err(|e| format!("cannot resolve {host}: {e}"))?,
+        };
+        if let Some(ip) = source {
+            candidates.retain(compatible);
+            if candidates.is_empty() {
+                return Err(format!(
+                    "{host} has no address compatible with source IP {ip}"
+                ));
+            }
+        }
+        Ok((candidates, dns_start, cached))
+    }
+
     pub(super) async fn connect(
         &self,
         origin: &Origin,
@@ -107,21 +143,14 @@ impl Client {
             host.into(),
             port,
         );
-        let cached = self.dns(settings).names.borrow().get(&key).copied();
-        let (candidates, dns_start) = match cached {
-            Some(address) => (vec![address], None),
-            None => self
-                .dns(settings)
-                .timed_lookup(host, port, settings)
-                .await
-                .map_err(|e| format!("cannot resolve {}: {e}", origin.host))?,
-        };
+        let source = self.generator_source.or(settings.source);
+        let (candidates, dns_start, _) = self.connection_addresses(&key, settings, source).await?;
         let start = Instant::now();
         info.dns_ms = dns_start.map(|dns| (start - dns).as_secs_f64() * 1000.0);
         let started = dns_start.unwrap_or(start);
         let mut connection = Err(format!("{} has no address", origin.host));
         for (index, address) in candidates.iter().enumerate() {
-            let local: SocketAddr = match settings.source {
+            let local: SocketAddr = match source {
                 Some(ip) => SocketAddr::new(ip, 0),
                 None if address.is_ipv6() => "[::]:0".parse().unwrap(),
                 None => "0.0.0.0:0".parse().unwrap(),
@@ -222,23 +251,16 @@ impl Client {
             host.into(),
             port,
         );
-        let cached = self.dns(settings).names.borrow().get(&key).copied();
-        let (candidates, dns_start) = match cached {
-            Some(address) => (vec![address], None),
-            None => self
-                .dns(settings)
-                .timed_lookup(host, port, settings)
-                .await
-                .map_err(|e| format!("cannot resolve {host}: {e}"))?,
-        };
+        let source = self.generator_source.or(settings.source);
+        let (candidates, dns_start, cached) =
+            self.connection_addresses(&key, settings, source).await?;
         let start = Instant::now();
         info.dns_ms = dns_start.map(|dns| (start - dns).as_secs_f64() * 1000.0);
         let started = dns_start.unwrap_or(start);
         let mut last = format!("{host} has no address");
         for address in candidates {
             attempted_peer(address);
-            let attempt = match settings.source {
-                // Send from the address the plan names.
+            let attempt = match source {
                 Some(source) => {
                     let socket = if address.is_ipv6() {
                         tokio::net::TcpSocket::new_v6()
