@@ -165,6 +165,8 @@ fn metrics(table: &str, metric: &str, labels: &Value) -> &'static [(&'static str
     }
 }
 
+const MAX_GAP_INTERVALS: f64 = 1.6;
+
 /// The server metrics of a run between two moments, in seconds since its start. Without
 /// monitoring data there are none.
 pub fn servers(root: &Path, id: &str, range: Option<[f64; 2]>) -> Result<Vec<ServerSeries>> {
@@ -188,7 +190,17 @@ pub fn servers(root: &Path, id: &str, range: Option<[f64; 2]>) -> Result<Vec<Ser
         .iter()
         .map(|(table, id, ..)| format!("{table}/{id}"))
         .collect();
-    let snapshot = selected(root, id, Some(&streams))?;
+    // Fetch enough history to compute the first rate, even after a late poll.
+    // A previous sample further away is rejected by the gap check below.
+    let read_range = range.map(|[from, to]| {
+        let interval = entries
+            .iter()
+            .map(|(_, _, d, _)| d["interval"].as_u64().unwrap_or(5))
+            .max()
+            .unwrap_or(5);
+        [from - interval as f64 * MAX_GAP_INTERVALS, to]
+    });
+    let snapshot = super::selected_range(root, id, Some(&streams), read_range)?;
     let origin = snapshot["origin"].as_f64().unwrap_or_default();
     let mut rows = BTreeMap::<(&str, &str), Vec<&Row>>::new();
     for (table, _) in super::TABLES {
@@ -231,7 +243,7 @@ pub fn servers(root: &Path, id: &str, range: Option<[f64; 2]>) -> Result<Vec<Ser
                 let previous = before.and_then(|(last, at)| {
                     let seconds = (time - at) / 1000.;
                     let missed = seconds <= 0.
-                        || seconds > interval as f64 * 1.6
+                        || seconds > interval as f64 * MAX_GAP_INTERVALS
                         || outages
                             .get(machine)
                             .is_some_and(|o| o.iter().any(|e| *e > at && *e <= time));
@@ -424,6 +436,13 @@ mod tests {
         assert_eq!(cpu.len(), 1);
         assert_eq!(cpu[0].points, [(0., 50.), (5., 25.), (10., 75.)]);
 
+        // The first point needs its predecessor, the upper edge is inclusive,
+        // and the outage prevents a rate at 15 seconds.
+        let edge = servers(tmp.path(), "run", Some([5., 15.])).unwrap();
+        let cpu = edge.iter().find(|s| s.metric == "cpu").unwrap();
+        assert_eq!(cpu.points, [(5., 25.), (10., 75.)]);
+        let last = servers(tmp.path(), "run", Some([24.999, 25.])).unwrap();
+        assert_eq!(last[0].points, [(25., 80.)]);
         let part = servers(tmp.path(), "run", Some([8., 12.])).unwrap();
         assert_eq!(part.len(), 1);
         assert_eq!((part[0].metric, part[0].statistics.avg), ("cpu", 75.));

@@ -42,10 +42,11 @@ def main():
             if result["format"] != f"breaktest-run-bundle-v{version}":
                 raise ValueError(f"{name}: unexpected bundle format {result['format']}")
             if i:
+                result["write_seal_ms"] = 1000 * result["rows"] / result["rows_s"] + result["seal_ms"]
                 samples[name].append(result)
     if args.output:
         args.output.write_text(json.dumps(samples, indent=2) + "\n")
-    keys = ["rows_s", "live_p95_ms", "seal_ms", "read_ms", "bytes", "polls"]
+    keys = ["rows_s", "live_p95_ms", "seal_ms", "write_seal_ms", "read_ms", "bytes", "polls"]
     print(f"{'case':12}", *(f"{key:>13}" for key in keys))
     for name, trials in samples.items():
         print(f"{name:12}", *(f"{median(t[k] for t in trials):13.3f}" for k in keys))

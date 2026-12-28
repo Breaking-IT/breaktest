@@ -66,7 +66,7 @@ New local runs record the embedded DB version that created the run in
 `run`. Older results can omit it. Import preserves the original metadata.
 Archive compatibility depends on the bundle format in `data/bundle.json`.
 
-BreakTest DB 0.5.2 writes new local runs with canonical columns (v2).
+BreakTest DB 0.5.3 writes new local runs with canonical columns (v2).
 It can still read compact v4/v5 archives created by 0.5.0. Keep a compatible
 reader for those archives and upgrade readers before using tagged runs.
 Opening an archive does not convert it.
