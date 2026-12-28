@@ -100,7 +100,7 @@ def exercise(writer, reader, project, *, legacy_columns=False, tagged=False):
     marker = json.loads((directory / "bundle.json").read_text())
     if tagged:
         assert record["breaktestDbVersion"]
-    if legacy_columns or record.get("breaktestDbVersion") in ("0.5.1", "0.5.2"):
+    if legacy_columns or record.get("breaktestDbVersion") in ("0.5.1", "0.5.2", "0.5.3"):
         assert marker["format"] == "breaktest-run-bundle-v2"
     elif record.get("breaktestDbVersion") == "0.5.0":
         assert marker["format"] == "breaktest-run-bundle-v4"
@@ -265,7 +265,7 @@ if __name__ == "__main__":
             previous_db = exercise(args.previous, args.candidate, Path(tmp))
         with tempfile.TemporaryDirectory() as tmp:
             exercise(args.candidate, args.previous, Path(tmp), legacy_columns=args.legacy_columns)
-        if previous_db in ("0.5.0", "0.5.1"):
+        if previous_db in ("0.5.0", "0.5.1", "0.5.2"):
             for writer, reader in [(args.previous, args.candidate), (args.candidate, args.previous)]:
                 with tempfile.TemporaryDirectory() as tmp:
                     exercise(writer, reader, Path(tmp), tagged=True)

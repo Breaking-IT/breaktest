@@ -12,7 +12,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILDS = ROOT / "target/history-readers"
-RELEASES = {"0.5.1": ("0.5.1", None), "0.5.2": ("0.5.2", None)}
+RELEASES = {v: (v, None) for v in ("0.5.2", "0.5.3")}
 LOADERS = {"old": ("0.5.0", 512), "control": ("0.5.1", 512), "new": ("0.5.1", 128)}
 
 
@@ -132,7 +132,7 @@ def main():
             samples[name].append({key: r["ms"] for key, r in data.items()})
     args.output.write_text(json.dumps({"checks": reference, "scans": scans, "ms": samples}, indent=2))
     if not args.loader_control:
-        print("query seconds       0.5.1    0.5.2   change")
+        print(f"{'query seconds':16}", *(f"{v:>8}" for v in variants), "  change")
         for key in reference:
             old, new = (median(r[key] for r in samples[n]) for n in variants)
             print(f"{key:16} {old:8.3f} {new:8.3f} {100*(new/old-1):+7.1f}%")

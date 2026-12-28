@@ -743,19 +743,34 @@ fn chart_ticks(
     let mut observed = Observations::new();
     let first_second = from.div_euclid(SECOND) * SECOND;
     if w.width < SECOND || w.include_failed {
+        // The visitor lends labels for one sample. Reuse the lookup strings
+        // and only copy a series when it first appears in a chart bucket.
+        let custom_labels: BTreeSet<_> = custom
+            .iter()
+            .map(|(name, parent)| (name.as_str(), parent.as_deref()))
+            .collect();
+        let mut key: Series = ("request", String::new(), None);
         db.visit_raw_timings(
             id,
             start,
             w.end,
             |time, name, parent, failed, ms, sent, received| {
-                let key = (name.to_owned(), parent.map(str::to_owned));
-                if !custom.contains(&key) {
-                    bytes[slot(time)].0 += sent;
-                    bytes[slot(time)].1 += received;
+                let index = slot(time);
+                if custom_labels.contains(&(name, parent)) {
+                    key.0 = "custom";
+                } else {
+                    key.0 = "request";
+                    bytes[index].0 += sent;
+                    bytes[index].1 += received;
+                }
+                name.clone_into(&mut key.1);
+                match parent {
+                    Some(p) => p.clone_into(key.2.get_or_insert_with(String::new)),
+                    None => key.2 = None,
                 }
                 if raw_latency && let Some(ms) = ms {
                     let point = observed
-                        .entry((kind(&key), key.0.clone()))
+                        .entry((key.0, key.1.clone()))
                         .or_default()
                         .entry(time)
                         .or_default();
@@ -763,10 +778,12 @@ fn chart_ticks(
                     point.1 += 1;
                 }
                 let value = ms.map(|n| n as f64);
-                buckets[slot(time)]
-                    .entry((kind(&key), key.0, key.1))
-                    .or_default()
-                    .add(1, i64::from(failed), value, value, value);
+                let bucket = &mut buckets[index];
+                let stats = match bucket.get_mut(&key) {
+                    Some(stats) => stats,
+                    None => bucket.entry(key.clone()).or_default(),
+                };
+                stats.add(1, i64::from(failed), value, value, value);
             },
         )?;
     } else {
@@ -1317,6 +1334,54 @@ mod tests {
             thresholds_failed: false,
         };
         run.finish(&Ok(outcome), false).unwrap();
+    }
+
+    #[test]
+    fn raw_chart_preserves_custom_series_bytes_and_failures() {
+        let (tmp, run, start) = ten_minute_run();
+        let id = run.id().to_owned();
+        seal(run);
+        let db = crate::stores::sealed(tmp.path(), &id).unwrap();
+        let origin = bt_writer_db::pg_micros(start);
+        let window = Window {
+            imported_metrics: false,
+            include_failed: true,
+            generator_cpus: BTreeMap::new(),
+            origin,
+            end: origin + 600 * SECOND,
+            width: 15 * SECOND,
+        };
+        let custom = BTreeSet::from([("Timing".to_string(), Some("Call".to_string()))]);
+        let chart = chart_ticks(&db, &id, &window, origin, &custom, 2, false).unwrap();
+        assert_eq!((chart.http, chart.failures), (1000, 10));
+        for (field, expected) in [("sentBytes", 1000), ("receivedBytes", 2000)] {
+            assert_eq!(
+                chart
+                    .ticks
+                    .iter()
+                    .map(|t| t[field].as_i64().unwrap())
+                    .sum::<i64>(),
+                expected
+            );
+        }
+        let custom_rows: Vec<_> = chart
+            .ticks
+            .iter()
+            .flat_map(|t| t["rows"].as_array().unwrap())
+            .filter(|row| row["kind"] == "custom")
+            .collect();
+        assert!(
+            custom_rows
+                .iter()
+                .all(|r| r["name"] == "Timing" && r["parent"] == "Call")
+        );
+        assert_eq!(
+            custom_rows
+                .iter()
+                .map(|r| r["count"].as_i64().unwrap())
+                .sum::<i64>(),
+            2
+        );
     }
 
     #[test]

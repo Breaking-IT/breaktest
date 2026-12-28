@@ -358,7 +358,7 @@ fn compact(db: Embedded, dir: &Path) -> Result<()> {
             json!({"flush_ms":60_000,"flush_rows":65_536,"flush_bytes":8_388_608}),
         )?;
         each_table(&manifest, None, |table, streams| {
-            visit_table(&db, COLLECTED, table, streams, |rows| {
+            visit_table(&db, COLLECTED, table, streams, 0..i64::MAX, |rows| {
                 rows.chunks(1000)
                     .try_for_each(|part| append_rows(&db, COMPACTED, table, part))
             })
@@ -433,12 +433,13 @@ fn visit_table(
     dataset: &str,
     table: &str,
     streams: Option<&[&str]>,
+    times: std::ops::Range<i64>,
     mut apply: impl FnMut(&[Value]) -> Result<()>,
 ) -> Result<()> {
     let path = format!("/datasets/{dataset}/query");
-    let mut start = 0;
+    let mut start = times.start;
     loop {
-        let mut query = json!({"table":table,"start":start,"end":i64::MAX,"limit":PAGE,"order_by":["time","asc"]});
+        let mut query = json!({"table":table,"start":start,"end":times.end,"limit":PAGE,"order_by":["time","asc"]});
         // One scan for all streams: each has to open every flush of the table.
         if let Some(ids) = streams {
             query["filters"] = json!([["stream", "in", ids]])
@@ -465,7 +466,7 @@ fn visit(dir: &Path, mut apply: impl FnMut(&str, &[Value]) -> Result<()>) -> Res
     let manifest = read(&dir.join("manifest.json"))?;
     let db = Embedded::open(dir, run::key()?, true)?;
     for (table, _) in wanted(&manifest, None) {
-        visit_table(&db, dataset(&manifest), table, None, |rows| {
+        visit_table(&db, dataset(&manifest), table, None, 0..i64::MAX, |rows| {
             apply(table, rows)
         })?;
     }
@@ -561,6 +562,15 @@ pub fn snapshot(root: &Path, id: &str) -> Result<Value> {
 }
 /// A catalog-only request passes an empty list. A chart needs only its bound streams.
 pub fn selected(root: &Path, id: &str, streams: Option<&[String]>) -> Result<Value> {
+    selected_range(root, id, streams, None)
+}
+
+fn selected_range(
+    root: &Path,
+    id: &str,
+    streams: Option<&[String]>,
+    range: Option<[f64; 2]>,
+) -> Result<Value> {
     if !valid_id(id) {
         return Err("Invalid run ID".into());
     }
@@ -573,6 +583,7 @@ pub fn selected(root: &Path, id: &str, streams: Option<&[String]>) -> Result<Val
         return Err("Invalid monitoring directory".into());
     }
     let mut view = read(&dir.join("manifest.json"))?;
+    let source = dataset(&view);
     if view["version"] != 1 {
         return Err("Unsupported monitoring schema".into());
     }
@@ -583,11 +594,27 @@ pub fn selected(root: &Path, id: &str, streams: Option<&[String]>) -> Result<Val
         view["data"] = data;
         return Ok(view);
     }
-    let manifest = read(&dir.join("manifest.json"))?;
+    // The DB uses absolute milliseconds and an exclusive end. Round outwards
+    // and leave the exact inclusive seconds filter to the caller.
+    let origin = view["origin"].as_f64().unwrap_or_default();
+    let times = match range {
+        Some([from, to]) if from.is_finite() && to.is_finite() && from <= to => {
+            let start = (origin + from * 1000.).floor() as i64;
+            let end = (origin + to * 1000.).ceil() as i64;
+            start.max(0)..end.saturating_add(1).max(1)
+        }
+        _ => 0..i64::MAX,
+    };
     let db = Embedded::open(&dir, run::key()?, true)?;
-    let tables = each_table(&manifest, streams, |table, streams| {
+    let tables = each_table(&view, streams, |table, streams| {
         let mut all = Vec::new();
-        visit_table(&db, dataset(&manifest), table, streams, |rows| {
+        // Catalog entries and outage events can predate the selected window.
+        let bounds = if streams.is_some() {
+            times.clone()
+        } else {
+            0..i64::MAX
+        };
+        visit_table(&db, source, table, streams, bounds, |rows| {
             all.extend_from_slice(rows);
             Ok(())
         })?;
