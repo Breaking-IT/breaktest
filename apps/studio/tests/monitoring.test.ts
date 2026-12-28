@@ -1,7 +1,7 @@
 import { comparisonColors } from "../src/lib/run-comparison.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { series, closest, type Snapshot } from "../src/lib/monitoring.ts";
+import { refreshStreams, series, closest, type Snapshot } from "../src/lib/monitoring.ts";
 
 function fixture() {
   const meta = (metric: string, kind: string, instance = "one") => ({
@@ -390,4 +390,11 @@ test("server limits are suggested per metric and device, and replace the one a t
   assert.equal(currentLimits(limits, of("cpu")[0]), "avg > 5, avg ≤ 60");
   assert.equal(currentLimits(limits, of("diskSpace")[0]), "");
   assert.equal(currentLimits(limits, of("diskSpace")[2]), "max ≤ 95");
+});
+
+test("live polls include a whole page or rediscover the catalog", () => {
+  const page = Array.from({ length: 256 }, (_, i) => "prometheus/" + i);
+  assert.deepEqual(refreshStreams(page), page);
+  assert.deepEqual(refreshStreams([...page, "linux_cpu/a"]), []);
+  assert.deepEqual(refreshStreams([]), []);
 });

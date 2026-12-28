@@ -46,6 +46,10 @@ function diff(a: Cell, b: Cell, allowDecrease = false) {
       : Number(b) - Number(a);
   return (allowDecrease || n >= 0) && Number.isFinite(n) ? n : null;
 }
+// Larger selections use the existing paged reader after catalog discovery.
+export function refreshStreams(streams: string[]) {
+  return streams.length <= 256 ? streams : [];
+}
 export function series(
   snapshot: Snapshot | null,
   overrides: Record<string, Calculation> = {},
