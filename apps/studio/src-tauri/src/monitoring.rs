@@ -169,7 +169,5 @@ pub async fn monitoring_limits(
 
 fn measured(path: &str, id: &str) -> Result<Vec<bt_results::monitoring::ServerSeries>, String> {
     let root = bt_results::directory(Path::new(path));
-    let mut servers = bt_results::monitoring::servers(&root, id, None)?;
-    servers.iter_mut().for_each(|s| s.points.clear());
-    Ok(servers)
+    bt_results::monitoring::server_statistics(&root, id, None)
 }
