@@ -1,4 +1,127 @@
-# BreakTest DB 0.5.2 upgrade checks
+# BreakTest DB 0.5.3 upgrade checks
+
+## Query changes on 0.5.3
+
+The following tests keep DB 0.5.3 fixed and compare two versions of the
+BreakTest reader on the same M4 Pro. The version comparison further below
+measures the DB independently.
+
+| BreakTest operation | Before | After | Time saved |
+| --- | ---: | ---: | ---: |
+| Server metrics, 60 s of 2 h | 32.94 ms | 3.10 ms | 90.6% |
+| Request chart, 10 min at 250 ms | 154.55 ms | 127.34 ms | 17.6% |
+| Include failed timings, 2 h at 5 s | 1117.16 ms | 747.03 ms | 33.1% |
+
+- **Monitoring windows.** `monitoring::servers` passes the time range to the
+  sealed dataset query, with a lookback of 1.6 times the longest polling
+  interval. This keeps the preceding reading for rate calculations. The
+  final inclusive check, outage detection, and restart handling stay in
+  BreakTest. The CLI uses this for windowed server metrics. Full snapshots
+  and live monitoring still use the full range. Medians over 10 reads of
+  16 synthetic Prometheus streams at 1 Hz with one warmup per build.
+- **Request charts.** The typed raw visitor now reuses lookup strings
+  when accumulating a series in a bucket. This keeps minima, maxima and
+  byte totals. A reduced request query omits the extrema. Chart timings
+  cover `bt_results::chart_window` through JSON value construction, excluding
+  transport and rendering. With a 14.4M-row 0.5.3 fixture, the 250 ms chart
+  improved in 12 of 12 pairs. With `includeFailedTimings` enabled, the 5 s
+  chart improved in 5 of 5 pairs. All six serialized chart digests matched
+  in every pair. Ordinary wide aggregate charts and five-second deep zoom
+  showed little change. This does not speed up the DB scan itself.
+
+### Monitoring overview experiment
+
+0.5.3 supports `max_points` and `panels` on dataset aggregates. These options
+apply to monitoring datasets. Native request charts use the run API.
+For 115,200 gauge samples, grouping by stream with `max_points: 240`
+returned 3,840 rows at 30-second intervals. Two queries for count/average
+and minimum/maximum took 23.54 ms combined. Fusing them with `panels` took
+13.37 ms (43% less). A single aggregate for all four measures took 13.20 ms.
+The benchmark verifies every bucket against the synthetic input.
+
+Use one grouped aggregate for a future gauge overview. Use panels when
+several views share a table, filters and grouping. Studio already fetches
+selected streams together, so the two-query comparison is experimental.
+The current view needs exact times for gaps, counter resets and aligned
+sum/count pairs. Averaging buckets first would also change percentiles.
+Keep raw samples for those operations, report limits and exact cursor data.
+
+### Reproduce the application benchmarks
+
+Use an unused monitoring directory on the first run. For chart comparisons,
+reuse the same history directory created by the [history benchmark](#reproduce-historical-queries).
+The chart example prints seconds, bucket width, elapsed milliseconds and
+a SHA-256 digest. Compare builds with the same example source and alternate
+their order, discarding the first pair. For the inclusive case use a copy
+of the synthetic fixture with `{"includeFailedTimings":true}` in `bench/run.json`.
+
+```sh
+cargo build --locked --release -p bt-results --example bench_chart --example bench_monitoring
+target/release/examples/bench_chart target/history-store
+target/release/examples/bench_monitoring target/monitor-053
+```
+
+## 0.5.3 performance results
+
+Writing and aggregate charts were essentially unchanged. Raw historical
+scans regressed on the saved fixture, with smaller two-hour regressions
+on two newly generated fixtures. Studio calls `visit_raw_timings` for
+subsecond buckets or when including failed requests. The scan timings
+below exclude UI rendering and Studio's own per-row work.
+
+Both builds used BreakTest at `b31b0355`, Rust 1.98.1 on an Apple M4 Pro,
+thin LTO and one codegen unit. Only the DB package changed in Cargo.lock.
+Both used canonical v2 columns, automatic writer lanes, 128 KiB per loader
+and `bt-ingest` 0.2.0. All measured trials passed their data checks.
+Tagged and untagged archives passed in both directions. The 0.5.3 server
+passed sealed-run checks.
+
+| Workload, median | Pairs | 0.5.2 | 0.5.3 |
+| --- | ---: | ---: | ---: |
+| Burst, million request rows/s | 48 | 44.38 | 44.31 |
+| Write and seal 4M rows, ms | 48 | 169.23 | 169.18 |
+| Live chart p95, ms | 48 | 0.320 | 0.369 |
+| Seal, ms | 48 | 77.71 | 77.73 |
+| Sealed chart, ms | 48 | 1.135 | 1.110 |
+| Bundle, MB | 48 | 17.64 | 17.64 |
+| CLI run through seal, 500k, ms | 36 | 317.80 | 322.01 |
+| CLI run through seal, 2M, ms | 12 | 839.93 | 844.41 |
+| Dashboard rebuild, 2M, ms | 12 | 31.42 | 31.73 |
+
+The burst rate excludes sealing and measures under 100 ms of local writing.
+Sustained throughput remains untested. Live p95 was higher in only 25 of
+48 pairs, so its increase is uncertain. The 500k export slowdown (+7.6%
+in 12 pairs) fell to +0.3% in a further 24 pairs.
+
+### Historical queries on 14.4 million rows
+
+Both readers opened each fixture in alternating order. All 27 checks
+matched per fixture. Medians in milliseconds on the saved 0.5.1 fixture
+combine two runs of 24 pairs each.
+
+| Query | 0.5.2 | 0.5.3 | Change |
+| --- | ---: | ---: | ---: |
+| First histogram, 1 h | 28.544 | 28.437 | −0.4% |
+| Pan by 30 s, 1 h | 1.806 | 1.805 | −0.1% |
+| Repeated histogram, 2 h | 0.115 | 0.115 | +0.1% |
+| Scatter, 2 h | 14.091 | 14.144 | +0.4% |
+| One-second chart, 2 h | 20.842 | 21.034 | +0.9% |
+| Raw, 10 min | 6.234 | 7.804 | +25.2% |
+| Raw, 2 h | 110.053 | 122.800 | +11.6% |
+
+The two-hour raw scan was slower in 42 of 48 pairs. For a cross-check,
+run each release's `bench_db` with a separate unused destination and repeat
+the [historical comparison](#reproduce-historical-queries) on each directory.
+These are 24 pairs per fresh fixture. Block boundaries can vary between
+runs, so compare readers within each row. The writer version alone cannot
+explain the differences between fixtures.
+
+| Fixture writer | Raw window | 0.5.2 reader, ms | 0.5.3 reader, ms | Change |
+| --- | --- | ---: | ---: | ---: |
+| 0.5.2 | 10 min | 6.942 | 8.130 | +17.1% |
+| 0.5.2 | 2 h | 159.514 | 165.833 | +4.0% |
+| 0.5.3 | 10 min | 7.954 | 7.477 | −6.0% |
+| 0.5.3 | 2 h | 156.892 | 159.703 | +1.8% |
 
 ## 0.5.2 performance results
 
@@ -169,7 +292,7 @@ python3 tools/bench_history.py target/history-store --loader-control --skip-buil
 ```
 
 The Python driver builds isolated Cargo release projects under
-`target/history-readers` with server features disabled. The default compares 0.5.1 and 0.5.2.
+`target/history-readers` with server features disabled. The default compares 0.5.2 and 0.5.3.
 With `--loader-control`, all three builds from the older experiment use the
 same optional tracing code. A separate diagnostic pass records range counts,
 compressed bytes and acquired loaders. An empty trace means the query bypassed
@@ -192,9 +315,9 @@ baseline=$(mktemp -d)
 git archive HEAD | tar -xf - -C "$baseline"
 (
   cd "$baseline"
-  sed -i.bak '/^breaktest-db =/s/=0.5.2/=0.5.1/' Cargo.toml
-  sed -i.bak '/^pub const VERSION:/s/0.5.2/0.5.1/' crates/bt-local-db/src/lib.rs
-  cargo update -p breaktest-db --precise 0.5.1
+  sed -i.bak '/^breaktest-db =/s/=0.5.3/=0.5.2/' Cargo.toml
+  sed -i.bak '/^pub const VERSION:/s/0.5.3/0.5.2/' crates/bt-local-db/src/lib.rs
+  cargo update -p breaktest-db --precise 0.5.2
 )
 cargo build --locked --release --manifest-path "$baseline/Cargo.toml" \
   --target-dir "$baseline/target" -p bt-cli --bin bt
@@ -214,7 +337,7 @@ python3 tools/bench_results.py "$previous" "$candidate" --pairs 12 \
 Use `--rows 2000000` for the larger CLI workload.
 
 The compatibility check reads v2 archives in both directions between
-0.5.1 and 0.5.2. Use a 0.5.0 baseline to exercise compact v4 archives.
+0.5.2 and 0.5.3. Use a 0.5.0 baseline to exercise compact v4 archives.
 The check verifies that the sealed files are unchanged,
 then checks that tagged results retain their device breakdown after import
 and dashboard reconstruction. See [rolling upgrades](REPORTS.md#rolling-upgrades).
