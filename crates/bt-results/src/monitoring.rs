@@ -592,10 +592,12 @@ fn live_data(path: &Path, streams: Option<&[String]>) -> Option<Value> {
         if ids.is_empty() {
             continue;
         }
-        let mut rows: Vec<Value> = serde_json::from_str(raw.get()).ok()?;
+        // Reuse the metadata decoder and filter its array in place.
+        let mut samples: Value = serde_json::from_str(raw.get()).ok()?;
+        let rows = samples.as_array_mut()?;
         rows.retain(|row| row[1].as_str().is_some_and(|id| ids.contains(id)));
         if !rows.is_empty() {
-            data.insert(table, Value::Array(rows));
+            data.insert(table, samples);
         }
     }
     Some(Value::Object(data))
@@ -685,6 +687,11 @@ mod tests {
         let mut expected = metadata.clone();
         expected["linux_network"] = json!([[11, "a/b", u64::MAX], [22, "a/b", 0]]);
         assert_eq!(read(&ids), expected);
+        expected["prometheus"] = json!([[11, "a/b", null]]);
+        assert_eq!(
+            read(&["linux_network/a/b".into(), "prometheus/a/b".into()]),
+            expected
+        );
         store
             .publish(&json!({"prometheus":[[33,"new",1]]}))
             .unwrap();
