@@ -593,7 +593,7 @@ fn aggregate(rows: &[Value], peak: &Value, timings: &Value, sampler: bool) -> Va
                 n += success;
             }
         }
-        json!((n > 0).then(|| weighted / n as f64))
+        json!((n > 0).then_some(weighted / n as f64))
     } else {
         timings["avg"].clone()
     };

@@ -430,7 +430,7 @@ fn show(root: &Path, args: &Value) -> Result<Value> {
                 .map(|s| {
                     json!({"name":s.name,"parent":s.parent,"count":s.count,"errors":s.errors,
                         "avgMs":s.avg,"p50Ms":s.p50,"p95Ms":s.p95,"p99Ms":s.p99,"maxMs":s.max,
-                        "perSecond":(seconds > 0.).then(|| s.count as f64 / seconds)})
+                        "perSecond":(seconds > 0.).then_some(s.count as f64 / seconds)})
                 })
                 .collect()
         };
@@ -502,7 +502,7 @@ fn sum(rows: &[Value], keep: impl Fn(&Value) -> bool) -> (f64, f64, Option<f64>,
             max = Some(max.map_or(m, |x| x.max(m)));
         }
     }
-    (count, errors, (timed > 0.).then(|| weighted / timed), max)
+    (count, errors, (timed > 0.).then_some(weighted / timed), max)
 }
 
 /// Whether a chart row is of the series `name` (`name`, or `transaction / name`).

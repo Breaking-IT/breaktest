@@ -621,7 +621,7 @@ fn linux(t: &Target, body: &str, discover: bool) -> Result<Vec<Reading>> {
                 {
                     // As df does, leave out the blocks reserved for root.
                     let usable = used + available;
-                    let percent = (usable > 0).then(|| 100.0 * used as f64 / usable as f64);
+                    let percent = (usable > 0).then_some(100.0 * used as f64 / usable as f64);
                     add(
                         "linux_filesystem",
                         "mount",

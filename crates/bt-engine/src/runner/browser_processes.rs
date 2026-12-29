@@ -110,7 +110,7 @@ impl Tree {
         }
         let cpu_percent = self.last.and_then(|at| {
             let seconds = now.duration_since(at).as_secs_f64();
-            (seconds > 0.0).then(|| used as f64 / 1e7 / seconds)
+            (seconds > 0.0).then_some(used as f64 / 1e7 / seconds)
         });
         let processes = current.len();
         self.previous = current;

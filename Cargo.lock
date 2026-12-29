@@ -598,7 +598,6 @@ dependencies = [
  "bt-ingest",
  "bt-test-support",
  "csv",
- "encoding_rs",
  "fancy-regex",
  "flate2",
  "indexmap 2.14.2",

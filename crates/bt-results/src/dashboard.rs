@@ -128,7 +128,7 @@ impl Measures {
         }
     }
     fn mean(&self) -> Option<f64> {
-        (self.observed > 0).then(|| self.weighted_ms / self.observed as f64)
+        (self.observed > 0).then_some(self.weighted_ms / self.observed as f64)
     }
     fn row(self, (kind, name, parent): Series) -> Value {
         json!({"kind":kind,"name":name,"parent":parent,"count":self.count,"errors":self.errors,
@@ -687,7 +687,7 @@ fn window_stats(
         };
         let sum: f64 = bins.iter().map(|b| b.0 as f64 * b.1 as f64).sum();
         result.push(json!({"kind":kind,"name":name,"parent":parent,"count":row["count"],"errors":row["failed"],
-            "avgMs":(n>0).then(||sum/n as f64),"p50Ms":quantile(0.5),"p95Ms":quantile(0.95),"p99Ms":quantile(0.99),
+            "avgMs":(n>0).then_some(sum/n as f64),"p50Ms":quantile(0.5),"p95Ms":quantile(0.95),"p99Ms":quantile(0.99),
             "minMs":bins.first().map(|b|b.0),"maxMs":bins.last().map(|b|b.0),"perSecond":row["count"].as_f64().unwrap_or(0.)/((end-start) as f64/SECOND as f64),"reasons":{}}));
     }
     Ok(json!(result))
@@ -823,7 +823,7 @@ fn chart_ticks(
             .or_default();
         let mean = number(&r[3])
             .zip(number(&r[4]))
-            .and_then(|(sum, n)| (n > 0.).then(|| sum / n));
+            .and_then(|(sum, n)| (n > 0.).then_some(sum / n));
         if raw_latency
             && let (Some(sum), Some(n)) = (number(&r[3]), r[4].as_i64())
             && n > 0
