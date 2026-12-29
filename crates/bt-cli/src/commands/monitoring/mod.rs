@@ -392,7 +392,7 @@ impl Session {
         if self.limits.is_empty() {
             return vec![];
         }
-        let servers = bt_results::monitoring::servers(&self.root, &self.log.id, None)
+        let servers = bt_results::monitoring::server_statistics(&self.root, &self.log.id, None)
             .unwrap_or_else(|e| {
                 self.log
                     .send("warn", format_args!("Cannot check the limits: {e}"));

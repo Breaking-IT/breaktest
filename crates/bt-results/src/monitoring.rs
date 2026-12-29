@@ -7,7 +7,7 @@ use super::{atomic_json, read, run, valid_id};
 use bt_local_db::Embedded;
 pub use perfmon::import_perfmon;
 use serde_json::{Value, json};
-pub use servers::{METRICS, ServerSeries, Statistics, servers};
+pub use servers::{METRICS, ServerSeries, Statistics, server_statistics, servers};
 use std::{
     fs,
     io::{BufRead, Read, Write},

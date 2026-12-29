@@ -62,8 +62,7 @@ pub struct Statistics {
     pub max: f64,
 }
 impl Statistics {
-    fn of(points: &[(f64, f64)]) -> Self {
-        let mut values: Vec<_> = points.iter().map(|p| p.1).collect();
+    fn of(mut values: Vec<f64>) -> Self {
         values.sort_by(f64::total_cmp);
         let Some(last) = values.len().checked_sub(1) else {
             return Self::default();
@@ -170,6 +169,24 @@ const MAX_GAP_INTERVALS: f64 = 1.6;
 /// The server metrics of a run between two moments, in seconds since its start. Without
 /// monitoring data there are none.
 pub fn servers(root: &Path, id: &str, range: Option<[f64; 2]>) -> Result<Vec<ServerSeries>> {
+    collect(root, id, range, true)
+}
+
+/// Same readings and exact percentiles as servers, without retaining chart points.
+pub fn server_statistics(
+    root: &Path,
+    id: &str,
+    range: Option<[f64; 2]>,
+) -> Result<Vec<ServerSeries>> {
+    collect(root, id, range, false)
+}
+
+fn collect(
+    root: &Path,
+    id: &str,
+    range: Option<[f64; 2]>,
+    with_points: bool,
+) -> Result<Vec<ServerSeries>> {
     let catalog = selected(root, id, Some(&[]))?;
     let Some(entries) = catalog["data"]["catalog"].as_array() else {
         return Ok(vec![]);
@@ -221,8 +238,8 @@ pub fn servers(root: &Path, id: &str, range: Option<[f64; 2]>) -> Result<Vec<Ser
         }
     }
     type Key<'a> = (&'a str, usize, Option<&'a str>);
-    // By time: the heap is the sum of its memory pools, which share the time of their poll.
-    let mut found = BTreeMap::<Key, (u64, BTreeMap<i64, f64>)>::new();
+    type Source<'a> = (u64, Read, &'a [&'a Row]);
+    let mut sources = BTreeMap::<Key, Vec<Source>>::new();
     for (table, stream, d, read) in &entries {
         let machine = d["target"].as_str().unwrap_or_default();
         let interval = d["interval"].as_u64().unwrap_or(5);
@@ -231,11 +248,39 @@ pub fn servers(root: &Path, id: &str, range: Option<[f64; 2]>) -> Result<Vec<Ser
             .flatten();
         for (metric, value) in *read {
             let order = METRICS.iter().position(|m| m.name == *metric);
-            let (_, points) = found
+            let samples = rows
+                .get(&(*table, *stream))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            sources
                 .entry((machine, order.unwrap_or_default(), device))
-                .or_insert_with(|| (interval, BTreeMap::new()));
+                .or_default()
+                .push((interval, *value, samples));
+        }
+    }
+    let mut result = Vec::new();
+    for ((machine, order, device), inputs) in sources {
+        let interval = inputs[0].0;
+        // Only a single, strictly ordered source can bypass timestamp pooling.
+        // Heap pools and duplicate polls must still be summed before ranking.
+        // Stay in the range of exact integers for the f64 timestamp conversion below.
+        let direct = !with_points
+            && inputs.len() == 1
+            && inputs[0].2.windows(2).all(|pair| {
+                let times = (pair[0][0].as_i64(), pair[1][0].as_i64());
+                matches!(times, (Some(a), Some(b)) if a < b && b <= (1_i64 << 53) && a >= 0)
+            });
+        let mut pooled = BTreeMap::<i64, f64>::new();
+        let mut values = Vec::new();
+        let in_range = |t: i64| {
+            let time = (t as f64 - origin) / 1000.;
+            range
+                .is_none_or(|[from, to]| time >= from && time <= to)
+                .then_some(time)
+        };
+        for (interval, value, samples) in inputs {
             let mut before: Option<(&Row, f64)> = None;
-            for row in rows.get(&(*table, *stream)).into_iter().flatten().copied() {
+            for &row in samples {
                 let Some(time) = row[0].as_f64() else {
                     continue;
                 };
@@ -251,32 +296,41 @@ pub fn servers(root: &Path, id: &str, range: Option<[f64; 2]>) -> Result<Vec<Ser
                 });
                 before = Some((row, time));
                 if let Some(value) = value(row, previous) {
-                    *points.entry(time as i64).or_default() += value;
+                    if direct {
+                        if in_range(time as i64).is_some() {
+                            // Match the first addition to a zero-initialized bucket, even for -0.0.
+                            values.push(0.0 + value);
+                        }
+                    } else {
+                        *pooled.entry(time as i64).or_default() += value;
+                    }
                 }
             }
         }
-    }
-    Ok(found
-        .into_iter()
-        .filter_map(|((machine, order, device), (interval, points))| {
-            let points: Vec<_> = points
-                .into_iter()
-                .map(|(time, value)| ((time as f64 - origin) / 1000., value))
-                .filter(|(time, _)| range.is_none_or(|[from, to]| *time >= from && *time <= to))
-                .collect();
-            let metric = &METRICS[order];
-            (!points.is_empty()).then(|| ServerSeries {
+        let mut points = Vec::new();
+        for (t, value) in pooled {
+            if let Some(time) = in_range(t) {
+                values.push(value);
+                if with_points {
+                    points.push((time, value));
+                }
+            }
+        }
+        let metric = &METRICS[order];
+        if !values.is_empty() {
+            result.push(ServerSeries {
                 machine: machine.to_owned(),
                 metric: metric.name,
                 label: metric.label,
                 device: device.map(str::to_owned),
                 unit: metric.unit,
-                statistics: Statistics::of(&points),
+                statistics: Statistics::of(values),
                 interval,
                 points,
-            })
-        })
-        .collect())
+            });
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -303,22 +357,36 @@ mod tests {
 
     #[test]
     fn percentiles_are_readings() {
-        let points = |n: u32| {
-            (1..=n)
-                .rev()
-                .map(|v| (0., f64::from(v)))
-                .collect::<Vec<_>>()
-        };
-        let s = Statistics::of(&points(200));
+        let points = |n: u32| (1..=n).rev().map(f64::from).collect::<Vec<_>>();
+        let s = Statistics::of(points(200));
         assert_eq!((s.min, s.avg, s.max), (1., 100.5, 200.));
         assert_eq!(
             (s.p50, s.p75, s.p90, s.p95, s.p99),
             (100., 150., 180., 190., 198.)
         );
-        let s = Statistics::of(&points(1));
+        let s = Statistics::of(points(1));
         assert_eq!((s.min, s.p50, s.p99), (1., 1., 1.));
         assert_eq!(s.named("p95"), Some(("P95", 1.)));
         assert_eq!(s.named("p42"), None);
+    }
+
+    #[test]
+    fn statistics_pool_duplicate_live_timestamps_before_ranking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        std::fs::create_dir(&dir).unwrap();
+        let store = Store::create(&dir, 0).unwrap();
+        store
+            .publish(&json!({
+                "catalog": [catalog("a","prometheus","system_cpu_usage",json!({}))],
+                "prometheus": [[2000,"a",0.125],[1000,"a",0.5],[2000,"a",0.25]]
+            }))
+            .unwrap();
+        let summary = server_statistics(tmp.path(), "run", None).unwrap();
+        assert_eq!(summary.len(), 1);
+        assert_eq!(summary[0].statistics.p50, 37.5);
+        assert_eq!(summary[0].statistics.avg, 43.75);
+        assert!(summary[0].points.is_empty());
     }
 
     #[test]
@@ -412,6 +480,20 @@ mod tests {
             .unwrap();
         store.seal().unwrap();
 
+        for range in [
+            None,
+            Some([5., 15.]),
+            Some([24.999, 25.]),
+            Some([90., 100.]),
+        ] {
+            let mut expected = servers(tmp.path(), "run", range).unwrap();
+            for s in &mut expected {
+                s.points.clear();
+            }
+            let stats = server_statistics(tmp.path(), "run", range).unwrap();
+            assert_eq!(json!(stats), json!(expected));
+            assert!(stats.iter().all(|s| s.points.capacity() == 0));
+        }
         let all = servers(tmp.path(), "run", None).unwrap();
         let of = |metric: &str| {
             all.iter()

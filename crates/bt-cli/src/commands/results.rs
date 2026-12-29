@@ -201,12 +201,11 @@ impl Show {
         let window = (self.from.is_some() || self.to.is_some())
             .then(|| [self.from.unwrap_or(0.), self.to.unwrap_or(f64::MAX / 4.)]);
         // What the table shows needs no readings.
-        let mut servers = bt_results::monitoring::servers(&root, &self.run_id, window)
+        let servers = bt_results::monitoring::server_statistics(&root, &self.run_id, window)
             .unwrap_or_else(|e| {
                 eprintln!("warning: no server metrics: {e}");
                 vec![]
             });
-        servers.iter_mut().for_each(|s| s.points.clear());
         if let Some(range) = window {
             let rows = bt_results::window_statistics(&root, &self.run_id, range)?;
             match format {
