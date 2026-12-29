@@ -1,7 +1,7 @@
 import { comparisonColors } from "../src/lib/run-comparison.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { refreshStreams, series, closest, type Snapshot } from "../src/lib/monitoring.ts";
+import { refreshStreams, series, closest, overviewWidth, type Snapshot } from "../src/lib/monitoring.ts";
 
 function fixture() {
   const meta = (metric: string, kind: string, instance = "one") => ({
@@ -397,4 +397,31 @@ test("live polls include a whole page or rediscover the catalog", () => {
   assert.deepEqual(refreshStreams(page), page);
   assert.deepEqual(refreshStreams([...page, "linux_cpu/a"]), []);
   assert.deepEqual(refreshStreams([]), []);
+});
+
+test("sealed gauge overview preserves a hidden byte peak and exact plot times", () => {
+  const snapshot = fixture() as Snapshot;
+  const descriptor = snapshot.data.catalog![0][2];
+  descriptor.fields = [{metric: "bytes", kind: "gauge", unit: "B", column: "value"}];
+  descriptor.interval = 1;
+  snapshot.data.catalog = [[1000, "a", descriptor]];
+  snapshot.data.prometheus = [
+    [1000, "a", 0], [2000, "a", 1200], [3000, "a", 0],
+    [4000, "a", 0], [5000, "a", 0], [6000, "a", 0], [6997, "a", 32],
+  ];
+  const raw = series(snapshot);
+  const lines = [...raw.values()];
+  assert.equal(overviewWidth(lines, 5), 5);
+  assert.equal(overviewWidth(lines, 4), undefined);
+  assert.equal(overviewWidth(lines, 5.2), undefined);
+  assert.equal(overviewWidth([{...lines[0], streams: ["prometheus/a", "prometheus/b"]}], 5), undefined);
+  assert.equal(overviewWidth([{...lines[0], mode: "rate"}], 5), undefined);
+  assert.equal(overviewWidth([{...lines[0], kind: "counter"}], 5), undefined);
+  delete snapshot.data.prometheus;
+  snapshot.data.overview = [[1000,"a",6000,200,0,1200,6],[6001,"a",6997,32,32,32,1]];
+  const chart = charts(lines)[0];
+  const overview = plotSeries(chart, [series(snapshot)], {}, 5);
+  assert.deepEqual(overview, plotSeries(chart, [raw], {}, 5));
+  assert.equal(overview[0].unit, "KiB");
+  assert.deepEqual(overview[0].times, [5, 5.997]);
 });

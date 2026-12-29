@@ -7,7 +7,7 @@
 #
 # Built by build-linux.sh; by hand:
 #   docker build -f tools/installer/linux/Dockerfile.build -t bt-installer-build tools/installer/linux
-ARG RUST_IMAGE=rust:1.98.1-slim-trixie
+ARG RUST_IMAGE=rust:1.101.0-slim-trixie
 FROM ${RUST_IMAGE} AS rust
 
 FROM ubuntu:22.04

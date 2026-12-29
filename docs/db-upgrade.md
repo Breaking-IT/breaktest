@@ -1,4 +1,162 @@
-# BreakTest DB 0.5.3 upgrade checks
+# BreakTest DB 0.6.0 upgrade checks
+
+## 0.6.0 performance results
+
+The embedded writer sustained similar throughput on both versions. Each
+release build used Rust 1.98.1, thin LTO, one codegen unit, automatic lanes
+and `bt-ingest` 0.2.0. Both produced v2 bundles. The figures below are
+medians from 48 alternating pairs after warmup, with four concurrent workers
+and a live chart reader. Throughput was higher on 0.6.0 in 24 of 48 pairs.
+
+| Embedded writer | 0.5.3 | 0.6.0 | Change |
+| --- | ---: | ---: | ---: |
+| Million request rows/s | 44.36 | 44.82 | +1.0% |
+| Write and seal 4M rows, ms | 173.39 | 172.53 | −0.5% |
+| Seal, ms | 82.21 | 82.79 | +0.7% |
+| Live chart p95, ms | 0.427 | 0.399 | −6.7% |
+| Sealed chart, ms | 0.936 | 0.931 | −0.6% |
+| Bundle, MB | 17.64 | 17.64 | <0.1% |
+
+Raw historical scans took roughly half the time. Each writer generated a
+separate 14.4M-row fixture. Both readers ran all 27 query cases on each
+fixture for 24 alternating pairs. All result checks matched within each
+fixture. The 0.6.0 reader was faster in every pair at all six raw window
+lengths from 30 seconds to two hours. Times are medians in milliseconds.
+
+| Fixture writer | Query | 0.5.3 reader | 0.6.0 reader | Change |
+| --- | --- | ---: | ---: | ---: |
+| 0.5.3 | Raw, 10 min | 7.113 | 3.758 | −47.2% |
+| 0.6.0 | Raw, 10 min | 8.144 | 3.761 | −53.8% |
+| 0.5.3 | Raw, 2 h | 160.686 | 79.966 | −50.2% |
+| 0.6.0 | Raw, 2 h | 163.984 | 80.178 | −51.1% |
+| 0.5.3 | Aggregate chart, 10 min | 1.442 | 1.491 | +3.4% |
+| 0.6.0 | Aggregate chart, 10 min | 1.448 | 1.483 | +2.4% |
+| 0.5.3 | Aggregate chart, 2 h | 18.072 | 18.251 | +1.0% |
+| 0.6.0 | Aggregate chart, 2 h | 18.354 | 18.055 | −1.6% |
+
+The largest relative slowdown was the 120-second statistics query on the
+older fixture (+11.5%, about 11 microseconds). It increased 3.4% on the
+newer fixture. No slower query reached p < 0.05 in a two-sided paired sign
+test on either fixture. These local measurements cover embedded calls and
+exclude network transport, Studio rendering and cold disk reads.
+
+## Sealed gauge overviews in Studio
+
+The macOS Studio monitoring panel opened faster in all 20 measured pairs.
+The rendered SVG series paths, chart titles and SVG text matched exactly.
+The same native binary and Svelte panel ran with the overview request
+enabled or omitted. Each test opened 12 charts for a two-hour sealed run
+with 86,400 Prometheus readings, collector connection events, polling
+jitter, exact bucket boundaries and occasional spikes.
+
+| Bucket | Raw → overview rows | Panel load, ms | Studio peak RSS, MiB | WebContent sampled peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| 30 s | 86,400 → 2,880 | 176.5 → 105.5 (−40.2%) | 171.9 → 139.0 | 121.4 → 77.0 |
+| 5 s | 86,400 → 17,280 | 179.5 → 127.0 (−29.2%) | 173.0 → 153.1 | 130.4 → 107.7 |
+
+These are medians of ten alternating pairs at each width after one warmup
+pair. A local benchmark page mounted `Monitoring.svelte` in a fresh
+Studio Tauri window for each trial, using the production frontend build
+and real `monitoring_read` IPC. The native dev build used opt-level 3 for
+the DB, bt-results and serde_json, and 2 for bt-studio. Timing started at
+mount and ended one animation frame after all 12 SVG paths had data.
+It excludes application startup. Studio RSS came from wait4. WebContent
+RSS was sampled with ps at roughly 25 ms intervals through the final
+render and can miss brief peaks. These process measurements include
+runtime overhead. They exclude the GPU process and do not measure memory
+while recording. Other builds were active on this host.
+
+### Reader and chart data checks
+
+The [Rust example](../crates/bt-results/examples/bench_overview.rs) and
+[Node driver](../tools/bench_overview.mjs) exercise the production reader,
+`series`, `charts` and `plotSeries`. This separate comparison measures
+selection, JSON encoding, parsing and plot preparation without IPC or
+rendering. Each row is the median of five alternating pairs on fresh
+processes after warmup. Studio displays a page at a time, while this
+driver prepares every selected line.
+
+| Streams, duration, bucket | Raw → overview, ms | Backend MiB | Node MiB | Payload reduction |
+| --- | ---: | ---: | ---: | ---: |
+| 4, 323 s, 30 s | 4.69 → 4.31 | 8.05 → 7.66 | 88.78 → 88.33 | 82.3% |
+| 16, 2 h, 30 s | 157.77 → 32.42 | 36.27 → 13.06 | 146.09 → 91.06 | 91.7% |
+| 16, 2 h, 5 s | 181.28 → 57.81 | 37.14 → 26.41 | 146.53 → 108.47 | 58.0% |
+| 64, 2 h, 30 s | 517.58 → 112.58 | 96.78 → 20.30 | 251.36 → 101.05 | 91.8% |
+| 64, 2 h, 5 s | 468.21 → 224.37 | 94.67 → 51.20 | 255.47 → 155.41 | 58.5% |
+
+All 25 measured pairs matched the reference plot digest. Separate checks
+recomputed bucket counts and extrema from raw readings. Small selections,
+full resolution, missing samples, nulls, counters and outages returned the
+original raw snapshot. At 1,292 input rows, backend time alone increased
+from 2.23 to 2.75 ms. The main gain comes from sending fewer points to the
+client. The reader caps simultaneous groups at 8,192 because one large
+query increased backend memory in the initial 5-second prototype.
+
+Use Node 22.18+ and a fresh output directory to reproduce the data checks.
+
+```sh
+cargo build --locked --release -p bt-results --example bench_overview
+node tools/bench_overview.mjs target/overview 5
+```
+
+## Recurring series in Studio charts
+
+Both builds use DB 0.6.0. The comparison changes only the raw chart
+accumulator in `bt-results`. It keeps one active bucket per cached label,
+checks both sampler and transaction on every hit, and falls back to the
+ordered map after four unsuccessful probes. The cache holds up to 256 entries and at most
+256 bytes of label text per entry. A new label, different bucket or miss
+costs one credit. A repeat in the same bucket restores one, up to 256.
+When credits run out the cache drains into the maps and stays off for
+the rest of that query. Aggregate charts and deep zoom bypass the cache.
+
+The table shows median chart time and peak resident memory on macOS.
+Each case used 12 alternating pairs after warmup, with a separate process
+per measurement. Both binaries produced identical serialized chart digests
+in every pair. Time covers chart construction. Peak RSS includes opening
+the store, constructing the chart and serializing it for the digest.
+The 32-series fixture has 14.4M requests. The other fixtures each have
+240,000 requests over two minutes. Inclusive cases include failed timings.
+
+| Series | Window and bucket | Before, ms | Cached, ms | Time change | Before, MiB | Cached, MiB |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 32 | 10 min at 250 ms | 143.87 | 115.66 | −19.6% | 184.27 | 184.86 |
+| 32 | 2 h at 5 s, inclusive | 732.79 | 347.85 | −52.5% | 146.66 | 146.45 |
+| 256 | 2 min at 250 ms | 139.01 | 136.45 | −1.8% | 269.31 | 268.45 |
+| 4,096 | 2 min at 250 ms, inclusive | 290.98 | 298.38 | +2.5% | 525.62 | 524.49 |
+| 4,096 | 2 min at 5 s, inclusive | 156.74 | 156.53 | −0.1% | 231.68 | 231.28 |
+| 32 | 5 s at 10 ms, deep zoom | 25.53 | 25.40 | −0.5% | 39.63 | 39.05 |
+| 32 | 2 h at 5 s, aggregate | 67.05 | 66.20 | −1.3% | 153.33 | 152.87 |
+
+The sparse 4,096-series case was slower in the first 12 pairs. Another
+36 pairs gave 279.00 vs 276.18 ms. Across all 48 pairs the median was
+280.59 vs 278.32 ms (−0.8%), with peak RSS of 524.89 vs 523.66 MiB.
+The cached build was faster in 28 of 48 pairs. The initial slowdown did
+not persist. The cache bounds its own storage. The chart output itself
+still grows with the number of populated series and buckets.
+
+### Reproduce the cache comparison
+
+Build the same examples in both checkouts. For the baseline use the
+uncached `dashboard.rs` with DB 0.6.0. Set `previous` to that build's
+`bench_chart` executable. Use fresh fixture paths.
+
+```sh
+cargo build --release --locked -p bt-results --example bench_db --example bench_chart
+examples=target/release/examples
+"$examples/bench_db" "$PWD/target/history-060"
+"$examples/bench_db" "$PWD/target/medium" 256 120
+"$examples/bench_db" "$PWD/target/high" 4096 120
+cp -R target/history-060 target/history-inclusive
+for fixture in history-inclusive high; do
+  echo '{"includeFailedTimings":true}' > "target/$fixture/bench/run.json"
+done
+python3 tools/bench_chart.py "$previous" "$examples/bench_chart" target/history-060 600 0.25
+python3 tools/bench_chart.py "$previous" "$examples/bench_chart" target/history-inclusive 7200 5
+python3 tools/bench_chart.py "$previous" "$examples/bench_chart" target/medium 120 0.25
+python3 tools/bench_chart.py "$previous" "$examples/bench_chart" target/high 120 0.25
+python3 tools/bench_chart.py "$previous" "$examples/bench_chart" target/high 120 5
+```
 
 ## Query changes on 0.5.3
 
@@ -292,7 +450,7 @@ python3 tools/bench_history.py target/history-store --loader-control --skip-buil
 ```
 
 The Python driver builds isolated Cargo release projects under
-`target/history-readers` with server features disabled. The default compares 0.5.2 and 0.5.3.
+`target/history-readers` with server features disabled. The default compares 0.5.3 and 0.6.0.
 With `--loader-control`, all three builds from the older experiment use the
 same optional tracing code. A separate diagnostic pass records range counts,
 compressed bytes and acquired loaders. An empty trace means the query bypassed
@@ -315,9 +473,9 @@ baseline=$(mktemp -d)
 git archive HEAD | tar -xf - -C "$baseline"
 (
   cd "$baseline"
-  sed -i.bak '/^breaktest-db =/s/=0.5.3/=0.5.2/' Cargo.toml
-  sed -i.bak '/^pub const VERSION:/s/0.5.3/0.5.2/' crates/bt-local-db/src/lib.rs
-  cargo update -p breaktest-db --precise 0.5.2
+  sed -i.bak '/^breaktest-db =/s/=0.6.0/=0.5.3/' Cargo.toml
+  sed -i.bak '/^pub const VERSION:/s/0.6.0/0.5.3/' crates/bt-local-db/src/lib.rs
+  cargo update -p breaktest-db --precise 0.5.3
 )
 cargo build --locked --release --manifest-path "$baseline/Cargo.toml" \
   --target-dir "$baseline/target" -p bt-cli --bin bt
@@ -337,7 +495,7 @@ python3 tools/bench_results.py "$previous" "$candidate" --pairs 12 \
 Use `--rows 2000000` for the larger CLI workload.
 
 The compatibility check reads v2 archives in both directions between
-0.5.2 and 0.5.3. Use a 0.5.0 baseline to exercise compact v4 archives.
+0.5.3 and 0.6.0. Use a 0.5.0 baseline to exercise compact v4 archives.
 The check verifies that the sealed files are unchanged,
 then checks that tagged results retain their device breakdown after import
 and dashboard reconstruction. See [rolling upgrades](REPORTS.md#rolling-upgrades).

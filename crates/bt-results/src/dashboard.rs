@@ -84,6 +84,99 @@ impl Window {
     }
 }
 
+/// Hold only the most recent bucket for each cached label. A label lives
+/// either here or in the ordered bucket map for a given slot, never both.
+struct RecentSeries {
+    entries: Vec<Option<(Series, usize, Measures)>>,
+    budget: usize,
+}
+
+impl RecentSeries {
+    const SLOTS: usize = 256;
+
+    fn new(enabled: bool) -> Self {
+        Self {
+            entries: (0..if enabled { Self::SLOTS } else { 0 })
+                .map(|_| None)
+                .collect(),
+            budget: Self::SLOTS,
+        }
+    }
+
+    fn flush(&mut self, buckets: &mut [BTreeMap<Series, Measures>]) {
+        for (key, index, stats) in self.entries.drain(..).flatten() {
+            let previous = buckets[index].insert(key, stats);
+            debug_assert!(previous.is_none());
+        }
+    }
+
+    fn lookup(
+        &mut self,
+        buckets: &mut [BTreeMap<Series, Measures>],
+        index: usize,
+        name: &str,
+        parent: Option<&str>,
+        custom: &BTreeSet<(&str, Option<&str>)>,
+    ) -> Option<(&'static str, &mut Measures)> {
+        use std::hash::{DefaultHasher, Hasher};
+        if self.entries.is_empty() {
+            return None;
+        }
+        // Stop probing on sustained misses. Flush before falling back so
+        // subsequent samples continue the same sums in arrival order.
+        if self.budget == 0 {
+            self.flush(buckets);
+            return None;
+        }
+        if name.len() + parent.map_or(0, str::len) > 256 {
+            self.budget -= 1;
+            return None;
+        }
+        let mut hash = DefaultHasher::new();
+        hash.write(name.as_bytes());
+        // The DB may deliver an entire series at once. A single collision
+        // should not turn a long sequence of identical labels into misses.
+        let first = hash.finish() as usize % Self::SLOTS;
+        let mut slot = first;
+        while let Some((key, _, _)) = &self.entries[slot] {
+            if key.1 == name && key.2.as_deref() == parent {
+                break;
+            }
+            slot = (slot + 1) % Self::SLOTS;
+            if slot == (first + 4) % Self::SLOTS {
+                self.budget -= 1;
+                return None;
+            }
+        }
+        let entry = &mut self.entries[slot];
+        let (key, last, stats) = entry.get_or_insert_with(|| {
+            let kind = if custom.contains(&(name, parent)) {
+                "custom"
+            } else {
+                "request"
+            };
+            (
+                (kind, name.to_owned(), parent.map(str::to_owned)),
+                index,
+                Measures::default(),
+            )
+        });
+        if *last != index {
+            // Blocks may arrive out of order. Resume any prior accumulator.
+            let next = buckets[index].remove(key).unwrap_or_default();
+            let previous = buckets[*last].insert(key.clone(), std::mem::replace(stats, next));
+            debug_assert!(previous.is_none());
+            *last = index;
+            self.budget -= 1;
+        } else if stats.count == 0 {
+            self.budget -= 1;
+        } else {
+            self.budget = (self.budget + 1).min(Self::SLOTS);
+        }
+        Some((key.0, stats))
+    }
+}
+
 #[derive(Default)]
 struct Measures {
     count: i64,
@@ -128,7 +221,7 @@ impl Measures {
         }
     }
     fn mean(&self) -> Option<f64> {
-        (self.observed > 0).then(|| self.weighted_ms / self.observed as f64)
+        (self.observed > 0).then_some(self.weighted_ms / self.observed as f64)
     }
     fn row(self, (kind, name, parent): Series) -> Value {
         json!({"kind":kind,"name":name,"parent":parent,"count":self.count,"errors":self.errors,
@@ -687,7 +780,7 @@ fn window_stats(
         };
         let sum: f64 = bins.iter().map(|b| b.0 as f64 * b.1 as f64).sum();
         result.push(json!({"kind":kind,"name":name,"parent":parent,"count":row["count"],"errors":row["failed"],
-            "avgMs":(n>0).then(||sum/n as f64),"p50Ms":quantile(0.5),"p95Ms":quantile(0.95),"p99Ms":quantile(0.99),
+            "avgMs":(n>0).then_some(sum/n as f64),"p50Ms":quantile(0.5),"p95Ms":quantile(0.95),"p99Ms":quantile(0.99),
             "minMs":bins.first().map(|b|b.0),"maxMs":bins.last().map(|b|b.0),"perSecond":row["count"].as_f64().unwrap_or(0.)/((end-start) as f64/SECOND as f64),"reasons":{}}));
     }
     Ok(json!(result))
@@ -750,27 +843,42 @@ fn chart_ticks(
             .map(|(name, parent)| (name.as_str(), parent.as_deref()))
             .collect();
         let mut key: Series = ("request", String::new(), None);
+        let mut recent = RecentSeries::new(!raw_latency);
         db.visit_raw_timings(
             id,
             start,
             w.end,
             |time, name, parent, failed, ms, sent, received| {
                 let index = slot(time);
-                if custom_labels.contains(&(name, parent)) {
-                    key.0 = "custom";
+                let (kind, stats) = if let Some(hit) =
+                    recent.lookup(&mut buckets, index, name, parent, &custom_labels)
+                {
+                    hit
                 } else {
-                    key.0 = "request";
+                    key.0 = if custom_labels.contains(&(name, parent)) {
+                        "custom"
+                    } else {
+                        "request"
+                    };
+                    name.clone_into(&mut key.1);
+                    match parent {
+                        Some(p) => p.clone_into(key.2.get_or_insert_with(String::new)),
+                        None => key.2 = None,
+                    }
+                    let bucket = &mut buckets[index];
+                    let stats = match bucket.get_mut(&key) {
+                        Some(stats) => stats,
+                        None => bucket.entry(key.clone()).or_default(),
+                    };
+                    (key.0, stats)
+                };
+                if kind == "request" {
                     bytes[index].0 += sent;
                     bytes[index].1 += received;
                 }
-                name.clone_into(&mut key.1);
-                match parent {
-                    Some(p) => p.clone_into(key.2.get_or_insert_with(String::new)),
-                    None => key.2 = None,
-                }
                 if raw_latency && let Some(ms) = ms {
                     let point = observed
-                        .entry((key.0, key.1.clone()))
+                        .entry((kind, name.to_owned()))
                         .or_default()
                         .entry(time)
                         .or_default();
@@ -778,14 +886,10 @@ fn chart_ticks(
                     point.1 += 1;
                 }
                 let value = ms.map(|n| n as f64);
-                let bucket = &mut buckets[index];
-                let stats = match bucket.get_mut(&key) {
-                    Some(stats) => stats,
-                    None => bucket.entry(key.clone()).or_default(),
-                };
                 stats.add(1, i64::from(failed), value, value, value);
             },
         )?;
+        recent.flush(&mut buckets);
     } else {
         visit_request_buckets(
             db,
@@ -823,7 +927,7 @@ fn chart_ticks(
             .or_default();
         let mean = number(&r[3])
             .zip(number(&r[4]))
-            .and_then(|(sum, n)| (n > 0.).then(|| sum / n));
+            .and_then(|(sum, n)| (n > 0.).then_some(sum / n));
         if raw_latency
             && let (Some(sum), Some(n)) = (number(&r[3]), r[4].as_i64())
             && n > 0
@@ -1054,6 +1158,73 @@ pub(super) fn chart_window(root: &Path, id: &str, range: [f64; 2], width: f64) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recurring_series_resume_out_of_order_buckets_and_preserve_collisions() {
+        let custom = BTreeSet::from([("same", Some("custom"))]);
+        let mut recent = RecentSeries::new(true);
+        let mut buckets = [BTreeMap::new(), BTreeMap::new()];
+        for (index, ms) in [(0, Some(12.)), (1, None), (0, Some(4.))] {
+            let (kind, stats) = recent
+                .lookup(&mut buckets, index, "same", Some("custom"), &custom)
+                .unwrap();
+            assert_eq!(kind, "custom");
+            stats.add(1, i64::from(ms.is_none()), ms, ms, ms);
+        }
+        // Different parents share the sampler hash but have independent slots.
+        for parent in ["a", "b", "c"] {
+            let (kind, stats) = recent
+                .lookup(&mut buckets, 0, "same", Some(parent), &custom)
+                .unwrap();
+            assert_eq!(kind, "request");
+            stats.add(1, 0, None, None, None);
+        }
+        assert!(
+            recent
+                .lookup(&mut buckets, 0, "same", None, &custom)
+                .is_none()
+        );
+        let request = ("request", "same".to_owned(), None);
+        buckets[0]
+            .entry(request.clone())
+            .or_default()
+            .add(1, 0, Some(7.), Some(7.), Some(7.));
+        recent.flush(&mut buckets);
+        let key = ("custom", "same".to_owned(), Some("custom".to_owned()));
+        let stats = &buckets[0][&key];
+        assert_eq!(
+            (stats.count, stats.mean(), stats.min, stats.max),
+            (2, Some(8.), Some(4.), Some(12.))
+        );
+        assert_eq!(buckets[0][&request].mean(), Some(7.));
+        assert_eq!(buckets[1][&key].errors, 1);
+        assert_eq!(buckets[1][&key].mean(), None);
+    }
+
+    #[test]
+    fn one_off_series_disable_the_cache_without_losing_samples() {
+        let mut recent = RecentSeries::new(true);
+        let mut buckets = vec![BTreeMap::new()];
+        let custom = BTreeSet::new();
+        let long = "x".repeat(257);
+        assert!(
+            recent
+                .lookup(&mut buckets, 0, &long, None, &custom)
+                .is_none()
+        );
+        for i in 0..4096 {
+            let name = i.to_string();
+            let stats = match recent.lookup(&mut buckets, 0, &name, None, &custom) {
+                Some(("request", stats)) => stats,
+                Some(_) => panic!("unexpected custom label"),
+                None => buckets[0].entry(("request", name, None)).or_default(),
+            };
+            stats.add(1, 0, None, None, None);
+        }
+        assert!(recent.entries.is_empty());
+        assert_eq!(buckets[0].len(), 4096);
+        assert!(buckets[0].values().all(|s| s.count == 1));
+    }
 
     #[test]
     fn resource_graphs_include_legacy_and_current_breaktest_samples_only() {

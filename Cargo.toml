@@ -24,14 +24,14 @@ members = [
 version = "0.3.0"
 edition = "2024"
 publish = false
-rust-version = "1.98.1"
+rust-version = "1.101.0"
 repository = "https://github.com/Breaking-IT/breaktest"
 license = "Apache-2.0"
 
 [workspace.dependencies]
 # Keep the wire codec and embedded DB on compatible, exact releases.
 bt-ingest = "=0.2.0"
-breaktest-db = { version = "=0.5.3", default-features = false }
+breaktest-db = { version = "=0.6.0", default-features = false }
 
 # Internal crates.
 bt-agent = { path = "crates/bt-agent" }

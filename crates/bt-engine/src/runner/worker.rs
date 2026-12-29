@@ -63,7 +63,7 @@ impl IterationLimit {
     fn claim(&self) -> bool {
         match self
             .left
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
         {
             Ok(1) => {
                 self.exhausted.notify_waiters();

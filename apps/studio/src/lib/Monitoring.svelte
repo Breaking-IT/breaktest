@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Dropdown from "./Dropdown.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import type { Tick } from "./backend";
-  import { refreshStreams, series, charts, plotSeries, bucketPoints, type Snapshot, type Calculation } from "./monitoring";
+  import { refreshStreams, series, overviewWidth, charts, plotSeries, bucketPoints, type Snapshot, type Calculation } from "./monitoring";
   import { comparisonColors } from "./run-comparison";
   import LiveChart from "./LiveChart.svelte";
   import { graphColumns } from "./GraphColumns.svelte";
@@ -121,8 +122,13 @@
       const streams = bindings[i];
       if (!snapshot || streams.every((k) => coverage.get(snapshot)?.has(k)))
         return Promise.resolve(snapshot);
-      return readStreams(ids[i], streams, path);
+      const lines = [...sets[i].values()].filter(l => wanted.has(l.key));
+      const overview = live || sharedZoom || Object.values(zooms).some(Boolean)
+        ? undefined : overviewWidth(lines, width);
+      return readStreams(ids[i], streams, path, overview);
     });
+    // Never re-bucket a previous overview while switching widths or modes.
+    if (untrack(() => sources.some(s => s?.data.overview))) sources = [];
     Promise.all(requests)
       .then((values) => {
         if (!cancelled) {
@@ -137,13 +143,14 @@
       cancelled = true;
     };
   });
-  async function readStreams(id: string, streams: string[], path: string) {
+  async function readStreams(id: string, streams: string[], path: string, overviewSeconds?: number) {
     let combined: Snapshot | null = null;
     for (let i = 0; i < streams.length; i += 256) {
       const part = await invoke<Snapshot | null>("monitoring_read", {
         path,
         id,
         streams: streams.slice(i, i + 256),
+        overviewSeconds,
       });
       if (!part) continue;
       if (!combined) combined = part;
@@ -223,7 +230,7 @@
 {/snippet}
 <div class="monitor">
   {#if error}<p role="alert">{error}</p>
-  {:else if !sources.length}<p>Loading monitoring data…</p>
+  {:else if !sources.length && !catalog.length}<p>Loading monitoring data…</p>
   {:else}
     {#each sources as source, i}
       {#if !source && (live || ids.length > 1)}<p class="dim">
