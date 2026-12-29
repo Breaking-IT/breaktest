@@ -6,8 +6,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Keep in step with rust-version in Cargo.toml.
-  RUST_TOOLCHAIN: 1.101.0
+  # Keep in step with rust-version in Cargo.toml. rustup reads this variable itself, so every
+  # step uses this version even where the setup action cannot change the machine's default.
+  RUSTUP_TOOLCHAIN: 1.101.0
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -58,7 +59,7 @@ jobs:
           echo "CARGO_PROFILE_TEST_DEBUG=0" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       # rust-cache drops target/debug/gn_out, where the v8 crate's build script downloads its
