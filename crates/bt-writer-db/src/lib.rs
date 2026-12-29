@@ -1351,7 +1351,7 @@ impl Sender {
         let reserved = self
             .state
             .queued
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 n.checked_add(charge).filter(|&n| n <= self.state.limit)
             });
         if reserved.is_ok() {

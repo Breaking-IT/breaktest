@@ -21,7 +21,6 @@ serde_path_to_error = "0.1"
 regex.workspace = true
 roxmltree.workspace = true
 fancy-regex = "0.16"
-encoding_rs.workspace = true
 sha2.workspace = true
 zip = { workspace = true, features = ["deflate"] }
 oxc_allocator.workspace = true
