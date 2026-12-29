@@ -30,6 +30,18 @@ pub(super) fn interfaces() -> Result<Interfaces, String> {
             result.insert(name.to_string_lossy().into_owned(), ips);
         }
     }
+    // sysinfo lists only adapters with a hardware address on Windows, so never the loopback one.
+    #[cfg(windows)]
+    {
+        use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+        let ips: Vec<IpAddr> = [Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]
+            .into_iter()
+            .filter(|ip| UdpSocket::bind((*ip, 0)).is_ok())
+            .collect();
+        if !ips.is_empty() {
+            result.entry("Loopback".into()).or_insert(ips);
+        }
+    }
     Ok(result)
 }
 
