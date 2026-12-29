@@ -200,7 +200,7 @@ pub fn servers(root: &Path, id: &str, range: Option<[f64; 2]>) -> Result<Vec<Ser
             .unwrap_or(5);
         [from - interval as f64 * MAX_GAP_INTERVALS, to]
     });
-    let snapshot = super::selected_range(root, id, Some(&streams), read_range)?;
+    let snapshot = super::selected_range(root, id, Some(&streams), read_range, None)?;
     let origin = snapshot["origin"].as_f64().unwrap_or_default();
     let mut rows = BTreeMap::<(&str, &str), Vec<&Row>>::new();
     for (table, _) in super::TABLES {

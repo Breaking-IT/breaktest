@@ -6,15 +6,17 @@ pub async fn monitoring_read(
     path: String,
     id: String,
     streams: Vec<String>,
+    overview_seconds: Option<i64>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if streams.len() > 256 {
             return Err("Too many monitoring streams for one chart".into());
         }
-        let mut snapshot = bt_results::monitoring::selected(
+        let mut snapshot = bt_results::monitoring::chart(
             &bt_results::directory(Path::new(&path)),
             &id,
-            Some(&streams),
+            &streams,
+            overview_seconds,
         )?;
         // Keep large unsigned counters exact until the client computes changes.
         if let Some(data) = snapshot.get_mut("data").and_then(Value::as_object_mut) {

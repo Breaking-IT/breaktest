@@ -11,6 +11,7 @@ type Descriptor = {
 };
 type Cell = number | string | null;
 type Sample = [number, string, ...Cell[]];
+type Overview = [number, string, number, number, number, number, number];
 type Event = [number, string, { message: string; available: boolean }];
 export type Snapshot = {
   version: number;
@@ -19,6 +20,7 @@ export type Snapshot = {
   data: Record<string, Sample[]> & {
     catalog?: [number, string, Descriptor][];
     events?: Event[];
+    overview?: Overview[];
   };
 };
 export type Point = { time: number; value: number | null; weight?: number };
@@ -37,6 +39,7 @@ export type Line = {
   points: Point[];
   mode: Calculation;
   paired: boolean;
+  overviewPeak?: number;
 };
 function diff(a: Cell, b: Cell, allowDecrease = false) {
   if (a == null || b == null) return null;
@@ -54,9 +57,14 @@ export function series(
   const lines = new Map<string, Line>();
   if (!snapshot) return lines;
   const { data, origin, tables } = snapshot;
+  const overview = new Map<string, Overview[]>();
+  for (const row of data.overview ?? []) {
+    if (!overview.has(row[1])) overview.set(row[1], []);
+    overview.get(row[1])!.push(row);
+  }
   const streams = new Map<string, Sample[]>();
   for (const [table, rows] of Object.entries(data)) {
-    if (table === "catalog" || table === "events" || wanted?.size === 0)
+    if (table === "catalog" || table === "events" || table === "overview" || wanted?.size === 0)
       continue;
     for (const row of rows) {
       const id = table + "/" + row[1];
@@ -152,6 +160,13 @@ export function series(
       line.streams.push(d.table + "/" + id);
       if (count)
         line.streams.push(countIds.get(pair(d, field.metric.slice(0, -4)))!);
+      if (d.table === "prometheus" && mode === "raw" && field.kind === "gauge") {
+        for (const [, , last, avg, min, max] of overview.get(id) ?? []) {
+          line.points.push({ time: (last - origin) / 1000, value: avg });
+          // Byte units depend on the raw peak, including spikes hidden by averaging.
+          line.overviewPeak = Math.max(line.overviewPeak ?? 0, Math.abs(min), Math.abs(max));
+        }
+      }
       if (line.points.length && samples.length)
         line.points.push({
           time: (samples[0][0] - origin) / 1000,
@@ -215,6 +230,14 @@ export function series(
     line.points.sort((a, b) => a.time - b.time);
   return lines;
 }
+// A merged line needs raw samples to retain the break between streams.
+export function overviewWidth(lines: Line[], width: number) {
+  return Number.isInteger(width) && width >= 5 && lines.length > 0 && lines.length <= 256 &&
+    lines.every(l => l.table === "prometheus" && l.kind === "gauge" &&
+      l.mode === "raw" && l.streams.length === 1 && width >= 5 * l.interval)
+    ? width : undefined;
+}
+
 export function closest(line: Line | undefined, time: number) {
   if (!line) return null;
   let left = 0,
@@ -408,9 +431,11 @@ export function plotSeries(
   if (chart.unit === "B") {
     let peak = 0;
     for (const l of chart.lines)
-      for (const set of sets)
-        for (const p of set.get(l.key)?.points ?? [])
-          peak = Math.max(peak, Math.abs(p.value ?? 0));
+      for (const set of sets) {
+        const line = set.get(l.key);
+        if (line?.overviewPeak !== undefined) peak = Math.max(peak, line.overviewPeak);
+        else for (const p of line?.points ?? []) peak = Math.max(peak, Math.abs(p.value ?? 0));
+      }
     bytes = byteUnit(peak);
   }
   for (const [index, l] of chart.lines.entries()) {
@@ -438,7 +463,7 @@ export function plotSeries(
       const cumulative = line.kind === "counter" || line.kind === "sum";
       const aggregation = line.mode === "change" ? "sum" :
         line.mode === "raw" && cumulative ? "last" : "average";
-      const points = width > line.interval ? bucketPoints(line.points, width, aggregation) : line.points;
+      const points = line.overviewPeak === undefined && width > line.interval ? bucketPoints(line.points, width, aggregation) : line.points;
       const values = points.map((p) =>
         p.value == null ? null : p.value * scale,
       );

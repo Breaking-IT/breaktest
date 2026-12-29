@@ -201,6 +201,12 @@ Limit the selection for long tests. The collector allows up to 64 targets, 1,024
 
 The run directory contains a bounded breaktest-db dataset with dedicated tables for Prometheus and each Linux group, plus a shared catalog and events. Studio uses catalog bindings to read the numeric fields. A trimmed result keeps the catalog and clips samples and events to the retained time range.
 
+For sealed runs, Studio can ask the database to bucket continuous Prometheus gauges. The overview keeps the last actual timestamp, mean, extrema and sample count per bucket. The first bucket includes time zero and its right edge. Each subsequent bucket includes its right edge. Raw samples remain available for zoom, detailed calculations and export.
+
+The collector tracks the first and last timestamp, largest gap and count per stream. It saves an optional local index (`gauge-continuity-v1.json`) after sealing. Nulls, repeated or decreasing timestamps, gaps over 1.6 polling intervals, collection outages and missing or unreadable indexes trigger raw reads. Import and trimming rebuild the index from the rows. Existing runs need no conversion.
+
+Studio requests an overview only for single-stream gauges in raw mode at whole-second widths of at least five polling intervals. Mixed selections, live charts and zoomed charts use raw reads. The reader also checks for at least 1,000 input rows, at least a fourfold estimated reduction and at most 100,000 output groups. See the [Studio benchmark](db-upgrade.md#sealed-gauge-overviews-in-studio).
+
 Share the exported `.btresult` with a Studio build that supports monitoring. The archive includes a versioned stream of schema and table rows. Import recreates and seals the dataset without contacting the source. Older builds can reject the extra entry. Existing results without monitoring remain readable. Labels and logical target names are part of the shared result, so review their contents before sharing.
 
 Collection requires the local results store. A native DB-only transfer, an external `--db-url` and `--no-db` do not carry the monitoring tables. [Reports](REPORTS.md) contain the main server metrics only. Automatic Kubernetes discovery and native collection on other operating systems are future work.

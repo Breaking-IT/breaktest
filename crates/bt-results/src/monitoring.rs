@@ -1,5 +1,6 @@
 //! Run-owned bounded dataset. Portable archives carry logical rows, never DB paths.
 pub mod limits;
+mod overview;
 mod perfmon;
 mod servers;
 use super::{atomic_json, read, run, valid_id};
@@ -282,6 +283,7 @@ fn append_rows(db: &Embedded, name: &str, table: &str, rows: &[Value]) -> Result
 }
 
 pub struct Store {
+    continuity: std::sync::Mutex<overview::Tracker>,
     db: Embedded,
     dir: std::path::PathBuf,
 }
@@ -304,7 +306,11 @@ impl Store {
             &dir.join("manifest.json"),
             &json!({"version":1,"origin":origin,"tables":tables}),
         )?;
-        Ok(Self { db, dir })
+        Ok(Self {
+            db,
+            dir,
+            continuity: Default::default(),
+        })
     }
     pub fn append(&self, table: &str, rows: &[Value]) -> Result<()> {
         if rows.is_empty() {
@@ -321,14 +327,26 @@ impl Store {
         }) {
             return Err("Invalid monitoring row".into());
         }
-        append_rows(&self.db, COLLECTED, table, rows)
+        append_rows(&self.db, COLLECTED, table, rows)?;
+        if table == "prometheus" {
+            self.continuity.lock().unwrap().observe(rows);
+        }
+        Ok(())
     }
     pub fn seal(self) -> Result<()> {
         self.db.admin("/datasets/monitoring/seal", &json!({}))?;
-        let Self { db, dir } = self;
+        let Self {
+            db,
+            dir,
+            continuity,
+        } = self;
         // The rows are safe by now: if this fails, reading them is only slower.
         if let Err(e) = compact(db, &dir) {
             eprintln!("Monitoring data was not compacted: {e}");
+        }
+        // An absent index only disables acceleration. Raw rows stay authoritative.
+        if let Err(e) = continuity.into_inner().unwrap().publish(&dir) {
+            eprintln!("Monitoring continuity index was not saved: {e}");
         }
         let _ = fs::remove_file(dir.join("live.json"));
         Ok(())
@@ -562,7 +580,18 @@ pub fn snapshot(root: &Path, id: &str) -> Result<Value> {
 }
 /// A catalog-only request passes an empty list. A chart needs only its bound streams.
 pub fn selected(root: &Path, id: &str, streams: Option<&[String]>) -> Result<Value> {
-    selected_range(root, id, streams, None)
+    selected_range(root, id, streams, None, None)
+}
+
+/// Studio chart selection. Only request an overview for independent raw gauges.
+/// Returns a normal snapshot when the stored data cannot be safely bucketed.
+pub fn chart(
+    root: &Path,
+    id: &str,
+    streams: &[String],
+    width_seconds: Option<i64>,
+) -> Result<Value> {
+    selected_range(root, id, Some(streams), None, width_seconds)
 }
 
 fn selected_range(
@@ -570,6 +599,7 @@ fn selected_range(
     id: &str,
     streams: Option<&[String]>,
     range: Option<[f64; 2]>,
+    width_seconds: Option<i64>,
 ) -> Result<Value> {
     if !valid_id(id) {
         return Err("Invalid run ID".into());
@@ -606,6 +636,13 @@ fn selected_range(
         _ => 0..i64::MAX,
     };
     let db = Embedded::open(&dir, run::key()?, true)?;
+    if let (Some(width), Some(ids), Some(origin)) =
+        (width_seconds, streams, view["origin"].as_i64())
+        && let Ok(data) = overview::query(&db, &dir, source, origin, ids, width)
+    {
+        view["data"] = data;
+        return Ok(view);
+    }
     let tables = each_table(&view, streams, |table, streams| {
         let mut all = Vec::new();
         // Catalog entries and outage events can predate the selected window.
