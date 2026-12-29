@@ -452,7 +452,7 @@ fn visit_table(
     table: &str,
     streams: Option<&[&str]>,
     times: std::ops::Range<i64>,
-    mut apply: impl FnMut(&[Value]) -> Result<()>,
+    mut apply: impl FnMut(Vec<Value>) -> Result<()>,
 ) -> Result<()> {
     let path = format!("/datasets/{dataset}/query");
     let mut start = times.start;
@@ -462,8 +462,11 @@ fn visit_table(
         if let Some(ids) = streams {
             query["filters"] = json!([["stream", "in", ids]])
         }
-        let page = db.admin(&path, &query)?;
-        let rows = page["rows"].as_array().ok_or("Missing monitoring rows")?;
+        let mut page = db.admin(&path, &query)?;
+        // Transfer ownership to snapshot readers instead of cloning every cell.
+        let Value::Array(mut rows) = page["rows"].take() else {
+            return Err("Missing monitoring rows".into());
+        };
         if rows.len() < PAGE {
             return if rows.is_empty() { Ok(()) } else { apply(rows) };
         }
@@ -475,7 +478,8 @@ fn visit_table(
         if split == 0 {
             return Err("Too many monitoring rows at one timestamp".into());
         }
-        apply(&rows[..split])?;
+        rows.truncate(split);
+        apply(rows)?;
     }
 }
 
@@ -485,7 +489,7 @@ fn visit(dir: &Path, mut apply: impl FnMut(&str, &[Value]) -> Result<()>) -> Res
     let db = Embedded::open(dir, run::key()?, true)?;
     for (table, _) in wanted(&manifest, None) {
         visit_table(&db, dataset(&manifest), table, None, 0..i64::MAX, |rows| {
-            apply(table, rows)
+            apply(table, &rows)
         })?;
     }
     Ok(())
@@ -652,7 +656,11 @@ fn selected_range(
             0..i64::MAX
         };
         visit_table(&db, source, table, streams, bounds, |rows| {
-            all.extend_from_slice(rows);
+            if all.is_empty() {
+                all = rows;
+            } else {
+                all.extend(rows);
+            }
             Ok(())
         })?;
         Ok(all)
@@ -689,6 +697,32 @@ mod tests {
         assert_eq!(rows.len(), 25000);
         assert!(rows.iter().enumerate().all(|(i, row)| row[0] == i));
     }
+    #[test]
+    fn selected_page_boundary_keeps_equal_timestamps_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        fs::create_dir(&dir).unwrap();
+        let store = Store::create(&dir, 0).unwrap();
+        // PAGE is not divisible by three. The last poll on page one
+        // must be returned in full by the next query.
+        for start in (0..PAGE + 5).step_by(500) {
+            let rows: Vec<_> = (start..(start + 500).min(PAGE + 5))
+                .map(|n| json!([n / 3, (n % 3).to_string(), n as f64]))
+                .collect();
+            store.append("prometheus", &rows).unwrap();
+        }
+        store.seal().unwrap();
+        let ids = ["0", "1", "2"].map(|s| format!("prometheus/{s}"));
+        let data = selected(tmp.path(), "run", Some(&ids)).unwrap();
+        let rows = data["data"]["prometheus"].as_array().unwrap();
+        assert_eq!(rows.len(), PAGE + 5);
+        for (t, poll) in rows.chunks(3).enumerate() {
+            for id in 0..3 {
+                assert!(poll.contains(&json!([t, id.to_string(), (3 * t + id) as f64])));
+            }
+        }
+    }
+
     #[test]
     fn a_finished_run_is_compacted_without_changing_its_rows() {
         let tmp = tempfile::tempdir().unwrap();

@@ -109,7 +109,7 @@ pub(super) fn query(
     let mut catalog = Vec::new();
     let mut matched = std::collections::BTreeSet::new();
     visit_table(db, dataset, "catalog", None, 0..i64::MAX, |rows| {
-        for row in rows {
+        for row in &rows {
             let id = row[1].as_str().ok_or("Invalid stream")?;
             let d = &row[2];
             if d["table"] == "prometheus" && expected.contains_key(id) {
@@ -124,7 +124,7 @@ pub(super) fn query(
                 }
             }
         }
-        catalog.extend_from_slice(rows);
+        catalog.extend(rows);
         Ok(())
     })?;
     if matched.len() != ids.len() {
@@ -137,7 +137,7 @@ pub(super) fn query(
         if page.iter().any(|r| r[2]["available"] != true) {
             return Err("Collection outage".into());
         }
-        events.extend_from_slice(page);
+        events.extend(page);
         Ok(())
     })?;
 
