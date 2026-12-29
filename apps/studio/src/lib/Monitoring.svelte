@@ -3,7 +3,7 @@
   import Dropdown from "./Dropdown.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import type { Tick } from "./backend";
-  import { series, overviewWidth, charts, plotSeries, bucketPoints, type Snapshot, type Calculation } from "./monitoring";
+  import { refreshStreams, series, overviewWidth, charts, plotSeries, bucketPoints, type Snapshot, type Calculation } from "./monitoring";
   import { comparisonColors } from "./run-comparison";
   import LiveChart from "./LiveChart.svelte";
   import { graphColumns } from "./GraphColumns.svelte";
@@ -48,6 +48,8 @@
   let modes = $state<Record<string, Calculation>>({}),
     units = $state<Record<string, string>>({});
 
+  // Coverage belongs to one response, including streams with no samples.
+  const coverage = new WeakMap<Snapshot, Set<string>>();
   let target = $state("");
   $effect(() => {
     const requestedStream = focusStream;
@@ -64,10 +66,17 @@
     page = 0;
     selected = "";
     zoomAll(null);
-    async function load() {
+    async function load(poll = false) {
       try {
         const data = await Promise.all(
-          keys.map((id) => invoke<Snapshot | null>("monitoring_read", { path: project, id, streams: [] })),
+          keys.map(async (id, i) => {
+            // Only timer callbacks read the current selection. The initial
+            // effect must not reset pagination when the selection changes.
+            const streams = poll ? refreshStreams(bindings[i] ?? []) : [];
+            const snapshot = await invoke<Snapshot | null>("monitoring_read", { path: project, id, streams });
+            if (snapshot) coverage.set(snapshot, new Set(streams));
+            return snapshot;
+          }),
         );
         if (!canceled) {
           catalog = data;
@@ -81,7 +90,7 @@
       } catch (e) {
         if (!canceled) error = String(e);
       }
-      if (refresh && !canceled) timer = setTimeout(load, 2000);
+      if (refresh && !canceled) timer = setTimeout(() => load(true), 2000);
     }
     void load();
     return () => {
@@ -104,13 +113,16 @@
   const activePage = $derived(Math.max(0, Math.min(page, pages - 1)));
   const visible = $derived(groups.slice(activePage * pageSize, (activePage + 1) * pageSize));
   const wanted = $derived(new Set(visible.flatMap((g) => g.lines.map((l) => l.key))));
+  const bindings = $derived(
+    sets.map((set) => [...new Set([...wanted].flatMap((k) => set.get(k)?.streams ?? []))]),
+  );
   $effect(() => {
     let cancelled = false;
     const requests = catalog.map((snapshot, i) => {
-      const lines = [...sets[i].values()].filter(l => wanted.has(l.key));
-      const streams = [...new Set(lines.flatMap(l => l.streams))];
-      if (!snapshot || !streams.length || streams.some((k) => snapshot.data[k.split("/")[0]]?.length))
+      const streams = bindings[i];
+      if (!snapshot || streams.every((k) => coverage.get(snapshot)?.has(k)))
         return Promise.resolve(snapshot);
+      const lines = [...sets[i].values()].filter(l => wanted.has(l.key));
       const overview = live || sharedZoom || Object.values(zooms).some(Boolean)
         ? undefined : overviewWidth(lines, width);
       return readStreams(ids[i], streams, path, overview);

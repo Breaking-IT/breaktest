@@ -598,6 +598,44 @@ pub fn chart(
     selected_range(root, id, Some(streams), None, width_seconds)
 }
 
+// A publication replaces the entire file. Read one generation per request,
+// including its catalog and outage events, even when no samples are wanted.
+fn live_data(path: &Path, streams: Option<&[String]>) -> Option<Value> {
+    if path.is_symlink() {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let Some(streams) = streams else {
+        return serde_json::from_slice(&bytes).ok();
+    };
+    // Skip decoding unrequested tables. A stream ID can contain another slash.
+    let tables: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+        serde_json::from_slice(&bytes).ok()?;
+    let mut data = serde_json::Map::new();
+    for (table, raw) in tables {
+        if matches!(table.as_str(), "catalog" | "events") {
+            data.insert(table, serde_json::from_str(raw.get()).ok()?);
+            continue;
+        }
+        let ids: std::collections::HashSet<_> = streams
+            .iter()
+            .filter_map(|s| s.split_once('/'))
+            .filter_map(|(name, id)| (name == table).then_some(id))
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        // Reuse the metadata decoder and filter its array in place.
+        let mut samples: Value = serde_json::from_str(raw.get()).ok()?;
+        let rows = samples.as_array_mut()?;
+        rows.retain(|row| row[1].as_str().is_some_and(|id| ids.contains(id)));
+        if !rows.is_empty() {
+            data.insert(table, samples);
+        }
+    }
+    Some(Value::Object(data))
+}
+
 fn selected_range(
     root: &Path,
     id: &str,
@@ -624,7 +662,7 @@ fn selected_range(
     if let Some(view) = view.as_object_mut() {
         view.remove("dataset");
     }
-    if let Ok(data) = read(&dir.join("live.json")) {
+    if let Some(data) = live_data(&dir.join("live.json"), streams) {
         view["data"] = data;
         return Ok(view);
     }
@@ -676,6 +714,43 @@ fn selected_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_selection_tracks_replaced_history_and_sealing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        fs::create_dir(&dir).unwrap();
+        let store = Store::create(&dir, 0).unwrap();
+        let read = |ids: &[String]| selected(tmp.path(), "run", Some(ids)).unwrap()["data"].take();
+        let metadata = json!({"catalog":[[0,"a/b",{}]],"events":[[20,"m",{"available":false}]]});
+        let mut live = metadata.clone();
+        live["linux_network"] = json!([[11, "a/b", u64::MAX], [12, "x", 3], [22, "a/b", 0]]);
+        live["prometheus"] = json!([[11, "a/b", null]]);
+        store.publish(&live).unwrap();
+        assert_eq!(snapshot(tmp.path(), "run").unwrap()["data"], live);
+        assert_eq!(read(&[]), metadata);
+        let ids = ["linux_network/a/b".to_owned()];
+        let mut expected = metadata.clone();
+        expected["linux_network"] = json!([[11, "a/b", u64::MAX], [22, "a/b", 0]]);
+        assert_eq!(read(&ids), expected);
+        expected["prometheus"] = json!([[11, "a/b", null]]);
+        assert_eq!(
+            read(&["linux_network/a/b".into(), "prometheus/a/b".into()]),
+            expected
+        );
+        store
+            .publish(&json!({"prometheus":[[33,"new",1]]}))
+            .unwrap();
+        assert_eq!(read(&ids), json!({}));
+        store
+            .append("prometheus", &[json!([44, "new", 2])])
+            .unwrap();
+        store.seal().unwrap();
+        assert_eq!(
+            read(&["prometheus/new".into()]),
+            json!({"prometheus":[[44,"new",2.0]]})
+        );
+    }
+
     #[test]
     fn bulk_import_preserves_every_sample_once() {
         let tmp = tempfile::tempdir().unwrap();
