@@ -464,7 +464,7 @@ or run `bt results my-test`. A bundle without RS metadata uses its storage ID as
 
 Studio and the CLI embed [BreakTest DB](https://github.com/Breaking-IT/breaktest-db)
 through `bt-local-db`, with server features disabled for local runs.
-The [workspace manifest](Cargo.toml) pins [breaktest-db 0.5.3](https://crates.io/crates/breaktest-db/0.5.3)
+The [workspace manifest](Cargo.toml) pins [breaktest-db 0.6.0](https://crates.io/crates/breaktest-db/0.6.0)
 and [bt-ingest 0.2.0](https://crates.io/crates/bt-ingest/0.2.0) from crates.io.
 The writer and embedded store share the same codec for typed batches.
 Cargo fetches the source during the first build. Running a local test or opening

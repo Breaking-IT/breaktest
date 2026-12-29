@@ -12,7 +12,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILDS = ROOT / "target/history-readers"
-RELEASES = {v: (v, None) for v in ("0.5.2", "0.5.3")}
+RELEASES = {v: (v, None) for v in ("0.5.3", "0.6.0")}
 LOADERS = {"old": ("0.5.0", 512), "control": ("0.5.1", 512), "new": ("0.5.1", 128)}
 
 

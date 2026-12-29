@@ -70,7 +70,7 @@ impl Sender {
             let charge = bytes.len();
             let reserved = self
                 .queued
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                     n.checked_add(charge).filter(|&n| n <= self.limit)
                 });
             if reserved.is_err() {

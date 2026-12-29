@@ -154,7 +154,7 @@ impl Trail {
         if messages.len() >= 4096
             || self
                 .remaining
-                .fetch_update(
+                .try_update(
                     std::sync::atomic::Ordering::Relaxed,
                     std::sync::atomic::Ordering::Relaxed,
                     |n| n.checked_sub(data.len()),

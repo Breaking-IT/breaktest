@@ -45,9 +45,18 @@ impl LocalEndpoint for Store {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Optional fresh destination for the two-hour historical query fixture.
-    let destination = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let mut args = std::env::args_os().skip(1);
+    let destination = args.next().map(std::path::PathBuf::from);
+    let series = args
+        .next()
+        .map_or(Ok(32usize), |s| s.to_string_lossy().parse())?;
+    assert!(series > 0);
     let (seconds, rate) = if destination.is_some() {
-        (7200_u64, 500_u64)
+        (
+            args.next()
+                .map_or(Ok(7200_u64), |s| s.to_string_lossy().parse())?,
+            500_u64,
+        )
     } else {
         (100, 10_000)
     };
@@ -119,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let sender = writer.sender();
             let mut rows = writer.worker_rows(&config, precision);
             workers.push(scope.spawn(move || {
-                let names: Vec<_> = (0..32).map(|i| format!("GET /items/{i}")).collect();
+                let names: Vec<_> = (0..series).map(|i| format!("GET /items/{i}")).collect();
                 for i in 0..seconds * rate {
                     let n = i * WORKERS as u64 + worker as u64;
                     // Deterministic variation avoids trivially compressible counters.
@@ -131,7 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &RequestRow {
                             end: start + Duration::from_micros(i * 1_000_000 / rate),
                             transaction: Some("Catalog"),
-                            name: &names[n as usize % 32],
+                            name: &names[n as usize % series],
                             ok,
                             sent: 120 + (value >> 16) % 41,
                             received: 1024 + (value >> 32) % 4096,
