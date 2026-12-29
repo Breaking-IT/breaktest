@@ -30,7 +30,9 @@
   });
 
   function open() {
-    editing = preview = ready = false;
+    // Repeated Escape can close the dialog without asking. Reopen the unsaved draft.
+    if (editing) { dialog.showModal(); return; }
+    preview = ready = false;
     error = "";
     dialog.showModal();
     void refresh(true);
@@ -77,10 +79,15 @@
     editor?.focus();
   }
 
-  function cancel() {
+  async function cancel() {
     if (saving) return;
-    if (editing) { editing = preview = false; error = ""; void refresh(); }
-    else dialog.close();
+    if (!editing) { dialog.close(); return; }
+    if (draft !== saved && !(await api?.confirm({
+      title: "Leave the summary without saving your changes?", confirm: "Discard changes", cancel: "Keep editing", danger: true,
+    }))) return;
+    editing = preview = false;
+    error = "";
+    void refresh();
   }
 
   async function save() {
