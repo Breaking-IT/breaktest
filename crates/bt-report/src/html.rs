@@ -66,7 +66,11 @@ impl Clock {
 
 /// Build a self-contained HTML report from the same aggregate data as the JSON export.
 pub fn html(report: &crate::Report, clock: Option<Clock>) -> Result<String, String> {
-    render(report, &clock.unwrap_or_else(|| Clock::local(&[report])))
+    render(
+        report,
+        &clock.unwrap_or_else(|| Clock::local(&[report])),
+        &[report],
+    )
 }
 
 fn local_offset(report: &crate::Report) -> i32 {
@@ -87,7 +91,7 @@ pub fn comparison_html(
     let clock = clock
         .filter(|clock| clock.offsets.len() == 2)
         .unwrap_or_else(|| Clock::local(&[a, b]));
-    render(&([a, b], &clock.offsets), &clock)
+    render(&([a, b], &clock.offsets), &clock, &[a, b])
 }
 
 // Include the same comparison logic as Studio in the offline classic script.
@@ -109,7 +113,38 @@ fn pack(encoder: GzEncoder<Vec<u8>>) -> Result<String, String> {
     Ok(STANDARD.encode(encoder.finish().map_err(|e| e.to_string())?))
 }
 
-fn render(payload: &impl serde::Serialize, clock: &Clock) -> Result<String, String> {
+// Imported Markdown is untrusted. Keep the text of links and images without
+// emitting destinations, and show raw HTML literally, even inside tables.
+fn summaries(reports: &[&crate::Report]) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+    let mut out = String::new();
+    for (side, report) in reports.iter().enumerate() {
+        let markdown = &report.run.summary_markdown;
+        if markdown.trim().is_empty() {
+            continue;
+        }
+        let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+        let events = Parser::new_ext(markdown, options).filter_map(|event| match event {
+            Event::Html(text) | Event::InlineHtml(text) => Some(Event::Text(text)),
+            Event::Start(Tag::Link { .. } | Tag::Image { .. })
+            | Event::End(TagEnd::Link | TagEnd::Image) => None,
+            Event::SoftBreak => Some(Event::HardBreak),
+            _ => Some(event),
+        });
+        out.push_str(&format!(
+            r#"<section class="written-summary" data-side="{side}"><h2>Test summary</h2><article>"#
+        ));
+        html::push_html(&mut out, events);
+        out.push_str("</article></section>");
+    }
+    out
+}
+
+fn render(
+    payload: &impl serde::Serialize,
+    clock: &Clock,
+    reports: &[&crate::Report],
+) -> Result<String, String> {
     // Stream directly into gzip. Base64 cannot terminate the inert script element.
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     serde_json::to_writer(&mut encoder, payload).map_err(|e| e.to_string())?;
@@ -118,6 +153,7 @@ fn render(payload: &impl serde::Serialize, clock: &Clock) -> Result<String, Stri
     let loader = include_str!("../assets/loader.js");
     let body = format!(
         include_str!("../assets/body.html"),
+        summaries = summaries(reports),
         logo = STANDARD.encode(include_bytes!("../assets/breaktest.ico"))
     );
     let font = STANDARD.encode(include_bytes!("../assets/vendor/inter-latin.woff2"));
@@ -169,7 +205,7 @@ mod tests {
     #[test]
     fn inline_data_is_inert_and_round_trips() {
         let input = serde_json::json!({"name":"</ScRiPt><script>window.pwned=1</script><!--<&>😀"});
-        let page = render(&input, &Clock::default()).unwrap();
+        let page = render(&input, &Clock::default(), &[]).unwrap();
         assert_eq!(page.to_ascii_lowercase().matches("</script").count(), 3);
         assert!(!NOTICES.contains("-->"));
         assert!(page.len() < VIEWER.len() * 3 / 4);

@@ -4,6 +4,11 @@ Open a saved result in Studio, choose **Export** and select **HTML report…**.
 After saving, choose **Open report** to explore the charts in your browser.
 The HTML file includes the viewer, font, charts and aggregate data. It works
 offline in browsers with JavaScript and gzip `DecompressionStream` support.
+Open **Summary** in Studio to write findings in Markdown or use **AI Analysis**
+to draft a request in Chat. A dot on **Summary** indicates saved text.
+HTML reports show those findings above the metrics. Comparison reports label
+each summary by run and show just the selected run’s summary in its own tab.
+
 The embedded viewer and aggregate data are compressed separately. Drag across a chart to zoom the timeline,
 double-click to reset the zoom, or select a statistics row to focus its charts.
 Hover over a chart or focus a control inside it and press **V** to expand it.
@@ -184,7 +189,9 @@ Studio. Machine, process, interface and mount names are part of the report.
 
 ## Data and sharing
 
-HTML and JSON contain the aggregate report. The Markdown file is a summary.
+HTML and JSON contain the aggregate report. HTML also includes the saved test
+summary, including findings added by Chat. Review it before sharing the file.
+The Markdown export generates a separate summary from the measurements.
 These formats omit individual samples, recorded request and response details,
 logs and screenshots. Markdown and GitHub job summaries include the first
 500 characters of the saved run description (`--description`). HTML and JSON

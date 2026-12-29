@@ -40,6 +40,30 @@ pub fn call(name: &str, root: &Path, args: &Value) -> Result<Value> {
                 .ok_or("This saved screenshot is no longer available")?;
             crate::screenshot_image(shot)
         }
+        "result_summary" => {
+            let id = id(args)?;
+            let text = bt_results::summary_markdown(root, id).map_err(err)?;
+            let from = args["from"].as_u64().unwrap_or(0) as usize;
+            if !text.is_char_boundary(from) {
+                return Err("Invalid summary offset".into());
+            }
+            let end = text.floor_char_boundary((from + 20_000).min(text.len()));
+            let next = (end < text.len()).then_some(end);
+            Ok(json!({"id": id, "markdown": &text[from..end], "next": next}))
+        }
+        "result_summary_append" => {
+            let id = id(args)?;
+            let markdown = args["markdown"].as_str().ok_or("Missing markdown")?;
+            bt_results::edit(
+                root,
+                bt_results::Edit::AppendSummary {
+                    id: id.into(),
+                    markdown: markdown.into(),
+                },
+            )
+            .map_err(err)?;
+            Ok(json!({"id":id, "appended":true}))
+        }
         "result_notes" => notes(root, args),
         _ => Err(format!("Unknown tool: {name}")),
     }

@@ -93,7 +93,32 @@ fn aggregate_report_survives_clearing_raw_samples_and_errors() {
             .json()
             .contains("private response")
     );
+    let empty = bt_report::load(root, &id).unwrap();
+    assert!(
+        !bt_report::html(&empty, None)
+            .unwrap()
+            .contains(r#"class="written-summary""#)
+    );
+    bt_results::edit(root, Edit::Summary {
+        id: id.clone(),
+        previous: String::new(),
+        markdown: "## Findings\n\n- **Slow** checkout\n\n| Metric | Value |\n| --- | --- |\n| p95 | 320 ms |\n\n<script>alert(1)</script>\n\n![pixel](https://bad.example/pixel) [bad](javascript:alert(1))".into(),
+    }).unwrap();
     let before = bt_report::load(root, &id).unwrap();
+    let page = bt_report::html(&before, None).unwrap();
+    assert!(page.find("<h2>Findings</h2>").unwrap() < page.find(r#"id="overview""#).unwrap());
+    assert!(page.contains("<strong>Slow</strong>"));
+    assert!(page.contains("<td>320 ms</td>"));
+    assert!(page.contains("&lt;script&gt;"));
+    assert!(
+        !page.contains("<script>alert")
+            && !page.contains("bad.example")
+            && !page.contains("javascript:alert")
+    );
+    assert!(!bt_report::json(&before).unwrap().contains("Findings"));
+    let comparison = bt_report::comparison_html(&empty, &before, None).unwrap();
+    assert!(comparison.contains(r#"class="written-summary" data-side="1""#));
+    assert!(!comparison.contains(r#"class="written-summary" data-side="0""#));
     for output in [
         bt_report::json(&before),
         bt_report::html(&before, None),

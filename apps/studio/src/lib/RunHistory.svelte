@@ -17,7 +17,7 @@
   import { briefOf, comparableRun as comparable, dashboardDigest, editableRun as editable, runLine, runLines, until, type ResultsBrief, type TimeRange } from "./chat-view";
   // `onView`: what the tab shows changed (the list, a run and the range its charts are zoomed
   // to, a comparison), for the chat.
-  let {api, plan, config, tests, revision, liveRunId=null, onOpenLive, onFollow, onView}: {liveRunId?:string|null; onOpenLive?:()=>void; /** Shows a run another process started on the Run tab, or says why it cannot. */ onFollow?:(run:RunRecord)=>Promise<string>; api:Backend; config?:string; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
+  let {api, plan, config, tests, revision, liveRunId=null, onOpenLive, onFollow, onView, onAnalyze}: {onAnalyze:(project:string,id:string)=>Promise<void>; liveRunId?:string|null; onOpenLive?:()=>void; /** Shows a run another process started on the Run tab, or says why it cannot. */ onFollow?:(run:RunRecord)=>Promise<string>; api:Backend; config?:string; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
   let transferring = $state(false), exporting = $state(false), transferError = $state("");
   // One imported result opens; several are listed, with a note of any file that failed.
   async function importRun() {
@@ -341,7 +341,7 @@
     {#if data || (selected.totals && !loadError)}
       {#key selected.id}
         <div class="dashboard" aria-busy={!data}>
-          <Results bind:this={dashboard} onZoom={range=>zoom=range} {api} {plan} mode="run" running={false} onNavigate={()=>{}} onScatter={selectScatter}
+          <Results {onAnalyze} bind:this={dashboard} onZoom={range=>zoom=range} {api} {plan} mode="run" running={false} onNavigate={()=>{}} onScatter={selectScatter}
             history={{id:selected.id,scriptErrors:selected.scriptErrors,error:selected.error,thresholds:selected.thresholds,thresholdWarmupSeconds:selected.thresholdWarmupSeconds,serverLimits:selected.serverLimits,rawCleared:selected.rawCleared,peakVus:selected.maxVus,status:selected.status,intervalSeconds:data?.intervalSeconds ?? 1,seconds:selected.seconds,loading:!data}}
             rawPoints={scatter.points} scatterMessage={scatter.message} scatterLoading={scatter.loading} runStartMs={data?.startMs ?? selected.startedMs} ticks={data?.ticks ?? []} summary={data?.summary ?? null}
             runErrors={data?.runErrors ?? []} samples={[]} pending={[]} phase="" logs={[]} exitCode={undefined}>

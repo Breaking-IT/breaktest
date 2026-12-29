@@ -140,6 +140,7 @@ fn catalog_entry(mut record: Value) -> Value {
         fields.remove("scenario");
         fields.remove("thresholdBaseline");
         fields.remove("graphAnnotations");
+        fields.remove("summaryMarkdown");
     }
     record
 }
@@ -416,6 +417,16 @@ pub fn recover(root: &Path, id: &str) -> Result<RunRecord, Error> {
         edit::publish_record(root, id, &row)?;
     }
     Ok(RunRecord::from_value(catalog_entry(row)))
+}
+
+/// Markdown written by the user or Chat, kept outside the history index.
+pub fn summary_markdown(root: &Path, id: &str) -> Result<String, Error> {
+    let _view = edit::read_publication(root)?;
+    let row = edit::stored_record(root, id)?;
+    Ok(row["summaryMarkdown"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned())
 }
 
 /// The graph annotations of a saved run, by graph: `{}` when it has none.
