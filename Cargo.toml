@@ -31,7 +31,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 # Keep the wire codec and embedded DB on compatible, exact releases.
 bt-ingest = "=0.2.0"
-breaktest-db = { version = "=0.5.3", default-features = false }
+breaktest-db = { version = "=0.6.0", default-features = false }
 
 # Internal crates.
 bt-agent = { path = "crates/bt-agent" }
