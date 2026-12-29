@@ -68,6 +68,9 @@ pub struct Run {
     pub test: Option<String>,
     pub status: String,
     pub started_ms: Option<i64>,
+    /// Written findings are rendered only in HTML, outside the aggregate JSON.
+    #[serde(skip)]
+    pub summary_markdown: String,
     // Only the Markdown summary publishes the run notes and end time.
     #[serde(skip)]
     pub description: String,
@@ -293,6 +296,7 @@ fn project(record: &RunRecord, dashboard: &str) -> Result<Report, String> {
             status: record.status().to_string(),
             started_ms: record.started_ms().or(Some(data.start_ms)),
             ended_ms: record.ended_ms(),
+            summary_markdown: text("summaryMarkdown").unwrap_or_default(),
             description: record.description().trim().to_owned(),
             seconds: record.seconds().unwrap_or(data.summary.seconds),
             max_vus: record.max_users(),

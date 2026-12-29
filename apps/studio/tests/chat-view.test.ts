@@ -2,7 +2,7 @@
 // as the user sees them, within what an agent's answer holds.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { comparableRun, dashboardDigest, errorGroups, liveRows, runLine, runLines, shownRows, timeline, viewHint, type DashboardShown, type ShownRow } from '../src/lib/chat-view.ts';
+import { analysisPrompt, comparableRun, dashboardDigest, errorGroups, liveRows, runLine, runLines, shownRows, timeline, viewHint, type DashboardShown, type ShownRow } from '../src/lib/chat-view.ts';
 import type { RunError, RunRecord, Tick, TickRow } from '../src/lib/backend.ts';
 
 const stats = (count: number, errors: number, avg: number, p95: number) => ({ count, errors, min: 1, avg, p50: avg, p75: avg, p90: p95, p95, p99: p95, max: p95 * 2 });
@@ -147,4 +147,10 @@ test("the Studio timeline combines custom samples with requests and ignores brow
     { ...requests(1, 0, 200), kind: "custom", name: "Page › LCP" },
   ];
   assert.deepEqual(timeline([tick(1, 1, rows)], null).points, [[1, 1, 5, 1, 16, 60]]);
+});
+
+test("AI Analysis targets the saved run and appends Markdown after reading its summary", () => {
+  const prompt = analysisPrompt("bt-123");
+  assert.match(prompt, /entire saved load run with ID "bt-123"/);
+  assert.match(prompt, /result_summary\b.*result_show.*result_summary_append.*Markdown/s);
 });

@@ -218,3 +218,12 @@ export async function until(ready: () => boolean, ms = 2000): Promise<boolean> {
   }
   return true;
 }
+
+/** Pin the draft to the saved run even if the user switches views before sending. */
+export function analysisPrompt(id: string) {
+  return [
+    `Analyze the entire saved load run with ID ${JSON.stringify(id)}, regardless of the current view or zoom.`,
+    "Read its existing test summary with result_summary. Use result_show, result_chart and result_errors to check throughput, p95 and p99 latency, failures and threshold breaches. Identify bottlenecks supported by the data and suggest concrete next steps.",
+    "Use result_summary_append on that same run to add a concise Markdown section headed ## AI Analysis. Include key measurements with units, distinguish observations from possible causes, and preserve existing notes without repeating them.",
+  ].join("\n\n");
+}

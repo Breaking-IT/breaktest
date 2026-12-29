@@ -88,7 +88,7 @@
   import { eventLogLines, logLevel, timestampLog } from "./lib/run-log";
   import { exportBlocked, exportEvents } from "./lib/validation-export";
   import { chatScreenshot, browserMissing, chatLoadRun, chatRun, chatStop, opensRuns, openTarget, saveHttp, unknownKind, type AgentAction, type ChatRun } from "./lib/agent-actions";
-  import { dashboardDigest, liveRows, until, viewHint, type ChatView, type DashboardShown, type ResultsBrief, type TimeRange } from "./lib/chat-view";
+  import { analysisPrompt, dashboardDigest, liveRows, until, viewHint, type ChatView, type DashboardShown, type ResultsBrief, type TimeRange } from "./lib/chat-view";
   import { choiceArguments, readChoice } from "./lib/chat-model";
   import { flowAt, flowOfNode, preselect, sourceOffset, type TargetPick } from "./lib/validation-preselect";
   import { runSearch, type SearchProgress, type SearchQuery } from "./lib/validation-search";
@@ -1419,6 +1419,16 @@
     notesTitle = "Import finished";
     k6Result = null;
     draftError = "";
+  }
+
+  async function analyzeRun(project: string, id: string) {
+    if (project !== plan) throw new Error("Open the project that contains this run.");
+    if (!chatAgents.length) throw new Error("Connect a coding agent to use Chat.");
+    chatOpen[section] = true;
+    await tick();
+    if (project !== plan || !(await assistant?.importDraft(project, analysisPrompt(id)))) {
+      throw new Error("Chat could not open a draft. Wait for Chat to load and try again.");
+    }
   }
 
   async function finishImport(project: string, prompt: string) {
@@ -3977,7 +3987,7 @@
           {#if activeRun && !metricClock && !summary}
             <RunStartup step={localStartup} name={lastRun} {stop} {stopping}/>
           {/if}
-          <Results {api} {plan} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
+          <Results {api} {plan} onAnalyze={analyzeRun} runName={lastRun} onCompare={!activeRun && savedRun ? ()=>{
             window.history.pushState({...window.history.state,studioResult:{plan,baseline:savedRun!.id}}, "");
             section="results";
           } : undefined} bind:this={runDashboard} onZoom={range=>runRange=range} onNewRun={activeRun ? undefined : openRun} onNavigate={navigateSample} onRequestEdit={editRequest} onScatter={selectScatter} {savedRun} {liveRunId} mode="run" pending={NONE} phase="" running={activeRun} samples={NONE} runStartMs={metricStartMs} liveClockStart={metricClock?.zeroAt} {workload} {runPausedAt} {stopping} {runPrecision} {rawPoints} scatterMessage={savedScatterState.message || undefined} scatterLoading={savedScatterState.loading} {runErrors} {errorHistory} {ticks} {summary} {logs} {exitCode} />
@@ -4005,7 +4015,7 @@
         {/if}
       </main>
     {:else if section==="results" && api && plan}
-      {#key plan}<RunHistory config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} liveRunId={followedRunId} onOpenLive={openRun} onFollow={run=>followRun(run.id)} onView={shown=>resultsBrief=shown}/>{/key}
+      {#key plan}<RunHistory onAnalyze={analyzeRun} config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} liveRunId={followedRunId} onOpenLive={openRun} onFollow={run=>followRun(run.id)} onView={shown=>resultsBrief=shown}/>{/key}
     {/if}
     {#snippet chat()}
       {#key plan}

@@ -278,6 +278,7 @@ export type RunOptions = {runName:string; description:string; profile?:string | 
 export type ScatterSeries = [kind:string,name:string,parent:string|null];
 export type RunStats = {count:number;errors:number;min:number|null;avg:number|null;p50:number|null;p75:number|null;p90:number|null;p95:number|null;p99:number|null;max:number|null;maxRpm?:number};
 export type HistoryEdit =
+  | {action:"summary"; id:string; previous:string; markdown:string}
   | {action:"thresholds"; id:string; trimOriginUs?:number; seconds?:number; results:NonNullable<Summary["thresholds"]>; serverLimits?:ServerLimit[]}
   | {action:"rename"; id:string; name:string; description:string}
   | {action:"trim"; id:string; start:number; end:number; copy:boolean}
@@ -476,6 +477,7 @@ export interface Backend {
   /** Pauses or resumes the load schedule or validation steps. */
   pause(paused: boolean): Promise<void>;
   editResult(path:string, edit:HistoryEdit):Promise<void>;
+  resultSummary(path:string,id:string):Promise<string>;
   resultAnnotations(path:string,id:string):Promise<GraphAnnotations>;
   resultLibrary():Promise<string>;
   exportResult(path:string,run:RunRecord):Promise<boolean>;
@@ -669,6 +671,7 @@ async function tauriBackend(): Promise<Transport> {
     start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null, filmstrip = false, network = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, filmstrip: validate && filmstrip, network: validate ? network : null }),
     pause: (paused) => invoke("validation_pause", { paused }),
     editResult: (path,edit) => invoke("edit_result", {path,edit}),
+    resultSummary: (path,id) => invoke("result_summary", {path,id}),
     resultAnnotations: (path,id) => invoke("result_annotations", {path,id}),
     resultLibrary: () => invoke("result_library"),
     exportResult,
@@ -891,6 +894,7 @@ function previewBackend(): Transport {
       return known ? `\`${pattern}\` is not a pattern bt check accepts (${known.says}). The browser preview checks only the cases of bt check's own tests.` : null;
     }),
     editResult: async () => { throw new Error("Open a project to edit saved runs"); },
+    resultSummary: async () => "",
     resultAnnotations: async () => ({}),
     resultLibrary: async () => PREVIEW,
     importResults: async () => {throw new Error("Open Studio to import a result");},

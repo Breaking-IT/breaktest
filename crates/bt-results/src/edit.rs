@@ -7,6 +7,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Edit {
+    /// Replace the Markdown the editor opened, or append under the same lock for Chat.
+    Summary {
+        id: String,
+        previous: String,
+        markdown: String,
+    },
+    AppendSummary {
+        id: String,
+        markdown: String,
+    },
     /// Gives a run a new name and description.
     Rename {
         id: String,
@@ -33,9 +43,15 @@ pub enum Edit {
         copy: bool,
     },
     /// Deletes the run's raw requests (`raw`, which trimming needs) or its error details.
-    Clear { id: String, raw: bool, errors: bool },
+    Clear {
+        id: String,
+        raw: bool,
+        errors: bool,
+    },
     /// Deletes runs.
-    Delete { ids: Vec<String> },
+    Delete {
+        ids: Vec<String>,
+    },
     /// Pins a note to a point of a graph. Works while the run is still live.
     #[serde(rename_all = "camelCase")]
     AddAnnotation {
@@ -334,6 +350,31 @@ pub(super) fn stored_record(root: &Path, id: &str) -> Result<Value> {
     Ok(row)
 }
 
+fn write_summary(root: &Path, id: &str, previous: Option<String>, markdown: String) -> Result<()> {
+    let _catalog = lock_catalog(root)?;
+    let mut row = stored_record(root, id)?;
+    if row["status"] == "unfinalized" {
+        return Err("Wait for the run to finish before editing the summary".into());
+    }
+    let current = row["summaryMarkdown"].as_str().unwrap_or_default();
+    let text = match previous {
+        Some(original) if original != current => {
+            return Err(
+                "Summary changed. Copy your draft and reopen the summary to see the latest text."
+                    .into(),
+            );
+        }
+        None if markdown.trim().is_empty() => return Err("Enter text to append".into()),
+        None if !current.is_empty() => format!("{current}\n\n{markdown}"),
+        _ => markdown,
+    };
+    if text.len() > 64 * 1024 {
+        return Err("Summary exceeds 64 KiB".into());
+    }
+    row["summaryMarkdown"] = json!(text);
+    atomic_json(&root.join(id).join("run.json"), &row)
+}
+
 pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
     if root.is_symlink() || !root.is_dir() {
         return Err("Invalid results directory".into());
@@ -512,6 +553,12 @@ pub(super) fn edit_history(root: &Path, edit: Edit) -> Result<()> {
             }
             rewrite(root, &id, None, &streams)?;
         }
+        Edit::Summary {
+            id,
+            previous,
+            markdown,
+        } => write_summary(root, &id, Some(previous), markdown)?,
+        Edit::AppendSummary { id, markdown } => write_summary(root, &id, None, markdown)?,
         Edit::AddAnnotation { .. }
         | Edit::UpdateAnnotation { .. }
         | Edit::DeleteAnnotation { .. } => unreachable!(),

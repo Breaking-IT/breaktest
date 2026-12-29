@@ -334,7 +334,7 @@ Saved load runs (`results/`, read from disk; a run still going is studio_view's)
 {test?, limit?}; result_show {id, from?, to?} (record, thresholds, statistics per transaction and
 request, of a window with from/to in seconds from the run start); result_chart {id, from?, to?,
 series?} (about 60 intervals: users, rates, errors, times; find a spike, then zoom); result_errors
-{id, from?, to?, types?, limit?}; result_log {id, level?, from?}; result_notes {id}.
+{id, from?, to?, types?, limit?}; result_log {id, level?, from?}; result_notes {id}. Read a saved test summary with result_summary {id}. Only when asked to add to it, use result_summary_append {id, markdown}.
 studio_open {run} shows a saved run, {compare: [a, b]} two side by side, {section} a tab.
 
 ## API declarations (`breaktest`, `breaktest/expect`, then `breaktest/native`)

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import TestSummary from "./TestSummary.svelte";
   import TagExplorer from "./TagExplorer.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import type { Snapshot } from "./monitoring";
@@ -56,7 +57,7 @@
 
   const chartCursor = createChartCursor();
   let {
-    generators, onSamplerRewrite, onAllowBrowserError, onBlockBrowserRequest, onNavigate, onScatter, onZoom, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
+    generators, onSamplerRewrite, onAllowBrowserError, onBlockBrowserRequest, onNavigate, onScatter, onZoom, savedRun=null, liveRunId=null, runName, onNewRun, onCompare, onAnalyze, historyHeading, historyAction, history, scatterMessage, scatterLoading = false,
     pending,
     phase,
     mode,
@@ -93,6 +94,7 @@
     layout?: "side" | "stacked";
     runName?: string;
     onCompare?: () => void;
+    onAnalyze?: (project:string, id:string) => Promise<void>;
     onNewRun?: () => void;
     runPrecision?: MetricsPrecision;
     runPausedAt?: number;
@@ -688,6 +690,11 @@
           selectedDashboard = "System Monitoring";
         }}/>
       {/if}
+      {#if !running && (resultId || metadataRows.length)}
+        {#key JSON.stringify([plan, resultId])}
+          <TestSummary {onAnalyze} {api} {plan} id={resultId} rows={metadataRows} />
+        {/key}
+      {/if}
       {#if onCompare}<button onclick={onCompare}>Compare</button>{/if}
       {#if onNewRun}<button onclick={onNewRun}>New run</button>{/if}
       {#if history && api && plan}<RunLog lines={[]} load={offset=>api!.runLog(plan!,history!.id,offset)}/>{:else}<RunLog lines={logs} />{/if}
@@ -843,11 +850,6 @@
           <strong>Run warnings</strong>
           {#each warnings as warning}<div>{warning}</div>{/each}
         </aside>
-      {/if}
-      {#if metadataRows.length}
-        <details class="run-details"><summary>Test summary · BreakTest {summary?.runMetadata?.version}</summary>
-          <dl>{#each metadataRows as [label,value]}<dt>{label}</dt><dd>{value}</dd>{/each}</dl>
-        </details>
       {/if}
       <div class="tiles">
         <div class="tile"><span class="dim">{history ? "Peak users" : "Users"}</span><b>{(history ? history.peakVus : last?.users ?? 0)?.toLocaleString() ?? "—"}</b></div>
@@ -1111,12 +1113,8 @@
     padding: 10px 14px;
   }
 
-  .run-warnings, .run-details { margin: 0 0 10px; padding: 8px 12px; font-size:.86rem; background:var(--bg); border-radius:6px; }
+  .run-warnings { margin: 0 0 10px; padding: 8px 12px; font-size:.86rem; background:var(--bg); border-radius:6px; }
   .run-warnings { border-left:3px solid #d69228; line-height:1.55; }
-  .run-details summary {cursor:pointer}
-  .run-details dl {display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;user-select:text}
-  .run-details dt {color:var(--dim)}
-  .run-details dd {margin:0;overflow-wrap:anywhere}
   .tiles {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));

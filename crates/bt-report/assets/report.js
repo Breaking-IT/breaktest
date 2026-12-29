@@ -149,7 +149,7 @@ const incoming = report.ticks.map(t => t.rows.reduce((total, [idx, count]) =>
 const received = incoming.reduce((sum, n) => sum + n, 0);
 function summary() {
   const title = run.name || run.test || run.id;
-  $("h1").textContent = title;
+  $("#overview h1").textContent = title;
   document.title = title + " · BreakTest performance report";
   const status = $(".status");
   status.href = "#thresholds";
@@ -1541,6 +1541,7 @@ function navigation() {
   const groups = [
     [
       "Report",
+      ["test-summary", "Test summary", "info"],
       ["overview", "Overview", "overview"],
       ["performance", "Performance", "pulse"],
       ["metric-tags", "Metric tags", "bars"],
@@ -1646,6 +1647,16 @@ function scenarioTable() {
           )
           .join("") +
         "</tbody></table>");
+}
+for (const panel of $$(".written-summary")) {
+  const index = Number(panel.dataset.side);
+  if (pair && !comparing && index !== side) {
+    panel.remove();
+    continue;
+  }
+  const source = pair ? pair[index].run : run;
+  const label = comparing ? (index ? "B · " : "A · ") : "";
+  panel.querySelector("h2").textContent = "Test summary · " + label + (source.name || source.test || source.id);
 }
 if (comparing) comparisonView(pair);
 else {

@@ -1095,3 +1095,54 @@ strong {
   margin-top: 3px;
   padding-top: 3px;
 }
+
+/* Saved Markdown precedes the charts and follows the report theme. */
+.written-summary {
+  padding: clamp(16px, 2vw, 30px);
+  overflow-wrap: anywhere;
+}
+.written-summary > h2 {
+  color: var(--primary-light);
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+.written-summary article {
+  color: var(--text-secondary);
+  font-size: 15px;
+  line-height: 1.65;
+  overflow-x: auto;
+}
+.written-summary article :is(h1,h2,h3,h4,h5,h6) {
+  color: var(--headline);
+  line-height: 1.35;
+  margin: 1.3em 0 .45em;
+  break-after: avoid;
+}
+.written-summary article h2 { font-size: 19px; }
+.written-summary article h3 { font-size: 16px; }
+.written-summary :is(p,ul,ol) { max-width: 90ch; margin: .65em 0; }
+.written-summary :is(ul,ol) { padding-left: 1.5em; }
+.written-summary li::marker { color: var(--primary-light); }
+.written-summary strong { color: var(--headline); }
+.written-summary blockquote {
+  border-left: 3px solid var(--primary-light);
+  margin: 1em 0;
+  padding: .25em 1em;
+  background: var(--surface-2);
+}
+.written-summary :is(code,pre) {
+  background: var(--surface-2);
+  border-radius: 5px;
+  padding: .15em .35em;
+}
+.written-summary pre { padding: 14px; white-space: pre-wrap; }
+.written-summary pre code { padding: 0; }
+.written-summary table { margin: 1em 0; white-space: normal; text-align: left; }
+.written-summary article > :first-child { margin-top: 0; }
+.written-summary article > :last-child { margin-bottom: 0; }
+@media print {
+  .written-summary { break-inside: auto; }
+  .written-summary article { overflow: visible; font-size: 11pt; }
+  .written-summary tr { break-inside: avoid; }
+}

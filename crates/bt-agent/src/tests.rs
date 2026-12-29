@@ -719,6 +719,8 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
         "result_errors",
         "result_log",
         "result_notes",
+        "result_summary",
+        "result_summary_append",
     ] {
         assert!(
             names.contains(&name.to_owned()),
@@ -1451,6 +1453,8 @@ fn studio_open_takes_a_saved_run_two_to_compare_or_a_tab() {
         "result_errors",
         "result_log",
         "result_notes",
+        "result_summary",
+        "result_summary_append",
     ] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         assert!(
@@ -1555,6 +1559,59 @@ fn saved_run(f: &Fixture) -> String {
 fn bt_results_log(file: fs::File) -> impl Write {
     zstd::Encoder::new(file, 1).unwrap().auto_finish()
 }
+#[test]
+fn saved_summary_preserves_manual_text_and_rejects_stale_edits() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let mut server = f.server();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    let id = saved_run(&f);
+    let root = bt_results::directory(&f.path.join("breaktest.config.ts"));
+    let manual = |previous: &str, markdown: &str| {
+        bt_results::edit(
+            &root,
+            bt_results::Edit::Summary {
+                id: id.clone(),
+                previous: previous.into(),
+                markdown: markdown.into(),
+            },
+        )
+    };
+    let args = json!({"id": id});
+    assert_eq!(
+        server.call("result_summary", &args).unwrap()["markdown"],
+        ""
+    );
+    manual("", "# Baseline").unwrap();
+    server
+        .call(
+            "result_summary_append",
+            &json!({"id":id,"markdown":"**One** error"}),
+        )
+        .unwrap();
+    assert!(manual("# Baseline", "stale").is_err());
+    let combined = "# Baseline\n\n**One** error";
+    assert_eq!(
+        server.call("result_summary", &args).unwrap()["markdown"],
+        combined
+    );
+    assert!(
+        server
+            .call("result_summary_append", &json!({"id":id,"markdown":"  "}))
+            .is_err()
+    );
+    let long = format!("{}…end", "x".repeat(19_999));
+    manual(combined, &long).unwrap();
+    let first = server.call("result_summary", &args).unwrap();
+    let last = server
+        .call("result_summary", &json!({"id":id,"from":first["next"]}))
+        .unwrap();
+    assert_eq!(last["markdown"], "…end");
+    assert!(last["next"].is_null());
+    manual(&long, "").unwrap();
+    assert_eq!(bt_results::summary_markdown(&root, &id).unwrap(), "");
+}
+
 #[test]
 fn saved_load_runs_are_read_from_the_projects_results() {
     let f = Fixture::new();
