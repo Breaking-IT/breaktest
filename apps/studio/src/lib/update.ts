@@ -1,4 +1,4 @@
-/** Studio's own updates: when to ask breaktest.io for the latest version, the offer shown once
+/** Studio's own updates: when to check for the latest version, the offer shown once
  * per version, the footer's button while one is known, the install's progress
  * (`update_install` in the desktop shell's updater.rs) and, at the next start, how it ended
  * (`update_reported`). */
