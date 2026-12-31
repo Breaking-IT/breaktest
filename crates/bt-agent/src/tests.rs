@@ -856,6 +856,30 @@ fn the_tools_and_guide_are_those_of_a_typescript_project() {
     assert_eq!(text(7).replace('\t', "    "), typescript::API);
 }
 #[test]
+fn guide_lists_the_registered_tools_and_browser_defaults() {
+    let topic =
+        |name| typescript::guide_topic(Path::new("bt"), "breaktest.config.ts", Some(name)).unwrap();
+    let tools = topic("tools");
+    let words: Vec<_> = tools
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .collect();
+    for tool in tools_list(false) {
+        let name = tool["name"].as_str().unwrap();
+        assert!(words.contains(&name), "missing tool in guide: {name}");
+    }
+
+    let browser = topic("browser");
+    let metrics = bt_plan::model::BrowserMetrics::Default(true).selected();
+    assert!(browser.contains(&format!("Default page metrics: {}.", metrics.join(" and "))));
+    let context = if bt_plan::model::BrowserSettings::default().reuses_context() {
+        "reset"
+    } else {
+        "new"
+    };
+    assert!(browser.contains(&format!("newUserContext: \"{context}\" (default)")));
+}
+
+#[test]
 fn the_guide_and_declarations_come_in_parts() {
     let guide = |topic| typescript::guide_topic(Path::new("bt"), "breaktest.config.ts", topic);
     let browser = guide(Some("browser")).unwrap();

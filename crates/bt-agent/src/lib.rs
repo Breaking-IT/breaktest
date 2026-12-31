@@ -1034,13 +1034,13 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "validate",
-            "Run every flow once with one user (with `test`, that test's flows) from the files on disk, as `bt validate`; with wait=true returns the run_status report directly for runs up to ten seconds (else poll run_status). Otherwise returns immediately. `profile` overrides the profile, `params` sets --param values. Poll run_status. Results can contain credentials.",
+            "Run each selected flow once with one user (one `flow`, the flows of one `test`, or all flows by default) from the files on disk, as `bt validate`; with wait=true returns the run_status report directly for runs up to ten seconds (else poll run_status). Otherwise returns immediately. `profile` overrides the profile, `params` sets --param values. timeoutSeconds bounds execution (default 30, maximum 120). Results can contain credentials.",
             json!({"wait":{"type":"boolean"},"flow":s,"parallel":{"type":"boolean"},"test":s,"profile":s,"params":{"type":"object","additionalProperties":{"type":"string"}},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),
             &[],
         ),
         tool(
             "run_status",
-            "What happened in a validation, bounded (about 24 KB): outcome (passed/failed/running), counts, errors (every error with its cause: script errors with message, flow, transaction and source location {file, line, code}; failed transactions with error, page {url, title, text} and screenshot details; failed requests with method, url, status, error, ms, and for the first three their headers and a body excerpt; a browser's failed request is marked browser: true and does not fail the outcome), transactions (name, ok, ms, requests, and for a browser transaction page {cpuMs, scriptMs, layoutMs, styleMs, blockingMs, longFrames, worst {ms, blockingMs, cause}, elements, nodes, listeners, heapMb}), log (errors always kept), summary. Reads this session's validation, else the one Studio shows (the user's run included); source: \"studio\" reads Studio's. Transactions with retained images include arguments for run_screenshot. Events are referred to by `index` (run_event, run_events). May contain credentials.",
+            "What happened in a validation, bounded (about 24 KB): outcome (passed/failed/running), counts, errors (up to 20 errors: script errors with message, flow, transaction and source location {file, line, code}; failed transactions with error, page {url, title, text} and screenshot details; failed requests with method, url, status, error, ms, and for the first three their headers and a body excerpt; a browser's failed request is marked browser: true and does not fail the outcome), transactions (name, ok, ms, requests, and for a browser transaction page {cpuMs, scriptMs, layoutMs, styleMs, blockingMs, longFrames, worst {ms, blockingMs, cause}, elements, nodes, listeners, heapMb}), log (errors prioritized), summary. Defaults to Studio after studio_validate or when there is no agent run, otherwise to the agent run. Use source to select explicitly. Transactions with retained images include arguments for run_screenshot. Events are referred to by `index` (run_event, run_events). May contain credentials.",
             json!({"source":{"type":"string","enum":["agent","studio"]}}),
             &[],
         ),
@@ -1070,19 +1070,19 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "recorded_compare",
-            "Compare the run with what was recorded (requests imported from a HAR carry `id`s). Without index: every request whose status, path or redirect differs from its recording, or that failed, in run order; the first is usually the cause. With index: that request against its recording: method, path, query parameters, status, request and response header differences (volatile headers ignored), and differing request/response body lines.",
+            "Compare the agent run with what was recorded (requests imported from a HAR carry `id`s). Without index: recorded requests that failed or differ in status, path or redirect path (when both have Location), in run order, up to limit (default 20, maximum 100); the first is usually the cause. With index: that request against its recording: method, path, query parameters, status, request and response header differences (volatile headers ignored), and differing request/response body lines.",
             json!({"index":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),
             &[],
         ),
         tool(
             "recorded_get",
-            "Read a recording from the project's store (`recorded/`): by request `id`, or by `index` of a run event. Request (method, url, headers, body) and response (status, headers, body in a window). May contain credentials.",
+            "Read a recording from the project's store (`recorded/`): by request `id`, or by `index` of an agent run event. Request (method, url, headers, body) and response (status, headers, body in a window). May contain credentials.",
             json!({"id":s,"index":{"type":"integer","minimum":0},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0}}),
             &[],
         ),
         tool(
             "guide",
-            "The TypeScript guide, in parts. Without topic: how to work in this project (validate, read the result, rules) and the list of its sections, a few KB; call it first. topic: the sections the task needs, comma-separated (layout, requests, variables, control, profile, browser, repair, tools), or \"all\" for every section (about 13 KB). The API declarations are script_api's.",
+            "The TypeScript guide, in parts. Without topic: how to work in this project (validate, read the result, rules) and the list of its sections, a few KB; call it first. topic: the sections the task needs, comma-separated (layout, requests, variables, control, profile, browser, repair, tools), or \"all\" for every section. The API declarations are script_api's.",
             json!({"topic":s}),
             &[],
         ),
@@ -1094,13 +1094,13 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "correlation_suggest",
-            "Suggest response values reused in later requests of the last validation: rule matches (OAuth, CSRF, SAML, ...) with the extractor to add to the request's `extract`, and JSON values. Edits nothing.",
+            "Suggest response values reused in later requests of the agent run: rule matches (OAuth, CSRF, SAML, ...) with the extractor to add to the request's `extract`, and JSON values. Edits nothing.",
             json!({}),
             &[],
         ),
         tool(
             "response_search",
-            "Find text in the last run, in run order: per event the fields (url, headers, bodies, variables, error) and a snippet around each hit. The first response hit is where a value appeared; later request hits are where it is sent back. May contain credentials.",
+            "Find text in the selected run, in run order: per event the fields (url, headers, bodies, variables, error) and a snippet around each hit. Check the matching fields to distinguish responses from requests. May contain credentials.",
             json!({"query":s,"limit":{"type":"integer","minimum":1,"maximum":100},"source":{"type":"string","enum":["agent","studio"]}}),
             &["query"],
         ),
@@ -1190,7 +1190,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "studio_save_http",
-            "Save a browser flow of the validation Studio shows (one run with studio_validate, or by the user) as a new HTTP flow of the project, as Studio's import wizard does with its defaults; `options` change them. preview=true changes nothing and returns the saveable flows, the analysis (hosts, inputs), the options and the correlation proposals (ids for options.correlation.skip/include). Without preview: the new flow's id, file, test and what was applied. `flow` is needed when several browser flows ran.",
+            "Save a browser flow of the validation Studio shows (one run with studio_validate, or by the user) as a new HTTP flow of the project, as Studio's import wizard does with its defaults; `options` change them. preview=true changes nothing and returns the saveable flows, the analysis (hosts, inputs), the options and the correlation proposals (ids for options.correlation.skip/include). Without preview: the new flow's id, file, request and transaction counts and what was applied. `flow` is needed when several browser flows ran.",
             json!({"flow":s,"preview":{"type":"boolean"},"flowId":s,"options":{"type":"object","properties":{
                 "hosts":{"type":"array","items":s},
                 "baseUrl":s,
@@ -1207,7 +1207,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "script_api",
-            "The `breaktest` TypeScript API declarations (index.d.ts, expect.d.ts and native.d.ts). Without arguments: the declared names by module, a few KB. name: those declarations with their doc comments, comma-separated (\"VU, RequestOptions\"). module: a whole file as plain text (\"breaktest\" about 45 KB, \"breaktest/expect\" Playwright's expect about 10 KB, \"breaktest/native\" about 32 KB).",
+            "The `breaktest` TypeScript API declarations (index.d.ts, expect.d.ts and native.d.ts). Without arguments: the declared names by module, a few KB. name: those declarations with their doc comments, comma-separated (\"VU, RequestOptions\"). module: a whole file as plain text (\"breaktest\", \"breaktest/expect\" Playwright's expect, \"breaktest/native\").",
             json!({"name":s,"module":{"type":"string","enum":["breaktest","breaktest/expect","breaktest/native"]}}),
             &[],
         ),

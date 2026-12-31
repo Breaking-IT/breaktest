@@ -27,17 +27,17 @@ what this tool is for.
 
 ## Validate and read the result
 - After you change a flow, a module it imports or the project's settings, validate what you
-  changed (validate with wait=true and its `flow` or `test`) and read the result before you reply.
-  Fix what you broke. In the reply, say what you ran and what you did not run.
-- run_status reports what happened: outcome, every error with its cause (script errors with
-  file, line and code; failed transactions with the page's URL, title, text and a screenshot
-  file; failed requests with status, headers and a body excerpt), each transaction's request
-  count (browser: `page` stats), and the engine log. It reads this session's validation, else the one Studio shows, so
-  "why did this fail?" after the user validated in Studio is answered with run_status. Drill down
-  with run_event {index}, run_events {transaction}, run_log {level}, response_search.
+  changed on disk with validate {wait: true, flow} or {wait: true, test}. If still running
+  after 10 seconds, follow it with run_status. Fix what you broke. Say what you ran and what you did not run.
+- run_status summarizes the outcome, errors, transaction request counts, browser page stats
+  and log. It lists up to 20 errors, with headers and body excerpts for up to three failed
+  requests when available. Check moreErrors, moreTransactions, moreLog and trimmed. Use
+  run_events {failedOnly: true}, run_event {index}, run_log {level} and response_search for detail.
+  After studio_validate it reads Studio's validation. Otherwise it prefers this session's run.
+  Use source: "studio" to inspect the validation the user sees, or "agent" for this session's run.
 - Inspect a captured browser transaction with the run_screenshot arguments in run_status or run_events.
   Saved browser errors in result_errors have result_screenshot arguments when an image is available.
-- Never ask the user to paste log lines, errors, requests or responses: the tools return them.
+- Use the tools before asking for logs or responses. Check captureLimits before drawing conclusions from missing events or truncated bodies.
 - With Studio open: studio_open shows the user the flow, file, line or result you talk about;
   a browser flow becomes an HTTP flow with studio_validate and studio_save_http (guide topic browser).
 - Load runs: studio_view tells what the user sees (the live run on Run, the saved run or
@@ -68,8 +68,8 @@ const REFERENCE: &str = r#"
   few short, related flows may share a module as named exports). Put reusable helpers in
   `shared/functions.ts` and import them without the extension: `import { login } from "../shared/functions"`.
 - `recorded/<id>.json`: a recorded request and response; a request with option `id: "<id>"` is
-  linked to it (recorded_compare / recorded_get). Data files (CSV, bodies) are relative to the
-  project folder. Only `breaktest` and relative imports work; no npm packages, no Node APIs.
+  linked to it (recorded_compare / recorded_get). The store also looks in `recorded/history/`.
+  Data files (CSV, bodies) are relative to the project folder. Only `breaktest` and relative imports work; no npm packages, no Node APIs.
 
 ```ts
 // breaktest.config.ts
@@ -145,8 +145,8 @@ starts from the profile's `http.baseUrl`, a full URL is sent as is. Options: `na
 (a header set constant spread with request headers), `query`, `json` or `body` (string, `{form}`,
 `{json}`, `{file}`, `{multipart}`), `extract` (name → extractor: `regex` (group 1), `jsonpath`,
 `header` (a response header's whole value), `css` + `group` attribute, `xpath`, `boundary {left,right}`;
-`from: "headers"|"body"|"url"|"status"`, `required: false`, `default`, `match: n|"random"|"all"`),
-`check` (one or a list: `status` (number or list; replaces the 4xx/5xx = failure rule),
+`from: "headers"|"body"|"url"|"status"|"requestHeaders"|{variable: "name"}`, `required: false`, `default`, `match: n|"random"|"all"`),
+`check` (one or a list: `status` (code, class such as "2xx", or list; replaces the default failure on 4xx/5xx),
 `contains`, `notContains`, `regex`, `jsonpath` + `equals`, `header`, `maxDuration`, `maxSize`, `not`),
 `after(response, sample)` (sync code: `response.status`, `.text()`, `.json()`, `.header(n)`,
 `.extracted`, `sample.fail(msg)`), `report`, `timeout`, `followRedirects`.
@@ -177,12 +177,14 @@ use `""` for one combined timing. Keep independent or unmatched OPTIONS calls ex
 The returned response has `status`, `ok`, `extracted`, `header()`, `text()`, `json()`.
 
 ## Variables: `vu.vars`
-`vu.vars` holds every user variable as text: the profile's `variables`, its value files and the
+Most `vu.vars` values are text: the profile's `variables`, its value files and the
 current row of its CSV files (the next row each iteration by default), the flow's `overrides.variables`, and every value a request
 `extract`s (stored before the request's promise settles, even when its checks fail). Read
 `vu.vars.name` anywhere (headers, query, path, json, sleep bounds); assign `vu.vars.x = "..."` to set
 one. A header, query value or path that is `undefined` fails the request with an error naming it
 (`header "x-csrf-token" is undefined`): the extractor that should have set it found nothing.
+A missing match fails the request by default. For a single value, `required: false` without
+a default leaves the previous variable untouched. Supply `default` to replace it on a miss.
 An extractor with `which: "all"` (or `match: "all"`) stores a `string[]` of every match, in
 `vu.vars.items` and `response.extracted.items`: `vu.vars.items[1]`, `vu.vars.items.length`,
 `for (const id of vu.vars.items)`; `[]` when nothing matched (`[default]` with a default). Never split it.
@@ -192,8 +194,10 @@ configuration only.
 
 ## Control flow
 `vu.transaction(name, async () => {...})`, `vu.parallel([vu.get(...), async () => { /* several steps */ }], {concurrency})` (a request written in the array is scheduled by the block),
-`vu.sleep("2s" | {fixed} | {random: {min, max}} | {gaussian: {min, max}})` (skipped during
-validation), `vu.retry({times, wait}, async () => {...})` → `{ok, value|error}`, plain `if`/`for`/
+`vu.sleep("2s" | {fixed} | {random: {min, max}} | {gaussian: {min, max}})`,
+`vu.retry({times, wait}, async () => {...})` → `{ok, value|error}`. `times` counts additional attempts.
+Validation skips sleeps and retry waits unless enabled with `bt validate --think-time` or
+`studio_validate {thinkTime: true}`. Other controls include plain `if`/`for`/
 `while`, helper functions `async function login(vu: VU) {...}`, `vu.stop("iteration"|"user"|"test")`,
 `log.info(...)`. `onError` of the flow: `stop` (default: a failed check or transport error ends
 the iteration), `continue`, `stopUser`, `stopTest`.
@@ -213,32 +217,36 @@ take `--secret`. Studio's profile form edits the same object.
 ## Browser flows
 `await vu.page()` is this user's own Playwright `Page` in a real Chromium (Playwright 1.65 API:
 `goto`, locators, `fill`, `click`, `waitForURL`, `waitFor`); `vu.browserContext()` and `vu.browser()`
-give its context and browser. One context per user: a new user (default `newUserEachIteration:
-true`) starts with no cookies or storage, a returning user keeps them. A new user takes over the
-context of a user that ended before it, reset (cookies, cache, storage cleared; connections to
-the site stay open); a flow that routes, adds init scripts, sets headers, permissions or the
-clock hands nothing on. Use them in the flow,
-`vu.parallel` branches, setup and teardown, never in `vu.background`. The context's `baseURL` is the
-profile's `http.baseUrl`, so `page.goto("/login")` works. bt starts the browser itself
+give its context and browser. By default each iteration starts a new user with a fresh
+connection and browser context. With `newUserEachIteration: false`, a returning user keeps
+its context and cookies. Only `newUserContext: "reset"` lets a new user reuse a previous
+user's reset context and open site connections.
+Use the browser in the flow, `vu.parallel` branches, setup and teardown, never in `vu.background`.
+Set `browser.context.baseURL` explicitly or let it inherit the profile's non-templated
+`http.baseUrl` so `page.goto("/login")` works. bt starts the browser itself
 (`bt browser install` once); `--browser-endpoint`/`BT_BROWSER_ENDPOINT` uses a server elsewhere.
-- Recorded: every request the page sends over the network is a request sample (`GET /path`,
-  another origin `GET host/path`) in the transaction open when it started; page metrics (FCP, LCP,
-  CLS, DOMContentLoaded, Load) are custom samples.
+- With capture enabled (default), network requests are samples (`GET /path`, another origin
+  `GET host/path`) under the transaction open when they started. Cache revalidations count,
+  including 304 responses. Default page metrics: LCP and Load.
+  Set `metrics` to a list to select others. `capture: false` disables request recording and page
+  metrics. Playwright action timings are independent and default on in validation, off under load.
+  Both page metrics and action timings are custom samples.
 - By default, HTTP 4xx/5xx responses fail only the request sample, even for the main document.
   A browser transaction fails when its body throws. To fail it on HTTP errors, check the
   response from `page.goto` inside `vu.transaction` and throw if `response && response.status() >= 400`.
   The flow's `onError` applies to the thrown error. A thrown Playwright
-  error fails its transaction with the error and the page URL; a validation adds a screenshot,
-  the page title and its visible text.
+  error fails its transaction with the error and the page URL; a validation can include a screenshot,
+  the page title and its visible text when available.
 - Not recorded: Playwright's API client (`context.request`, `page.request`: the browser server
-  sends it, not the page), cached resources, `data:`/`blob:` URLs, worker and service-worker requests.
+  sends it, not the page), cache hits without network traffic, `data:`/`blob:` URLs, worker and service-worker requests.
 - Settings, in `profiles.<p>.browser` or a flow's `overrides.browser`: `{ viewport: { width, height },
-  timeout: "30s" (actions), navigationTimeout: "30s", capture: true, metrics: true | ["FCP", "LCP",
+  timeout: "30s" (actions), navigationTimeout: timeout (unless set separately),
+  capture: true, actionTimings: boolean, metrics: true | ["FCP", "LCP",
   "CLS", "INP", "DOMContentLoaded", "Load"] | false, screenshots: { onError: true, type: "webp" | "jpeg" | "png",
   quality }, block: [patterns], ignore: [patterns], headlessIdentity: "chrome" | "headless",
   network: "none" | "3g" | "slow4g" | "fast4g" | { latency: "150ms", downloadKbps: 1600, uploadKbps: 750 }
   (Chrome DevTools throttling of every page, popups and service workers included; the default "none"),
-  newUserContext: "new" | "reset" (a new context per new user, the default; or a reset context of a user before it, cheaper but its connections to the site stay open),
+  newUserContext: "new" (default) | "reset",
   context: { locale, timezoneId, userAgent, extraHTTPHeaders, ignoreHTTPSErrors, httpCredentials,
   isMobile, hasTouch, deviceScaleFactor, colorScheme, geolocation, permissions, baseURL, ... } }`.
   `block`: not sent; `ignore`: sent, not recorded. A pattern without `/` is a host and its
@@ -262,7 +270,9 @@ profile's `http.baseUrl`, so `page.goto("/login")` works. bt starts the browser 
   the browser (the server sees requests at once); request samples include it.
 - A browser flow as an HTTP flow (needs Studio open on the project): 1. studio_validate {flow,
   wait: true}: Studio's own validation keeps the flow's input data and secrets, which validate does
-  not; it must pass (fix the browser flow first). 2. studio_save_http {preview: true}: the hosts,
+  not. Wait for it to finish. A failed validation can still be saved if Studio captured browser
+  requests and did not truncate the conversion inputs. Check that the journey is complete.
+  2. studio_save_http {preview: true}: the hosts,
   inputs, options and correlation proposals; drop third-party hosts with options.hosts, switch
   proposals with options.correlation {skip, include}. 3. studio_save_http without preview: a new
   flow `flows/<id>.ts`, imported by the configuration (no test: add it to one to run it under
@@ -308,37 +318,45 @@ assertion); `context.request.post` for a login → `vu.post(...)` then
    the recorded 302 is a silent failure; add a `check` that would catch it.
 2. recorded_compare (no index) → take the FIRST divergence; recorded_compare {index} and run_event
    {index, parts: ["request"]} show differing query parameters, headers and body values.
-3. A value that differs and looks generated (token, session id, CSRF, nonce, viewstate, ids) is a
-   correlation: response_search {query: <recorded value>} finds the earlier response that returns
-   the fresh one (or recorded_get older requests). Add `extract` on that request and send
-   `vu.vars.<name>` instead of the literal.
-4. An extractor that found nothing (`undefined` header/query/path): run_event the source request,
-   read the body, fix the regex/jsonpath, or make it optional (`required: false`, `default`).
+3. For a suspected stale token, check `staleValues` and use recorded_get on earlier recorded
+   responses to find its source. response_search searches the current run, so search for a
+   stable field name and inspect the response with run_event. Extract the fresh value there
+   and send `vu.vars.<name>` in the later request.
+4. If an extractor missed, inspect its source response and fix the pattern or path. Only make
+   it optional if the next step can handle a missing or previously stored value.
 5. Status differs (401/403/302 to login): cookies, auth header, an earlier failure. Redirect differs:
    `followRedirects`. A check fails while the response is right: fix the check, not the request.
 6. Edit, plan_check, validate again; repeat until the run matches the recording (or differs only
    in expected values) and has no failures.
 
 ## Tools
-plan_open, plan_check, plan_outline, validate {flow?, test?, parallel?, wait?, profile?, params?, timeoutSeconds?},
-run_status {source?}, run_events {transaction?, failedOnly?, ...}, run_event {index}, run_log {level?},
-run_stop, response_search, recorded_compare, recorded_get,
-correlation_suggest (rule matches with the extractor to add), script_api (the declarations:
-their names, by `name` or a whole `module`), guide {topic?}.
-With Studio open on the project: studio_open {flow | test | profile | file (line?) | result} shows
-it to the user; studio_validate {flow?, parallel?, headed?, thinkTime?, viewport?, wait?} runs
-Studio's own validation (read it with source: "studio"); studio_save_http {flow?, preview?,
-flowId?, options?} saves a browser flow of it as an HTTP flow; studio_view {wait?} tells what
-Studio shows (tab; the live load run's numbers; the saved run or comparison open and its zoomed
-range; wait: seconds, up to 50, to follow a load run until it ends). studio_run {test, name?,
-description?} starts a load test in Studio (Run tab, saved in results/; returns once started);
-studio_stop {force?} stops the load run in Studio, whoever started it (force ends it at once).
-Saved load runs (`results/`, read from disk; a run still going is studio_view's): results_list
-{test?, limit?}; result_show {id, from?, to?} (record, thresholds, statistics per transaction and
-request, of a window with from/to in seconds from the run start); result_chart {id, from?, to?,
-series?} (about 60 intervals: users, rates, errors, times; find a spike, then zoom); result_errors
-{id, from?, to?, types?, limit?}; result_log {id, level?, from?}; result_notes {id}. Read a saved test summary with result_summary {id}. Only when asked to add to it, use result_summary_append {id, markdown}.
-studio_open {run} shows a saved run, {compare: [a, b]} two side by side, {section} a tab.
+- Open a project with plan_open {path, file?}. Use plan_check and plan_outline to inspect it.
+  script_api lists declarations or returns them by `name` or `module`. guide {topic?} gives the guide.
+- validate {flow?, test?, parallel?, wait?, profile?, params?, timeoutSeconds?} reads disk.
+  Choose at most one of flow and test. The run timeout (default 30 seconds, range 1–120)
+  is independent of the 10-second wait for a reply. run_stop cancels the agent's run.
+- Inspect a validation with run_status {source?}, run_events {failedOnly?, from?, limit?, ...},
+  run_event {index}, run_log {level?} and response_search {query}. run_events {transaction}
+  returns a waterfall instead of the filtered, paged event list. Pass the screenshot arguments
+  from run_status or run_events to run_screenshot.
+- recorded_compare {index?}, recorded_get {index} and correlation_suggest use the agent's run,
+  even after studio_validate. recorded_get {id} needs no run.
+- With Studio open on the project, studio_open {flow | test | profile | file (line?) | result}
+  shows it to the user. Use {run} for a saved run, {compare: [a, b]} for two or {section} for a tab.
+  studio_validate {flow?, parallel?, headed?, thinkTime?, viewport?, wait?} runs Studio's own
+  validation. With wait: true it follows the run for up to 60 seconds. If still running,
+  use run_status with source: "studio". studio_save_http {flow?, preview?, flowId?, options?}
+  converts a browser flow from that validation to an HTTP flow.
+- studio_run {test, name?, description?} starts a load test in Studio and returns once started.
+  studio_view {wait?} reports the current tab, live run statistics or saved results and zoom range.
+  Set wait to 1–50 seconds to follow a load run. studio_stop {force?} stops Studio's validation
+  or load run. Forcing a load run to end immediately can leave incomplete results.
+- Saved load runs in `results/`: results_list {test?, limit?}, result_show {id, from?, to?}
+  for thresholds and statistics, result_chart {id, from?, to?, series?} for trends. Times are
+  seconds from run start. Use result_errors {id, from?, to?, types?, limit?} and pass its image
+  arguments to result_screenshot. Inspect result_log {id, level?, from?, limit?} and result_notes {id}.
+  Read result_summary {id, from?}, passing next as from until next is null. Only when asked to
+  add to it, use result_summary_append {id, markdown}.
 
 ## API declarations (`breaktest`, `breaktest/expect`, then `breaktest/native`)
 "#;
@@ -409,7 +427,7 @@ pub fn guide_topic(exe: &Path, config: &str, topic: Option<&str>) -> Result<Stri
     let Some(topic) = topic.map(str::trim).filter(|t| !t.is_empty()) else {
         let mut out = guide(exe, config);
         out.push_str(
-            "\n## More in this guide\nCall guide again with `topic` for the sections the task needs (comma-separated; \"all\" for every section, about 13 KB):\n",
+            "\n## More in this guide\nCall guide again with `topic` for the sections the task needs (comma-separated; \"all\" for every section):\n",
         );
         for (key, heading, about) in TOPICS {
             out.push_str(&format!("- `{key}`: {heading}: {about}\n"));
@@ -575,7 +593,7 @@ pub fn script_api(args: &Value) -> Result<Value> {
                 }
                 Ok(json!({
                     "names": index,
-                    "next": "script_api {name: \"VU, RequestOptions\"} returns those declarations with their comments; {module: \"breaktest\"} (about 45 KB), \"breaktest/expect\" (Playwright's expect, about 10 KB) or \"breaktest/native\" (about 32 KB) a whole file. `globals` are the script's globals, declared in the \"breaktest\" file."
+                    "next": "script_api {name: \"VU, RequestOptions\"} returns those declarations with their comments; {module: \"breaktest\"}, \"breaktest/expect\" (Playwright's expect) or \"breaktest/native\" a whole file. `globals` are the script's globals, declared in the \"breaktest\" file."
                 }))
             }
         };
