@@ -1427,10 +1427,25 @@ Only such requests are samples, in a run and in a validation alike:
   no sample and no error. A failed request of the browser, the page's main document included,
   never fails its transaction, its `vu.retry` attempt, the iteration or a validation, and the
   flow's `onError` does not apply to it: a browser flow fails only by what it throws (a locator,
-  `waitFor`, navigation or check that times out or fails, an explicit `throw`). A page that
-  answers 500 fails the step that looks for what should be on it; `page.goto` itself throws
-  only when the navigation fails on the network. Error-rate thresholds count the failed
-  requests as for any request.
+  `waitFor`, navigation or check that times out or fails, an explicit `throw`). Error-rate
+  thresholds count failed browser requests.
+
+  **Fail a transaction on HTTP errors.** If the homepage returns HTTP 503, `page.goto`
+  can still complete successfully. To fail the transaction on a 4xx or 5xx response,
+  check the final response after redirects and throw inside the transaction.
+
+  ```ts
+  const page = await vu.page();
+  await vu.transaction("Homepage", async () => {
+    const response = await page.goto("/");
+    if (response && response.status() >= 400) {
+      throw new Error(`Homepage returned HTTP ${response.status()}`);
+    }
+  });
+  ```
+
+  This checks only the main document. A 503 from an image or script still counts as a
+  failed request without failing this transaction.
 - **Expected HTTP errors.** Register a URL, or a URL pattern, and a status on the virtual user.
   Omit the method to match any HTTP method, or supply one to narrow the rule. The rule applies across its browser pages, transactions and iterations
   until removed or the user ends.

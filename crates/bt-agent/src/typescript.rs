@@ -223,8 +223,11 @@ profile's `http.baseUrl`, so `page.goto("/login")` works. bt starts the browser 
 (`bt browser install` once); `--browser-endpoint`/`BT_BROWSER_ENDPOINT` uses a server elsewhere.
 - Recorded: every request the page sends over the network is a request sample (`GET /path`,
   another origin `GET host/path`) in the transaction open when it started; page metrics (FCP, LCP,
-  CLS, DOMContentLoaded, Load) are custom samples. A main document with status >= 400 fails its
-  transaction (and `onError` decides); a failed image or script does not. A thrown Playwright
+  CLS, DOMContentLoaded, Load) are custom samples.
+- By default, HTTP 4xx/5xx responses fail only the request sample, even for the main document.
+  A browser transaction fails when its body throws. To fail it on HTTP errors, check the
+  response from `page.goto` inside `vu.transaction` and throw if `response && response.status() >= 400`.
+  The flow's `onError` applies to the thrown error. A thrown Playwright
   error fails its transaction with the error and the page URL; a validation adds a screenshot,
   the page title and its visible text.
 - Not recorded: Playwright's API client (`context.request`, `page.request`: the browser server
