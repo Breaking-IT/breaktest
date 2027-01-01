@@ -1,13 +1,6 @@
-//! Studio's own updates: whether breaktest.io has a newer version, and its installer
-//! downloaded, checked and run for the user, after which Studio starts again.
-//!
-//! The latest stable version is one line at `<site>/downloads/latest.txt` (written by
-//! tools/release/publish.sh); the files of a version are listed with their sizes and SHA-256
-//! sums in `<site>/downloads/<version>/release.json`
-//! (tools/installer/README.md, "Updating from Studio"). `<site>` is https://breaktest.io, or
-//! `BT_UPDATE_URL` (such as `https://acc.breaktest.io`) to try a test site. Only a packaged
-//! install updates itself: a build from the sources says why not, and the interface offers the
-//! download page instead.
+//! Studio checks GitHub Releases and installs the selected version's verified package.
+//! BT_UPDATE_URL selects a site published with tools/release/publish.sh instead.
+//! Only packaged installations update themselves. Source builds offer the download page.
 //!
 //! What runs the installer is a [`Plan`], made of the platform, the file and what the machine
 //! has: the functions that make it are pure and tested here; only running it is not.
@@ -23,7 +16,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
-const SITE: &str = "https://breaktest.io";
 const DOWNLOAD_PAGE: &str = "https://breaktest.io/download";
 const CHANGES_PAGE: &str = "https://github.com/Breaking-IT/breaktest/releases";
 /// The event an install reports on: `{type: "progress", phase: "download", done, total}`,
@@ -130,7 +122,7 @@ impl PartialOrd for Version {
     }
 }
 
-/// Whether `latest` (latest.txt's line) is newer than `current`.
+/// Whether `latest` (the advertised version) is newer than `current`.
 pub fn newer(current: &str, latest: &str) -> Result<bool, String> {
     let current = Version::parse(current).ok_or_else(|| format!("`{current}` is no version"))?;
     let latest =
@@ -253,21 +245,61 @@ pub fn file_key(package: Package, arch: &str) -> Option<&'static str> {
 
 // ---- The site ---------------------------------------------------------------------------
 
-/// The site: `BT_UPDATE_URL` when set, else breaktest.io; without a trailing slash.
-fn site() -> String {
-    site_from(std::env::var("BT_UPDATE_URL").ok())
+enum Feed {
+    GitHub,
+    Site(String),
 }
 
-/// Where `site` says its latest version: the file publish.sh writes with each release.
-fn latest_url(site: &str) -> String {
-    format!("{site}/downloads/latest.txt")
+impl Feed {
+    fn configured() -> Self {
+        Self::from_url(std::env::var("BT_UPDATE_URL").ok())
+    }
+
+    fn from_url(variable: Option<String>) -> Self {
+        match variable
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('/')
+        {
+            "" => Self::GitHub,
+            site => Self::Site(site.to_owned()),
+        }
+    }
+
+    fn latest(&self) -> Result<String, String> {
+        match self {
+            Self::GitHub => {
+                let url = format!("{CHANGES_PAGE}/latest/download/release.json");
+                github_version(&fetch_text(&url, 1024 * 1024)?)
+            }
+            Self::Site(site) => {
+                let text = fetch_text(&format!("{site}/downloads/latest.txt"), 256)?;
+                Ok(text.lines().next().unwrap_or("").trim().to_owned())
+            }
+        }
+    }
+
+    // Pin both the manifest and the package to the offer, even if latest changes.
+    fn release_base(&self, version: &str) -> String {
+        match self {
+            Self::GitHub => format!("{CHANGES_PAGE}/download/v{version}"),
+            Self::Site(site) => format!("{site}/downloads/{version}"),
+        }
+    }
 }
 
-fn site_from(variable: Option<String>) -> String {
-    variable
-        .map(|url| url.trim().trim_end_matches('/').to_owned())
-        .filter(|url| !url.is_empty())
-        .unwrap_or_else(|| SITE.to_owned())
+fn github_version(text: &str) -> Result<String, String> {
+    let release: Release = serde_json::from_str(text)
+        .map_err(|e| format!("cannot read the latest GitHub release manifest: {e}"))?;
+    let version = release.version;
+    if version.trim() != version
+        || version.contains('+')
+        || !Version::parse(&version).is_some_and(|v| v.pre.is_empty())
+    {
+        return Err(format!("invalid stable release version: {version}"));
+    }
+    Ok(version)
 }
 
 fn user_agent() -> String {
@@ -322,12 +354,12 @@ struct Release {
     files: std::collections::HashMap<String, ReleaseFile>,
 }
 
-/// The installer `key` of release.json (`text`) for `version`, and its URL on `site`.
-pub fn release_file(
+/// The installer `key` of release.json (`text`) for `version`, and its URL on the selected feed.
+fn release_file(
     text: &str,
     version: &str,
     key: &str,
-    site: &str,
+    feed: &Feed,
 ) -> Result<(String, ReleaseFile), String> {
     let release: Release = serde_json::from_str(text)
         .map_err(|e| format!("release.json of {version} is not readable: {e}"))?;
@@ -353,6 +385,14 @@ pub fn release_file(
     if file.sha256.len() != 64 || !file.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("release.json gives no SHA-256 for {}", file.name));
     }
+    // GitHub assets carry publish.sh's website-relative base. They live beside the
+    // manifest on the tag instead.
+    let Feed::Site(site) = feed else {
+        return Ok((
+            format!("{}/{}", feed.release_base(version), file.name),
+            file,
+        ));
+    };
     let base = release.base.trim_end_matches('/');
     // Elsewhere only over HTTPS: the checksum guards the file, but not what reading it reveals.
     let url = if base.starts_with("https://") {
@@ -387,9 +427,9 @@ pub struct Check {
 #[tauri::command]
 pub async fn update_check() -> Result<Check, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let url = latest_url(&site());
-        let text = fetch_text(&url, 256).inspect_err(|e| eprintln!("[update] {e}"))?;
-        let latest = text.lines().next().unwrap_or("").trim().to_owned();
+        let latest = Feed::configured()
+            .latest()
+            .inspect_err(|e| eprintln!("[update] {e}"))?;
         let current = bt_plan::VERSION.to_owned();
         let newer = newer(&current, &latest).inspect_err(|e| eprintln!("[update] {e}"))?;
         let package = packaged();
@@ -992,12 +1032,12 @@ fn prepare(version: &str) -> Result<Prepared, String> {
         Package::Deb | Package::Rpm | Package::Arch => linux_command(package, find_tool)?,
         Package::Mac | Package::Windows => Vec::new(),
     };
-    let site = site();
+    let feed = Feed::configured();
     let text = fetch_text(
-        &format!("{site}/downloads/{version}/release.json"),
+        &format!("{}/release.json", feed.release_base(version)),
         1024 * 1024,
     )?;
-    let (url, file) = release_file(&text, version, key, &site)?;
+    let (url, file) = release_file(&text, version, key, &feed)?;
     Ok(Prepared {
         package,
         url,
@@ -1432,6 +1472,10 @@ mod tests {
         assert_eq!(file_key(Package::Arch, "aarch64"), None);
     }
 
+    fn website() -> Feed {
+        Feed::Site("https://breaktest.io".into())
+    }
+
     const RELEASE: &str = r#"{"version":"0.2.0","published":"2026-12-01T10:00:00Z","base":"/downloads/0.2.0/",
         "files":{"macos-arm64":{"name":"BreakTest-0.2.0-macos-universal.pkg","size":123,"sha256":"aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11"},
                  "windows-x64":{"name":"BreakTest-0.2.0-windows-x64-setup.exe","size":9,"sha256":"BB22BB22BB22BB22BB22BB22BB22BB22BB22BB22BB22BB22BB22BB22BB22BB22"},
@@ -1440,8 +1484,13 @@ mod tests {
 
     #[test]
     fn release_json_gives_the_installer_and_its_url() {
-        let (url, file) =
-            release_file(RELEASE, "0.2.0", "macos-arm64", "https://acc.breaktest.io").unwrap();
+        let (url, file) = release_file(
+            RELEASE,
+            "0.2.0",
+            "macos-arm64",
+            &Feed::Site("https://acc.breaktest.io".into()),
+        )
+        .unwrap();
         assert_eq!(
             url,
             "https://acc.breaktest.io/downloads/0.2.0/BreakTest-0.2.0-macos-universal.pkg"
@@ -1450,7 +1499,7 @@ mod tests {
             (file.size, file.name.as_str()),
             (123, "BreakTest-0.2.0-macos-universal.pkg")
         );
-        let (url, _) = release_file(RELEASE, "0.2.0", "windows-x64", SITE).unwrap();
+        let (url, _) = release_file(RELEASE, "0.2.0", "windows-x64", &website()).unwrap();
         assert_eq!(
             url,
             "https://breaktest.io/downloads/0.2.0/BreakTest-0.2.0-windows-x64-setup.exe"
@@ -1461,7 +1510,7 @@ mod tests {
             r#""base":"https://cdn.example/b""#,
         );
         assert_eq!(
-            release_file(&elsewhere, "0.2.0", "macos-arm64", SITE)
+            release_file(&elsewhere, "0.2.0", "macos-arm64", &website())
                 .unwrap()
                 .0,
             "https://cdn.example/b/BreakTest-0.2.0-macos-universal.pkg"
@@ -1471,7 +1520,7 @@ mod tests {
             r#""base":"http://cdn.example/b""#,
         );
         assert!(
-            release_file(&plain, "0.2.0", "macos-arm64", SITE)
+            release_file(&plain, "0.2.0", "macos-arm64", &website())
                 .unwrap_err()
                 .contains("unusable base")
         );
@@ -1480,7 +1529,7 @@ mod tests {
     #[test]
     fn release_json_that_does_not_fit_is_refused() {
         let error = |text: &str, version: &str, key: &str| {
-            release_file(text, version, key, SITE).unwrap_err()
+            release_file(text, version, key, &website()).unwrap_err()
         };
         assert!(
             error(RELEASE, "0.2.0", "linux-arm64-rpm")
@@ -1495,19 +1544,25 @@ mod tests {
     }
 
     #[test]
-    fn the_site_is_breaktest_io_unless_the_variable_names_another() {
-        assert_eq!(site_from(None), "https://breaktest.io");
-        assert_eq!(site_from(Some(" ".into())), "https://breaktest.io");
+    fn github_releases_are_the_default_and_ignore_the_website_base() {
+        let feed = Feed::from_url(None);
+        assert!(matches!(Feed::from_url(Some(" ".into())), Feed::GitHub));
+        let version = github_version(RELEASE).unwrap();
+        assert!(newer("0.1.0", &version).unwrap());
+        let (url, _) = release_file(RELEASE, &version, "macos-arm64", &feed).unwrap();
         assert_eq!(
-            site_from(Some("https://acc.breaktest.io/".into())),
-            "https://acc.breaktest.io"
+            url,
+            "https://github.com/Breaking-IT/breaktest/releases/download/v0.2.0/BreakTest-0.2.0-macos-universal.pkg"
+        );
+        for bad in ["0.2.0-rc.1", "0.2.0+build", "latest"] {
+            assert!(github_version(&RELEASE.replacen("0.2.0", bad, 1)).is_err());
+        }
+        let custom = Feed::from_url(Some(" https://acc.breaktest.io/ ".into()));
+        assert_eq!(
+            custom.release_base("0.2.0"),
+            "https://acc.breaktest.io/downloads/0.2.0"
         );
         assert!(user_agent().starts_with(&format!("BreakTest-Studio/{} (", bt_plan::VERSION)));
-        // publish.sh's file, beside the versions it lists.
-        assert_eq!(
-            latest_url("https://acc.breaktest.io"),
-            "https://acc.breaktest.io/downloads/latest.txt"
-        );
     }
 
     /// The version Studio states and compares is the release's (the installer scripts build
@@ -2011,20 +2066,15 @@ mod tests {
         );
     }
 
-    /// The live site: `cargo test -p bt-studio updater -- --ignored`, with `BT_UPDATE_URL` for
-    /// another site (acc.breaktest.io by default here).
     #[test]
-    #[ignore = "reads the live site"]
+    #[ignore = "reads the live release feed"]
     fn the_site_says_its_latest_version() {
-        let site = site_from(
-            std::env::var("BT_UPDATE_URL")
-                .ok()
-                .or(Some("https://acc.breaktest.io".into())),
-        );
-        let url = latest_url(&site);
-        let text = fetch_text(&url, 256).unwrap();
-        let latest = text.lines().next().unwrap().trim();
-        assert!(Version::parse(latest).is_some(), "{url}: {text:?}");
-        eprintln!("{site}: {latest}");
+        let feed = Feed::configured();
+        let latest = feed.latest().unwrap();
+        assert!(Version::parse(&latest).is_some());
+        let url = format!("{}/release.json", feed.release_base(&latest));
+        let text = fetch_text(&url, 1024 * 1024).unwrap();
+        let (installer, _) = release_file(&text, &latest, "macos-arm64", &feed).unwrap();
+        eprintln!("{latest}: {installer}");
     }
 }

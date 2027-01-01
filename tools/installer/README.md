@@ -584,8 +584,8 @@ rpm and pacman.
 
 Studio checks for a newer version 1 second after startup, then every 4 hours and when its
 window is focused after a longer gap (Settings > Updates turns this off and has **Check for
-updates now**). It reads one line, the latest stable version, from
-`https://breaktest.io/downloads/latest.txt` (publish.sh's `latest.txt`) and compares it with
+updates now**). It reads the version from the latest stable GitHub release at
+`https://github.com/Breaking-IT/breaktest/releases/latest/download/release.json` and compares it with
 its own as SemVer (a prerelease is older than its release). Its own is the version the
 installer was built with: the build scripts set `BT_RELEASE_VERSION` to their `--version` for
 cargo, which `bt_plan::VERSION` (bt --version, Studio) takes instead of the workspace's, and
@@ -593,14 +593,17 @@ they stop when the built bt says another. A newer version is offered once in a d
 (Install and restart, or Later); the status bar keeps an **Update to <version>** button.
 Errors of a check (offline, the site down) are only logged.
 
-The files of a version are listed in `https://breaktest.io/downloads/<version>/release.json`:
+When installing, Studio fetches the manifest again from the selected tag at
+`https://github.com/Breaking-IT/breaktest/releases/download/v<version>/release.json`.
+Publish the manifest and installers together as release assets. For example,
 
     {"version": "0.1.0", "published": "...", "base": "/downloads/0.1.0/",
      "files": {"macos-arm64": {"name": "...", "size": 123, "sha256": "..."}, ...}}
 
 with the keys `macos-arm64`, `macos-x86_64`, `windows-x64`, `linux-x86_64-deb`,
 `linux-x86_64-rpm`, `linux-x86_64-arch`, `linux-arm64-deb` and `linux-arm64-rpm` (a missing
-key is an error: no installer for this system). A file's URL is the site, `base` and `name`.
+key is an error: no installer for this system). On GitHub, Studio downloads `name` from
+the same tag as the manifest. The website-relative `base` only applies to website feeds.
 Studio installs only a version newer than its own (its backend refuses any other, whatever the
 interface asks for), so no package manager is told to allow a downgrade. It downloads it into
 a new temporary folder, checks its size and SHA-256 (a mismatch deletes it and fails), then
@@ -639,8 +642,13 @@ version needs others.
 
 To try another site, start Studio with `BT_UPDATE_URL` set to it, such as
 `BT_UPDATE_URL=https://acc.breaktest.io`: `downloads/latest.txt` and the versions'
-`release.json` are read there. The live check has a test of its own:
-`cargo test -p bt-studio updater -- --ignored` (acc by default, or `BT_UPDATE_URL`).
+`release.json` are read there. The live check uses GitHub by default or this override:
+`cargo test -p bt-studio the_site_says_its_latest_version -- --ignored --nocapture`.
+
+Studio 0.3.0 and 0.4.0 still check `https://breaktest.io/downloads/latest.txt`.
+Keep publishing the full release to the website with `tools/release/publish.sh` so those
+installations can discover and install a version with the GitHub updater. Changing
+`latest.txt` alone leaves those clients without a manifest or installers.
 
 ## The release workflow
 
