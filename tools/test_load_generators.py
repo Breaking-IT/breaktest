@@ -1633,6 +1633,14 @@ export default flow({name:"Cleanup"},async(vu)=>{
         # the next available port without changing the saved preference.
         with contextlib.ExitStack() as stack:
             for port in range(7357, 7361):
+                # Leave a real listener alone: macOS would let this fixture take
+                # over its loopback connections.
+                with socket.socket() as probe:
+                    busy = probe.connect_ex(("127.0.0.1", port)) == 0
+                if busy:
+                    if port < 7359:
+                        continue
+                    self.skipTest(f"Port {port} is in use")
                 sock = stack.enter_context(socket.socket())
                 # Match Tokio on Unix so TIME_WAIT isn't mistaken for a busy listener.
                 if os.name == "posix":
@@ -1666,13 +1674,11 @@ export default flow({name:"Cleanup"},async(vu)=>{
                     "load-generator",
                     "--id",
                     "listener",
-                    "--listen",
-                    "127.0.0.1",
                     stderr=log,
                     BT_LOAD_GENERATOR_TOKEN="fixed",
                 )
             deadline = time.monotonic() + 10
-            while "Listening on 127.0.0.1:7360" not in console.read_text():
+            while "Listening on 0.0.0.0:7360" not in console.read_text():
                 if time.monotonic() > deadline:
                     self.fail("Generator did not announce the next available port")
                 time.sleep(0.05)
@@ -1681,7 +1687,7 @@ export default flow({name:"Cleanup"},async(vu)=>{
             )
             peers = self.wait("generators", lambda v: "listener" in v["items"])
             self.assertEqual(
-                peers["items"]["listener"]["listenAddress"], "127.0.0.1:7360"
+                peers["items"]["listener"]["listenAddress"], "0.0.0.0:7360"
             )
             self.assertEqual(peers["listeners"]["incoming"], "127.0.0.1:7359")
             self.send("remove", label="incoming")

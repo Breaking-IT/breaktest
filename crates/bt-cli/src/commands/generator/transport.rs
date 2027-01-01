@@ -462,8 +462,45 @@ pub(super) fn connect(n: Network, bus: Bus, label: String) -> tokio::task::JoinH
     })
 }
 
-/// Bind directly rather than probing then reopening the port. Only the default
-/// port can move, so an explicit service port stays predictable.
+/// Whether connections to `addr` already reach a listener. macOS lets a wildcard and a loopback
+/// listener share a port, and then sends loopback connections to the more specific one. Binding
+/// alone does not report that conflict. Connecting does, and ignores ports in TIME_WAIT.
+async fn is_taken(addr: SocketAddr) -> bool {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let targets = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => vec![Ipv4Addr::LOCALHOST.into()],
+        // An IPv6 wildcard listener can accept IPv4 as well.
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            vec![Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()]
+        }
+        ip => vec![ip],
+    };
+    for ip in targets {
+        let connect = TcpStream::connect(SocketAddr::new(ip, addr.port()));
+        // Windows retries a refused connection for seconds. A local listener answers at once.
+        if matches!(
+            timeout(Duration::from_millis(250), connect).await,
+            Ok(Ok(_))
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn bind_available(addresses: &[SocketAddr]) -> io::Result<TcpListener> {
+    for addr in addresses {
+        if addr.port() != 0 && is_taken(*addr).await {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("{addr} is already in use"),
+            ));
+        }
+    }
+    TcpListener::bind(addresses).await
+}
+
+/// Only the default port can move, so an explicit service port stays predictable.
 async fn bind_listener(address: &str, default_port: u16, fixed: bool) -> io::Result<TcpListener> {
     let address = if let Ok(ip) = address.parse::<std::net::IpAddr>() {
         SocketAddr::new(ip, default_port).to_string()
@@ -485,7 +522,7 @@ async fn bind_listener(address: &str, default_port: u16, fixed: bool) -> io::Res
         ));
     }
     loop {
-        match TcpListener::bind(&addresses[..]).await {
+        match bind_available(&addresses).await {
             Err(e) if fallback && e.kind() == io::ErrorKind::AddrInUse && port < u16::MAX => {
                 port += 1;
                 for addr in &mut addresses {
@@ -600,6 +637,32 @@ pub(super) async fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn wildcard_and_loopback_listeners_do_not_share_a_port() {
+        for (first, second) in [("127.0.0.1", "0.0.0.0"), ("0.0.0.0", "127.0.0.1")] {
+            let held = TcpListener::bind((first, 0)).await.unwrap();
+            let port = held.local_addr().unwrap().port();
+            // The default port moves on to the next free one.
+            let moved = bind_listener(second, port, false).await.unwrap();
+            assert!(
+                moved.local_addr().unwrap().port() > port,
+                "{first}, {second}"
+            );
+            // A controller's fixed port and an explicit other port are refused.
+            let address = format!("{second}:{port}");
+            for (default_port, fixed) in [(port, true), (GENERATOR_PORT, false)] {
+                let error = bind_listener(&address, default_port, fixed)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::AddrInUse, "{first}, {second}");
+            }
+            // The port is free again once its listener has gone.
+            drop(held);
+            let bound = bind_listener(second, port, false).await.unwrap();
+            assert_eq!(bound.local_addr().unwrap().port(), port);
+        }
+    }
 
     #[tokio::test]
     async fn stalled_package_upload_does_not_delay_another_generator() {
