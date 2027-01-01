@@ -32,7 +32,7 @@ pub fn valid_model(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-/:@+[]=,~#".contains(c))
 }
 
-/// Whether `effort` may be passed as Codex's `model_reasoning_effort`: 1 to 16 lowercase letters.
+/// Whether `effort` may be passed as Codex's reasoning effort: 1 to 16 lowercase letters.
 pub fn valid_effort(effort: &str) -> bool {
     (1..=16).contains(&effort.len()) && effort.chars().all(|c| c.is_ascii_lowercase())
 }
@@ -72,12 +72,25 @@ impl Choice {
             (Some(model), _) => vec!["--model".into(), model.clone()],
         }
     }
-    /// Codex's effort as a config override: the one chosen, else `default`.
     pub fn codex_effort(&self, default: &str) -> String {
-        format!(
-            "model_reasoning_effort={}",
-            json!(self.effort.as_deref().unwrap_or(default))
-        )
+        self.effort.as_deref().unwrap_or(default).to_owned()
+    }
+}
+
+// Probe once per Studio process without starting a model turn. Older CLIs
+// and failed probes retain the previously supported config override.
+pub(crate) fn supports_codex_effort(executable: &Path) -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        run_list(executable, &["exec", "--help"])
+            .is_some_and(|help| help.split_whitespace().any(|word| word == "--effort"))
+    })
+}
+
+pub(crate) fn use_legacy_effort(args: &mut [String]) {
+    if let Some(i) = args.windows(2).position(|pair| pair[0] == "--effort") {
+        args[i] = "-c".into();
+        args[i + 1] = format!("model_reasoning_effort={}", json!(args[i + 1]));
     }
 }
 
@@ -671,13 +684,19 @@ echo '[{"id":"custom","mode":"primary"}]'
         let choice =
             Choice::new("codex", Some("gpt-6.2-astra".into()), Some("high".into())).unwrap();
         assert_eq!(choice.arguments("codex"), ["-c", "model=\"gpt-6.2-astra\""]);
+        assert_eq!(choice.codex_effort("low"), "high");
+        assert_eq!(Choice::default().codex_effort(CODEX_DEFAULT_EFFORT), "low");
+        let mut args = ["exec", "--effort", "high", "resume", "id"].map(String::from);
+        use_legacy_effort(&mut args);
         assert_eq!(
-            choice.codex_effort("low"),
-            "model_reasoning_effort=\"high\""
-        );
-        assert_eq!(
-            Choice::default().codex_effort(CODEX_DEFAULT_EFFORT),
-            "model_reasoning_effort=\"low\""
+            args,
+            [
+                "exec",
+                "-c",
+                r#"model_reasoning_effort="high""#,
+                "resume",
+                "id"
+            ]
         );
         for agent in ["claude", "pi", "opencode", "cursor", "copilot"] {
             assert_eq!(

@@ -536,7 +536,7 @@ fn arguments(agent: &str, folder: &Path, answer: &Path, choice: &Choice) -> Vec<
             }
             args.extend(choice.arguments(agent));
             if choice.effort.is_some() {
-                args.extend([text("-c"), choice.codex_effort("")]);
+                args.extend([text("--effort"), choice.codex_effort("")]);
             }
             args.extend([
                 text("--output-last-message"),
@@ -594,9 +594,16 @@ fn run(
     prompt: &str,
 ) -> Result<String, String> {
     let answer = folder.join("answer.txt");
+    let mut args = arguments(agent, folder, &answer, choice);
+    if agent == "codex"
+        && choice.effort.is_some()
+        && !crate::chat_models::supports_codex_effort(program)
+    {
+        crate::chat_models::use_legacy_effort(&mut args);
+    }
     let mut command = crate::agents::command(program);
     command
-        .args(arguments(agent, folder, &answer, choice))
+        .args(args)
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1128,8 +1135,8 @@ mod tests {
         assert!(codex.ends_with(&[
             "-c".into(),
             "model=\"gpt-x\"".into(),
-            "-c".into(),
-            "model_reasoning_effort=\"high\"".into(),
+            "--effort".into(),
+            "high".into(),
             "--output-last-message".into(),
             answer.to_string_lossy().into_owned(),
             "-".into()

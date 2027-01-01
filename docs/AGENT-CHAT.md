@@ -277,8 +277,9 @@ print mode with `stream-json` in both directions (the message comes on stdin), p
 and an explicit `--resume` ID. In Standard its tools are Read, Glob, Grep, Edit, Write and Bash, with edits
 confined to the project folder, and every call its rules do not settle comes to Studio, which
 allows it, refuses it or asks you. Both receive an explicit MCP configuration
-(`bt mcp --root <project> --project <config>`); Codex approves tools of the BreakTest server for
-this noninteractive workflow.
+(`bt mcp --root <project> --project <config>`). Studio registers its local server with Codex as
+`breaktest_studio` and approves its tools for this workflow. This keeps it separate from a
+`breaktest` server you may have configured in `~/.codex/config.toml`.
 
 ## Choosing a model
 
@@ -301,7 +302,7 @@ same choice for its agent.
 
 | Agent | List from | Flag |
 |---|---|---|
-| Codex | `model` in `$CODEX_HOME/config.toml` (or `~/.codex`), then `codex debug models` on refresh, falling back to `models_cache.json` (entries with `visibility: "list"`; their efforts) | `-c model="…"`, `-c model_reasoning_effort="…"` |
+| Codex | `model` in `$CODEX_HOME/config.toml` (or `~/.codex`), then `codex debug models` on refresh, falling back to `models_cache.json` (entries with `visibility: "list"`; their efforts) | `-c model="…"`, `--effort …` (falls back to `-c model_reasoning_effort="…"` if `codex exec --help` does not list the flag) |
 | Claude Code | `model` in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), then the aliases its help names: `fable`, `opus`, `sonnet` | `--model` |
 | Pi | `defaultProvider`/`defaultModel` and `enabledModels` (without wildcards) in `~/.pi/agent/settings.json` (or `$PI_CODING_AGENT_DIR`), then `pi --list-models` (offline for the initial lookup) | `--model provider/id` |
 | OpenCode | `model` in `~/.config/opencode/opencode.json`, then `opencode models --standalone` (`opencode models --refresh` on refresh for 1.x) | `--model provider/model` (`#variant` allowed) |

@@ -126,7 +126,7 @@ fn turn_answering(
         &engine,
         permissions::load(store, root).unwrap(),
     ));
-    let args = arguments(
+    let mut args = arguments(
         agent,
         &engine,
         root,
@@ -136,6 +136,9 @@ fn turn_answering(
         ToolAccess::Standard(&guard),
     )
     .unwrap();
+    if agent == "codex" && !crate::chat_models::supports_codex_effort(&executable) {
+        crate::chat_models::use_legacy_effort(&mut args);
+    }
     let path = config.to_string_lossy();
     let mut instruction = format!(
         "{}\nCurrent validation selection: {{\"test\":\"smoke\"}}.",

@@ -1070,6 +1070,10 @@ fn opencode_legacy_arguments(args: Vec<String>, root: &Path) -> Vec<String> {
         })
         .collect()
 }
+// Codex merges -c tables with config.toml. Reusing the user's HTTP "breaktest" entry
+// would combine its URL with Studio's stdio command and prevent Codex from starting.
+const CODEX_MCP_SERVER: &str = "breaktest_studio";
+
 enum ToolAccess<'a> {
     Standard(&'a permissions::Guard),
     Full,
@@ -1099,7 +1103,7 @@ fn arguments(
 ) -> Result<Vec<String>, String> {
     let mcp = json!(["mcp", "--root", root, "--project", plan]);
     let server = format!(
-        "mcp_servers.breaktest={{command={},args={},enabled=true,required=true,default_tools_approval_mode=\"approve\",tool_timeout_sec=130}}",
+        "mcp_servers.{CODEX_MCP_SERVER}={{command={},args={},enabled=true,required=true,default_tools_approval_mode=\"approve\",tool_timeout_sec=130}}",
         json!(engine),
         mcp
     );
@@ -1125,7 +1129,7 @@ fn arguments(
                 );
             }
             args.extend([
-                "-c".into(),
+                "--effort".into(),
                 choice.codex_effort(crate::chat_models::CODEX_DEFAULT_EFFORT),
                 "-c".into(),
                 server,
@@ -1466,6 +1470,7 @@ pub fn agent_send(
     let executable = crate::agents::find(&agent)
         .and_then(|a| a.executable())
         .ok_or("The selected CLI was not found on PATH")?;
+    let legacy_effort = agent == "codex" && !crate::chat_models::supports_codex_effort(&executable);
     let legacy_opencode = agent == "opencode" && opencode_legacy(&executable);
     let root = Path::new(&path).parent().ok_or("Plan folder unavailable")?;
     let folder = root.join(".bt");
@@ -1554,6 +1559,9 @@ pub fn agent_send(
             ToolAccess::Standard(&guard)
         },
     )?;
+    if legacy_effort {
+        crate::chat_models::use_legacy_effort(&mut args);
+    }
     if legacy_opencode {
         args = opencode_legacy_arguments(args, root);
     }
@@ -1926,9 +1934,14 @@ fn instruction(
     .filter(|_| !full_access)
     .map(|sandbox| format!(" Your shell commands run in {sandbox}, which blocks network access by default. If a command is refused, or `{bt} validate` cannot reach the target (connection or DNS errors on every request), do not retry or work around it: say so, and ask the user to validate in Studio or to allow the target there."))
     .unwrap_or_default();
+    let server = if agent == "codex" {
+        format!("Use the `{CODEX_MCP_SERVER}` MCP server for all BreakTest tools in this project. ")
+    } else {
+        String::new()
+    };
     let guide = if matches!(agent, "codex" | "claude" | "copilot" | "opencode") {
         format!(
-            "Consult the guide tool{cli_guide} when you need an API detail: without a topic it gives how to work here and its sections, then ask for the sections you need; script_api gives API declarations by name. After you change a flow, a module it imports or the project's settings, check it (plan_check{cli_check}), validate what you changed (validate with wait=true; use flow from validationTarget for an individual flow, or parallel for all in parallel) and read the result before you reply; fix what you broke, and say what you ran and what you did not run. For a validation request call validate with wait=true as the first tool. Only poll run_status if it is still running. When the user asks about a validation they ran in Studio, call run_status with source \"studio\" for every error, the page a failed browser step left, failed requests and the engine log; drill down with run_event, run_events {{transaction}} and run_log. When visual evidence matters, call run_screenshot with the arguments listed on a transaction (passed or failed), or result_screenshot from a saved browser error. Inspect the image alongside the checks and page details before diagnosing or changing the flow. Never ask the user to paste log lines, errors or requests that these tools return. To show the user a flow, file line or result you talk about, call studio_open; to turn a browser flow into an HTTP flow, studio_validate it, then studio_save_http (preview first), as the guide's browser topic says. When the user asks about a load run or saved results (or view.section is run or results), call studio_view for what they see (the live run's numbers, the saved run or comparison open and its zoomed range), read saved load runs with results_list, result_show, result_chart, result_errors, result_log and result_notes, and show one with studio_open {{run}} or two with {{compare}}. Read saved test summaries with result_summary. Only when asked to add to one, use result_summary_append with Markdown grounded in the results.{alternative}{shell}"
+            "{server}Consult the guide tool{cli_guide} when you need an API detail: without a topic it gives how to work here and its sections, then ask for the sections you need; script_api gives API declarations by name. After you change a flow, a module it imports or the project's settings, check it (plan_check{cli_check}), validate what you changed (validate with wait=true; use flow from validationTarget for an individual flow, or parallel for all in parallel) and read the result before you reply; fix what you broke, and say what you ran and what you did not run. For a validation request call validate with wait=true as the first tool. Only poll run_status if it is still running. When the user asks about a validation they ran in Studio, call run_status with source \"studio\" for every error, the page a failed browser step left, failed requests and the engine log; drill down with run_event, run_events {{transaction}} and run_log. When visual evidence matters, call run_screenshot with the arguments listed on a transaction (passed or failed), or result_screenshot from a saved browser error. Inspect the image alongside the checks and page details before diagnosing or changing the flow. Never ask the user to paste log lines, errors or requests that these tools return. To show the user a flow, file line or result you talk about, call studio_open; to turn a browser flow into an HTTP flow, studio_validate it, then studio_save_http (preview first), as the guide's browser topic says. When the user asks about a load run or saved results (or view.section is run or results), call studio_view for what they see (the live run's numbers, the saved run or comparison open and its zoomed range), read saved load runs with results_list, result_show, result_chart, result_errors, result_log and result_notes, and show one with studio_open {{run}} or two with {{compare}}. Read saved test summaries with result_summary. Only when asked to add to one, use result_summary_append with Markdown grounded in the results.{alternative}{shell}"
         )
     } else if agent == "pi" && !full_access {
         "This chat gives you no shell, so you cannot run the engine's guide, check or validate. After changing behavior, ask the user to check and validate the project in Studio.".into()
@@ -2238,7 +2251,7 @@ mod tests {
         }
     }
     #[test]
-    fn codex_authorizes_only_the_configured_mcp_server() {
+    fn codex_authorizes_the_studio_server_without_overriding_the_users_breaktest_server() {
         let folder = bt_test_support::TestDir::new("plan");
         let config = folder.join("breaktest.config.ts");
         for session in [None, Some("session-id")] {
@@ -2252,11 +2265,64 @@ mod tests {
                 ToolAccess::Standard(&test_guard()),
             )
             .unwrap();
-            assert!(args.iter().any(|s| s.starts_with("mcp_servers.breaktest=")
-                && s.contains("default_tools_approval_mode=\"approve\"")));
+            assert!(
+                args.iter()
+                    .any(|s| s.starts_with("mcp_servers.breaktest_studio=")
+                        && s.contains("default_tools_approval_mode=\"approve\""))
+            );
+            assert!(!args.iter().any(|s| s.starts_with("mcp_servers.breaktest=")
+                || s.starts_with("mcp_servers.breaktest.")));
             assert!(!args.iter().any(|s| s.contains("dangerously-bypass")));
         }
     }
+    #[test]
+    #[ignore = "requires an installed Codex CLI with mcp list --json"]
+    fn codex_keeps_the_platform_http_server_alongside_studio_stdio() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("config.toml"),
+            r#"[mcp_servers.breaktest]
+url = "https://example.invalid/mcp"
+"#,
+        )
+        .unwrap();
+        let args = arguments(
+            "codex",
+            Path::new("/opt/bt"),
+            home.path(),
+            &home.path().join("breaktest.config.ts"),
+            None,
+            &Choice::default(),
+            ToolAccess::Standard(&test_guard()),
+        )
+        .unwrap();
+        let executable = crate::agents::find("codex").unwrap().executable().unwrap();
+        let mut command = crate::agents::command(&executable);
+        command
+            .current_dir(home.path())
+            .env("CODEX_HOME", home.path())
+            .args(["mcp", "list", "--json"]);
+        for pair in args.windows(2).filter(|pair| pair[0] == "-c") {
+            command.args(pair);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let servers: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            servers.iter().any(|s| s["name"] == "breaktest"
+                && s["transport"]["url"] == "https://example.invalid/mcp")
+        );
+        assert!(
+            servers
+                .iter()
+                .any(|s| s["name"] == "breaktest_studio" && s["transport"]["command"] == "/opt/bt")
+        );
+    }
+
     #[test]
     fn claude_full_access_applies_to_new_and_resumed_turns() {
         for session in [None, Some("session-id")] {
@@ -2342,8 +2408,12 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("dangerously") || s == "danger-full-access")
         );
-        assert!(codex.iter().any(|s| s.starts_with("mcp_servers.breaktest=")
-            && s.contains(r#""--project","/p/breaktest.config.ts""#)));
+        assert!(
+            codex
+                .iter()
+                .any(|s| s.starts_with("mcp_servers.breaktest_studio=")
+                    && s.contains(r#""--project","/p/breaktest.config.ts""#))
+        );
     }
     #[test]
     fn typescript_projects_give_claude_file_tools_in_the_folder_and_ask_studio_for_the_rest() {
@@ -2448,8 +2518,8 @@ mod tests {
     fn every_agent_has_an_exact_confined_command_line() {
         let mcp = r#"["mcp","--root","/p","--project","/p/breaktest.config.ts"]"#;
         let expected: [(&str, Vec<String>, &[&str]); 7] = [
-            ("codex", ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.network_access=true", "-c", "model_reasoning_effort=\"low\"", "-c"].map(String::from).into_iter()
-                .chain([format!(r#"mcp_servers.breaktest={{command="/opt/bt",args={mcp},enabled=true,required=true,default_tools_approval_mode="approve",tool_timeout_sec=130}}"#)]).collect(), &["resume", "s-1"]),
+            ("codex", ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.network_access=true", "--effort", "low", "-c"].map(String::from).into_iter()
+                .chain([format!(r#"mcp_servers.breaktest_studio={{command="/opt/bt",args={mcp},enabled=true,required=true,default_tools_approval_mode="approve",tool_timeout_sec=130}}"#)]).collect(), &["resume", "s-1"]),
             ("claude", ["-p", "--input-format", "stream-json", "--replay-user-messages", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--mcp-config"].map(String::from).into_iter()
                 .chain([format!(r#"{{"mcpServers":{{"breaktest":{{"command":"/opt/bt","args":{mcp}}}}}}}"#)])
                 .chain(["--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "mcp__breaktest__*", "Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "Bash(/opt/bt check *)", "Bash(/opt/bt validate *)", "Bash(/opt/bt import-k6 *)", "Bash(/opt/bt import-playwright *)",
@@ -2619,12 +2689,8 @@ mod tests {
             Some("s-1"),
             &Choice::new("codex", None, Some("high".into())).unwrap(),
         );
-        assert!(
-            effort
-                .iter()
-                .any(|a| a == "model_reasoning_effort=\"high\"")
-        );
-        assert!(!effort.iter().any(|a| a.contains("\"low\"")));
+        assert!(pair(&effort, "--effort", "high"));
+        assert!(!effort.iter().any(|a| a == "low"));
         // OpenCode 1 takes the same flag.
         let opencode = Choice::new("opencode", Some("ollama/qwen3:8b".into()), None).unwrap();
         assert_eq!(
@@ -2784,6 +2850,8 @@ mod tests {
                 "{agent}"
             );
         }
+        assert!(text("codex").contains("Use the `breaktest_studio` MCP server"));
+        assert!(!text("claude").contains("breaktest_studio"));
         // Copilot runs no shell command, Claude Code not the guide.
         let copilot = text("copilot");
         assert!(
