@@ -1,7 +1,7 @@
 // Playwright 1.65.1 client for bt's browser flows. Generated; do not edit.
 // Built by tools/playwright-client/build.sh from microsoft/playwright@bbd948344ea9a60bf1e6f125c02ca99b2b51593b
 // with esbuild 0.28.1.
-// sha256 of the rest of this file: a5adc6e77e4b649d5610f3301a3a2ffdc779c3ee4f7b9a0166a11b58049396ea
+// sha256 of the rest of this file: 3fab38aedce3854b75d6b575ff862e0e73dc92cd4a444fa44b8087ae8da400d6
 /*
  * Playwright 1.65.1
  * Copyright (c) Microsoft Corporation.
@@ -83,7 +83,8 @@ var client = (() => {
   __export(entry_exports, {
     Buffer: () => Buffer2,
     classes: () => classes,
-    createConnection: () => createConnection
+    createConnection: () => createConnection,
+    urlMatches: () => urlMatches
   });
 
   // <define:process.env>

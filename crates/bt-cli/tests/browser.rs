@@ -6211,3 +6211,105 @@ fn navigation_timeouts_report_the_document_the_call_waited_for() {
         );
     }
 }
+
+/// A URL wait expiring must leave another navigation free to finish normally,
+/// both before its headers arrive and while its body is still streaming.
+#[test]
+fn navigation_timeout_ignores_unrelated_url_before_and_after_headers() {
+    if !browser_installed("navigation_timeout_ignores_unrelated_url_before_and_after_headers") {
+        return;
+    }
+    let site = site();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut reader = std::io::BufReader::new(&stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.is_empty() {
+                    return;
+                }
+                let early = line.starts_with("GET /early ");
+                if !early && !line.starts_with("GET /late ") {
+                    return;
+                }
+                let headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\n";
+                if early {
+                    let _ = stream.write_all(headers);
+                }
+                std::thread::sleep(Duration::from_millis(1200));
+                if !early {
+                    let _ = stream.write_all(headers);
+                }
+                let _ = stream.write_all(b"done");
+            });
+        }
+    });
+    for timings in [true, false] {
+        let dir = TestDir::new("browser-unrelated-url");
+        let plan = project(
+            &dir,
+            &site,
+            &format!(
+                r#"
+        const page = await vu.page();
+        for (const path of ['late', 'early']) {{
+            await page.goto('{}/');
+            await vu.transaction(path, async () => {{
+                await page.evaluate(url => {{ setTimeout(() => location.href = url, 100); }}, 'http://{addr}/' + path);
+                let calls = 0;
+                const predicate = url => {{ calls++; return url.pathname === '/expected'; }};
+                const target = {timings} ? '**/expected' : path === 'early' ? /expected$/ : predicate;
+                const expired = await page.waitForURL(target, {{ timeout: 600 }})
+                    .then(() => false, e => e.name === 'TimeoutError');
+                if (!expired) throw new Error('expected a URL timeout');
+                if (target === predicate && calls !== 1) throw new Error('predicate replayed');
+                await page.waitForURL('**/' + path, {{timeout: 5000}});
+            }});
+        }}
+    "#,
+                site.base_url()
+            ),
+            "{ flow: main, loops: 1 }",
+        );
+        let flow = dir.join("flows/main.ts");
+        let script = std::fs::read_to_string(&flow).unwrap();
+        std::fs::write(
+            &flow,
+            script.replace(
+                "name: 'main'",
+                &format!("name: 'main', overrides: {{ browser: {{ actionTimings: {timings} }} }}"),
+            ),
+        )
+        .unwrap();
+        let output = validate(&plan, &[]);
+        let events = lines(&output);
+        for path in ["late", "early"] {
+            let url = format!("http://{addr}/{path}");
+            let mut requests = events
+                .iter()
+                .filter(|e| e["kind"] == "request" && e["url"] == url);
+            let sample = requests
+                .next()
+                .unwrap_or_else(|| panic!("missing {path}: {}", describe(&output)));
+            assert!(requests.next().is_none(), "duplicate {path}");
+            assert_eq!(sample["transaction"], path);
+            assert_eq!(
+                sample["ok"], true,
+                "{path}, timings {timings}: {}",
+                sample["error"]
+            );
+            assert_eq!(sample["status"], 200);
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["kind"] == "transaction" && e["name"] == path && e["ok"] == true),
+                "{}",
+                describe(&output)
+            );
+        }
+    }
+}

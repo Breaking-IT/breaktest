@@ -1434,7 +1434,9 @@ Only such requests are samples, in a run and in a validation alike:
   outstanding main document as a failed request, including when Chromium just cancelled it.
   This covers the calls that navigate (`goto`, `reload`, a click) and those that wait for a
   navigation (`waitForURL`, `waitForLoadState`, `waitForNavigation`), also in parallel branches.
-  Only the document the call was waiting for fails, not one from before it or an iframe's.
+  A URL-filtered wait only fails a matching main document. Other requests keep their own
+  network results. For a predicate, bt only attributes a timeout to a URL the predicate
+  already accepted. It never calls the predicate again for diagnostics.
   After a redirect the failed request is the destination. Its duration starts at that hop.
   The request keeps available headers and any response status, headers and byte counts
   already received. A timeout before the response has no HTTP status or response body.

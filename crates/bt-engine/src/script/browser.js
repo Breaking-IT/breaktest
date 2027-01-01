@@ -634,9 +634,26 @@
     const navigationWaits = new Set(["waitForNavigation", "waitForURL", "waitForLoadState"]);
     const navigationMethods = new Set(["goto", "reload", "goBack", "goForward", ...navigationWaits]);
     const possibleNavigation = new Set([...navigationMethods, "click", "dblclick", "tap", "press", "check", "uncheck", "setChecked"]);
+    const navigationTarget = (method, args) => {
+        const match = method === "waitForURL" ? args[0] : args[0]?.url;
+        // The Playwright matcher resets lastIndex. Preserve the flow's RegExp state.
+        if (match instanceof RegExp) return new RegExp(match.source, match.flags);
+        if (typeof match !== "function") return match;
+        // Never replay a flow predicate for diagnostics. A pending URL that
+        // Playwright hasn't tested yet cannot be attributed to this wait.
+        let accepted;
+        const observe = url => {
+            const href = url.href;
+            const result = match(url);
+            if (result) accepted = href;
+            return result;
+        };
+        args[0] = method === "waitForURL" ? observe : {...args[0], url: observe};
+        return url => url.href === accepted;
+    };
     // `since`: when the call was made. The document it waited for is found by that, not by the
     // transaction open now: in parallel branches a request belongs to what encloses them.
-    const navigationTimeout = (c, receiver, method, error, since) => {
+    const navigationTimeout = (c, receiver, method, error, since, target) => {
         if (c.root.closed || error?.name !== "TimeoutError") return;
         const message = plain(error.message);
         if (!navigationMethods.has(method) && !message.includes("waiting for scheduled navigations to finish")) return;
@@ -652,6 +669,9 @@
             if (ps.tab !== page) continue;
             const r = capture.awaited(ps.page, since, waits, loads);
             if (!r || r.start?.root !== c.root) continue;
+            // A wait can expire while the tab is loading an unrelated document.
+            // Leave that request open so its own network result is recorded.
+            if (target !== undefined && !client.urlMatches(page.context()._options.baseURL, r.url, target)) continue;
             const done = [];
             capture.timeout(ps.page, r, Date.now(), "Navigation timeout: " + firstLine(error), done);
             for (const record of done) emit(s, ps, record, ps.flags);
@@ -673,13 +693,20 @@
                 const flags = __browserCapture(), timing = flags & ACTIONS;
                 if (!timing && (!(flags & CAPTURE) || !possibleNavigation.has(method))) return original.apply(this, args);
                 const since = Date.now();
+                const target = method === "waitForURL" || method === "waitForNavigation"
+                    ? navigationTarget(method, args) : undefined;
                 const failed = error => {
-                    try { navigationTimeout(c, this, method, error, since); }
+                    try { navigationTimeout(c, this, method, error, since, target); }
                     catch (e) { log.warn("browser: navigation detail: " + firstLine(e)); }
                     throw error;
                 };
                 if (!timing) {
-                    const value = original.apply(this, args);
+                    // A Page delegates to Frame and waitForURL may delegate to
+                    // waitForLoadState. Only the outer call knows the URL filter.
+                    let value;
+                    flowContextSet({...c, inAction: true});
+                    try { value = original.apply(this, args); }
+                    finally { flowContextSet(c); }
                     return typeof value?.then === "function" ? value.then(undefined, failed) : value;
                 }
                 // Only positions cross the bridge. Selectors, URLs and input values may
