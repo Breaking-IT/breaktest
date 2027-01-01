@@ -630,17 +630,28 @@
         "dispatchEvent", "waitFor", "waitForURL", "waitForLoadState", "waitForNavigation",
         "waitForSelector", "waitForFunction", "waitForRequest", "waitForResponse", "_expect",
     ];
-    const navigationMethods = new Set(["goto", "reload", "goBack", "goForward", "waitForNavigation"]);
+    // Calls that wait for a navigation that may have begun before them.
+    const navigationWaits = new Set(["waitForNavigation", "waitForURL", "waitForLoadState"]);
+    const navigationMethods = new Set(["goto", "reload", "goBack", "goForward", ...navigationWaits]);
     const possibleNavigation = new Set([...navigationMethods, "click", "dblclick", "tap", "press", "check", "uncheck", "setChecked"]);
-    const navigationTimeout = (c, receiver, method, error) => {
+    // `since`: when the call was made. The document it waited for is found by that, not by the
+    // transaction open now: in parallel branches a request belongs to what encloses them.
+    const navigationTimeout = (c, receiver, method, error, since) => {
         if (c.root.closed || error?.name !== "TimeoutError") return;
         const message = plain(error.message);
         if (!navigationMethods.has(method) && !message.includes("waiting for scheduled navigations to finish")) return;
+        // A navigation of an iframe is no main document's.
+        if (navigationMethods.has(method) && typeof receiver.parentFrame === "function" && receiver.parentFrame()) return;
+        const waits = navigationWaits.has(method);
+        // `waitForLoadState`, which `waitForURL` turns to once the URL matches, waits for the
+        // document the page is on; its error does not name a navigation.
+        const loads = waits && !message.includes("waiting for navigation");
         const s = sessions.get(c.vu);
         const page = typeof receiver.page === "function" ? receiver.page() : receiver;
         for (const ps of s.captures) {
-            const r = ps.page.document;
-            if (ps.tab !== page || r?.start?.root !== c.root || r.start.frame !== c.frame) continue;
+            if (ps.tab !== page) continue;
+            const r = capture.awaited(ps.page, since, waits, loads);
+            if (!r || r.start?.root !== c.root) continue;
             const done = [];
             capture.timeout(ps.page, r, Date.now(), "Navigation timeout: " + firstLine(error), done);
             for (const record of done) emit(s, ps, record, ps.flags);
@@ -661,8 +672,9 @@
                     return original.apply(this, args);
                 const flags = __browserCapture(), timing = flags & ACTIONS;
                 if (!timing && (!(flags & CAPTURE) || !possibleNavigation.has(method))) return original.apply(this, args);
+                const since = Date.now();
                 const failed = error => {
-                    try { navigationTimeout(c, this, method, error); }
+                    try { navigationTimeout(c, this, method, error, since); }
                     catch (e) { log.warn("browser: navigation detail: " + firstLine(e)); }
                     throw error;
                 };
@@ -1674,8 +1686,9 @@
             } catch (retry) {
                 const reason = failure + "; " + firstLine(retry);
                 log.warn("browser: no screenshot of the page: " + reason);
-                if (!record.message) return;
-                if (show && previous) {
+                // Only a validation shows why: a run's errors are grouped by their message.
+                if (!show || !record.message) return;
+                if (previous) {
                     Object.assign(record, previous, {source: "previous"});
                     record.message += "\nScreenshot from previous transaction (" + new Date(record.capturedAt).toISOString() + "). Current capture failed: " + reason;
                 } else {
@@ -1733,7 +1746,7 @@
                 record.message = message;
                 record.url = page ? urlOf(page) : "";
             }
-            if (shot !== undefined && !page && message !== undefined) {
+            if (shot !== undefined && !page && message !== undefined && JSON.parse(shot).show) {
                 record.message += "\nScreenshot unavailable: no open page";
             }
             if (shot !== undefined && page) {

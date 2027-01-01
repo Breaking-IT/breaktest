@@ -6115,3 +6115,99 @@ fn navigation_timeout_click_and_partial_document_with_action_timings_off() {
         click["error"]
     );
 }
+
+/// Each call that waits for a navigation reports the document that stalled, with action
+/// timings on and off, and in transactions of parallel branches; a document the call did not
+/// wait for is left alone. The button navigates well after its click returned: a click waits
+/// for a navigation it sees.
+#[test]
+fn navigation_timeouts_report_the_document_the_call_waited_for() {
+    if !browser_installed("navigation_timeouts_report_the_document_the_call_waited_for") {
+        return;
+    }
+    let site = HttpServer::start(|request| match request.target.as_str() {
+        "/home" => {
+            html("<button onclick=\"setTimeout(() => location = '/stall?url', 300)\">Go</button>")
+        }
+        "/frame" => html("<iframe name='inner'></iframe>"),
+        target if target.starts_with("/stall") => {
+            std::thread::sleep(Duration::from_secs(3));
+            html("too late")
+        }
+        // Its body never ends: the page is there, and keeps loading.
+        target if target.starts_with("/partial") => {
+            html("<iframe name='inner'></iframe>").header("Content-Length", "4096")
+        }
+        _ => Response::ok(""),
+    });
+    for timings in [true, false] {
+        let dir = TestDir::new("browser-waited-timeout");
+        let plan = project(
+            &dir,
+            &site,
+            &format!(
+                r#"
+        const site = "{}";
+        const page = await vu.page();
+        await page.goto(site + "/home");
+        await vu.transaction("waitForURL", async () => {{
+            await page.locator("button").click();
+            await page.waitForURL("**/stall?url", {{ timeout: 1200 }});
+        }}).catch(() => {{}});
+        await vu.transaction("load state", async () => {{
+            await page.goto(site + "/partial?load", {{ waitUntil: "commit" }});
+            await page.waitForLoadState("load", {{ timeout: 700 }});
+        }}).catch(() => {{}});
+        await vu.transaction("not waited for", async () => {{
+            await page.goto(site + "/partial?other", {{ waitUntil: "commit" }});
+            await page.waitForNavigation({{ timeout: 500 }}).catch(() => {{}});
+            await page.locator("iframe").waitFor({{ state: "attached" }});
+            await page.frame("inner").goto(site + "/stall?frame", {{ timeout: 500 }}).catch(() => {{}});
+        }});
+        const other = await page.context().newPage();
+        await vu.parallel([
+            () => vu.transaction("A", () => page.goto(site + "/stall?a", {{ timeout: 700 }})).catch(() => {{}}),
+            () => vu.transaction("B", () => other.goto(site + "/stall?b", {{ timeout: 700 }})).catch(() => {{}}),
+        ]);
+    "#,
+                site.base_url()
+            ),
+            "{ flow: main, loops: 1 }",
+        );
+        let flow = dir.join("flows/main.ts");
+        let script = std::fs::read_to_string(&flow).unwrap();
+        std::fs::write(
+            &flow,
+            script.replace(
+                "name: 'main'",
+                &format!("name: 'main', overrides: {{ browser: {{ actionTimings: {timings} }} }}"),
+            ),
+        )
+        .unwrap();
+        let output = validate(&plan, &[]);
+        let events = lines(&output);
+        let mut timed_out: Vec<_> = events
+            .iter()
+            .filter(|e| e["kind"] == "request")
+            .filter(|e| {
+                e["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("Navigation timeout"))
+            })
+            .map(|e| {
+                e["url"]
+                    .as_str()
+                    .unwrap()
+                    .trim_start_matches(&site.base_url())
+                    .to_owned()
+            })
+            .collect();
+        timed_out.sort();
+        assert_eq!(
+            timed_out,
+            ["/partial?load", "/stall?a", "/stall?b", "/stall?url"],
+            "action timings {timings}: {}",
+            describe(&output)
+        );
+    }
+}

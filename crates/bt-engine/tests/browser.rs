@@ -1899,6 +1899,42 @@ fn a_failed_browser_transaction_reports_one_error_with_a_screenshot() {
     assert!(outer.elapsed < SHOT_DELAY, "{:?}", outer.elapsed);
 }
 
+/// A run's errors are grouped by their message: one whose screenshot could not be taken, or
+/// that has no page left to take one of, keeps the message it has with a screenshot.
+#[test]
+fn a_run_keeps_the_error_message_when_its_screenshot_fails() {
+    let server = server(None);
+    let dir = bt_test_support::TestDir::new("browser-shot-fails");
+    let loaded = plan(
+        &dir,
+        r##"
+        const page = await vu.page();
+        await vu.transaction("shot", () => page.click("#fail")).catch(() => {});
+        await page.evaluate('stats:{"failShot":true}');
+        await vu.transaction("no shot", () => page.click("#fail")).catch(() => {});
+        await vu.transaction("no page", async () => {
+            const failure = await page.click("#fail").catch(e => e);
+            await page.close();
+            throw failure;
+        }).catch(() => {});
+        "##,
+        json!({"browser": true}),
+        json!({"flow": "main", "loops": 1}),
+    );
+    let rows = kept_transactions(&loaded, &server);
+    let shot = transaction(&rows, "shot");
+    assert!(shot.screenshot.is_some());
+    for name in ["no shot", "no page"] {
+        let failed = transaction(&rows, name);
+        assert!(failed.screenshot.is_none(), "{failed:?}");
+        assert_eq!(
+            failed.detail.as_ref().unwrap().0,
+            shot.detail.as_ref().unwrap().0,
+            "{name}"
+        );
+    }
+}
+
 /// `screenshots.onError: false` keeps the error and takes none; `type` and `quality` reach
 /// Playwright; a run whose sinks store no error details takes none.
 #[test]

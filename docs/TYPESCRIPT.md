@@ -1432,6 +1432,9 @@ Only such requests are samples, in a run and in a validation alike:
 
   **Navigation timeouts.** If Playwright times out waiting for a navigation, bt records the
   outstanding main document as a failed request, including when Chromium just cancelled it.
+  This covers the calls that navigate (`goto`, `reload`, a click) and those that wait for a
+  navigation (`waitForURL`, `waitForLoadState`, `waitForNavigation`), also in parallel branches.
+  Only the document the call was waiting for fails, not one from before it or an iframe's.
   After a redirect the failed request is the destination. Its duration starts at that hop.
   The request keeps available headers and any response status, headers and byte counts
   already received. A timeout before the response has no HTTP status or response body.
@@ -1739,7 +1742,9 @@ the URL of the page and a screenshot of the page:
 - **Time.** The screenshot is taken after the transaction's end: it is no part of the
   transaction's duration, nor of the transactions around it. Playwright has 5 seconds to
   capture the viewport. If that fails, bt retries through Chromium DevTools for up to
-  1.5 seconds when a session is available. If both attempts fail, the error explains why.
+  1.5 seconds when a session is available. If both attempts fail, a validation's error explains
+  why. A run only logs a warning and keeps the error's message as it is, so that equal errors
+  stay one group.
 - **Validation.** `bt validate --format json` (Studio's validation) takes a screenshot of every
   transaction that used the browser as it ends, failed or not, nested ones each their own: a
   JPEG of the viewport (quality 70) in the transaction's event as

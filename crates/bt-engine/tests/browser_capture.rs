@@ -1391,3 +1391,102 @@ fn navigation_timeout_preserves_partial_headers_and_finishes_only_once() {
             .contains("Accept: text/html")
     );
 }
+
+/// Chromium goes on with a navigation after Playwright timed out: a late redirect takes its
+/// own raw headers, and the hop after it keeps its status, headers and place in the chain.
+#[test]
+fn a_redirect_after_a_navigation_timeout_leaves_the_next_hop_its_own_response() {
+    let source = [bt_engine::testing::BROWSER_CAPTURE, r#"
+    (() => {
+        const cap = __btCapture, p = cap.page("MAIN"), done = [];
+        const send = (method, params) => cap.feed(p, "Network." + method,
+            {requestId: "nav", timestamp: 10, ...params}, done);
+        const start = (path, params) => send("requestWillBeSent", {frameId: "MAIN", type: "Document", loaderId: "L",
+            wallTime: 100, request: {method: "GET", url: "https://shop.test" + path, headers: {}}, ...params});
+        cap.timeout(p, start("/slow"), 101000, "Navigation timeout", done);
+        send("responseReceivedExtraInfo", {statusCode: 302, headers: {location: "/b"}});
+        start("/b", {timestamp: 12, wallTime: 102, redirectHasExtraInfo: true,
+            redirectResponse: {status: 302, headers: {}, encodedDataLength: 10}});
+        send("responseReceivedExtraInfo", {statusCode: 200, headers: {"x-page": "b"}});
+        send("responseReceived", {timestamp: 13, hasExtraInfo: true, loaderId: "L",
+            response: {status: 200, headers: {}, protocol: "h2", encodedDataLength: 10}});
+        send("loadingFinished", {timestamp: 14, encodedDataLength: 20});
+        return JSON.stringify({rows: done.map(r => ({...r.sample, ...cap.details(r), ...cap.links(p, r)})),
+            held: [p.requests.size, p.extras.size, p.waiting.size]});
+    })()"#].join("\n");
+    let out: Value = serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap();
+    let rows = out["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert_eq!(rows[0]["error"], "Navigation timeout");
+    assert_eq!(rows[0]["requestId"], "nav");
+    assert_eq!(rows[1]["url"], "https://shop.test/b");
+    assert_eq!(rows[1]["status"], 200);
+    assert!(rows[1]["response"].as_str().unwrap().contains("x-page: b"));
+    assert_eq!(rows[1]["requestId"], "nav:1");
+    assert_eq!(rows[1]["redirectedFrom"], "nav");
+    assert_eq!(out["held"], serde_json::json!([0, 0, 0]));
+}
+
+/// A timed-out document that loads after all still ends what the page before it left open.
+#[test]
+fn a_document_that_answers_after_its_timeout_ends_the_requests_it_left_behind() {
+    let source = [bt_engine::testing::BROWSER_CAPTURE, r#"
+    (() => {
+        const cap = __btCapture, p = cap.page("MAIN"), done = [];
+        const send = (method, params) => cap.feed(p, "Network." + method, params, done);
+        const response = {status: 200, headers: {}, protocol: "h2", encodedDataLength: 10};
+        send("requestWillBeSent", {requestId: "xhr", timestamp: 9, wallTime: 99, type: "Fetch", loaderId: "A",
+            request: {method: "GET", url: "https://shop.test/api", headers: {}}});
+        send("responseReceived", {requestId: "xhr", timestamp: 9.5, loaderId: "A", response});
+        const nav = send("requestWillBeSent", {requestId: "nav", timestamp: 10, wallTime: 100, type: "Document",
+            frameId: "MAIN", loaderId: "B", request: {method: "GET", url: "https://shop.test/b", headers: {}}});
+        cap.timeout(p, nav, 101000, "Navigation timeout", done);
+        send("responseReceived", {requestId: "nav", timestamp: 12, loaderId: "B", response});
+        send("loadingFinished", {requestId: "nav", timestamp: 13, encodedDataLength: 20});
+        return JSON.stringify({rows: done.map(r => r.sample), held: p.requests.size});
+    })()"#].join("\n");
+    let out: Value = serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap();
+    let rows = out["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert_eq!(rows[0]["url"], "https://shop.test/b");
+    assert_eq!(rows[1]["url"], "https://shop.test/api");
+    assert_eq!(rows[1]["aborted"], true);
+    assert_eq!(out["held"], 0);
+}
+
+/// Which main document a timed-out call waited for: one that began during the call, or for a
+/// call that waits, one still without a response then. Never one the page is already on
+/// (unless it waits for that to load), nor one cancelled before.
+#[test]
+fn a_timed_out_call_answers_only_for_the_navigation_it_waited_for() {
+    let source = [bt_engine::testing::BROWSER_CAPTURE, r#"
+    (() => {
+        const cap = __btCapture, out = {};
+        // Sent at 100 s; `event` comes at 102 s.
+        const at = (event, params) => {
+            const p = cap.page("MAIN"), done = [];
+            cap.feed(p, "Network.requestWillBeSent", {requestId: "n", timestamp: 10, wallTime: 100, type: "Document",
+                frameId: "MAIN", loaderId: "L", request: {method: "GET", url: "https://shop.test/", headers: {}}}, done);
+            if (event) cap.feed(p, "Network." + event, {requestId: "n", timestamp: 12, ...params}, done);
+            // Calls made before it began, before the event and after it; a plain call, one
+            // that waits for a navigation, one that waits for the page to load.
+            return [99000, 101000, 103000].map(since =>
+                [[false, false], [true, false], [true, true]].map(([waits, loads]) => cap.awaited(p, since, waits, loads) ? 1 : 0).join(""));
+        };
+        out.stalled = at();
+        out.streaming = at("responseReceived", {loaderId: "L", response: {status: 200, headers: {}, protocol: "h2"}});
+        out.cancelled = at("loadingFailed", {canceled: true, errorText: "net::ERR_ABORTED"});
+        out.finished = at("loadingFailed", {errorText: "net::ERR_FAILED"});
+        return JSON.stringify(out);
+    })()"#].join("\n");
+    let out: Value = serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap();
+    assert_eq!(
+        out,
+        serde_json::json!({
+            "stalled": ["111", "011", "011"],
+            "streaming": ["111", "011", "001"],
+            "cancelled": ["111", "011", "000"],
+            "finished": ["000", "000", "000"],
+        })
+    );
+}

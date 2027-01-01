@@ -178,6 +178,11 @@ globalThis.__btCapture = (() => {
             hop: previous ? previous.hop + 1 : 0, redirected: !!(previous && e.redirectResponse),
             initiator: p.inspect || initiator?.type === "preflight" ? initiator : undefined,
             serves: undefined, cookies: undefined, loader: e.loaderId,
+            // When its first hop was sent, and (a main document) when its response came, on
+            // Chromium's wall clock in seconds: whether a call waited for this navigation.
+            began: previous ? previous.began : e.wallTime, answered: undefined,
+            // A timed-out navigation already has its sample: the rest of it is only followed.
+            reported: false,
         };
         const extra = p.early.get(e.requestId);
         if (extra) { r.extra = extra.headers; r.cookies = extra.associatedCookies; p.early.delete(e.requestId); }
@@ -299,6 +304,7 @@ globalThis.__btCapture = (() => {
     function finish(p, r, endTs, received, error, done) {
         if (p.document === r) p.document = undefined;
         if (p.requests.get(r.id) === r) p.requests.delete(r.id);
+        if (r.reported) return;
         // Served from a cache or by a service worker without an exchange with the network: no
         // sample. A cached response Chromium completed over the network (the missing part of a
         // range) has raw headers and is one.
@@ -417,19 +423,35 @@ globalThis.__btCapture = (() => {
         p.extras.delete(id); p.waiting.delete(id); p.early.delete(id); p.preflights.delete(id);
     };
 
+    // The main document a timed-out call waited for, if any: a navigation that began at or
+    // after `since` (epoch milliseconds, when the call was made) or, for a call that waits for
+    // one already under way (`waits`), one without a response by then, or with one too when
+    // the call waits for the document it is on to load (`loads`). One cancelled before the
+    // call is none of its business.
+    function awaited(p, since, waits, loads) {
+        const r = p.document;
+        if (!r || r.reported) return undefined;
+        const wallMs = ts => (r.wall + ts - r.ts) * 1000;
+        if (r.cancelledAt !== undefined && wallMs(r.cancelledAt) < since) return undefined;
+        if (r.began * 1000 >= since) return r;
+        if (!waits) return undefined;
+        return loads || r.answered === undefined || wallMs(r.answered) >= since ? r : undefined;
+    }
+
     // Playwright may time out before Chromium reports an end, or just after
     // Chromium cancelled the navigation. Only recover the last main-frame hop.
+    // Chromium may go on with the request: what is reported is a copy, and the record stays
+    // (`reported`) to take the raw headers, redirects and page change still to come.
     function timeout(p, r, now, reason, done) {
-        if (!r || r !== p.document || r.blocked !== undefined) return;
+        if (!r || r !== p.document || r.reported || r.blocked !== undefined) return;
         // A completed hop waiting only for its raw headers is already accounted for.
         if (p.requests.get(r.id) !== r && r.cancelledAt === undefined) return;
         const end = r.cancelledAt ?? r.ts + Math.max(0, now / 1000 - r.wall);
-        const q = p.extras.get(r.id);
-        if (!r.responseExtra && q?.length) r.responseExtra = q.shift();
-        r.networkError = "net::ERR_TIMED_OUT";
-        r.timedOut = true;
-        finish(p, r, end, (r.response?.encodedDataLength || 0) + r.wire, reason, done);
-        forget(p, r.id);
+        const copy = {...r, networkError: "net::ERR_TIMED_OUT", timedOut: true};
+        copy.responseExtra ||= p.extras.get(r.id)?.[0];
+        r.reported = true;
+        p.document = undefined;
+        finish(p, copy, end, (r.response?.encodedDataLength || 0) + r.wire, reason, done);
     }
 
     const handlers = {
@@ -485,7 +507,10 @@ globalThis.__btCapture = (() => {
             const r = p.requests.get(e.requestId);
             if (!r) return;
             respond(p, r, e.response, e.hasExtraInfo);
-            if (r.document && e.timestamp > 0) leftBehind(p, r, e, done);
+            if (r.document && e.timestamp > 0) {
+                r.answered = e.timestamp;
+                leftBehind(p, r, e, done);
+            }
             // An event stream: its record ends at its response, as a WebSocket's handshake does.
             // Only its headers are part of it.
             if (e.response && eventStreaming(e.response) && e.timestamp > 0) {
@@ -716,5 +741,5 @@ globalThis.__btCapture = (() => {
             cookiesBlocked: blockedOf(r),
         };
     }
-    return Object.freeze({page, clear, feed, timeout, details, links, matching, stream, releaseStream, eventStream, streamEvents, EVENTS});
+    return Object.freeze({page, clear, feed, awaited, timeout, details, links, matching, stream, releaseStream, eventStream, streamEvents, EVENTS});
 })();
