@@ -8,14 +8,17 @@
   import RecordedStreamTrail from "./RecordedStreamTrail.svelte";
   import type { Recorded } from "./recorded";
   import HeaderTable from "./HeaderTable.svelte";
+  import TagEditor from "./TagEditor.svelte";
+  import type { UsedTag } from "./tags";
+  import { untrack } from "svelte";
   import UdpFieldEditor from "./UdpField.svelte";
   import { udpFields, editUdpField, socketHeaders, editSocketHeaders, type UdpField, type Mode } from "./udp-form";
   import Inspector from "./Inspector.svelte";
   import { replaceTypeScriptNode, sourceRevision, spanOf, typescriptOutline, type TypeScriptNode } from "./typescript-plan";
   import { controlFields, editControlField, wrapperCode } from "./typescript-plan";
-  import { applyForm, inheritedHeaders, csvColumns, formModel, profileCsvFiles, projectFlows, testFlowChoices, type FormModel, type FormProject, type ProjectFlow } from "./typescript-forms";
+  import { applyForm, inheritedHeaders, csvColumns, formModel, profileCsvFiles, projectFlows, testFlowChoices, usedTags, type FormModel, type FormProject, type ProjectFlow } from "./typescript-forms";
   import { fieldVariables, inputCompletions } from "./input-complete";
-  import { getIn, type Json } from "./form-value";
+  import { deleteIn, getIn, setIn, type Json } from "./form-value";
   import { lastSampleFor } from "./rule-preview";
   import { literalAccess, tsLiteralUses, tsUseVariable } from "./literal-use";
 
@@ -65,6 +68,20 @@
     })).then((found) => { if (!cancelled) columns = [...new Set(found.flat())]; });
     return () => { cancelled = true; };
   });
+
+  // The metric tags the project uses, to suggest where one is added. The other files are read
+  // when another file is opened; the open one is followed as it is edited.
+  const tagged = $derived(!!node && ["flow", "transaction", "request"].includes(node.kind));
+  const otherModules = $derived(tagged ? files.filter((f) => /\.ts$/.test(f) && !/\.d\.ts$/.test(f) && !/(^|\/)(node_modules|recorded)\//.test(f) && f !== node?.file).join("\n") : "");
+  let tagsElsewhere = $state.raw<UsedTag[]>([]);
+  $effect(() => {
+    const modules = otherModules ? otherModules.split("\n") : [];
+    let cancelled = false;
+    void Promise.all(modules.map((file) => untrack(() => readFile(file)).then(usedTags).catch(() => [])))
+      .then((found) => { if (!cancelled) tagsElsewhere = found.flat(); });
+    return () => { cancelled = true; };
+  });
+  const projectTags = $derived(tagged ? [...usedTags(text), ...(node?.file && config ? usedTags(config) : []), ...tagsElsewhere] : []);
 
   /** The outline's positions are of the text it was made from; edits wait for the next outline. */
   const current = $derived(!!node && (node as TypeScriptNode).source?.revision === sourceRevision(text));
@@ -321,11 +338,19 @@
           </div>
         </fieldset>
       {/each}
+      {#if node.kind === "transaction" && shown?.key === key && shown.model.kind === "transaction"}
+        {@const model = shown.model}
+        <fieldset>
+          <legend>Tags</legend>
+          {#key key}<TagEditor tags={getIn(model.data, ["transaction", "tags"])} code={model.computed?.tags} inherited={model.inheritedTags} used={projectTags}
+            onChange={(tags) => formEdit(tags ? setIn(model.data, ["transaction", "tags"], tags) : deleteIn(model.data, ["transaction", "tags"]))} />{/key}
+        </fieldset>
+      {/if}
       {#if error}<p class="warning" role="alert">{error}</p>{/if}
     </div>
   {:else if formNode && shown}
     {#if wrapped}<div class="pad wrapped-pad">{@render wrapperNote()}</div>{/if}
-    <div class="form"><Inspector {browserUse} computed={shown.model.computed} onShowCode={revealCode} {onRenameTest} {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
+    <div class="form"><Inspector {browserUse} computed={shown.model.computed} onShowCode={revealCode} {onRenameTest} {onRenameProfile} {inherited} inheritedTags={shown.model.inheritedTags} usedTags={projectTags} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode} bind:this={codeBox}>
