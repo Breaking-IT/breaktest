@@ -133,6 +133,8 @@ pub(super) struct BrowserTxEnd {
     /// The screenshot, base64.
     pub image: Option<String>,
     pub mime_type: String,
+    pub source: String,
+    pub captured_at: u64,
     /// A validation run's event shows the screenshot.
     pub show: bool,
     /// In a validation run: what `block` and `ignore` patterns kept out of the transaction,
@@ -157,6 +159,8 @@ impl BrowserTxEnd {
         if later.image.is_some() {
             self.image = later.image;
             self.mime_type = later.mime_type;
+            self.source = later.source;
+            self.captured_at = later.captured_at;
             self.show = later.show;
         }
         if later.filtered.is_some() {
@@ -203,6 +207,7 @@ impl BrowserTxEnd {
         let (width, height) = image_size(&bytes).unwrap_or_default();
         let mut shown = serde_json::json!({
             "mimeType": self.mime_type, "width": width, "height": height, "size": bytes.len(),
+            "source": self.source, "capturedAt": self.captured_at,
         });
         if bytes.len() <= SHOWN_IMAGE_LIMIT {
             shown["base64"] = encoded.into();

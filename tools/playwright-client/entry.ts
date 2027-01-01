@@ -10,3 +10,4 @@ export const createConnection = () => new Connection();
 // The classes the glue adapts: file uploads become buffer payloads.
 export const classes = { Frame, ElementHandle };
 export { Buffer };
+export { urlMatches } from '@isomorphic/urlMatch';

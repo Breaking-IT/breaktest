@@ -105,6 +105,9 @@ fn cdp(
 ) -> Option<Vec<Value>> {
     let id = message["id"].clone();
     match message["method"].as_str()? {
+        "screenshot" if page["failShot"] == true => Some(vec![json!({
+            "id": id, "error": {"error": {"name": "Error", "message": "page navigating", "stack": ""}}
+        })]),
         "newCDPSession" => {
             let guid = format!("cdp-session@{}", rand_guid());
             *session = Some(guid.clone());
@@ -119,6 +122,11 @@ fn cdp(
             let expression = params["params"]["expression"].as_str().unwrap_or("");
             let result = match params["method"].as_str()? {
                 "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "MAIN"}}}),
+                "Page.captureScreenshot" if page["cdpShot"] == true => {
+                    use base64::Engine;
+                    assert_eq!(params["params"]["format"], "jpeg");
+                    json!({"data": base64::engine::general_purpose::STANDARD.encode(image("jpeg"))})
+                }
                 "Performance.getMetrics" => {
                     let metrics: Vec<Value> = page["metrics"]
                         .as_object()
@@ -1891,6 +1899,42 @@ fn a_failed_browser_transaction_reports_one_error_with_a_screenshot() {
     assert!(outer.elapsed < SHOT_DELAY, "{:?}", outer.elapsed);
 }
 
+/// A run's errors are grouped by their message: one whose screenshot could not be taken, or
+/// that has no page left to take one of, keeps the message it has with a screenshot.
+#[test]
+fn a_run_keeps_the_error_message_when_its_screenshot_fails() {
+    let server = server(None);
+    let dir = bt_test_support::TestDir::new("browser-shot-fails");
+    let loaded = plan(
+        &dir,
+        r##"
+        const page = await vu.page();
+        await vu.transaction("shot", () => page.click("#fail")).catch(() => {});
+        await page.evaluate('stats:{"failShot":true}');
+        await vu.transaction("no shot", () => page.click("#fail")).catch(() => {});
+        await vu.transaction("no page", async () => {
+            const failure = await page.click("#fail").catch(e => e);
+            await page.close();
+            throw failure;
+        }).catch(() => {});
+        "##,
+        json!({"browser": true}),
+        json!({"flow": "main", "loops": 1}),
+    );
+    let rows = kept_transactions(&loaded, &server);
+    let shot = transaction(&rows, "shot");
+    assert!(shot.screenshot.is_some());
+    for name in ["no shot", "no page"] {
+        let failed = transaction(&rows, name);
+        assert!(failed.screenshot.is_none(), "{failed:?}");
+        assert_eq!(
+            failed.detail.as_ref().unwrap().0,
+            shot.detail.as_ref().unwrap().0,
+            "{name}"
+        );
+    }
+}
+
 /// `screenshots.onError: false` keeps the error and takes none; `type` and `quality` reach
 /// Playwright; a run whose sinks store no error details takes none.
 #[test]
@@ -2089,11 +2133,18 @@ fn validation_events_show_a_screenshot_of_each_browser_transaction() {
             &dir,
             r##"
             const page = await vu.page();
+            await page.evaluate('stats:{"failShot":true}');
+            await vu.transaction("no-image", () => page.click("#fail")).catch(() => {});
+            await page.evaluate('stats:{}');
             await vu.transaction("outer", async () => {
                 await vu.transaction("inner", () => page.evaluate("1"));
             });
             await vu.transaction("idle", () => vu.sleep("10ms"));
             await vu.transaction("broken", () => page.click("#fail")).catch(() => {});
+            await page.evaluate('stats:{"failShot":true,"cdpShot":true}');
+            await vu.transaction("retry", () => page.click("#fail")).catch(() => {});
+            await page.evaluate('stats:{"failShot":true}');
+            await vu.transaction("fallback", () => page.click("#fail")).catch(() => {});
             "##,
             json!({"browser": true}),
             json!({"flow": "main", "loops": 1}),
@@ -2124,7 +2175,27 @@ fn validation_events_show_a_screenshot_of_each_browser_transaction() {
             .unwrap_or_else(|| panic!("no {name}: {events:#?}"))
     };
     use base64::Engine;
-    for name in ["outer", "inner", "broken"] {
+    assert!(event("no-image")["screenshot"].is_null());
+    assert!(
+        event("no-image")["error"]
+            .as_str()
+            .unwrap()
+            .contains("Screenshot unavailable")
+    );
+    assert_eq!(event("broken")["screenshot"]["source"], "playwright");
+    let retry = &event("retry")["screenshot"];
+    assert_eq!(retry["source"], "cdp");
+    assert!(retry["capturedAt"].as_u64().unwrap() > 0);
+    let previous = &event("fallback")["screenshot"];
+    assert_eq!(previous["source"], "previous");
+    assert_eq!(previous["capturedAt"], retry["capturedAt"]);
+    assert!(
+        event("fallback")["error"]
+            .as_str()
+            .unwrap()
+            .contains("previous transaction")
+    );
+    for name in ["outer", "inner", "broken", "retry", "fallback"] {
         let shot = &event(name)["screenshot"];
         assert_eq!(shot["mimeType"], "image/jpeg", "{name}: {shot}");
         assert_eq!(

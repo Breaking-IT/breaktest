@@ -17,7 +17,7 @@
 // request, when the stream ends or the page closes, is neither a second record nor a failure.
 // `stream(page, requestId)` gives such a record while its request runs; its events are
 // `browser.js`'s (`eventStream` reads them from the body of a fetch). Never pushed: anything
-// else (`data:`, `blob:`), requests cancelled, aborted or blocked by DevTools
+// else (`data:`, `blob:`), requests cancelled (except a timed-out navigation), aborted or blocked by DevTools
 // before a response, and responses Chromium served from its memory cache, disk cache or
 // prefetch cache or that a service worker answered, without sending the request itself. A
 // failed request's `error` says why (`failure`): a CORS refusal, a policy that blocked it, no
@@ -64,7 +64,7 @@ globalThis.__btCapture = (() => {
         // Event streams whose record ended at their response, while their request runs.
         streams: new Map(),
     });
-    const clear = p => { p.requests.clear(); p.early.clear(); p.extras.clear(); p.waiting.clear(); p.preflights.clear(); p.streams.clear(); };
+    const clear = p => { p.document = undefined; p.requests.clear(); p.early.clear(); p.extras.clear(); p.waiting.clear(); p.preflights.clear(); p.streams.clear(); };
     const queue = (map, id) => { let q = map.get(id); if (!q) map.set(id, q = []); return q; };
     const URL_PARTS = /^(https?|wss?):\/\/(?:[^@/?#]*@)?([^/?#]*)([^?#]*)/i;
     // HTTP versions as protocol requests name them.
@@ -178,6 +178,11 @@ globalThis.__btCapture = (() => {
             hop: previous ? previous.hop + 1 : 0, redirected: !!(previous && e.redirectResponse),
             initiator: p.inspect || initiator?.type === "preflight" ? initiator : undefined,
             serves: undefined, cookies: undefined, loader: e.loaderId,
+            // When its first hop was sent, and (a main document) when its response came, on
+            // Chromium's wall clock in seconds: whether a call waited for this navigation.
+            began: previous ? previous.began : e.wallTime, answered: undefined,
+            // A timed-out navigation already has its sample: the rest of it is only followed.
+            reported: false,
         };
         const extra = p.early.get(e.requestId);
         if (extra) { r.extra = extra.headers; r.cookies = extra.associatedCookies; p.early.delete(e.requestId); }
@@ -192,6 +197,7 @@ globalThis.__btCapture = (() => {
             r.serves = served ? (served.response ? served.hop + 1 : served.hop) : 0;
         }
         p.requests.set(e.requestId, r);
+        if (document) p.document = r;
         return r;
     }
 
@@ -296,7 +302,9 @@ globalThis.__btCapture = (() => {
 
     // `endTs` is on Chromium's monotonic clock, in seconds, as its events give it.
     function finish(p, r, endTs, received, error, done) {
+        if (p.document === r) p.document = undefined;
         if (p.requests.get(r.id) === r) p.requests.delete(r.id);
+        if (r.reported) return;
         // Served from a cache or by a service worker without an exchange with the network: no
         // sample. A cached response Chromium completed over the network (the missing part of a
         // range) has raw headers and is one.
@@ -415,6 +423,37 @@ globalThis.__btCapture = (() => {
         p.extras.delete(id); p.waiting.delete(id); p.early.delete(id); p.preflights.delete(id);
     };
 
+    // The main document a timed-out call waited for, if any: a navigation that began at or
+    // after `since` (epoch milliseconds, when the call was made) or, for a call that waits for
+    // one already under way (`waits`), one without a response by then, or with one too when
+    // the call waits for the document it is on to load (`loads`). One cancelled before the
+    // call is none of its business.
+    function awaited(p, since, waits, loads) {
+        const r = p.document;
+        if (!r || r.reported) return undefined;
+        const wallMs = ts => (r.wall + ts - r.ts) * 1000;
+        if (r.cancelledAt !== undefined && wallMs(r.cancelledAt) < since) return undefined;
+        if (r.began * 1000 >= since) return r;
+        if (!waits) return undefined;
+        return loads || r.answered === undefined || wallMs(r.answered) >= since ? r : undefined;
+    }
+
+    // Playwright may time out before Chromium reports an end, or just after
+    // Chromium cancelled the navigation. Only recover the last main-frame hop.
+    // Chromium may go on with the request: what is reported is a copy, and the record stays
+    // (`reported`) to take the raw headers, redirects and page change still to come.
+    function timeout(p, r, now, reason, done) {
+        if (!r || r !== p.document || r.reported || r.blocked !== undefined) return;
+        // A completed hop waiting only for its raw headers is already accounted for.
+        if (p.requests.get(r.id) !== r && r.cancelledAt === undefined) return;
+        const end = r.cancelledAt ?? r.ts + Math.max(0, now / 1000 - r.wall);
+        const copy = {...r, networkError: "net::ERR_TIMED_OUT", timedOut: true};
+        copy.responseExtra ||= p.extras.get(r.id)?.[0];
+        r.reported = true;
+        p.document = undefined;
+        finish(p, copy, end, (r.response?.encodedDataLength || 0) + r.wire, reason, done);
+    }
+
     const handlers = {
         "Network.requestWillBeSent"(p, e, done) {
             const previous = p.requests.get(e.requestId);
@@ -468,7 +507,10 @@ globalThis.__btCapture = (() => {
             const r = p.requests.get(e.requestId);
             if (!r) return;
             respond(p, r, e.response, e.hasExtraInfo);
-            if (r.document && e.timestamp > 0) leftBehind(p, r, e, done);
+            if (r.document && e.timestamp > 0) {
+                r.answered = e.timestamp;
+                leftBehind(p, r, e, done);
+            }
             // An event stream: its record ends at its response, as a WebSocket's handshake does.
             // Only its headers are part of it.
             if (e.response && eventStreaming(e.response) && e.timestamp > 0) {
@@ -540,7 +582,12 @@ globalThis.__btCapture = (() => {
                 // Cancelled or blocked before a response: not a sample. Any other failure is,
                 // with the status and headers of a response that arrived and was refused
                 // (CORS, CORP): Chromium reports those only as its raw ones.
-                if (cancelled) p.requests.delete(r.id);
+                if (cancelled) {
+                    // A normal cancellation stays silent. The action that owns
+                    // this navigation can still report its timeout.
+                    if (p.document === r) r.cancelledAt = e.timestamp;
+                    p.requests.delete(r.id);
+                }
                 else {
                     const q = p.extras.get(r.id);
                     if (q && q.length) r.responseExtra = q.shift();
@@ -694,5 +741,5 @@ globalThis.__btCapture = (() => {
             cookiesBlocked: blockedOf(r),
         };
     }
-    return Object.freeze({page, clear, feed, details, links, matching, stream, releaseStream, eventStream, streamEvents, EVENTS});
+    return Object.freeze({page, clear, feed, awaited, timeout, details, links, matching, stream, releaseStream, eventStream, streamEvents, EVENTS});
 })();

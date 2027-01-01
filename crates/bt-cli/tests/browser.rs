@@ -5973,3 +5973,343 @@ await vu.transaction('Interrupted action', async () => {
         describe(&output)
     );
 }
+
+#[test]
+fn navigation_timeout_retains_the_redirect_target_and_its_request_headers() {
+    if !browser_installed("navigation_timeout_retains_the_redirect_target_and_its_request_headers")
+    {
+        return;
+    }
+    let site = HttpServer::start(|request| match request.target.as_str() {
+        "/start" => Response::ok("").status(301).header("Location", "/stall"),
+        "/stall" => {
+            std::thread::sleep(Duration::from_secs(2));
+            html("too late")
+        }
+        _ => html("home"),
+    });
+    let dir = TestDir::new("browser-redirect-timeout");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            r#"
+        const page = await vu.page();
+        await page.setExtraHTTPHeaders({{ 'X-Test-Nav': 'kept' }});
+        await vu.transaction("Home", () => page.goto("{}/start", {{ timeout: 600 }}));
+    "#,
+            site.base_url()
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    let events = lines(&output);
+    let requests: Vec<_> = events.iter().filter(|e| e["kind"] == "request").collect();
+    assert_eq!(
+        requests.len(),
+        2,
+        "{:?}",
+        requests
+            .iter()
+            .map(|e| (&e["name"], &e["error"]))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(requests[0]["ok"], true);
+    let stalled = requests[1];
+    assert_eq!(stalled["transaction"], "Home");
+    assert_eq!(stalled["url"], format!("{}/stall", site.base_url()));
+    assert_eq!(stalled["ok"], false);
+    assert!(stalled["error"].as_str().unwrap().contains("timeout"));
+    assert!(
+        stalled["requestHeaders"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("x-test-nav: kept")
+    );
+    assert!(stalled["responseHeaders"].as_str().unwrap_or("").is_empty());
+    assert!(stalled["responseBody"].is_null());
+    assert!((200.0..1500.0).contains(&stalled["ms"].as_f64().unwrap()));
+}
+
+#[test]
+fn navigation_timeout_click_and_partial_document_with_action_timings_off() {
+    if !browser_installed("navigation_timeout_click_and_partial_document_with_action_timings_off") {
+        return;
+    }
+    let site = HttpServer::start(|request| match request.target.as_str() {
+        "/home" => html("<a href='/stall'>Results</a>"),
+        "/stall" => {
+            std::thread::sleep(Duration::from_secs(2));
+            html("too late")
+        }
+        // Keep the connection open with only the first bytes of the body.
+        "/partial" => html("<h1>Loading</h1>")
+            .header("Content-Length", "4096")
+            .header("X-Partial", "yes"),
+        _ => Response::ok(""),
+    });
+    let dir = TestDir::new("browser-click-timeout");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            r#"
+        const page = await vu.page();
+        await vu.transaction("Home", () => page.goto("{0}/home"));
+        await vu.transaction("Results", () => page.locator("a").click({{timeout: 700}})).catch(() => {{}});
+        await vu.transaction("Partial", () => page.goto("{0}/partial", {{timeout: 700}}));
+    "#,
+            site.base_url()
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    let flow = dir.join("flows/main.ts");
+    let script = std::fs::read_to_string(&flow).unwrap();
+    std::fs::write(
+        &flow,
+        script.replace(
+            "name: 'main'",
+            "name: 'main', overrides: { browser: { actionTimings: false } }",
+        ),
+    )
+    .unwrap();
+    let output = validate(&plan, &[]);
+    let events = lines(&output);
+    let requests: Vec<_> = events.iter().filter(|e| e["kind"] == "request").collect();
+    for (name, path) in [("Results", "/stall"), ("Partial", "/partial")] {
+        let matching: Vec<_> = requests
+            .iter()
+            .filter(|e| e["url"] == format!("{}{path}", site.base_url()))
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "{:?}",
+            requests
+                .iter()
+                .map(|e| (&e["name"], &e["error"]))
+                .collect::<Vec<_>>()
+        );
+        let sample = matching[0];
+        assert_eq!(sample["transaction"], name);
+        assert_eq!(sample["ok"], false, "{sample}");
+        assert!(sample["error"].as_str().unwrap().contains("timeout"));
+        if path == "/partial" {
+            assert!(
+                sample["responseHeaders"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .contains("x-partial: yes")
+            );
+        }
+    }
+    let click = events
+        .iter()
+        .find(|e| e["kind"] == "transaction" && e["name"] == "Results")
+        .unwrap();
+    assert!(
+        click["screenshot"]["base64"].is_string(),
+        "{}",
+        click["error"]
+    );
+}
+
+/// Each call that waits for a navigation reports the document that stalled, with action
+/// timings on and off, and in transactions of parallel branches; a document the call did not
+/// wait for is left alone. The button navigates well after its click returned: a click waits
+/// for a navigation it sees.
+#[test]
+fn navigation_timeouts_report_the_document_the_call_waited_for() {
+    if !browser_installed("navigation_timeouts_report_the_document_the_call_waited_for") {
+        return;
+    }
+    let site = HttpServer::start(|request| match request.target.as_str() {
+        "/home" => {
+            html("<button onclick=\"setTimeout(() => location = '/stall?url', 300)\">Go</button>")
+        }
+        "/frame" => html("<iframe name='inner'></iframe>"),
+        target if target.starts_with("/stall") => {
+            std::thread::sleep(Duration::from_secs(3));
+            html("too late")
+        }
+        // Its body never ends: the page is there, and keeps loading.
+        target if target.starts_with("/partial") => {
+            html("<iframe name='inner'></iframe>").header("Content-Length", "4096")
+        }
+        _ => Response::ok(""),
+    });
+    for timings in [true, false] {
+        let dir = TestDir::new("browser-waited-timeout");
+        let plan = project(
+            &dir,
+            &site,
+            &format!(
+                r#"
+        const site = "{}";
+        const page = await vu.page();
+        await page.goto(site + "/home");
+        await vu.transaction("waitForURL", async () => {{
+            await page.locator("button").click();
+            await page.waitForURL("**/stall?url", {{ timeout: 1200 }});
+        }}).catch(() => {{}});
+        await vu.transaction("load state", async () => {{
+            await page.goto(site + "/partial?load", {{ waitUntil: "commit" }});
+            await page.waitForLoadState("load", {{ timeout: 700 }});
+        }}).catch(() => {{}});
+        await vu.transaction("not waited for", async () => {{
+            await page.goto(site + "/partial?other", {{ waitUntil: "commit" }});
+            await page.waitForNavigation({{ timeout: 500 }}).catch(() => {{}});
+            await page.locator("iframe").waitFor({{ state: "attached" }});
+            await page.frame("inner").goto(site + "/stall?frame", {{ timeout: 500 }}).catch(() => {{}});
+        }});
+        const other = await page.context().newPage();
+        await vu.parallel([
+            () => vu.transaction("A", () => page.goto(site + "/stall?a", {{ timeout: 700 }})).catch(() => {{}}),
+            () => vu.transaction("B", () => other.goto(site + "/stall?b", {{ timeout: 700 }})).catch(() => {{}}),
+        ]);
+    "#,
+                site.base_url()
+            ),
+            "{ flow: main, loops: 1 }",
+        );
+        let flow = dir.join("flows/main.ts");
+        let script = std::fs::read_to_string(&flow).unwrap();
+        std::fs::write(
+            &flow,
+            script.replace(
+                "name: 'main'",
+                &format!("name: 'main', overrides: {{ browser: {{ actionTimings: {timings} }} }}"),
+            ),
+        )
+        .unwrap();
+        let output = validate(&plan, &[]);
+        let events = lines(&output);
+        let mut timed_out: Vec<_> = events
+            .iter()
+            .filter(|e| e["kind"] == "request")
+            .filter(|e| {
+                e["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("Navigation timeout"))
+            })
+            .map(|e| {
+                e["url"]
+                    .as_str()
+                    .unwrap()
+                    .trim_start_matches(&site.base_url())
+                    .to_owned()
+            })
+            .collect();
+        timed_out.sort();
+        assert_eq!(
+            timed_out,
+            ["/partial?load", "/stall?a", "/stall?b", "/stall?url"],
+            "action timings {timings}: {}",
+            describe(&output)
+        );
+    }
+}
+
+/// A URL wait expiring must leave another navigation free to finish normally,
+/// both before its headers arrive and while its body is still streaming.
+#[test]
+fn navigation_timeout_ignores_unrelated_url_before_and_after_headers() {
+    if !browser_installed("navigation_timeout_ignores_unrelated_url_before_and_after_headers") {
+        return;
+    }
+    let site = site();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut reader = std::io::BufReader::new(&stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.is_empty() {
+                    return;
+                }
+                let early = line.starts_with("GET /early ");
+                if !early && !line.starts_with("GET /late ") {
+                    return;
+                }
+                let headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\n";
+                if early {
+                    let _ = stream.write_all(headers);
+                }
+                std::thread::sleep(Duration::from_millis(1200));
+                if !early {
+                    let _ = stream.write_all(headers);
+                }
+                let _ = stream.write_all(b"done");
+            });
+        }
+    });
+    for timings in [true, false] {
+        let dir = TestDir::new("browser-unrelated-url");
+        let plan = project(
+            &dir,
+            &site,
+            &format!(
+                r#"
+        const page = await vu.page();
+        for (const path of ['late', 'early']) {{
+            await page.goto('{}/');
+            await vu.transaction(path, async () => {{
+                await page.evaluate(url => {{ setTimeout(() => location.href = url, 100); }}, 'http://{addr}/' + path);
+                let calls = 0;
+                const predicate = url => {{ calls++; return url.pathname === '/expected'; }};
+                const target = {timings} ? '**/expected' : path === 'early' ? /expected$/ : predicate;
+                const expired = await page.waitForURL(target, {{ timeout: 600 }})
+                    .then(() => false, e => e.name === 'TimeoutError');
+                if (!expired) throw new Error('expected a URL timeout');
+                if (target === predicate && calls !== 1) throw new Error('predicate replayed');
+                await page.waitForURL('**/' + path, {{timeout: 5000}});
+            }});
+        }}
+    "#,
+                site.base_url()
+            ),
+            "{ flow: main, loops: 1 }",
+        );
+        let flow = dir.join("flows/main.ts");
+        let script = std::fs::read_to_string(&flow).unwrap();
+        std::fs::write(
+            &flow,
+            script.replace(
+                "name: 'main'",
+                &format!("name: 'main', overrides: {{ browser: {{ actionTimings: {timings} }} }}"),
+            ),
+        )
+        .unwrap();
+        let output = validate(&plan, &[]);
+        let events = lines(&output);
+        for path in ["late", "early"] {
+            let url = format!("http://{addr}/{path}");
+            let mut requests = events
+                .iter()
+                .filter(|e| e["kind"] == "request" && e["url"] == url);
+            let sample = requests
+                .next()
+                .unwrap_or_else(|| panic!("missing {path}: {}", describe(&output)));
+            assert!(requests.next().is_none(), "duplicate {path}");
+            assert_eq!(sample["transaction"], path);
+            assert_eq!(
+                sample["ok"], true,
+                "{path}, timings {timings}: {}",
+                sample["error"]
+            );
+            assert_eq!(sample["status"], 200);
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["kind"] == "transaction" && e["name"] == path && e["ok"] == true),
+                "{}",
+                describe(&output)
+            );
+        }
+    }
+}

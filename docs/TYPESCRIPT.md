@@ -1430,6 +1430,18 @@ Only such requests are samples, in a run and in a validation alike:
   `waitFor`, navigation or check that times out or fails, an explicit `throw`). Error-rate
   thresholds count failed browser requests.
 
+  **Navigation timeouts.** If Playwright times out waiting for a navigation, bt records the
+  outstanding main document as a failed request, including when Chromium just cancelled it.
+  This covers the calls that navigate (`goto`, `reload`, a click) and those that wait for a
+  navigation (`waitForURL`, `waitForLoadState`, `waitForNavigation`), also in parallel branches.
+  A URL-filtered wait only fails a matching main document. Other requests keep their own
+  network results. For a predicate, bt only attributes a timeout to a URL the predicate
+  already accepted. It never calls the predicate again for diagnostics.
+  After a redirect the failed request is the destination. Its duration starts at that hop.
+  The request keeps available headers and any response status, headers and byte counts
+  already received. A timeout before the response has no HTTP status or response body.
+  A completed document is never counted again if the page is still waiting for a resource.
+
   **Fail a transaction on HTTP errors.** If the homepage returns HTTP 503, `page.goto`
   can still complete successfully. To fail the transaction on a 4xx or 5xx response,
   check the final response after redirects and throw inside the transaction.
@@ -1730,13 +1742,19 @@ the URL of the page and a screenshot of the page:
   (quality 80) unless `screenshots.type` says otherwise: text stays readable at about an eighth
   of the size of a PNG, and the store keeps its `image/webp` MIME type.
 - **Time.** The screenshot is taken after the transaction's end: it is no part of the
-  transaction's duration, nor of the transactions around it. It may take 5 s (4 s while the
-  error policy ends the iteration); one that fails or takes longer is left out, with a warning
-  in the log, and the error is kept without it.
+  transaction's duration, nor of the transactions around it. Playwright has 5 seconds to
+  capture the viewport. If that fails, bt retries through Chromium DevTools for up to
+  1.5 seconds when a session is available. If both attempts fail, a validation's error explains
+  why. A run only logs a warning and keeps the error's message as it is, so that equal errors
+  stay one group.
 - **Validation.** `bt validate --format json` (Studio's validation) takes a screenshot of every
   transaction that used the browser as it ends, failed or not, nested ones each their own: a
   JPEG of the viewport (quality 70) in the transaction's event as
-  `screenshot: { mimeType: "image/jpeg", width, height, size, base64 }`, without `base64` when
+  `screenshot: { mimeType: "image/jpeg", width, height, size, base64, source, capturedAt }`.
+  The source is `playwright` or `cdp`. If both attempts fail on a failed transaction, bt can
+  reuse the last image captured on the same tab in this flow iteration. The error labels it
+  as a previous screenshot, `source` is `previous`, and `capturedAt` keeps the original
+  capture time in Unix milliseconds. The event omits `base64` when
   the image is larger than 1 MiB. A transaction that did not use the browser has none. The event
   of a failed one also has its `error` and `url`, and `page: { title, text }`: the page's title
   and the first 2000 characters of its visible text (`document.body.innerText`), each read

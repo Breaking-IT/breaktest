@@ -296,7 +296,7 @@
     // its requests are still being fetched, the transaction reports an error or a screenshot
     // (`finish`), or an interaction's entry is still to come, the transaction's end is taken
     // now (`__browserTxMark`) and the returned promise waits for them, bodies at most
-    // BODY_TIMEOUT, the screenshot at most SHOT_TIMEOUT and the entry INTERACTION_WAIT: their
+    // BODY_TIMEOUT, the screenshot and its bounded retry, the entry INTERACTION_WAIT: their
     // samples stay in the transaction and its attempt, and the wait does not count toward its
     // duration. So do a validation's page stats (`statsClose`), at most STATS_TIMEOUT: read
     // before the screenshot is asked for, whose painting is no part of the transaction.
@@ -418,7 +418,8 @@
         // Chromium reads a CORS preflight's headers only and keeps no body of it to ask for.
         const preflight = r.type === "preflight" || (r.initiator && r.initiator.type === "preflight");
         if (preflight && !sample.bodyError) sample.bodyError = "a CORS preflight: the browser reads only its headers and keeps no body";
-        const bodyless = !r.response || status === 204 || status === 304 || status >= 300 && status < 400 || r.method === "HEAD"
+        if (r.timedOut && r.response) sample.bodyError = "navigation timed out before the body finished";
+        const bodyless = r.timedOut || !r.response || status === 204 || status === 304 || status >= 300 && status < 400 || r.method === "HEAD"
             || r.type === "websocket" || r.stream || preflight;
         if (bodyless) { s.out.push(sample); return; }
         // Asked for after the request finished, on the pump: the flow does not wait for it,
@@ -629,6 +630,54 @@
         "dispatchEvent", "waitFor", "waitForURL", "waitForLoadState", "waitForNavigation",
         "waitForSelector", "waitForFunction", "waitForRequest", "waitForResponse", "_expect",
     ];
+    // Calls that wait for a navigation that may have begun before them.
+    const navigationWaits = new Set(["waitForNavigation", "waitForURL", "waitForLoadState"]);
+    const navigationMethods = new Set(["goto", "reload", "goBack", "goForward", ...navigationWaits]);
+    const possibleNavigation = new Set([...navigationMethods, "click", "dblclick", "tap", "press", "check", "uncheck", "setChecked"]);
+    const navigationTarget = (method, args) => {
+        const match = method === "waitForURL" ? args[0] : args[0]?.url;
+        // The Playwright matcher resets lastIndex. Preserve the flow's RegExp state.
+        if (match instanceof RegExp) return new RegExp(match.source, match.flags);
+        if (typeof match !== "function") return match;
+        // Never replay a flow predicate for diagnostics. A pending URL that
+        // Playwright hasn't tested yet cannot be attributed to this wait.
+        let accepted;
+        const observe = url => {
+            const href = url.href;
+            const result = match(url);
+            if (result) accepted = href;
+            return result;
+        };
+        args[0] = method === "waitForURL" ? observe : {...args[0], url: observe};
+        return url => url.href === accepted;
+    };
+    // `since`: when the call was made. The document it waited for is found by that, not by the
+    // transaction open now: in parallel branches a request belongs to what encloses them.
+    const navigationTimeout = (c, receiver, method, error, since, target) => {
+        if (c.root.closed || error?.name !== "TimeoutError") return;
+        const message = plain(error.message);
+        if (!navigationMethods.has(method) && !message.includes("waiting for scheduled navigations to finish")) return;
+        // A navigation of an iframe is no main document's.
+        if (navigationMethods.has(method) && typeof receiver.parentFrame === "function" && receiver.parentFrame()) return;
+        const waits = navigationWaits.has(method);
+        // `waitForLoadState`, which `waitForURL` turns to once the URL matches, waits for the
+        // document the page is on; its error does not name a navigation.
+        const loads = waits && !message.includes("waiting for navigation");
+        const s = sessions.get(c.vu);
+        const page = typeof receiver.page === "function" ? receiver.page() : receiver;
+        for (const ps of s.captures) {
+            if (ps.tab !== page) continue;
+            const r = capture.awaited(ps.page, since, waits, loads);
+            if (!r || r.start?.root !== c.root) continue;
+            // A wait can expire while the tab is loading an unrelated document.
+            // Leave that request open so its own network result is recorded.
+            if (target !== undefined && !client.urlMatches(page.context()._options.baseURL, r.url, target)) continue;
+            const done = [];
+            capture.timeout(ps.page, r, Date.now(), "Navigation timeout: " + firstLine(error), done);
+            for (const record of done) emit(s, ps, record, ps.flags);
+            flush(s);
+        }
+    };
     const timed = new WeakSet();
     const timeMethods = (object, methods, prefix = "") => {
         const proto = typeof object === "function" ? object.prototype : Object.getPrototypeOf(object);
@@ -639,8 +688,27 @@
             if (typeof original !== "function") continue;
             proto[method] = function (...args) {
                 const c = flowContextGet();
-                if (internal || !c?.vu || c.root.closed || c.inAction || sessions.get(c.vu)?.resetting ||
-                    !(__browserCapture() & ACTIONS)) return original.apply(this, args);
+                if (internal || !c?.vu || c.root.closed || c.inAction || sessions.get(c.vu)?.resetting)
+                    return original.apply(this, args);
+                const flags = __browserCapture(), timing = flags & ACTIONS;
+                if (!timing && (!(flags & CAPTURE) || !possibleNavigation.has(method))) return original.apply(this, args);
+                const since = Date.now();
+                const target = method === "waitForURL" || method === "waitForNavigation"
+                    ? navigationTarget(method, args) : undefined;
+                const failed = error => {
+                    try { navigationTimeout(c, this, method, error, since, target); }
+                    catch (e) { log.warn("browser: navigation detail: " + firstLine(e)); }
+                    throw error;
+                };
+                if (!timing) {
+                    // A Page delegates to Frame and waitForURL may delegate to
+                    // waitForLoadState. Only the outer call knows the URL filter.
+                    let value;
+                    flowContextSet({...c, inAction: true});
+                    try { value = original.apply(this, args); }
+                    finally { flowContextSet(c); }
+                    return typeof value?.then === "function" ? value.then(undefined, failed) : value;
+                }
                 // Only positions cross the bridge. Selectors, URLs and input values may
                 // contain secrets or change with every iteration.
                 let site = "";
@@ -666,7 +734,7 @@
                     return value;
                 };
                 if (typeof result?.then !== "function") return complete(result);
-                return result.then(complete, error => { report(false); throw error; });
+                return result.then(complete, error => { report(false); return failed(error); });
             };
         }
     };
@@ -690,7 +758,7 @@
         if (attached) return attached;
         attached = (async () => {
             const flags = __browserCapture();
-            if (flags & ACTIONS) timeActions(page);
+            if (flags & (ACTIONS | CAPTURE)) timeActions(page);
             const filter = flags & FILTER ? filterOf(s) : undefined;
             // A browser known to have no headless identity needs nothing of it.
             if (identity && identities.get(identityKey(s)) === null) identity = false;
@@ -721,7 +789,7 @@
         // A reset can hand the page only to a session with identical capture flags.
         // Avoid crossing into Rust to rebuild the metric mask for every response.
         const inspect = !!(flags & INSPECT);
-        const ps = {cdp, page: capture.page(undefined, filter, prefix, inspect), flags, inspect};
+        const ps = {cdp, tab: page, page: capture.page(undefined, filter, prefix, inspect), flags, inspect};
         s.captures.add(ps);
         for (const event of capture.EVENTS) cdp.on(event, params => {
             try { onEvent(s, ps, event, params); } catch (e) { log.error("browser: " + event + ": " + (e && e.stack || e)); }
@@ -1320,7 +1388,6 @@
     const statsRead = (s, ps) => quietly(s, () => ps.cdp.send("Performance.getMetrics"))
         .then(reply => ps.stats ? stats.feed(ps.stats, reply) : undefined, () => undefined);
     const statsOf = async (s, ps, page) => {
-        ps.tab = page;
         ps.stats = stats.page();
         // The new document's first reading: near zero when its process is new. Its Page events
         // are on for the marks.
@@ -1621,7 +1688,50 @@
     // One error per failure: the transaction whose body threw it reports it; one that passes
     // on an error a nested transaction reported reports none. With the error (when a sink stores it), and in a validation run for every such
     // transaction, a screenshot of the user's page, taken after the transaction's end.
-    const SHOT_TIMEOUT = 5000;
+    const SHOT_TIMEOUT = 5000, CDP_SHOT_TIMEOUT = 1500;
+    // Keep at most one validation image per page in this flow scope. A page
+    // can be handed to another user, so page identity alone is insufficient.
+    const previousShots = new WeakMap();
+    const takeShot = async (s, page, scope, options, timeout, record) => {
+        const {type, quality, show} = options;
+        const previous = previousShots.get(scope)?.get(page);
+        let image, source = "playwright";
+        try {
+            const bytes = await withTimeout(page.screenshot({type, quality, timeout}), timeout + 250, "screenshot");
+            image = bytes.toString("base64");
+            if (!image) throw new Error("empty screenshot");
+        } catch (e) {
+            const failure = firstLine(e);
+            try {
+                const cdp = s.cdps.get(page);
+                if (!cdp) throw new Error("no DevTools session");
+                const params = {format: type, quality, captureBeyondViewport: false};
+                const result = await withTimeout(cdp.send("Page.captureScreenshot", params), CDP_SHOT_TIMEOUT, "DevTools screenshot");
+                if (!result.data) throw new Error("empty DevTools screenshot");
+                image = result.data;
+                source = "cdp";
+            } catch (retry) {
+                const reason = failure + "; " + firstLine(retry);
+                log.warn("browser: no screenshot of the page: " + reason);
+                // Only a validation shows why: a run's errors are grouped by their message.
+                if (!show || !record.message) return;
+                if (previous) {
+                    Object.assign(record, previous, {source: "previous"});
+                    record.message += "\nScreenshot from previous transaction (" + new Date(record.capturedAt).toISOString() + "). Current capture failed: " + reason;
+                } else {
+                    record.message += "\nScreenshot unavailable: " + reason;
+                }
+                return;
+            }
+        }
+        const shot = {image, mimeType: "image/" + type, show: !!show, source, capturedAt: Date.now()};
+        Object.assign(record, shot);
+        // The validation event omits bytes above 1 MiB.
+        if (show && image.length <= 4 * Math.ceil(1024 * 1024 / 3)) {
+            if (!previousShots.has(scope)) previousShots.set(scope, new WeakMap());
+            previousShots.get(scope).set(page, shot);
+        }
+    };
     // A failed transaction's page title and text, in a validation: each call's limit, and how
     // many characters of the text.
     const PAGE_TIMEOUT = 1000, PAGE_TEXT = 2000;
@@ -1663,14 +1773,12 @@
                 record.message = message;
                 record.url = page ? urlOf(page) : "";
             }
+            if (shot !== undefined && !page && message !== undefined && JSON.parse(shot).show) {
+                record.message += "\nScreenshot unavailable: no open page";
+            }
             if (shot !== undefined && page) {
                 const options = JSON.parse(shot);
-                try {
-                    const image = await withTimeout(page.screenshot({type: options.type, quality: options.quality, timeout}), timeout + 250, "screenshot");
-                    record.image = image.toString("base64");
-                    record.mimeType = "image/" + options.type;
-                    record.show = !!options.show;
-                } catch (e) { log.warn("browser: no screenshot of the page: " + firstLine(e)); }
+                await takeShot(s, page, scope, options, timeout, record);
                 // A validation shows what the failed step left on screen: the page's title and
                 // the start of its visible text (a login, error or firewall page says so).
                 if (message !== undefined && options.show) {
