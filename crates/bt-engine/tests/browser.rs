@@ -105,6 +105,9 @@ fn cdp(
 ) -> Option<Vec<Value>> {
     let id = message["id"].clone();
     match message["method"].as_str()? {
+        "screenshot" if page["failShot"] == true => Some(vec![json!({
+            "id": id, "error": {"error": {"name": "Error", "message": "page navigating", "stack": ""}}
+        })]),
         "newCDPSession" => {
             let guid = format!("cdp-session@{}", rand_guid());
             *session = Some(guid.clone());
@@ -119,6 +122,11 @@ fn cdp(
             let expression = params["params"]["expression"].as_str().unwrap_or("");
             let result = match params["method"].as_str()? {
                 "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "MAIN"}}}),
+                "Page.captureScreenshot" if page["cdpShot"] == true => {
+                    use base64::Engine;
+                    assert_eq!(params["params"]["format"], "jpeg");
+                    json!({"data": base64::engine::general_purpose::STANDARD.encode(image("jpeg"))})
+                }
                 "Performance.getMetrics" => {
                     let metrics: Vec<Value> = page["metrics"]
                         .as_object()
@@ -2089,11 +2097,18 @@ fn validation_events_show_a_screenshot_of_each_browser_transaction() {
             &dir,
             r##"
             const page = await vu.page();
+            await page.evaluate('stats:{"failShot":true}');
+            await vu.transaction("no-image", () => page.click("#fail")).catch(() => {});
+            await page.evaluate('stats:{}');
             await vu.transaction("outer", async () => {
                 await vu.transaction("inner", () => page.evaluate("1"));
             });
             await vu.transaction("idle", () => vu.sleep("10ms"));
             await vu.transaction("broken", () => page.click("#fail")).catch(() => {});
+            await page.evaluate('stats:{"failShot":true,"cdpShot":true}');
+            await vu.transaction("retry", () => page.click("#fail")).catch(() => {});
+            await page.evaluate('stats:{"failShot":true}');
+            await vu.transaction("fallback", () => page.click("#fail")).catch(() => {});
             "##,
             json!({"browser": true}),
             json!({"flow": "main", "loops": 1}),
@@ -2124,7 +2139,27 @@ fn validation_events_show_a_screenshot_of_each_browser_transaction() {
             .unwrap_or_else(|| panic!("no {name}: {events:#?}"))
     };
     use base64::Engine;
-    for name in ["outer", "inner", "broken"] {
+    assert!(event("no-image")["screenshot"].is_null());
+    assert!(
+        event("no-image")["error"]
+            .as_str()
+            .unwrap()
+            .contains("Screenshot unavailable")
+    );
+    assert_eq!(event("broken")["screenshot"]["source"], "playwright");
+    let retry = &event("retry")["screenshot"];
+    assert_eq!(retry["source"], "cdp");
+    assert!(retry["capturedAt"].as_u64().unwrap() > 0);
+    let previous = &event("fallback")["screenshot"];
+    assert_eq!(previous["source"], "previous");
+    assert_eq!(previous["capturedAt"], retry["capturedAt"]);
+    assert!(
+        event("fallback")["error"]
+            .as_str()
+            .unwrap()
+            .contains("previous transaction")
+    );
+    for name in ["outer", "inner", "broken", "retry", "fallback"] {
         let shot = &event(name)["screenshot"];
         assert_eq!(shot["mimeType"], "image/jpeg", "{name}: {shot}");
         assert_eq!(

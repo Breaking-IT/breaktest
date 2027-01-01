@@ -1346,3 +1346,48 @@ fn a_response_left_behind_by_the_next_document_ends_with_it() {
     // The new document and the request without a response are still open.
     assert_eq!(out["held"], serde_json::json!([2, 0, 0, 0]));
 }
+
+#[test]
+fn navigation_timeout_preserves_partial_headers_and_finishes_only_once() {
+    let source = [bt_engine::testing::BROWSER_CAPTURE, r#"
+    (() => {
+        const cap = __btCapture, p = cap.page("MAIN"), done = [];
+        const send = (method, params) => cap.feed(p, "Network." + method,
+            {requestId: "nav", timestamp: 10, ...params}, done);
+        const start = () => send("requestWillBeSent", {frameId: "MAIN", type: "Document", wallTime: 100,
+            request: {method: "GET", url: "https://shop.test/slow", headers: {Accept: "text/html"}}});
+        const partial = start();
+        send("responseReceived", {response: {status: 200, headers: {"X-Test": "partial"},
+            protocol: "http/1.1", encodedDataLength: 50}});
+        send("dataReceived", {dataLength: 8, encodedDataLength: 8});
+        cap.timeout(p, partial, 130000, "Navigation timeout", done);
+        send("loadingFinished", {timestamp: 41, encodedDataLength: 99});
+        cap.timeout(p, partial, 131000, "Navigation timeout", done);
+        const cancelled = start();
+        send("loadingFailed", {timestamp: 12, canceled: true, errorText: "net::ERR_ABORTED"});
+        const before = done.length;
+        cap.timeout(p, cancelled, 103000, "Navigation timeout", done);
+        return JSON.stringify([before, ...done.map(r => ({...r.sample, ...cap.details(r)}))]);
+    })()"#].join("\n");
+    let rows: Value = serde_json::from_str(&bt_engine::evaluate_project(&source).unwrap()).unwrap();
+    assert_eq!(rows[0], 1);
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert_eq!(rows[1]["status"], 200);
+    assert_eq!(rows[1]["error"], "Navigation timeout");
+    assert_eq!(rows[1]["elapsedMs"], 30000);
+    assert_eq!(rows[1]["received"], 58);
+    assert!(
+        rows[1]["response"]
+            .as_str()
+            .unwrap()
+            .contains("X-Test: partial")
+    );
+    assert_eq!(rows[2]["elapsedMs"], 2000);
+    assert_eq!(rows[2]["response"], "");
+    assert!(
+        rows[2]["request"]
+            .as_str()
+            .unwrap()
+            .contains("Accept: text/html")
+    );
+}

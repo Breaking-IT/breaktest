@@ -5973,3 +5973,145 @@ await vu.transaction('Interrupted action', async () => {
         describe(&output)
     );
 }
+
+#[test]
+fn navigation_timeout_retains_the_redirect_target_and_its_request_headers() {
+    if !browser_installed("navigation_timeout_retains_the_redirect_target_and_its_request_headers")
+    {
+        return;
+    }
+    let site = HttpServer::start(|request| match request.target.as_str() {
+        "/start" => Response::ok("").status(301).header("Location", "/stall"),
+        "/stall" => {
+            std::thread::sleep(Duration::from_secs(2));
+            html("too late")
+        }
+        _ => html("home"),
+    });
+    let dir = TestDir::new("browser-redirect-timeout");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            r#"
+        const page = await vu.page();
+        await page.setExtraHTTPHeaders({{ 'X-Test-Nav': 'kept' }});
+        await vu.transaction("Home", () => page.goto("{}/start", {{ timeout: 600 }}));
+    "#,
+            site.base_url()
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    let output = validate(&plan, &[]);
+    let events = lines(&output);
+    let requests: Vec<_> = events.iter().filter(|e| e["kind"] == "request").collect();
+    assert_eq!(
+        requests.len(),
+        2,
+        "{:?}",
+        requests
+            .iter()
+            .map(|e| (&e["name"], &e["error"]))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(requests[0]["ok"], true);
+    let stalled = requests[1];
+    assert_eq!(stalled["transaction"], "Home");
+    assert_eq!(stalled["url"], format!("{}/stall", site.base_url()));
+    assert_eq!(stalled["ok"], false);
+    assert!(stalled["error"].as_str().unwrap().contains("timeout"));
+    assert!(
+        stalled["requestHeaders"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("x-test-nav: kept")
+    );
+    assert!(stalled["responseHeaders"].as_str().unwrap_or("").is_empty());
+    assert!(stalled["responseBody"].is_null());
+    assert!((200.0..1500.0).contains(&stalled["ms"].as_f64().unwrap()));
+}
+
+#[test]
+fn navigation_timeout_click_and_partial_document_with_action_timings_off() {
+    if !browser_installed("navigation_timeout_click_and_partial_document_with_action_timings_off") {
+        return;
+    }
+    let site = HttpServer::start(|request| match request.target.as_str() {
+        "/home" => html("<a href='/stall'>Results</a>"),
+        "/stall" => {
+            std::thread::sleep(Duration::from_secs(2));
+            html("too late")
+        }
+        // Keep the connection open with only the first bytes of the body.
+        "/partial" => html("<h1>Loading</h1>")
+            .header("Content-Length", "4096")
+            .header("X-Partial", "yes"),
+        _ => Response::ok(""),
+    });
+    let dir = TestDir::new("browser-click-timeout");
+    let plan = project(
+        &dir,
+        &site,
+        &format!(
+            r#"
+        const page = await vu.page();
+        await vu.transaction("Home", () => page.goto("{0}/home"));
+        await vu.transaction("Results", () => page.locator("a").click({{timeout: 700}})).catch(() => {{}});
+        await vu.transaction("Partial", () => page.goto("{0}/partial", {{timeout: 700}}));
+    "#,
+            site.base_url()
+        ),
+        "{ flow: main, loops: 1 }",
+    );
+    let flow = dir.join("flows/main.ts");
+    let script = std::fs::read_to_string(&flow).unwrap();
+    std::fs::write(
+        &flow,
+        script.replace(
+            "name: 'main'",
+            "name: 'main', overrides: { browser: { actionTimings: false } }",
+        ),
+    )
+    .unwrap();
+    let output = validate(&plan, &[]);
+    let events = lines(&output);
+    let requests: Vec<_> = events.iter().filter(|e| e["kind"] == "request").collect();
+    for (name, path) in [("Results", "/stall"), ("Partial", "/partial")] {
+        let matching: Vec<_> = requests
+            .iter()
+            .filter(|e| e["url"] == format!("{}{path}", site.base_url()))
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "{:?}",
+            requests
+                .iter()
+                .map(|e| (&e["name"], &e["error"]))
+                .collect::<Vec<_>>()
+        );
+        let sample = matching[0];
+        assert_eq!(sample["transaction"], name);
+        assert_eq!(sample["ok"], false, "{sample}");
+        assert!(sample["error"].as_str().unwrap().contains("timeout"));
+        if path == "/partial" {
+            assert!(
+                sample["responseHeaders"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .contains("x-partial: yes")
+            );
+        }
+    }
+    let click = events
+        .iter()
+        .find(|e| e["kind"] == "transaction" && e["name"] == "Results")
+        .unwrap();
+    assert!(
+        click["screenshot"]["base64"].is_string(),
+        "{}",
+        click["error"]
+    );
+}
