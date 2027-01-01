@@ -98,9 +98,16 @@ pub(super) async fn serve(a: Args, bus: Bus, rx: mpsc::Receiver<Event>) -> Resul
             String::new(),
         );
     } else {
+        let address = a.listen.unwrap_or_else(|| {
+            if a.monitor_only {
+                default_listen(GENERATOR_PORT)
+            } else {
+                format!("0.0.0.0:{GENERATOR_PORT}")
+            }
+        });
         let (_, bound) = transport::listen(
             Network {
-                url: a.listen.unwrap_or_else(|| default_listen(GENERATOR_PORT)),
+                url: address,
                 token,
                 cert: a.cert.unwrap_or_default(),
                 key: a.key.unwrap_or_default(),

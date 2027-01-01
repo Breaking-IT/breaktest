@@ -110,9 +110,25 @@ databases, disabling the database, streaming CSV output, data and secret
 overrides, and browser endpoint, viewport, network and headed overrides are
 unsupported. CSV input files in the project are split by default.
 
+## Choose the generator listen address
+
+`bt load-generator` now listens on **all IPv4 interfaces** (`0.0.0.0:7357`)
+by default, including with `--no-auth`. To keep the previous local-only
+behavior, use `bt load-generator --listen 127.0.0.1:7357`. To select one
+network interface and a custom port, use its local IP, for example
+`bt load-generator --listen 192.168.1.20:8000`.
+
+Omitting the port selects 7357. If that port is busy, check the startup
+message for the actual port. Connect from the controller using the
+generator's reachable IP or hostname.
+
+**With `--no-auth`, anyone who can reach the listener can run test packages.**
+Use it only on an isolated network. For remote access, use a token and
+[configure TLS](#connect-to-a-fleet).
+
 ## Try it on one machine
 
-1. Run `bt load-generator --id worker-1` in a terminal. Leave the process
+1. Run `bt load-generator --id worker-1 --listen 127.0.0.1` in a terminal. Leave the process
    running. It tries `127.0.0.1:7357` first and prints a fresh bearer token
    once to the console. The token changes on restart.
 2. Open the project in Studio and choose **Run → + Add**. Enter a host or IP, optionally followed by a port. The default is 7357.

@@ -58,9 +58,9 @@ pub struct Args {
     monitoring: bool,
     #[arg(skip)]
     monitor_only: bool,
-    /// Listen address (default 127.0.0.1:7357). If 7357 is busy, try successive ports.
-    /// Use 0.0.0.0:7357 to expose on all IPv4 interfaces.
-    #[arg(long, conflicts_with = "connect")]
+    /// Bind to IP[:PORT]. Defaults to 0.0.0.0:7357 for load-generator and 127.0.0.1:7357 for monitoring-agent.
+    /// Use 127.0.0.1 for local access only. If 7357 is busy, try successive ports.
+    #[arg(long, value_name = "IP:PORT", conflicts_with = "connect")]
     listen: Option<String>,
     /// Dial the controller instead of listening.
     #[arg(long,conflicts_with_all=["cert","key","no_auth"])]
