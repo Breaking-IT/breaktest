@@ -37,6 +37,8 @@ declare module "breaktest/native" {
         "replacement": string
     };
     export type LoadTest = {
+        /** Organizes only; `/` nests. */
+        "folder"?: string | null;
         /** Request tag defaults. Inner scopes override outer scopes by key. */
         "tags"?: {
         [key: string]: string
@@ -139,6 +141,8 @@ declare module "breaktest/native" {
     export type Distribution = "fixed" | "random" | "gaussian";
     export type Arrivals = "even" | "random";
     export type Profile = {
+        /** Organizes only; `/` nests. */
+        "folder"?: string | null;
         /** The profile used when a test names none, and for validation runs. */
         "default"?: boolean;
         /** HTTP settings used when sending requests. */

@@ -38,6 +38,11 @@ impl RunRecord {
         self.text("test").filter(|test| !test.is_empty())
     }
 
+    /// The folder the test was in when it ran.
+    pub fn folder(&self) -> Option<&str> {
+        self.text("folder")
+    }
+
     pub fn description(&self) -> &str {
         self.text("description").unwrap_or_default()
     }

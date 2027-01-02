@@ -191,3 +191,74 @@ export default defineProject({ name: 'Shop', tests: {
         assert!(!text.contains("breaktest.config.ts#"), "{text}");
     }
 }
+
+#[test]
+fn a_folder_limits_the_listing() {
+    let dir = TestDir::new("cli-list-folder");
+    std::fs::create_dir_all(dir.join("flows/checkout-benchmark/eu")).unwrap();
+    for (file, name) in [
+        ("login", "Login"),
+        ("checkout-benchmark/guest", "Guest"),
+        ("checkout-benchmark/eu/vat", "VAT"),
+    ] {
+        std::fs::write(
+            dir.join(format!("flows/{file}.ts")),
+            format!("import {{ flow }} from 'breaktest';\nexport default flow({{name: '{name}'}}, async vu => {{ await vu.get('/'); }});\n"),
+        )
+        .unwrap();
+    }
+    let config = |folder: &str| {
+        std::fs::write(
+            dir.join("breaktest.config.ts"),
+            format!(
+                "import {{ defineProject }} from 'breaktest';
+import login from './flows/login';
+import guest from './flows/checkout-benchmark/guest';
+import './flows/checkout-benchmark/eu/vat';
+export default defineProject({{
+  profiles: {{ local: {{ folder: 'Checkout benchmark', http: {{ baseUrl: 'http://127.0.0.1:1' }} }} }},
+  tests: {{
+    smoke: {{ duration: '5s', flows: [{{ flow: login, loops: 1 }}] }},
+    peak: {{ folder: '{folder}', duration: '5s', flows: [{{ flow: guest, loops: 1 }}] }},
+  }},
+}});
+"
+            ),
+        )
+        .unwrap();
+    };
+    config("Checkout benchmark/Peak");
+    let all = success(&dir, &["list", "tests"]);
+    assert!(
+        all.contains("Folder") && all.contains("Checkout benchmark/Peak"),
+        "{all}"
+    );
+    let listing: Value = serde_json::from_str(&success(
+        &dir,
+        &["list", "--folder", "checkout benchmark", "--format", "json"],
+    ))
+    .unwrap();
+    assert_eq!(listing["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(listing["tests"][0]["name"], "peak");
+    assert_eq!(listing["tests"][0]["folder"], "Checkout benchmark/Peak");
+    let mut folders: Vec<_> = listing["flows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|flow| flow["folder"].as_str().unwrap())
+        .collect();
+    folders.sort();
+    assert_eq!(folders, ["checkout-benchmark", "checkout-benchmark/eu"]);
+    let only = success(
+        &dir,
+        &["list", "flows", "--folder", "Checkout benchmark/EU"],
+    );
+    assert!(only.contains("VAT") && !only.contains("Guest"), "{only}");
+    let missing = bt(&dir, &["list", "--folder", "Search"]);
+    assert!(!missing.status.success());
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(error.contains("Checkout benchmark/Peak"), "{error}");
+    config("Checkout//Peak");
+    let wrong = bt(&dir, &["check"]);
+    assert!(!wrong.status.success());
+}

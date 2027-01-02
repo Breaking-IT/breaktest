@@ -1541,6 +1541,7 @@ fn main() {
             delete_file,
             project_files::create_project_file,
             project_files::rename_project_entry,
+            project_files::prune_project_folder,
             save_plan,
             initial_path,
             pick_project,

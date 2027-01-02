@@ -153,6 +153,27 @@ pub fn rename_project_entry(
     Ok(relative)
 }
 
+/// Removes `folder` and the folders around it below `flows/`, as far as they are empty: what an
+/// explorer folder leaves behind once its flows moved or were deleted.
+#[tauri::command]
+pub fn prune_project_folder(root: String, folder: String) -> Result<(), String> {
+    let root = canonical_root(&root)?;
+    let mut parts = relative_parts(&folder)?;
+    if parts.first() != Some(&"flows") {
+        return Err(format!("`{folder}` is not a folder below flows/"));
+    }
+    while parts.len() > 1 {
+        // `remove_dir` refuses a folder that still holds anything, also what Studio hides.
+        if let Ok(dir) = project_folder(&root, &parts)
+            && std::fs::remove_dir(dir).is_err()
+        {
+            break;
+        }
+        parts.pop();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +312,17 @@ mod tests {
             .into_owned();
         assert!(rename_project_entry(root, "data".into(), "inputs".into(), plan).is_err());
         assert!(dir.path().join("breaktest.config.ts").exists());
+    }
+
+    #[test]
+    fn pruning_removes_only_empty_folders_below_flows() {
+        let (dir, root) = project();
+        std::fs::create_dir_all(dir.path().join("flows/a/b/c")).unwrap();
+        std::fs::write(dir.path().join("flows/a/.keep"), "").unwrap();
+        prune_project_folder(root.clone(), "flows/a/b/c".into()).unwrap();
+        assert!(!dir.path().join("flows/a/b").exists());
+        assert!(dir.path().join("flows/a/.keep").exists());
+        assert!(prune_project_folder(root.clone(), "data".into()).is_err());
+        assert!(prune_project_folder(root, "flows/../data".into()).is_err());
     }
 }

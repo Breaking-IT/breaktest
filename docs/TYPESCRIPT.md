@@ -105,7 +105,8 @@ An exported flow usually
 has the ID `<relative file>#<export>`, such as `flows/browse.ts#default` for a default export.
 `bt list tests` shows the names accepted by `--test`, durations and flow names. JSON listings keep flow IDs for automation. Use the same
 `--param` and `--param-file` inputs as the run when the configuration depends on them.
-All three listings support `--format json`.
+All three listings support `--format json`. Add `--folder "Checkout benchmark"` to list only what is
+in a [folder](#folders) and the folders inside it.
 
 `bt validate` runs every flow once and shows each request’s response time and received bytes.
 The flows of a project are the flows of the modules `breaktest.config.ts` imports
@@ -157,6 +158,42 @@ export default flow({ name: "Checkout", onError: "stop" }, async (vu) => {
   await vu.get("/");
 });
 ```
+
+### Folders
+
+Folders keep a project with many flows, tests and profiles tidy. They never change how a test
+runs. Give a test or profile a `folder`, and put the flows in a directory below `flows/`:
+
+```ts
+import guest from "./flows/checkout-benchmark/guest";
+
+export default defineProject({
+  profiles: {
+    staging: { folder: "Checkout benchmark", http: { baseUrl: "https://staging.example" } },
+  },
+  tests: {
+    "checkout-peak": {
+      folder: "Checkout benchmark/Peak",   // `/` puts a folder in another one
+      duration: "10m",
+      flows: [{ flow: guest, stages: [{ users: 50, ramp: "1m" }] }],
+    },
+  },
+});
+```
+
+Names that differ only in case, spaces or punctuation are one folder, so the flows in
+`flows/checkout-benchmark/` are in "Checkout benchmark". Names of tests and profiles stay unique
+in the whole project: `bt run --test checkout-peak` needs no folder. A flow's ID holds its file,
+so it changes when the flow moves to another folder.
+
+Studio shows the folders under **Tests**, **Profiles** and **Flows**. Right-click a section for
+**New folder…**, drag items into a folder or choose **Move to folder…**, and right-click a folder to
+rename or delete it. Renaming and deleting a folder covers all three sections; moving a flow moves
+its file, with the other flows in it, and updates the imports. **Results** filters the saved runs by
+folder: a run is in the folder its test is in now, or was in when it ran once the test is deleted.
+
+A `bt` from before folders refuses a configuration that uses `folder`. Distributed runs leave it
+out of what they send, so older load generators keep working.
 
 ## Profiles, variables, tests
 

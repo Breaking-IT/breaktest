@@ -34,6 +34,9 @@ struct Project {
     /// Configuration inputs from a JSON name/value mapping.
     #[arg(long, value_name = "FILE")]
     param_file: Option<PathBuf>,
+    /// Only what is in this folder and the folders inside it, such as "Checkout benchmark".
+    #[arg(long, value_name = "FOLDER")]
+    folder: Option<String>,
 }
 
 impl List {
@@ -61,6 +64,46 @@ impl List {
         let Some(plan) = loaded.plan else {
             return failed("Could not resolve the project");
         };
+        let wanted = source.folder.as_deref();
+        let shown = |folder: Option<&str>| {
+            wanted.is_none_or(|wanted| folder.is_some_and(|f| bt_plan::folder::within(f, wanted)))
+        };
+        let listed_flows: Vec<(&String, Option<&str>)> = plan
+            .flows
+            .keys()
+            .map(|id| (id, bt_plan::folder::of_flow(id)))
+            .filter(|(_, folder)| flows && shown(*folder))
+            .collect();
+        let listed_tests: Vec<_> = plan
+            .tests
+            .iter()
+            .filter(|(_, test)| tests && shown(test.folder.as_deref()))
+            .collect();
+        if let Some(wanted) = wanted
+            && listed_flows.is_empty()
+            && listed_tests.is_empty()
+        {
+            let mut known = std::collections::BTreeMap::new();
+            let test_folders = plan.tests.values().filter_map(|t| t.folder.as_deref());
+            let flow_folders = plan
+                .flows
+                .keys()
+                .filter_map(|id| bt_plan::folder::of_flow(id));
+            for folder in test_folders
+                .filter(|_| tests)
+                .chain(flow_folders.filter(|_| flows))
+            {
+                known
+                    .entry(bt_plan::folder::key(folder))
+                    .or_insert_with(|| format!("`{folder}`"));
+            }
+            return failed(if known.is_empty() {
+                format!("Nothing is in folder `{wanted}`: the project has no folders here")
+            } else {
+                let known = known.into_values().collect::<Vec<_>>().join(", ");
+                format!("Nothing is in folder `{wanted}`. Folders: {known}")
+            });
+        }
         let flow_name = |id: &String| {
             plan.flows
                 .get(id)
@@ -68,30 +111,33 @@ impl List {
                 .unwrap_or(id)
                 .clone()
         };
+        let none = |what: &str| match wanted {
+            Some(folder) => format!("No {what} in folder `{folder}`."),
+            None => format!("No {what} defined."),
+        };
         match format {
             Format::Json => {
                 let mut listing = json!({"project": plan.name});
                 if flows {
-                    listing["flows"] = plan
-                        .flows
-                        .keys()
-                        .map(|id| {
-                            json!({
-                                "id": id, "name": flow_name(id)
-                            })
+                    listing["flows"] = listed_flows
+                        .iter()
+                        .map(|(id, folder)| {
+                            in_folder(json!({"id": id, "name": flow_name(id)}), *folder)
                         })
                         .collect();
                 }
                 if tests {
-                    listing["tests"] = plan
-                        .tests
+                    listing["tests"] = listed_tests
                         .iter()
                         .map(|(name, t)| {
-                            json!({
-                                "name": name, "duration": t.duration,
-                                "flows": t.flows.iter().map(|w| &w.flow).collect::<Vec<_>>(),
-                                "setup": t.setup, "teardown": t.teardown
-                            })
+                            in_folder(
+                                json!({
+                                    "name": name, "duration": t.duration,
+                                    "flows": t.flows.iter().map(|w| &w.flow).collect::<Vec<_>>(),
+                                    "setup": t.setup, "teardown": t.teardown
+                                }),
+                                t.folder.as_deref(),
+                            )
                         })
                         .collect();
                 }
@@ -99,12 +145,13 @@ impl List {
             }
             Format::Text => {
                 if flows {
-                    if plan.flows.is_empty() {
-                        println!("No flows defined.");
+                    if listed_flows.is_empty() {
+                        println!("{}", none("flows"));
                     } else {
+                        // The flow ID shows the folder.
                         let mut table = Table::new(["Flow name (--flow)", "Flow ID"]);
-                        for id in plan.flows.keys() {
-                            table.row([flow_name(id), id.clone()]);
+                        for (id, _) in &listed_flows {
+                            table.row([flow_name(id), (*id).clone()]);
                         }
                         print!("{table}");
                     }
@@ -113,11 +160,16 @@ impl List {
                     println!();
                 }
                 if tests {
-                    if plan.tests.is_empty() {
-                        println!("No tests defined.");
+                    if listed_tests.is_empty() {
+                        println!("{}", none("tests"));
                     } else {
-                        let mut table = Table::new(["Test (--test)", "Duration", "Flows"]);
-                        for (name, test) in &plan.tests {
+                        let folders = listed_tests.iter().any(|(_, test)| test.folder.is_some());
+                        let mut head = vec!["Test (--test)", "Duration", "Flows"];
+                        if folders {
+                            head.insert(1, "Folder");
+                        }
+                        let mut table = Table::new(head);
+                        for (name, test) in &listed_tests {
                             let names = test
                                 .setup
                                 .iter()
@@ -129,11 +181,15 @@ impl List {
                                         .map(|id| format!("{} (teardown)", flow_name(id))),
                                 )
                                 .collect::<Vec<_>>();
-                            table.row([
-                                name.clone(),
+                            let mut row = vec![
+                                (*name).clone(),
                                 bt_plan::duration::format(test.duration.0),
                                 names.join(", "),
-                            ]);
+                            ];
+                            if folders {
+                                row.insert(1, test.folder.clone().unwrap_or_default());
+                            }
+                            table.row(row);
                         }
                         print!("{table}");
                     }
@@ -142,4 +198,12 @@ impl List {
         }
         ExitCode::SUCCESS
     }
+}
+
+/// A listed flow or test, with its folder when it is in one.
+fn in_folder(mut entry: serde_json::Value, folder: Option<&str>) -> serde_json::Value {
+    if let Some(folder) = folder {
+        entry["folder"] = json!(folder);
+    }
+    entry
 }

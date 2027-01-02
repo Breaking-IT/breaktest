@@ -87,6 +87,7 @@ impl Checker<'_> {
                     );
                 }
             }
+            self.folder(&at(&here, &["folder"]), test.folder.as_deref());
             if test.max_users == Some(0) {
                 self.error(
                     0,

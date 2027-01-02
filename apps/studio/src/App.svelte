@@ -38,6 +38,8 @@
   import { CHECK_EVERY_MS, FIRST_CHECK_MS, automatic as autoUpdate, blocker as updateBlocker, checkMessage, dueOnFocus, footerLabel, headline as updateHeadline, initial as updateInitial, offerOnce, reduce as reduceUpdate, setAutomatic as setAutoUpdate, unsavedNote, type UpdateAction } from "./lib/update";
   import { headedNote, idle as supportIdle, need as supportNeed, offersChromium, reduce as reduceSupport, usesBrowser, validationBrowser, type Choice, type Pending, type SupportEvent } from "./lib/browser-support";
   import { addFunctionCall } from "./lib/function-call";
+  import { foldable, folderKey, folderOf, projectFolders, testFolders, testOptions, withinFolder, type EmptyFolder, type FolderSection } from "./lib/folders";
+  import { createdIn, deleteFolder, flowDirectory, folderName, moveToFolder, renameFolder } from "./lib/folder-edit";
   import { functionsFile, moveFunctionFile, nextEntityName, createEntity, UnresolvedCollectionName, deleteEntity, renameProfile, renameTest, duplicateEntity, planFlowDeletion, prepareModuleRemoval, type Entity, type Patch } from "./lib/project-entities";
   import { sourceRevision, typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
@@ -2018,7 +2020,10 @@
     entityError = "";
     unresolvedEntity = undefined;
   }
-  function beginEntity(section: Entity) {
+  /** The folder a new item goes in; empty for none. */
+  let entityFolder = $state("");
+  function beginEntity(section: Entity, folder = "") {
+    entityFolder = folder;
     if (section === "tests" || section === "profiles") {
       void submitEntity(section, nextEntityName(checked.outline, section, configText));
       return;
@@ -2030,12 +2035,14 @@
   function submitEntity(section = entitySection, name = entityName, confirmedConfig?: string) {
     if(!section || creatingEntity)return;
     creatingEntity=true;
+    const folder = entityFolder;
     return queued(async()=>{
       try {
         const sources = await projectSources();
         let patches: Patch[];
         try {
-          patches = createEntity(sources,checked.outline,section,name,confirmedConfig);
+          patches = createEntity(sources,checked.outline,section,name,confirmedConfig,flowDirectory(Object.keys(sources),section === "flows" ? folder : ""));
+          if (folder && (section === "tests" || section === "profiles")) patches = createdIn(patches, section === "tests" ? "test" : "profile", name.trim(), folder);
         } catch (error) {
           if (!(error instanceof UnresolvedCollectionName)) throw error;
           unresolvedEntity = { section, name, config: sources[""] };
@@ -2043,6 +2050,7 @@
           return;
         }
         await editEntities(patches);
+        forgetFilledFolders();
         entitySection=null; closeEntityError(); message="Added "+name.trim();
         const node=checked.outline.find(n=>n.section===section && n.label===name.trim());
         const block = patches.find(patch => patch.cursor !== undefined);
@@ -2057,6 +2065,126 @@
       }
       catch(error){unresolvedEntity=undefined;entityError=String(error);message=entityError;}
       finally{creatingEntity=false;}
+    });
+  }
+  // --- Folders of tests, profiles and flows (folders.ts). One without items is not in the
+  // project yet: Studio remembers it, per project, until something is put in it.
+  let emptyFolders = $state.raw<EmptyFolder[]>([]);
+  const emptyFoldersKey = (project: string) => "bt-empty-folders:" + project;
+  $effect(() => {
+    if (!plan) { emptyFolders = []; return; }
+    try { emptyFolders = JSON.parse(localStorage.getItem(emptyFoldersKey(plan)) ?? "[]"); } catch { emptyFolders = []; }
+  });
+  function keepEmptyFolders(next: EmptyFolder[]) {
+    emptyFolders = next;
+    if (!plan) return;
+    try { if (next.length) localStorage.setItem(emptyFoldersKey(plan), JSON.stringify(next)); else localStorage.removeItem(emptyFoldersKey(plan)); } catch { /* kept until Studio closes */ }
+  }
+  const SECTION_KINDS: Record<FolderSection, string> = { tests: "test", profiles: "profile", flows: "flow" };
+  /** Forgets the folders that the project now has itself. One with only flows in it stays: the
+   *  name typed for it is nowhere else, as the project has just a directory. */
+  function forgetFilledFolders() {
+    const names = new Set(projectFolders(checked.outline).map(({ name }) => name));
+    const left = emptyFolders.filter(({ section, folder }) => !names.has(folder) || !checked.outline.some(node => node.kind === SECTION_KINDS[section] && folderOf(node) && withinFolder(folderKey(folderOf(node)), folderKey(folder))));
+    if (left.length !== emptyFolders.length) keepEmptyFolders(left);
+  }
+  type FolderDialog = { title: string; action: string; name: string; error: string; busy: boolean;
+    /** The folders to choose from, when items move into one. */ choose?: boolean; choice: string; submit: (name: string) => Promise<void> };
+  const NEW_FOLDER = "\u0000new";
+  let folderDialog = $state<FolderDialog | null>(null);
+  async function submitFolderDialog() {
+    const dialog = folderDialog;
+    if (!dialog || dialog.busy) return;
+    dialog.busy = true; dialog.error = "";
+    try {
+      await dialog.submit(dialog.choose && dialog.choice !== NEW_FOLDER ? dialog.choice : folderName(dialog.name));
+      if (folderDialog === dialog) folderDialog = null;
+    } catch (error) { dialog.error = errorText(error); }
+    finally { dialog.busy = false; }
+  }
+  function newFolder(section: FolderSection, parent: string) {
+    folderDialog = { title: parent ? `New folder in ${parent.replaceAll("/", " / ")}` : "New folder", action: "Create", name: "", error: "", busy: false, choice: "", submit: async name => {
+      const folder = parent ? parent + "/" + name : name;
+      if (projectFolders(checked.outline.filter(node => node.kind === SECTION_KINDS[section]), emptyFolders.filter(entry => entry.section === section)).some(known => known.key === folderKey(folder)))
+        throw new Error(`${folder} already exists.`);
+      keepEmptyFolders([...emptyFolders, { section, folder }]);
+      message = `Created ${folder}. Studio keeps it until you put something in it.`;
+    } };
+  }
+  /** Applies an edit of folders. Modules that move or go do so on disk at once, so the files that
+   *  import them are saved with it, unless they had unsaved edits of their own: then the answer says to save them. */
+  async function editFolders(patches: Patch[]): Promise<string> {
+    if (patches.some(patch => patch.before === null || patch.after === null))
+      for (const patch of patches) {
+        if (patch.before === null || patch.after === null) continue;
+        const target = absOf(patch.file), saved = path === target ? savedText : others[target]?.saved ?? patch.before;
+        if (sameText(saved, patch.before)) patch.persist = true;
+      }
+    const left = new Set(patches.filter(patch => patch.after === null).map(patch => patch.file.slice(0, patch.file.lastIndexOf("/"))));
+    await editEntities(patches);
+    for (const folder of left) if (folder.startsWith("flows/")) await api!.pruneFolder(base, folder);
+    if (!patches.some(patch => patch.before === null || patch.after === null)) return "";
+    await refreshFiles();
+    return patches.some(patch => patch.before !== null && patch.after !== null && !patch.persist) ? " · Save your changes to update the imports on disk" : "";
+  }
+  function moveItems(items: OutlineNode[], folder?: string): Promise<void> | void {
+    if (!items.length) return;
+    const go = async (folder: string) => {
+      const sources = await projectSources();
+      const patches = moveToFolder(sources, items, folder);
+      if (!patches.length) return;
+      // A module moves with every flow written in it.
+      const files = new Set(items.flatMap(node => node.kind === "flow" && node.file ? [node.file] : []));
+      const along = checked.outline.filter(node => node.kind === "flow" && files.has(node.file ?? "") && !items.some(item => nodeKey(item) === nodeKey(node)));
+      const first = items[0], keep = first.kind === "flow" ? first.file!.split("/").pop()! : "";
+      const unsaved = await editFolders(patches);
+      if (folder && first.kind === "flow" && !projectFolders(checked.outline, emptyFolders).some(({ name }) => name === folder)) keepEmptyFolders([...emptyFolders, { section: "flows", folder }]);
+      forgetFilledFolders();
+      const moved = checked.outline.find(node => node.kind === first.kind && node.label === first.label && (!keep || node.file?.split("/").pop() === keep && folderKey(folderOf(node)) === folderKey(folder)));
+      if (moved) await select(moved, "scroll");
+      const what = items.length === 1 ? first.label : items.length + " items";
+      offerUndo(folder ? `Moved ${what} to ${folder}` : `Moved ${what} out of its folder`, along.length ? ` · With ${along.map(node => node.label).join(", ")}, in the same file${unsaved}` : unsaved);
+    };
+    if (folder !== undefined) return queued(async () => { try { await go(folder); } catch (error) { message = entityError = errorText(error); } });
+    const known = projectFolders(checked.outline, emptyFolders);
+    folderDialog = { title: items.length === 1 ? `Move ${items[0].label} to a folder` : `Move ${items.length} items to a folder`, action: "Move", name: "", error: "", busy: false, choose: true,
+      choice: known.length ? known.find(({ key }) => key !== folderKey(folderOf(items[0])))?.name ?? "" : NEW_FOLDER, submit: folder => queuedOrThrow(() => go(folder)) };
+  }
+  /** `queued`, with the error of the edit for the dialog that asked for it. */
+  async function queuedOrThrow(edit: () => Promise<void>) {
+    let failed: { error: unknown } | undefined;
+    await queued(async () => { try { await edit(); } catch (error) { failed = { error }; } });
+    if (failed) throw failed.error;
+  }
+  function beginRenameFolder(folder: OutlineNode) {
+    const from = folder.detail, key = folderKey(from);
+    folderDialog = { title: `Rename ${from.replaceAll("/", " / ")}`, action: "Rename", name: from, error: "", busy: false, choice: "", submit: to => queuedOrThrow(async () => {
+      const patches = renameFolder(await projectSources(), from, to);
+      const unsaved = patches.length ? await editFolders(patches) : "";
+      keepEmptyFolders(emptyFolders.map(entry => withinFolder(folderKey(entry.folder), key) ? { ...entry, folder: [to, ...entry.folder.split("/").slice(key.split("/").length)].join("/") } : entry));
+      if (patches.length) offerUndo(`Renamed ${from} to ${to}`, unsaved); else message = `Renamed ${from} to ${to}`;
+    }) };
+  }
+  function removeFolder(folder: OutlineNode) {
+    return queued(async () => {
+      try {
+        const key = folderKey(folder.detail), gone = deleteFolder(await projectSources(), folder.detail);
+        let unsaved = "";
+        if (gone.patches.length) {
+          const list = (what: string, names: string[]) => names.length ? [`${what}: ${names.join(", ")}`] : [];
+          const other = projectFileList.filter(file => /^flows\/.+\//.test(file) && !gone.files.includes(file) && withinFolder(folderKey(file.slice(6, file.lastIndexOf("/"))), key));
+          if (!await api!.confirm({ title: `Delete folder ${folder.detail.replaceAll("/", " / ")}?`, message: "Everything in it is deleted, also in the other sections. Saved results are kept.", details: [
+            ...list("Tests", gone.tests), ...list("Profiles", gone.profiles), ...list("Flows", gone.flows), ...list("Files", gone.files),
+            ...list("Used outside the folder. Taken out of these tests", gone.updatedTests),
+            ...list("Used outside the folder. These tests would have no flows and are deleted too", gone.removedTests),
+            ...list("Not deleted", other),
+          ], confirm: "Delete", danger: true })) return;
+          selected = null; outlineSelected = null;
+          unsaved = await editFolders(gone.patches);
+        }
+        keepEmptyFolders(emptyFolders.filter(entry => !withinFolder(folderKey(entry.folder), key)));
+        if (gone.patches.length) offerUndo(`Deleted ${folder.detail}`, unsaved); else message = `Deleted ${folder.detail}`;
+      } catch (error) { message = entityError = errorText(error); }
     });
   }
   function undoFromExplorer(redo = false, focusExplorer = true) {
@@ -3943,7 +4071,7 @@
           onReset={reset} onIds={toggleIds} />
       {/snippet}
       {#snippet outline()}
-        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={beginEntity} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onToggle={toggleStep} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onAsk={(node,x,y)=>elementAgent?.open(node,x,y)} manifestFile={nameOf(plan!)} onValidate={!running ? flow=>{validationChoice=flow;targetPick={target:flow,context:flowContext()};void start(true);} : undefined} onFolder={isDesktop ? folder=>{newFolderParent=folder;newFolderName="";folderError="";} : undefined} onNewFile={folder=>{fileDialog={mode:"new",folder,name:"",error:"",busy:false};}} onRename={node=>{fileDialog={mode:"rename",node,name:node.label,error:"",busy:false};}} onOpenResult={openExplorerResult} onEntity={beginEntity} {emptyFolders} onNewFolder={newFolder} onRenameFolder={beginRenameFolder} onRemoveFolder={removeFolder} onMoveToFolder={moveItems} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onToggle={toggleStep} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onAddFunction={addFunction} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -3995,7 +4123,7 @@
           <form class="run-setup" onsubmit={e=>{e.preventDefault(); void start(false,selectedRunTest);}}>
             <h1>Start a run</h1>
             <div class="test-choice"><label for="run-test-choice">Test</label>
-              <Dropdown disabled={generators.busy} id="run-test-choice" placeholder="Select a test" aria-label="Test" value={selectedRunTest} onchange={changeTest} options={checked.tests.map(([id])=>({value:id,label:id}))} />
+              <Dropdown disabled={generators.busy} id="run-test-choice" placeholder="Select a test" aria-label="Test" value={selectedRunTest} onchange={changeTest} options={testOptions(checked.outline, checked.tests.map(([id])=>id))} />
               <button type="button" disabled={!runTestNode} onclick={viewRunTest}>View</button>
               {#if selectedRunTest}<small class="dim">{plannedLoad || "Load determined by test configuration"}</small>{/if}
             </div>
@@ -4015,7 +4143,7 @@
         {/if}
       </main>
     {:else if section==="results" && api && plan}
-      {#key plan}<RunHistory onAnalyze={analyzeRun} config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} revision={historyRevision} liveRunId={followedRunId} onOpenLive={openRun} onFollow={run=>followRun(run.id)} onView={shown=>resultsBrief=shown}/>{/key}
+      {#key plan}<RunHistory onAnalyze={analyzeRun} config={configText} bind:this={runHistory} {api} {plan} tests={checked.tests.map(([id])=>id)} folders={testFolders(checked.outline)} revision={historyRevision} liveRunId={followedRunId} onOpenLive={openRun} onFollow={run=>followRun(run.id)} onView={shown=>resultsBrief=shown}/>{/key}
     {/if}
     {#snippet chat()}
       {#key plan}
@@ -4160,9 +4288,24 @@
     </form>
   </dialog>
 {/if}
+{#if folderDialog}
+  {@const dialog = folderDialog}
+  <dialog class="preferences" use:openDialog oncancel={()=>folderDialog=null}>
+    <h2>{dialog.title}</h2>
+    <form onsubmit={e=>{e.preventDefault();void submitFolderDialog();}}>
+      {#if dialog.choose}
+        <label>Folder <Dropdown aria-label="Folder" bind:value={dialog.choice} options={[{value:"",label:"Not in a folder"},...projectFolders(checked.outline,emptyFolders).map(({name})=>({value:name,label:name.replaceAll("/"," / ")})),{value:NEW_FOLDER,label:"New folder…"}]} /></label>
+      {/if}
+      {#if !dialog.choose || dialog.choice===NEW_FOLDER}<label>Name <input required bind:value={dialog.name} placeholder="Checkout benchmark"/></label>
+      <p class="dim">Use / for a folder inside another one.</p>{/if}
+      {#if dialog.error}<p role="alert">{dialog.error}</p>{/if}
+      <div class="actions"><button type="button" onclick={()=>folderDialog=null}>Cancel</button><button class="primary" disabled={dialog.busy}>{dialog.action}</button></div>
+    </form>
+  </dialog>
+{/if}
 {#if entitySection}
   <dialog class="preferences" use:openDialog oncancel={()=>{entitySection=null;entityError="";}}>
-    <h2>Add to {entitySection}</h2>
+    <h2>Add to {entityFolder ? entityFolder.replaceAll("/", " / ") : entitySection}</h2>
     <form onsubmit={(e)=>{e.preventDefault();void submitEntity();}}>
       <label>Name <input bind:value={entityName} required /></label>
       {#if entityError}<p role="alert">{entityError}</p>{/if}

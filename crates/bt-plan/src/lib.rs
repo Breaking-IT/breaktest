@@ -5,6 +5,7 @@ pub mod check_server;
 pub mod diag;
 pub mod duration;
 mod error;
+pub mod folder;
 pub mod functions;
 pub mod json;
 pub mod load;

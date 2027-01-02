@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-prune-project-folder"
+description = "Enables the prune_project_folder command without any pre-configured scope."
+commands.allow = ["prune_project_folder"]
+
+[[permission]]
+identifier = "deny-prune-project-folder"
+description = "Denies the prune_project_folder command without any pre-configured scope."
+commands.deny = ["prune_project_folder"]

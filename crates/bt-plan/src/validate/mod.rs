@@ -101,6 +101,17 @@ impl Checker<'_> {
         }
     }
 
+    fn folder(&mut self, path: &[String], folder: Option<&str>) {
+        if folder.is_some_and(|folder| !crate::folder::is_valid(folder)) {
+            self.error(
+                0,
+                path,
+                "folder",
+                "`folder` needs a name with a letter or digit, and one between every `/`",
+            );
+        }
+    }
+
     fn scalar(&mut self, file: usize, path: &[String], value: &Scalar) {
         if let Scalar::Text(text) = value {
             self.text(file, path, text);
@@ -204,6 +215,10 @@ impl Checker<'_> {
         // What each profile sets, through its variables and its files.
         let mut sets = Vec::new();
         for (name, profile) in &plan.profiles {
+            self.folder(
+                &at(&[], &["profiles", name, "folder"]),
+                profile.folder.as_deref(),
+            );
             let others = std::mem::take(&mut self.defined);
             for (i, asset) in profile.assets.iter().enumerate() {
                 self.file_exists(

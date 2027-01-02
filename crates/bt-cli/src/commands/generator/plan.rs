@@ -24,6 +24,8 @@ pub(super) struct Plan {
     pub assignments: Vec<Assignment>,
     pub stages: Vec<String>,
     pub original: Value,
+    /// The folder of the test, for the run's record.
+    pub folder: Option<String>,
     pub scenario: Value,
     pub verify_tls: &'static str,
     pub http: bt_plan::model::HttpSettings,
@@ -328,6 +330,17 @@ pub(super) fn build(
     // Other tests can use settings that a generator's older bt would refuse.
     if let Some(tests) = value["tests"].as_object_mut() {
         tests.retain(|id, _| id == name);
+    }
+    // Folders only organize a project, and a generator from before them refuses the setting.
+    let folder = t.folder.take();
+    for profile in value["profiles"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|profiles| profiles.values_mut())
+    {
+        if let Some(settings) = profile.as_object_mut() {
+            settings.remove("folder");
+        }
     }
     let warmup = t.threshold_warmup.filter(|_| !t.thresholds.is_empty());
     // A runtime override can shorten the load below the warm-up. Like a local
@@ -715,6 +728,7 @@ pub(super) fn build(
         assignments,
         stages,
         original: serde_json::to_value(&t)?,
+        folder,
         scenario: json!(scenario),
         verify_tls,
         http: test_profile

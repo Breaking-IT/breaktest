@@ -98,6 +98,13 @@
       "description": "A load test: flows run by users for `duration`.",
       "type": "object",
       "properties": {
+        "folder": {
+          "description": "Organizes only; `/` nests.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "tags": {
           "description": "Request tag defaults. Inner scopes override outer scopes by key.",
           "type": "object",
@@ -567,6 +574,13 @@
       "description": "An environment: where requests go and with what. Profiles stand alone; one does not\ninherit from another.",
       "type": "object",
       "properties": {
+        "folder": {
+          "description": "Organizes only; `/` nests.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "default": {
           "description": "The profile used when a test names none, and for validation runs.",
           "type": "boolean"

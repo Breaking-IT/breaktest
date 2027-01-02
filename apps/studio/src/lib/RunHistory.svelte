@@ -11,13 +11,14 @@
   import {formatChartMetric,timingDigits} from "./live-chart";
   import ReportSaved from "./ReportSaved.svelte";
   import RunComparison from "./RunComparison.svelte";
+  import { inRunFolder, NO_FOLDER, runFolderOptions } from "./folders";
   import { formatDateTime } from "./date-time";
   import { ScatterLoader, type ScatterState } from "./scatter-load";
   import type { Backend, RunDetail, RunRecord, ScatterSeries } from "./backend";
   import { briefOf, comparableRun as comparable, dashboardDigest, editableRun as editable, runLine, runLines, until, type ResultsBrief, type TimeRange } from "./chat-view";
   // `onView`: what the tab shows changed (the list, a run and the range its charts are zoomed
   // to, a comparison), for the chat.
-  let {api, plan, config, tests, revision, liveRunId=null, onOpenLive, onFollow, onView, onAnalyze}: {onAnalyze:(project:string,id:string)=>Promise<void>; liveRunId?:string|null; onOpenLive?:()=>void; /** Shows a run another process started on the Run tab, or says why it cannot. */ onFollow?:(run:RunRecord)=>Promise<string>; api:Backend; config?:string; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
+  let {api, plan, config, tests, folders, revision, liveRunId=null, onOpenLive, onFollow, onView, onAnalyze}: {/** The folder of each test of the project. */ folders:Record<string,string>; onAnalyze:(project:string,id:string)=>Promise<void>; liveRunId?:string|null; onOpenLive?:()=>void; /** Shows a run another process started on the Run tab, or says why it cannot. */ onFollow?:(run:RunRecord)=>Promise<string>; api:Backend; config?:string; plan:string; tests:string[]; revision:number; onView?:(shown:ResultsBrief)=>void} = $props();
   let transferring = $state(false), exporting = $state(false), transferError = $state("");
   // One imported result opens; several are listed, with a note of any file that failed.
   async function importRun() {
@@ -25,7 +26,7 @@
     transferring = true; transferError = ""; notice = "";
     try {
       const {imported, failed} = await api.importResults(plan);
-      if (imported.length || failed.length) { checked=[]; testFilter=""; refresh++; }
+      if (imported.length || failed.length) { checked=[]; testFilter=""; folderFilter=""; refresh++; }
       if (failed.length) transferError = `Could not import ${failed.length === 1 ? "1 file" : failed.length+" files"}: ${failed.join(" · ")}`;
       if (imported.length === 1 && !failed.length) openRun(imported[0]);
       else if (imported.length) notice = `Imported ${imported.length === 1 ? "1 result" : imported.length+" results"}.`;
@@ -57,7 +58,10 @@
   let refresh = $state(0), selected = $state<RunRecord|null>(null);
   let comparing = $state(false), testA = $state<RunRecord|null>(null);
   let comparison = $state<[RunRecord, RunRecord] | null>(null);
-  let testFilter = $state("");
+  let testFilter = $state(""), folderFilter = $state("");
+  /** The runs of the folder and the test chosen. */
+  const inFolder = (runs: RunRecord[]) => runs.filter(run => inRunFolder(run, folderFilter, folders));
+  const listed = (runs: RunRecord[]) => inFolder(runs).filter(run => !testFilter || run.test === testFilter);
   let checked = $state<string[]>([]), editing = $state<RunRecord[]>([]), deleting = $state(false);
   let notice = $state("");
   function edit(runs: RunRecord[], remove = false) { editing = runs; deleting = remove; notice = ""; }
@@ -80,7 +84,7 @@
     comparison = [b, a];
   }
   function filterOptions(runs: RunRecord[]) {
-    const counts = new Map(tests.map(test => [test, 0]));
+    const counts = new Map(tests.filter(test => inRunFolder({ test }, folderFilter, folders)).map(test => [test, 0]));
     for (const {test} of runs) if (test) counts.set(test, (counts.get(test) ?? 0) + 1);
     return [{value:"", label:`All tests (${runs.length})`},
       ...Array.from(counts, ([value,count]) => ({value,label:`${value} (${count})`}))];
@@ -153,8 +157,8 @@
       if (selected) return {shown:"run", run:runLine(selected), ...(dashboard && data ? dashboardDigest(dashboard.shown()) : {loading:!loadError, ...(loadError ? {error:loadError} : {})})};
     }
     const runs = await list.catch(() => [] as RunRecord[]);
-    return {shown: comparing ? "choosing" : "list", ...(testFilter ? {test:testFilter} : {}), ...(testA ? {testA:runLine(testA)} : {}),
-      ...runLines(sortedRuns(testFilter ? runs.filter(run => run.test === testFilter) : runs))};
+    return {shown: comparing ? "choosing" : "list", ...(testFilter ? {test:testFilter} : {}), ...(folderFilter ? {folder: folderFilter === NO_FOLDER ? null : folderFilter} : {}), ...(testA ? {testA:runLine(testA)} : {}),
+      ...runLines(sortedRuns(listed(runs)))};
   }
 
   export async function showEvidence(id: string, target: import("./chat-ux").RunEvidence) {
@@ -165,7 +169,7 @@
 
   export function showAllRuns() {
     if (currentEntry()) window.history.pushState({...window.history.state, studioResult:null}, "");
-    testFilter = "";
+    testFilter = ""; folderFilter = "";
     restoreSelection();
     refresh++;
   }
@@ -326,7 +330,7 @@
     {/if}
     {#if selected && comparable(selected)}
       <button onclick={()=>{
-        testA=selected; comparing=true; selected=null; testFilter="";
+        testA=selected; comparing=true; selected=null; testFilter=""; folderFilter="";
         window.history.pushState({...window.history.state,studioResult:{plan,baseline:testA!.id}}, "");
       }}>Compare</button>
     {/if}<button onclick={showAllRuns}>All runs</button>{/snippet}
@@ -365,8 +369,10 @@
       {/snippet}
       {#await list}<div class="actions">{@render transfer()}</div>
       {:then runs}
-        {@const chosen = (testFilter ? runs.filter(run => run.test === testFilter) : runs).filter(editable).filter(run => checked.includes(run.id))}
-        <label class="filter">Test <Dropdown aria-label="Filter by test" value={testFilter} onchange={v=>{testFilter=v;checked=[];notice="";}} options={filterOptions(runs)} /></label>
+        {@const chosen = listed(runs).filter(editable).filter(run => checked.includes(run.id))}
+        {@const folderOptions = runFolderOptions(runs, folders)}
+        {#if folderOptions.length}<label class="filter">Folder <Dropdown aria-label="Filter by folder" value={folderFilter} onchange={v=>{folderFilter=v;testFilter="";checked=[];notice="";}} options={folderOptions} /></label>{/if}
+        <label class="filter">Test <Dropdown aria-label="Filter by test" value={testFilter} onchange={v=>{testFilter=v;checked=[];notice="";}} options={filterOptions(inFolder(runs))} /></label>
         {#if notice}<span role="status">{notice}</span>{/if}
         <div class="actions">
           {#if comparing}
@@ -394,7 +400,7 @@
     </header>
     {#await list}<p>Loading runs…</p>
     {:then runs}
-      {@const filtered = sortedRuns(testFilter ? runs.filter(run => run.test === testFilter) : runs)}
+      {@const filtered = sortedRuns(listed(runs))}
       {@const available = filtered.filter(editable)}
       {@const chosen = available.filter(run => checked.includes(run.id))}
       {#if comparing}
@@ -412,7 +418,7 @@
           <td>{date(run.startedMs)}</td><td>{runTime(run)}</td><td>{number(run.maxVus)}</td><td>{number(run.totals?.requests.count)}</td><td>{number(run.totals?.requests.errors)}</td><td>{formatChartMetric(run.totals?.requests.avg,"ms",timingDigits(run.metricsPrecision ?? "milliseconds"))}</td><td>{formatChartMetric(run.totals?.requests.p95,"ms",timingDigits(run.metricsPrecision ?? "milliseconds"))}</td>
           {#if !comparing}<td><button aria-label={"Edit "+run.name} disabled={!editable(run)} onclick={()=>edit([run],run.status==="interrupted")}>{run.status==="interrupted" ? "Delete interrupted run…" : "Edit…"}</button></td>{/if}
         </tr>{/each}</tbody></table></div>
-      {:else if testFilter}<p>No stored runs for {testFilter}.</p>
+      {:else if testFilter || folderFilter}<p>No stored runs {testFilter ? `for ${testFilter}` : "in this folder"}.</p>
       {:else}<p>No stored runs yet. Import a result to view it here.</p>{/if}
     {:catch e}<p class="bad">{String(e)}</p>{/await}
   {/if}
