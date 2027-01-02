@@ -274,7 +274,7 @@ impl Run {
             response_bodies: false,
             queue_bytes: 0,
         };
-        let (db, tokens) = bt_results::Run::start_sources(
+        let (mut db, tokens) = bt_results::Run::start_sources(
             root,
             test,
             name,
@@ -286,6 +286,7 @@ impl Run {
                 .map(|a| writer_lanes(&reg.info[&a.target.id]))
                 .sum(),
         )?;
+        db.set_folder(plan.folder.as_deref())?;
         phase("transfer");
         let generator_count = plan.assignments.len();
         let mut workers = HashMap::new();

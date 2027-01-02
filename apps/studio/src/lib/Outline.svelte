@@ -11,10 +11,11 @@
   import type { Entity } from "./project-entities";
   import type { FlagMark } from "./plan-flags";
   import { accepts, movable, canInsert, tsContainer, canRemove, canDuplicate, lookOf, type Placement } from "./outline-rules";
+  import { FOLDER_ROW, FOLDER_SECTIONS, foldable, folderKey, folderOf, folderTree, itemsIn, type EmptyFolder, type FolderSection } from "./folders";
   import { outlineView, hasSteps, CODE_ROW, type OutlineMode } from "./outline-view";
 
 
-  let { onAsk, onToggle, manifestFile, onValidate, onFolder, onNewFile, onRename, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onToggle?:(node:OutlineNode)=>void; onAsk?:(node:OutlineNode,x:number,y:number)=>void; manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; /** New file in a folder of the project (relative to it, empty for its top). */ onNewFile?:(folder:string)=>void; /** Rename a file or folder of the Files section. */ onRename?:(node:OutlineNode)=>void; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { emptyFolders = [], onNewFolder, onRenameFolder, onRemoveFolder, onMoveToFolder, onAsk, onToggle, manifestFile, onValidate, onFolder, onNewFile, onRename, onOpenResult, onEntity, nodes, selected, onSelect, onMove, onAdd, onAddFunction, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onToggle?:(node:OutlineNode)=>void; onAsk?:(node:OutlineNode,x:number,y:number)=>void; manifestFile:string; onValidate?:(flow:string)=>void; onFolder?:(folder:string)=>void; /** New file in a folder of the project (relative to it, empty for its top). */ onNewFile?:(folder:string)=>void; /** Rename a file or folder of the Files section. */ onRename?:(node:OutlineNode)=>void; /** Folders made in Studio with nothing in them yet. */ emptyFolders?:EmptyFolder[]; /** A new folder in a section, inside `parent` when given. */ onNewFolder?:(section:FolderSection,parent:string)=>void; onRenameFolder?:(folder:OutlineNode)=>void; onRemoveFolder?:(folder:OutlineNode)=>void|Promise<void>; /** Puts items in a folder (empty for none), or asks which one. */ onMoveToFolder?:(items:OutlineNode[],folder?:string)=>void|Promise<void>; onOpenResult?:(n:OutlineNode)=>void; onAddFunction?:(target:OutlineNode,fn:OutlineNode)=>void; onEntity:(section:Entity,folder?:string)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   // The steps view puts the samplers forward and keeps code quiet; the code view shows every
   // statement (outline-view.ts). The choice is kept for the next start.
   let mode = $state<OutlineMode>(readMode());
@@ -33,8 +34,8 @@
   // Every section shows with a heading, Tests, Profiles, Flows and Shared even when empty.
   const sections = $derived(SECTIONS.map(section => {
     const items = section.id === "shared" ? [group("headers", "Headers", "headerProfile"), group("transactions", "Functions", "fragment")] : displayed.filter(node => sectionOf(node) === section.id && (section.id !== "files" || ["file","folder"].includes(node.kind)));
-    return { ...section, nodes: items, count: section.id === "shared" ? items.reduce((n, g) => n + g.children.length, 0) : items.length };
-  }).filter(section => section.count || (nodes.length && section.id !== "files")));
+    return { ...section, nodes: FOLDER_SECTIONS.includes(section.id) ? folderTree(items, section.id as FolderSection, displayed, emptyFolders) : items, count: section.id === "shared" ? items.reduce((n, g) => n + g.children.length, 0) : items.length };
+  }).filter(section => section.count || section.nodes.length || (nodes.length && section.id !== "files")));
   const samplerProtocols = [
     { title: "WebSocket", items: (["wsConnect", "wsSend", "wsReceive", "wsClose"] as const).map(kind => [kind, streamLabels[kind]]) },
     { title: "SSE", items: (["sseConnect", "sseReceive", "sseClose"] as const).map(kind => [kind, streamLabels[kind]]) },
@@ -48,14 +49,17 @@
   let menu = $state<{x: number; y: number; node: OutlineNode | null} | null>(null);
   let menuElement = $state<HTMLDivElement>();
   let menuSection=$state<Entity|null>(null);
+  let menuFolder=$state<OutlineNode|null>(null);
   let folderTarget=$state<string|null>(null);
   function context(event: MouseEvent, node: OutlineNode | null, section:Entity|null=null) {
     event.preventDefault(); event.stopPropagation(); cancel();
     if (node?.kind === "customCode") return;
     if (!node || !marked.includes(key(node))) marked=[];
-    if (node && node.kind !== "sharedGroup" && !marked.length) onSelect(node);
+    if (node?.kind === FOLDER_ROW) pointAt(key(node));
+    else if (node && node.kind !== "sharedGroup" && !marked.length) onSelect(node);
     folderTarget=(event.target as Element).closest<HTMLElement>("[data-project-folder]")?.dataset.projectFolder ?? null;
-    menuSection=section ?? (node?.kind==="sharedGroup"?node.detail as Entity:null);
+    menuFolder=node?.kind===FOLDER_ROW?node:null;
+    menuSection=section ?? (menuFolder?.section as Entity | undefined) ?? (node?.kind==="sharedGroup"?node.detail as Entity:null);
     functionsOpen = false;
     menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: 4, node};
     void tick().then(() => {
@@ -96,6 +100,8 @@
   }
   let dragging = $state<OutlineNode | null>(null);
   let drop = $state<{ key: string; placement: Placement } | null>(null);
+  /** Where a dragged test, profile or flow would go: a folder, or empty for none. */
+  let folderDrop = $state<string | null>(null);
   let pending: { node: OutlineNode; x: number; y: number; id: number } | null = null;
   let movedPointer = false;
   let pointer = $state({ x: 0, y: 0 });
@@ -138,7 +144,7 @@
   function begin(event: PointerEvent, node: OutlineNode) {
     movedPointer = false;
     if(event.shiftKey || event.metaKey || event.ctrlKey)return;
-    if (node.kind === "customCode" || event.button !== 0 || !current || !movable(node)) return;
+    if (node.kind === "customCode" || event.button !== 0 || !current || !(movable(node) || (onMoveToFolder && foldable(node)))) return;
     pending = { node, x: event.clientX, y: event.clientY, id: event.pointerId };
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   }
@@ -148,7 +154,9 @@
     dragging = pending.node; movedPointer = true;
     event.preventDefault();
     pointer = { x: event.clientX, y: event.clientY };
-    const element = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-outline-path]");
+    const under = document.elementFromPoint(event.clientX, event.clientY);
+    if (foldable(dragging)) { aimAtFolder(dragging, under); scrollNear(under, event.clientY); return; }
+    const element = under?.closest<HTMLElement>("[data-outline-path]");
     const node = flattened.find(node => key(node) === element?.dataset.outlinePath);
     if (!element || !node || !current) { drop = null; return; }
     const rect = element.getBoundingClientRect();
@@ -157,15 +165,42 @@
     const placement: Placement = inside ? "inside" : fraction < .5 ? "before" : "after";
     // Let the move handler explain a cross-file drop.
     drop = ((dragging.file ?? "") !== (node.file ?? "") && node.kind === "flow") || accepts(dragging, node, placement) ? { key: key(node), placement } : null;
-    const scroller = element.closest<HTMLElement>(".tree");
-    if (scroller) {
-      const bounds = scroller.getBoundingClientRect();
-      if (event.clientY < bounds.top + 30) scroller.scrollTop -= 12;
-      if (event.clientY > bounds.bottom - 30) scroller.scrollTop += 12;
-    }
+    scrollNear(element, event.clientY);
   }
+  function scrollNear(element: Element | null, y: number) {
+    const scroller = element?.closest<HTMLElement>(".tree");
+    if (!scroller) return;
+    const bounds = scroller.getBoundingClientRect();
+    if (y < bounds.top + 30) scroller.scrollTop -= 12;
+    if (y > bounds.bottom - 30) scroller.scrollTop += 12;
+  }
+  /** The folder under the pointer, within the section of what is dragged: that of the folder's
+   *  row or of the item there, none at the section's heading or an item outside a folder. */
+  function aimAtFolder(source: OutlineNode, under: Element | null) {
+    const section = sectionOf(source);
+    drop = null; folderDrop = null;
+    const aim = (folder: string, rowId: string) => {
+      if (folderItems(source).every(node => folderKey(folderOf(node)) === folderKey(folder))) return;
+      folderDrop = folder;
+      drop = { key: rowId, placement: "inside" };
+    };
+    if (under?.closest<HTMLElement>("[data-section]")?.dataset.section === section) return aim("", sectionRowId(section));
+    let index = rowAt.get(under?.closest<HTMLElement>("[data-outline-path]")?.dataset.outlinePath ?? "") ?? -1;
+    while (index >= 0 && rows[index].node?.kind !== FOLDER_ROW && rows[index].parent >= 0) index = rows[index].parent;
+    const row = rows[index];
+    if (row?.node?.kind === FOLDER_ROW && row.node.section === section) aim(row.node.detail, row.id);
+    else if (row && !row.node && row.id === sectionRowId(section)) aim("", row.id);
+  }
+  /** What moves with `node`: the marked items when it is one of them. */
+  const folderItems = (node: OutlineNode) => marked.includes(key(node)) ? markedNodes.filter(foldable) : [node];
   function release(event: PointerEvent) {
     if (!pending || event.pointerId !== pending.id) return;
+    if (dragging && foldable(dragging)) {
+      const items = folderItems(dragging), folder = folderDrop;
+      cancel(); focusTree();
+      if (folder !== null && current) { marked = []; void onMoveToFolder?.(items, folder); }
+      return;
+    }
     const target = flattened.find(node => key(node) === drop?.key);
     const moved = !!(dragging && target && drop && current);
     let done: void | Promise<void> = undefined;
@@ -182,7 +217,7 @@
     }
     pending = null; dragging = null; drop = null;
   }
-  function cancel() { pending = null; dragging = null; drop = null; }
+  function cancel() { pending = null; dragging = null; drop = null; folderDrop = null; }
   let expanded = $state<Record<string, boolean>>({});
   // Rows ask for their node's key many times per update: computed once per node object.
   const keys = new WeakMap<OutlineNode, string>();
@@ -193,7 +228,7 @@
   /** Flag colours on elements in a list (and inside them): for a section or group heading. */
   const flagsIn = (items: OutlineNode[]) => [...new Set(items.flatMap((node) => [...(flags[key(node)]?.colors ?? []), ...(flags[key(node)]?.inside ?? [])]))];
   // Flows start collapsed (a project can hold many large ones); tests and profiles show their parts.
-  const isOpen = (node: OutlineNode, depth: number) => expanded[openKey(node)] ?? (depth === 0 && !["folder","sharedGroup","flow"].includes(node.kind));
+  const isOpen = (node: OutlineNode, depth: number) => expanded[openKey(node)] ?? (depth === 0 && !["folder","sharedGroup","flow",FOLDER_ROW].includes(node.kind));
   /** Profiles, Shared and Files start collapsed until opened or a child is selected. */
   const sectionOpen = (id: string) => expanded[sectionRowId(id)] ?? !["profiles", "shared", "files"].includes(id);
   // Going to an element (palette, flags, search) reveals it, through collapsed ancestors, its
@@ -213,6 +248,9 @@
     revealed = target;
     const section = sectionOf(top);
     expanded[`section:${section}`] = true;
+    // The folders around it, outermost first.
+    const folder = foldable(top) ? folderKey(folderOf(top)) : "";
+    if (folder) folder.split("/").forEach((_, i, parts) => { expanded[["@folder", section, ...parts.slice(0, i + 1)].join("/")] = true; });
     if (section === "shared" && (top.kind === "headerProfile" || top.kind === "fragment")) {
       const shared = group(top.kind === "headerProfile" ? "headers" : "transactions", "", top.kind);
       expanded[openKey(shared)] = true;
@@ -280,7 +318,7 @@
   function commit(id: string) {
     clearTimeout(timer); timer = undefined;
     const node = rows[rowAt.get(id) ?? -1]?.node;
-    if (!node || ["folder","sharedGroup"].includes(node.kind)) return;
+    if (!node || ["folder","sharedGroup",FOLDER_ROW].includes(node.kind)) return;
     committed = id;
     return choose(node);
   }
@@ -308,6 +346,7 @@
   }
   async function removeAtCursor(index: number) {
     const node = rows[index]?.node;
+    if (node?.kind === FOLDER_ROW) { if (current) void onRemoveFolder?.(node); return; }
     if (!node || (!current && !diskEntry(node)) || !removable(node) || removing) return;
     removing = true;
     const before = rows;
@@ -362,7 +401,7 @@
       const row = rows[index];
       if (!row) return;
       if (row.node?.kind === "result") onOpenResult?.(row.node);
-      else if (row.node && row.node.kind !== "folder" && row.node.kind !== "sharedGroup") void commit(row.id);
+      else if (row.node && !["folder","sharedGroup",FOLDER_ROW].includes(row.node.kind)) void commit(row.id);
       else if (row.open !== null) setOpen(index, !row.open);
       return;
     }
@@ -407,12 +446,12 @@
 <div class="outline-tree" role="tree" aria-multiselectable="true" tabindex="0" aria-label="Plan explorer" aria-activedescendant={rowAt.has(cursor) ? domId(cursor) : undefined} bind:this={treeElement} onkeydown={onTreeKey} onfocus={onTreeFocus} onfocusin={bounceFocus} oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
     {@const open = sectionOpen(section.id)}
-    <div class="section" data-project-folder={section.id==="files" ? "" : undefined} oncontextmenu={(event)=>context(event,null,["tests","flows","profiles"].includes(section.id)?section.id as Entity:null)} class:cursor={cursor === sectionRowId(section.id)} role="treeitem" tabindex="-1" id={domId(sectionRowId(section.id))} aria-level={1} aria-selected={cursor === sectionRowId(section.id)} aria-expanded={section.nodes.length ? open : undefined}>
+    <div class="section" data-section={section.id} class:drop-inside={drop?.key === sectionRowId(section.id)} data-project-folder={section.id==="files" ? "" : undefined} oncontextmenu={(event)=>context(event,null,["tests","flows","profiles"].includes(section.id)?section.id as Entity:null)} class:cursor={cursor === sectionRowId(section.id)} role="treeitem" tabindex="-1" id={domId(sectionRowId(section.id))} aria-level={1} aria-selected={cursor === sectionRowId(section.id)} aria-expanded={section.nodes.length ? open : undefined}>
       <button class="section-head ghost" tabindex="-1" onclick={() => { marked=[];anchor="";pointAt(sectionRowId(section.id)); expanded[`section:${section.id}`] = !open; }}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}{#if !open}{@render inside(flagsIn(section.id === "shared" ? section.nodes.flatMap((g) => g.children) : section.nodes))}{/if}<span class="count">{section.count}</span></button>
       {#if section.id === "flows"}<button class="ghost view-toggle" class:on={mode === "code"} aria-pressed={mode === "code"} aria-label="Show all code" title={mode === "code" ? "Showing all code: click to show the steps, with code kept quiet" : "Showing the steps: click to show all code"} onclick={toggleMode}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m5.5 4-4 4 4 4m5-8 4 4-4 4"/></svg></button>{/if}
       {#if ["flows","tests","profiles"].includes(section.id)}<button class="ghost" aria-label={"Add to "+section.label} onclick={()=>onEntity(section.id as Entity)}>+</button>{/if}
     </div>
-    {#if open}{#if section.count || section.id === "shared"}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
+    {#if open}{#if section.nodes.length || section.id === "shared"}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
   {/each}
 </div>
 {#snippet branch(items: OutlineNode[], depth: number, quietParent = false)}
@@ -427,15 +466,17 @@
           {#if shown.length}
             <button class="disclosure ghost" tabindex="-1" style:margin-left="{3 + depth * 9}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => { marked=[];anchor=key(node);pointAt(key(node)); expanded[openKey(node)] = !isOpen(node, depth); }}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{3 + depth * 9}px"></span>{/if}
-          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if(extendSelection(event,node))return; pointAt(key(node)); if (node.kind === "folder" || node.kind === "sharedGroup") expanded[openKey(node)] = !isOpen(node, depth); else void choose(node); }} ondblclick={() => { if (node.kind === "result") onOpenResult?.(node); else if (shown.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}${node.wrapper ? ' · in code: ' + node.wrapper : ''}${node.via ? ' · written in ' + node.via.join(' › ') : ''}${node.kind === CODE_ROW && node.quiet ? ' · ' + node.children.length + ' statements of code' : ''}`}>
+          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if(extendSelection(event,node))return; pointAt(key(node)); if (["folder","sharedGroup",FOLDER_ROW].includes(node.kind)) expanded[openKey(node)] = !isOpen(node, depth); else void choose(node); }} ondblclick={() => { if (node.kind === "result") onOpenResult?.(node); else if (shown.length && node.kind !== "folder" && node.kind !== FOLDER_ROW) expanded[openKey(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}${node.wrapper ? ' · in code: ' + node.wrapper : ''}${node.via ? ' · written in ' + node.via.join(' › ') : ''}${node.kind === CODE_ROW && node.quiet ? ' · ' + node.children.length + ' statements of code' : ''}`}>
             <span class="icon {lookFor(node)}" aria-hidden="true">{#if node.kind === "think"}
               <svg viewBox="0 0 16 16" class="outline-icon"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>
             {:else if ["customCode", "code"].includes(lookFor(node))}
               <svg viewBox="0 0 16 16" class="outline-icon"><path d="m5.5 4-4 4 4 4m5-8 4 4-4 4"/></svg>
+            {:else if node.kind === FOLDER_ROW}<svg viewBox="0 0 16 16" class="outline-icon"><path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3.1l1.5 1.7H13c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z"/></svg>
             {:else if node.kind === "profile"}<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h12M2 8h12M2 12h12"/><path stroke-width="3" d="M5 2v4m6 0v4m-5 0v4"/></g></svg>{:else if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[lookFor(node)] ?? "·"}{/if}</span>
             <span class="label">{node.label}</span>{#if node.via}<span class="via" title={"Written in " + node.via.join(" › ")}>{node.via.join(" › ")}</span>{/if}{#if node.wrapper}<span class="wrapper">{node.wrapper}</span>{/if}{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(["sharedGroup", "customCode"].includes(node.kind) ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
-            {#if shown.length}<span class="count">{shown.length}</span>{:else if node.kind === "result"}<span class="count">{node.detail}</span>{:else if node.kind === "think" && node.detail}<span class="count" title="Average pause">{node.detail}</span>{/if}
+            {#if node.kind === FOLDER_ROW}{#if !isOpen(node, depth)}{@render inside(flagsIn(itemsIn(node)))}{/if}<span class="count">{itemsIn(node).length || "empty"}</span>{:else if shown.length}<span class="count">{shown.length}</span>{:else if node.kind === "result"}<span class="count">{node.detail}</span>{:else if node.kind === "think" && node.detail}<span class="count" title="Average pause">{node.detail}</span>{/if}
           </button>
+          {#if node.kind===FOLDER_ROW}<button class="ghost" aria-label={"Add to "+node.label} onclick={()=>onEntity(node.section as Entity,node.detail)}>+</button>{/if}
           {#if node.kind==="sharedGroup"}<button class="ghost" aria-label={"Add to "+node.label} onclick={()=>onEntity(node.detail as Entity)}>+</button>{/if}
         </div>
         {#if shown.length && isOpen(node, depth)}{@render branch(shown, depth + 1, quiet)}{/if}
@@ -446,7 +487,7 @@
 
 {#snippet inside(colors: string[])}{#if colors.length}<span class="flag-inside" role="img" aria-label="Contains flagged elements" title="Contains flagged elements">{#each colors as color}<span style:background={color}></span>{/each}</span>{/if}{/snippet}
 
-{#if dragging}<div class="drag-preview" style:left="{pointer.x + 16}px" style:top="{pointer.y + 16}px">{drop ? `${drop.placement === "inside" ? "Into" : drop.placement === "before" ? "Before" : "After"} ${flattened.find(node => key(node) === drop?.key)?.label}` : "Choose a destination"}</div>{/if}
+{#if dragging}<div class="drag-preview" style:left="{pointer.x + 16}px" style:top="{pointer.y + 16}px">{foldable(dragging) ? (folderDrop === null ? "Choose a folder" : folderDrop ? `Into ${folderDrop.replaceAll("/", " / ")}` : "Out of its folder") : drop ? `${drop.placement === "inside" ? "Into" : drop.placement === "before" ? "Before" : "After"} ${flattened.find(node => key(node) === drop?.key)?.label}` : "Choose a destination"}</div>{/if}
 
 {#if menu}
   <button class="menu-backdrop" aria-label="Close add menu" onclick={() => menu = null} oncontextmenu={(event) => { event.preventDefault(); menu = null; }}></button>
@@ -455,13 +496,19 @@
     {#if onAsk && menu.node && "source" in menu.node}
       <button onclick={(e)=>{if(menu?.node)onAsk?.(menu.node,e.clientX || menu.x,e.clientY || menu.y);menu=null;}}>Ask Agent…<kbd>{navigator.platform.includes("Mac") ? "⌘J" : "Ctrl+J"}</kbd></button>
     {/if}
-    {#if onValidate && (menu.node?.kind==="flow" || menuSection==="flows")}
+    {#if onValidate && !menuFolder && (menu.node?.kind==="flow" || menuSection==="flows")}
       <button disabled={!current} onclick={()=>{onValidate?.(menu?.node?.detail || "all-sequential");menu=null;}}>Validate</button>
     {/if}
     {#if onNewFile && folderTarget!==null}<button onclick={()=>{onNewFile?.(folderTarget!);menu=null}}>New file…</button>{/if}
     {#if onFolder && folderTarget!==null}<button onclick={()=>{onFolder?.(folderTarget!);menu=null}}>New directory…</button>{/if}
     {#if onRename && !markedNodes.length && renamable(menu.node)}<button onclick={()=>{if(menu?.node)onRename?.(menu.node);menu=null;}}>Rename…</button>{/if}
-    {#if menuSection}<button onclick={()=>{if(menuSection)onEntity(menuSection);menu=null;}}>Add to {menuSection}…</button>{/if}
+    {#if menuSection}<button onclick={()=>{if(menuSection)onEntity(menuSection,menuFolder?.detail);menu=null;}}>Add to {menuFolder?.label ?? menuSection}…</button>{/if}
+    {#if onNewFolder && menuSection && FOLDER_SECTIONS.includes(menuSection)}<button onclick={()=>{onNewFolder?.(menuSection as FolderSection,menuFolder?.detail ?? "");menu=null;}}>New folder…</button>{/if}
+    {#if menuFolder}
+      <button disabled={!current} onclick={()=>{if(menuFolder)onRenameFolder?.(menuFolder);menu=null;}}>Rename folder…</button>
+      <button class="danger" disabled={!current} onclick={()=>{if(menuFolder)void onRemoveFolder?.(menuFolder);menu=null;}}>Delete folder…</button>
+    {/if}
+    {#if onMoveToFolder && menu.node && foldable(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)void onMoveToFolder?.(folderItems(menu.node));menu=null;}}>Move to folder…</button>{/if}
     {#if menu.node?.kind === "profile"}<button disabled={!current} onclick={()=>{if(menu?.node)onCsv(menu.node);menu=null;}}>Add CSV file…</button>{/if}
     {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
     {#if menu.node?.kind === "profile" && onDuplicate}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate profile</button>{/if}
@@ -474,7 +521,7 @@
       </button>
     {/if}
     {#if onDuplicate && (canDuplicate(menu.node) || menu.node?.kind === "test" || menu.node?.kind === "flow")}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate{#if canDuplicate(menu.node)} <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl+"}D</kbd>{/if}</button>{/if}
-    {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
+    {#if menu.node && !menuFolder}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
     {#if menu.node && !menu.node.disabled}
       {@const kind = matchKindFor(menu.node.kind)}
       {#if kind}<button disabled={!current} onclick={() => add(kind)}>Add {matchLabels[kind]}</button>{/if}
@@ -517,7 +564,7 @@
           </details>
         {/if}
       </div>
-    {:else if !menu.node}<span class="dim">Right-click a flow or step to add elements to it.</span>{/if}
+    {:else if !menu.node && !menuSection}<span class="dim">Right-click a flow or step to add elements to it.</span>{/if}
   </div>
 {/if}
 

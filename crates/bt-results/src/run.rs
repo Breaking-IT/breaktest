@@ -205,6 +205,16 @@ impl Run {
         ))
     }
 
+    /// Records the folder of the run's test, so that its results can still be found by folder
+    /// after the test is renamed or deleted.
+    pub fn set_folder(&mut self, folder: Option<&str>) -> Result<(), Error> {
+        if let Some(folder) = folder {
+            self.entry["folder"] = json!(folder);
+            persist(&self.root, &self.entry, true)?;
+        }
+        Ok(())
+    }
+
     pub fn id(&self) -> &str {
         self.entry["id"].as_str().unwrap_or_default()
     }

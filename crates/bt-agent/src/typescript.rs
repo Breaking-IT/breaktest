@@ -64,6 +64,8 @@ asked, and then give each variable the script's value; never leave one empty.
 const REFERENCE: &str = r#"
 ## Project layout
 - `breaktest.config.ts`: `export default defineProject({...})`, imports each flow module.
+- Folders only organize: `folder: "Checkout benchmark/EU"` on a test or profile (`/` nests), and for
+  a flow its directory, `flows/checkout-benchmark/eu/<id>.ts`. Case and punctuation do not count.
 - `flows/<id>.ts`: `export default flow({ name, onError, profile }, async (vu) => { ... })` (a
   few short, related flows may share a module as named exports). Put reusable helpers in
   `shared/functions.ts` and import them without the extension: `import { login } from "../shared/functions"`.
@@ -651,6 +653,14 @@ fn shell_word(text: &str) -> String {
     }
 }
 
+/// A test or profile of the outline, with its folder when it is in one.
+fn with_folder(mut entry: Value, folder: Option<&str>) -> Value {
+    if let Some(folder) = folder {
+        entry["folder"] = json!(folder);
+    }
+    entry
+}
+
 impl Server {
     /// The configuration as the agent should name it on a command line: relative to the root.
     pub(crate) fn config_word(&self) -> String {
@@ -753,10 +763,13 @@ impl Server {
             out["profiles"] = json!(
                 plan.profiles
                     .iter()
-                    .map(|(id, p)| json!({"id":id,"default":p.default,"baseUrl":p.http.base_url}))
+                    .map(|(id, p)| with_folder(
+                        json!({"id":id,"default":p.default,"baseUrl":p.http.base_url}),
+                        p.folder.as_deref()
+                    ))
                     .collect::<Vec<_>>()
             );
-            out["tests"] = json!(plan.tests.iter().map(|(id, t)| json!({"id":id,"profile":t.profile,"flows":t.flows.iter().map(|w| w.flow.clone()).collect::<Vec<_>>()})).collect::<Vec<_>>());
+            out["tests"] = json!(plan.tests.iter().map(|(id, t)| with_folder(json!({"id":id,"profile":t.profile,"flows":t.flows.iter().map(|w| w.flow.clone()).collect::<Vec<_>>()}), t.folder.as_deref())).collect::<Vec<_>>());
             out["flows"] = json!(
                 plan.flows
                     .iter()

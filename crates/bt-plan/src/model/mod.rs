@@ -108,6 +108,9 @@ fn is_false(value: &bool) -> bool {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
+    /// Organizes only; `/` nests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// The profile used when a test names none, and for validation runs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub default: bool,

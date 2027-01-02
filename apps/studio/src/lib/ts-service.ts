@@ -233,6 +233,9 @@ export function createTsService(decl: Declarations) {
       if (!result?.edits.length) throw new Error(result?.notApplicableReason ?? "TypeScript could not move this function.");
       return result.edits;
     },
+    /** The edits of relative imports for a file that moves, in it and in the files that name it. */
+    renameFile: (from: string, to: string) => service.getEditsForFileRename(from, to,
+      {indentSize:4,tabSize:4,convertTabsToSpaces:true,newLineCharacter:"\n"}, {importModuleSpecifierEnding:"minimal"}),
     /** Replaces (or adds) a file's text. */
     setFile: (file: string, text: string) => touch(file, text),
     /** Applies the editor's changes to a file; false when the service does not know the file. */

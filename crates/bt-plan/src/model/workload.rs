@@ -6,6 +6,9 @@ use super::*;
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LoadTest {
+    /// Organizes only; `/` nests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// Request tag defaults. Inner scopes override outer scopes by key.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub tags: Map<String>,

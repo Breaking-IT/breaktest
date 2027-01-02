@@ -27,7 +27,7 @@ import urlPatternCases from "../../../../crates/bt-plan/tests/url-patterns.json"
 export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
-export type OutlineNode = { /** The explorer's steps view (outline-view.ts): the wrappers in the code a step was lifted out of, outermost first. */ via?: string[]; /** The explorer's steps view: a row of plain code, drawn quietly. */ quiet?: boolean; /** The code around the native call a TypeScript step is: `→ request · .text()` (nativeCall). */ wrapper?: string; hasAssertions?: boolean; hasExtractors?: boolean; /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
+export type OutlineNode = { /** The explorer's steps view (outline-view.ts): the wrappers in the code a step was lifted out of, outermost first. */ via?: string[]; /** The explorer's steps view: a row of plain code, drawn quietly. */ quiet?: boolean; /** The code around the native call a TypeScript step is: `→ request · .text()` (nativeCall). */ wrapper?: string; /** The folder a test or profile names (folders.ts). */ folder?: string; hasAssertions?: boolean; hasExtractors?: boolean; /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; canDropInside?: boolean; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
 /** `root` is the project folder: the folder of its `breaktest.config.ts`. */
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null; /** The flows and tests that drive a browser, as the engine's check found them (empty lists without any); absent when that is not known: without the engine, or a configuration that did not resolve. */ browser?: BrowserUse };
 /** `bt browser install`'s progress: each line it writes, then how it ended. */
@@ -291,7 +291,7 @@ export type HistoryEdit =
 export type Annotation = {id:string; text:string; timestamp:string; value:number; yAxisIndex?:number; xValue?:number; createdBy?:string; createdAt?:string; updatedBy?:string; updatedAt?:string};
 /** A run's notes per graph id. */
 export type GraphAnnotations = Record<string,{comment:string; authors:unknown[]; annotations:Annotation[]}>;
-export type RunRecord = {thresholdWarmupSeconds?:number;droppedArrivals?:number; interrupted?:number;generators?:import("./generators.svelte").Generator[];degraded?:boolean;recovered?:boolean;metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];serverLimits?:ServerLimit[];id:string;name:string;description:string;test:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
+export type RunRecord = {thresholdWarmupSeconds?:number;droppedArrivals?:number; interrupted?:number;generators?:import("./generators.svelte").Generator[];degraded?:boolean;recovered?:boolean;metricsPrecision?:MetricsPrecision;sizeBytes?:number;scriptErrors?:number;thresholds?: Summary["thresholds"];serverLimits?:ServerLimit[];id:string;name:string;description:string;test:string;/** The folder the test was in when it ran. */folder?:string;status:string;startedMs:number;endedMs?:number;trimOriginUs?:number;seconds?:number;rawCleared?:boolean;errorsCleared?:boolean;maxVus?:number;error?:string;totals?:{requests:RunStats;transactions:RunStats}};
 export function resultFilename(run:RunRecord):string {
   const name = run.name.replace(/[^\p{L}\p{N}._ -]+/gu,"-").slice(0,80).replace(/^[. ]+|[. ]+$/g,"");
   return (name || "result") + "-" + run.id.slice(-8) + ".btresult";
@@ -465,6 +465,9 @@ export interface Backend {
   /** Renames the file or folder `from` (relative to `root`) to `name` in its folder and answers
    * the new path relative to `root`. A taken name, and `manifest` or a folder holding it, are refused. */
   renameEntry(root: string, from: string, name: string, manifest: string): Promise<string>;
+  /** Removes the folder `folder` (relative to `root`) and those around it below `flows/` that
+   *  have nothing in them any more. */
+  pruneFolder(root: string, folder: string): Promise<void>;
   /** Asks a yes/no question before something that cannot be undone, in Studio's own dialog
    *  (ConfirmDialog, rendered by the window's root). */
   confirm(question: string | ConfirmRequest): Promise<boolean>;
@@ -666,6 +669,7 @@ async function tauriBackend(): Promise<Transport> {
       }
       return to;
     },
+    pruneFolder: (root, folder) => invoke("prune_project_folder", { root, folder }),
     confirm: confirmInApp,
     save: async (path, text, expected = revisions.get(path)) => { await invoke("save_plan", { path, text, expected: expected ?? null }); revisions.set(path, text); },
     start: (path, test, validate, onError, thinkTime = false, flow = null, parallel = false, options, headed = false, viewport = null, filmstrip = false, network = null) => invoke("start", { ...options, proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, onError, thinkTime, headed, viewport: validate ? viewport : null, filmstrip: validate && filmstrip, network: validate ? network : null }),
@@ -1049,6 +1053,8 @@ function previewBackend(): Transport {
     },
     createFile: async (root, folder, name) => createIn(files, root, folder, name),
     renameEntry: async (root, from, name, manifest) => renameIn(files, root, from, name, manifest),
+    // The preview has files only: an empty folder is not there.
+    pruneFolder: async () => {},
     confirm: confirmInApp,
     save: async (path, text, expected) => {
       if (expected !== undefined && files.get(path) !== expected) throw new Error(path + ": file changed on disk");

@@ -853,6 +853,8 @@ declare module "breaktest" {
         profiles?: Readonly<Record<string, Profile>>;
         /** Named tests available to bt run --test. */
         tests: Readonly<Record<string, {
+            /** Organizes only; "/" nests. */
+            folder?: string;
             /** Metric tags that override project defaults. */
             tags?: Record<string, string>;
             /** Time to run the workload. */
@@ -863,8 +865,8 @@ declare module "breaktest" {
             profile?: string;
             /** Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds. */
             metricsPrecision?: Native.MetricsPrecision;
-            /** Save up to 64 KiB of response text with each failed request in the results.
-             *  Defaults to true. Set it to false when responses may contain sensitive data. */
+            /** Save up to 64 KiB of response text per failed request (default true).
+             *  Set false for sensitive data. */
             saveFailedResponseBodies?: boolean;
             /** Evaluated once after a load run; every threshold must pass. */
             thresholds?: readonly Threshold[];

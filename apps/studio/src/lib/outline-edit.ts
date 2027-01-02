@@ -8,7 +8,7 @@ const equalPaths = (a: string[], b: string[]) => a.length === b.length && a.ever
 
 let nextUid = 1;
 const sameNode = (a: N, b: N) => a.kind === b.kind && a.label === b.label && a.detail === b.detail && a.line === b.line
-  && (a.file ?? "") === (b.file ?? "") && (a.section ?? "") === (b.section ?? "") && equalPaths(a.path, b.path)
+  && (a.file ?? "") === (b.file ?? "") && a.folder === b.folder && (a.section ?? "") === (b.section ?? "") && equalPaths(a.path, b.path)
   // A TypeScript item carries its place in the text it was read from: an item of an older text
   // cannot be edited, so it is never kept.
   && (a as { source?: { revision?: string } }).source?.revision === (b as { source?: { revision?: string } }).source?.revision;

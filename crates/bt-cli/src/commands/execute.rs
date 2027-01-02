@@ -1014,7 +1014,7 @@ fn execute(
         let name = name.filter(|name| !name.is_empty()).map(str::to_owned);
         (name, store.description.clone())
     });
-    let (writer, local_run) = match store
+    let (writer, mut local_run) = match store
         .map(|store| {
             writer(
                 &program,
@@ -1034,6 +1034,13 @@ fn execute(
             return ExitCode::FAILURE;
         }
     };
+    if let Some(run) = &mut local_run {
+        let plan = loaded.plan.as_ref();
+        let test = plan.and_then(|plan| plan.tests.get(target.test.as_deref()?));
+        if let Err(error) = run.set_folder(test.and_then(|test| test.folder.as_deref())) {
+            eprintln!("warning: the folder of the test is not saved with the run: {error}");
+        }
+    }
     if let Some(test) = banner {
         let mut output: Vec<String> = Vec::new();
         if let Some(run) = &local_run {

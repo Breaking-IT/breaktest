@@ -59,7 +59,7 @@ function identifier(label: string) {
   return id;
 }
 
-function quoted(s: string, root: ts.SourceFile) {
+export function quoted(s: string, root: ts.SourceFile) {
   const sample = root.statements
     .find(ts.isImportDeclaration)
     ?.moduleSpecifier.getText(root);
@@ -67,7 +67,7 @@ function quoted(s: string, root: ts.SourceFile) {
     ? "'" + JSON.stringify(s).slice(1, -1).replace(/'/g, "\\'") + "'"
     : JSON.stringify(s);
 }
-function collection(root: ts.SourceFile, section: string) {
+export function collection(root: ts.SourceFile, section: string) {
   const expr = root.statements.find(ts.isExportAssignment)?.expression;
   const arg =
     expr &&
@@ -91,7 +91,7 @@ function collection(root: ts.SourceFile, section: string) {
     );
   return obj.initializer;
 }
-function valid(
+export function valid(
   file: string,
   before: string | null,
   after: string | null,
@@ -129,6 +129,8 @@ export function createEntity(
   section: Entity,
   label: string,
   confirmedConfig?: string,
+  /** Where the module of a new flow goes. */
+  flowDirectory = "flows",
 ): Patch[] {
   label = label.trim();
   if (!label) throw new Error("Enter a name.");
@@ -234,7 +236,7 @@ export function createEntity(
       .replace(/^-|-$/g, "");
     const file =
       section === "flows"
-        ? "flows/" + slug + ".ts"
+        ? flowDirectory + "/" + slug + ".ts"
         : section === "transactions" ? functionsFile : "shared/" + section + ".ts";
     const before = sources[file] ?? null;
     if (section === "flows" && before !== null)
@@ -533,7 +535,7 @@ function checkedDeletion(sources: Sources, node: OutlineNode, program?: ts.Progr
   const remaining = source.slice(0, start) + source.slice(end);
   // A Studio-created flow module has only this import after its declaration is removed.
   // Leave files containing comments, other declarations, or imports under user control.
-  if (node.kind === "flow" && /^flows\/[\w-]+\.ts$/.test(file) &&
+  if (node.kind === "flow" && /^flows\/(?:[^/]+\/)*[\w-]+\.ts$/.test(file) &&
       /^\s*import\s*\{\s*flow\s*\}\s*from\s*["']breaktest["'];?\s*$/.test(remaining)) {
     const config = sources[""];
     const manifest = parseSource(config, "breaktest.config.ts");
